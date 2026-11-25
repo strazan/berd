@@ -1,17 +1,25 @@
+import contextlib
 import json
 import os
 import shutil
+import signal
+import socket
 import subprocess
-from collections.abc import Callable
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 import fetch_blender
+from blendercloud.core.live_blender import LiveBlender
 
 BLENDER_OVERRIDE_VARIABLE = "BLENDERCLOUD_BLENDER"
 BLENDER_TIMEOUT_SECONDS = 120
+BLENDER_SCRIPTS = Path(__file__).resolve().parent / "blender_scripts"
 SCENE_SIZE = (96, 54)
 BUILD_SCENE = """
 import sys
@@ -38,6 +46,10 @@ bpy.ops.wm.save_as_mainfile(filepath=path)
 VIDEO_STREAM_ENTRIES = (
     "stream=codec_name,pix_fmt,width,height,r_frame_rate,nb_read_frames,color_space"
 )
+
+AddonAnswering = Callable[
+    [bytes | None], AbstractContextManager[tuple[int, list[bytes]]]
+]
 
 
 def media_tool(name: str) -> Path:
@@ -147,3 +159,86 @@ def probe_video() -> Callable[[Path], dict[str, Any]]:
         return stream
 
     return probe
+
+
+def serve_blender(command: list[str | Path], folder: Path) -> Iterator[LiveBlender]:
+    port_file = folder / "port"
+    log_file = folder / "blender.log"
+    temporary = folder / "tmp"
+    temporary.mkdir()
+    with log_file.open("w") as log:
+        process = subprocess.Popen(
+            [
+                *command,
+                "--factory-startup",
+                "--python",
+                BLENDER_SCRIPTS / "mcp_addon.py",
+                "--",
+                port_file,
+            ],
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            env={**os.environ, "TMPDIR": str(temporary)},
+            start_new_session=True,
+        )
+    try:
+        deadline = time.monotonic() + BLENDER_TIMEOUT_SECONDS
+        while not port_file.exists():
+            if process.poll() is not None or time.monotonic() > deadline:
+                pytest.fail(f"Blender opened no socket:\n{log_file.read_text()}")
+            time.sleep(0.05)
+        yield LiveBlender(port=int(port_file.read_text()))
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGTERM)
+        process.wait()
+
+
+@pytest.fixture(scope="session")
+def live_blender(
+    blender: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[LiveBlender]:
+    folder = tmp_path_factory.mktemp("live-blender")
+    yield from serve_blender([blender, "--background"], folder)
+
+
+@pytest.fixture
+def unused_port() -> int:
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        return listener.getsockname()[1]
+
+
+@contextmanager
+def answering(answer: bytes | None) -> Iterator[tuple[int, list[bytes]]]:
+    requests: list[bytes] = []
+    client_is_done = threading.Event()
+
+    def serve() -> None:
+        connection, _ = listener.accept()
+        with connection:
+            request = bytearray()
+            while not request.endswith(b"\0"):
+                chunk = connection.recv(65536)
+                if not chunk:
+                    return
+                request += chunk
+            requests.append(bytes(request))
+            if answer is None:
+                client_is_done.wait()
+            else:
+                connection.sendall(answer)
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(10)
+        thread = threading.Thread(target=serve)
+        thread.start()
+        try:
+            yield listener.getsockname()[1], requests
+        finally:
+            client_is_done.set()
+            thread.join()
+
+
+@pytest.fixture
+def addon_answering() -> AddonAnswering:
+    return answering
