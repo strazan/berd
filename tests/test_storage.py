@@ -1,0 +1,310 @@
+import threading
+import urllib.request
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.storage import (
+    InvalidKeyError,
+    ObjectNotFoundError,
+    Storage,
+    StoredObject,
+    validate_key,
+    validate_prefix,
+)
+
+LINK_LIFETIME = timedelta(minutes=5)
+
+
+@pytest.fixture
+def storage(tmp_path: Path) -> Storage:
+    return LocalFolderStorage(tmp_path / "storage")
+
+
+@pytest.fixture
+def source(tmp_path: Path) -> Path:
+    path = tmp_path / "source.bin"
+    path.write_bytes(b"from a file")
+    return path
+
+
+def keys(objects: Sequence[StoredObject]) -> list[str]:
+    return [stored.key for stored in objects]
+
+
+def put_directly(storage: Storage, key: str, data: bytes) -> None:
+    storage.put(key, data)
+
+
+def put_then_rename(storage: Storage, key: str, data: bytes) -> None:
+    storage.put(f"incoming/{key}", data)
+    storage.rename(f"incoming/{key}", key)
+
+
+def test_get_returns_what_put_stored(storage: Storage) -> None:
+    storage.put("jobs/a/job.json", b"{}")
+
+    assert storage.get("jobs/a/job.json") == b"{}"
+
+
+def test_put_replaces_an_existing_object(storage: Storage) -> None:
+    storage.put("jobs/a/job.json", b"first")
+
+    storage.put("jobs/a/job.json", b"second")
+
+    assert storage.get("jobs/a/job.json") == b"second"
+
+
+def test_get_file_writes_what_put_file_stored(
+    storage: Storage, source: Path, tmp_path: Path
+) -> None:
+    destination = tmp_path / "destination.bin"
+
+    storage.put_file("snapshots/a/pack.tar", source)
+    storage.get_file("snapshots/a/pack.tar", destination)
+
+    assert destination.read_bytes() == b"from a file"
+    assert storage.get("snapshots/a/pack.tar") == b"from a file"
+
+
+def test_put_file_that_fails_keeps_the_previous_object(
+    storage: Storage, tmp_path: Path
+) -> None:
+    storage.put("frames/0001.png", b"previous")
+
+    with pytest.raises(OSError):
+        storage.put_file("frames/0001.png", tmp_path / "missing.png")
+
+    assert storage.get("frames/0001.png") == b"previous"
+    assert list(storage.list()) == [StoredObject("frames/0001.png", 8)]
+
+
+def test_a_missing_object_cannot_be_read_renamed_or_linked(
+    storage: Storage, tmp_path: Path
+) -> None:
+    destination = tmp_path / "destination.bin"
+
+    with pytest.raises(ObjectNotFoundError):
+        storage.get("missing.bin")
+    with pytest.raises(ObjectNotFoundError):
+        storage.get_file("missing.bin", destination)
+    with pytest.raises(ObjectNotFoundError):
+        storage.rename("missing.bin", "renamed.bin")
+    with pytest.raises(ObjectNotFoundError):
+        storage.link("missing.bin", LINK_LIFETIME)
+
+    assert not destination.exists()
+    assert list(storage.list()) == []
+
+
+def test_the_start_of_a_key_is_not_an_object(storage: Storage) -> None:
+    storage.put("jobs/a/job.json", b"{}")
+
+    with pytest.raises(ObjectNotFoundError):
+        storage.get("jobs/a")
+
+
+def test_list_returns_keys_and_sizes_in_key_order(storage: Storage) -> None:
+    storage.put("jobs/b/job.json", b"22")
+    storage.put("jobs/a/frames/0002.png", b"333")
+    storage.put("jobs/a/frames/0001.png", b"1")
+
+    assert list(storage.list()) == [
+        StoredObject("jobs/a/frames/0001.png", 1),
+        StoredObject("jobs/a/frames/0002.png", 3),
+        StoredObject("jobs/b/job.json", 2),
+    ]
+
+
+def test_list_keeps_the_keys_that_start_with_the_prefix(storage: Storage) -> None:
+    for key in [
+        "jobs/a/frames/0001.png",
+        "jobs/a/frames/0010.png",
+        "jobs/a/job.json",
+        "jobs/ab/job.json",
+        "snapshots/a/pack.tar",
+    ]:
+        storage.put(key, b"")
+
+    assert keys(storage.list("jobs/a/frames/")) == [
+        "jobs/a/frames/0001.png",
+        "jobs/a/frames/0010.png",
+    ]
+    assert keys(storage.list("jobs/a/frames/000")) == ["jobs/a/frames/0001.png"]
+    assert keys(storage.list("jobs/a/frames/0001.")) == ["jobs/a/frames/0001.png"]
+    assert keys(storage.list("jobs/a/")) == [
+        "jobs/a/frames/0001.png",
+        "jobs/a/frames/0010.png",
+        "jobs/a/job.json",
+    ]
+    assert keys(storage.list("jobs/a")) == [
+        "jobs/a/frames/0001.png",
+        "jobs/a/frames/0010.png",
+        "jobs/a/job.json",
+        "jobs/ab/job.json",
+    ]
+    assert keys(storage.list("jobs/a/job.json")) == ["jobs/a/job.json"]
+    assert keys(storage.list("jobs/c/")) == []
+    assert keys(storage.list("videos")) == []
+
+
+def test_rename_moves_an_object_to_the_new_key(storage: Storage) -> None:
+    storage.put("jobs/a/incoming/0001.png", b"frame")
+    assert list(storage.list("jobs/a/frames/")) == []
+
+    storage.rename("jobs/a/incoming/0001.png", "jobs/a/frames/0001.png")
+
+    assert storage.get("jobs/a/frames/0001.png") == b"frame"
+    assert list(storage.list()) == [StoredObject("jobs/a/frames/0001.png", 5)]
+
+
+def test_rename_replaces_an_existing_destination(storage: Storage) -> None:
+    storage.put("jobs/a/frames/0001.png", b"first render")
+    storage.put("jobs/a/incoming/0001.png", b"second render")
+
+    storage.rename("jobs/a/incoming/0001.png", "jobs/a/frames/0001.png")
+
+    assert storage.get("jobs/a/frames/0001.png") == b"second render"
+    assert keys(storage.list()) == ["jobs/a/frames/0001.png"]
+
+
+def test_rename_onto_the_same_key_keeps_the_object(storage: Storage) -> None:
+    storage.put("jobs/a/frames/0001.png", b"frame")
+
+    storage.rename("jobs/a/frames/0001.png", "jobs/a/frames/0001.png")
+
+    assert storage.get("jobs/a/frames/0001.png") == b"frame"
+
+
+@pytest.mark.parametrize("publish", [put_directly, put_then_rename])
+def test_a_reader_sees_an_object_being_replaced_only_as_a_whole(
+    storage: Storage, publish: Callable[[Storage, str, bytes], None]
+) -> None:
+    versions = [bytes([fill]) * 1_000_000 for fill in (1, 2)]
+    publish(storage, "frame.png", versions[0])
+    replaced = threading.Event()
+
+    def sizes_of_partial_reads() -> list[int]:
+        sizes = []
+        while not replaced.is_set():
+            data = storage.get("frame.png")
+            if data not in versions:
+                sizes.append(len(data))
+        return sizes
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        reader = executor.submit(sizes_of_partial_reads)
+        try:
+            for round_number in range(40):
+                publish(storage, "frame.png", versions[round_number % 2])
+        finally:
+            replaced.set()
+
+    assert reader.result() == []
+
+
+def test_link_serves_the_object(storage: Storage) -> None:
+    storage.put("jobs/a/video/final.mp4", b"video")
+
+    link = storage.link("jobs/a/video/final.mp4", LINK_LIFETIME)
+
+    with urllib.request.urlopen(link) as response:
+        assert response.read() == b"video"
+
+
+@pytest.mark.parametrize("lifetime", [timedelta(0), timedelta(seconds=-1)])
+def test_link_needs_a_positive_lifetime(storage: Storage, lifetime: timedelta) -> None:
+    storage.put("jobs/a/video/final.mp4", b"video")
+
+    with pytest.raises(ValueError, match="lifetime"):
+        storage.link("jobs/a/video/final.mp4", lifetime)
+
+
+def test_every_operation_rejects_an_invalid_key(
+    storage: Storage, source: Path, tmp_path: Path
+) -> None:
+    destination = tmp_path / "destination.bin"
+    storage.put("valid.bin", b"data")
+
+    with pytest.raises(InvalidKeyError):
+        storage.put("../escape.bin", b"data")
+    with pytest.raises(InvalidKeyError):
+        storage.put_file("../escape.bin", source)
+    with pytest.raises(InvalidKeyError):
+        storage.get("../valid.bin")
+    with pytest.raises(InvalidKeyError):
+        storage.get_file("../valid.bin", destination)
+    with pytest.raises(InvalidKeyError):
+        storage.rename("../valid.bin", "renamed.bin")
+    with pytest.raises(InvalidKeyError):
+        storage.rename("valid.bin", "../escape.bin")
+    with pytest.raises(InvalidKeyError):
+        storage.link("../valid.bin", LINK_LIFETIME)
+    with pytest.raises(InvalidKeyError):
+        storage.list("../")
+
+    assert not destination.exists()
+    assert list(storage.list()) == [StoredObject("valid.bin", 4)]
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "job.json",
+        "jobs/a/frames/0001.png",
+        "Snapshots/2026-11-25_a-1/pack.tar.zst",
+        "_",
+        "-",
+    ],
+)
+def test_validate_key_accepts_segments_of_letters_digits_dots_dashes_and_underscores(
+    key: str,
+) -> None:
+    validate_key(key)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "",
+        "/",
+        "/jobs",
+        "jobs/",
+        "jobs//a",
+        ".",
+        "..",
+        "../jobs",
+        "jobs/../a",
+        "jobs/./a",
+        ".staging/a",
+        "jobs/.hidden",
+        "jobs/a.",
+        "jobs\\a",
+        "jobs/a b",
+        "jobs/a\n",
+        "jobs/å",
+        "jobs/a?b",
+    ],
+)
+def test_validate_key_rejects_anything_else(key: str) -> None:
+    with pytest.raises(InvalidKeyError):
+        validate_key(key)
+
+
+@pytest.mark.parametrize(
+    "prefix", ["", "jobs", "jobs/", "jobs/a/frames/00", "jobs/a/frames/0001."]
+)
+def test_validate_prefix_accepts_the_start_of_a_key(prefix: str) -> None:
+    validate_prefix(prefix)
+
+
+@pytest.mark.parametrize(
+    "prefix", ["/", "/jobs", "jobs//", "..", "../", "jobs/../", ".staging", "jobs/a b"]
+)
+def test_validate_prefix_rejects_anything_else(prefix: str) -> None:
+    with pytest.raises(InvalidKeyError):
+        validate_prefix(prefix)
