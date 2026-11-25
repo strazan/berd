@@ -1,3 +1,4 @@
+import shutil
 import tarfile
 from pathlib import Path
 
@@ -23,6 +24,14 @@ def archive(tmp_path: Path) -> Path:
     path = tmp_path / "blender-test.tar.xz"
     with tarfile.open(path, "w:xz") as tar:
         tar.add(tree, arcname=tree.name)
+    return path
+
+
+@pytest.fixture
+def install_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "install"
+    path.mkdir()
+    monkeypatch.setattr(fetch_blender, "INSTALL_ROOT", path)
     return path
 
 
@@ -57,12 +66,22 @@ def test_download_keeps_nothing_when_no_source_matches_the_pin(
     assert list(downloads.iterdir()) == []
 
 
-def test_install_replaces_a_cached_archive_that_differs_from_the_pin(
-    tmp_path: Path, archive: Path, monkeypatch: pytest.MonkeyPatch
+def test_install_unpacks_a_cached_archive_that_matches_the_pin_without_downloading(
+    archive: Path, install_root: Path
 ) -> None:
-    install_root = tmp_path / "install"
-    install_root.mkdir()
-    monkeypatch.setattr(fetch_blender, "INSTALL_ROOT", install_root)
+    shutil.copy(archive, install_root / archive.name)
+    build = fetch_blender.Build(
+        archive=archive.name, sha256=fetch_blender.sha256_of(archive), urls=[]
+    )
+
+    executable = fetch_blender.install(build)
+
+    assert executable.read_text() == "unpacked"
+
+
+def test_install_replaces_a_cached_archive_that_differs_from_the_pin(
+    archive: Path, install_root: Path
+) -> None:
     cached_archive = install_root / archive.name
     cached_archive.write_bytes(b"tampered")
     build = fetch_blender.Build(

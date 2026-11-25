@@ -15,6 +15,8 @@ uv run ruff check
 uv run ruff format
 ```
 
+The tests also need `ffmpeg` and `ffprobe` on `PATH`.
+
 ### Blender
 
 `locks/versions.toml` pins the Blender version and, per platform, the archive, its SHA256 and where to download it.
@@ -22,3 +24,24 @@ uv run ruff format
 `scripts/fetch_blender.py` downloads the build pinned for the current platform, tries each source in order, keeps only an archive that matches the pinned SHA256, unpacks it under `.cache/blender/` and prints the path of the executable. A second run does nothing.
 
 Tests reach Blender through the `blender` fixture, which is the path of the executable. It is the fetched build unless `BLENDERCLOUD_BLENDER` points at another one. The `blender_version` fixture is the pinned version. Only Linux x86_64 has a pinned build; on other platforms, install the pinned version and set `BLENDERCLOUD_BLENDER`.
+
+## Worker
+
+`bcloud-worker` does the work of one render job. The job is a `jobs/<job id>/job.json` in storage, and its scene is the `.blend` at `snapshots/<snapshot id>/scene.blend`.
+
+```bash
+bcloud-worker render-chunk --job <job id> --start 1 --end 8
+bcloud-worker stitch --job <job id>
+```
+
+`render-chunk` renders the frames of the range that storage does not hold yet, in one Blender process, and stores each as `jobs/<job id>/frames/frame_0001.png` as soon as it is rendered. Running it again, or twice at once, is harmless. It refuses a Blender other than the version the job names, and it does not run scripts embedded in the scene.
+
+`stitch` checks that every frame of the job is a complete PNG of the same size, then encodes them with ffmpeg into `jobs/<job id>/video/render.mp4` (H.264) at the frame rate of the job. If a frame is missing or bad it writes the reason to `jobs/<job id>/error.txt` and writes no video.
+
+Both print one line of JSON and exit 0 when they succeed, exit 1 with the reason on stderr when the job cannot run, and exit 2 for a command line they do not understand.
+
+| Setting | Option | Environment variable | Default |
+| --- | --- | --- | --- |
+| Storage folder | `--storage` | `BLENDERCLOUD_STORAGE` | none, one of the two is required |
+| Blender executable | `--blender` | `BLENDERCLOUD_BLENDER` | `blender` on `PATH` |
+| ffmpeg executable | `--ffmpeg` | | `ffmpeg` on `PATH` |

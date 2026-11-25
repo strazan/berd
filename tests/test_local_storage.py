@@ -1,0 +1,87 @@
+import shutil
+from datetime import timedelta
+from pathlib import Path
+from typing import BinaryIO
+
+import pytest
+
+from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.storage import InvalidKeyError, StoredObject
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    return tmp_path / "storage"
+
+
+@pytest.fixture
+def storage(root: Path) -> LocalFolderStorage:
+    return LocalFolderStorage(root)
+
+
+def files_under(root: Path) -> list[str]:
+    return sorted(
+        path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()
+    )
+
+
+def test_an_object_is_a_file_at_its_key_under_the_root(
+    storage: LocalFolderStorage, root: Path
+) -> None:
+    storage.put("jobs/a/job.json", b"{}")
+
+    assert (root / "jobs" / "a" / "job.json").read_bytes() == b"{}"
+    assert files_under(root) == ["jobs/a/job.json"]
+
+
+def test_a_write_that_fails_midway_leaves_only_the_previous_object(
+    storage: LocalFolderStorage,
+    root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"replacement")
+    storage.put("frames/0001.png", b"previous")
+
+    def copy_part_then_fail(reader: BinaryIO, writer: BinaryIO) -> None:
+        writer.write(reader.read(4))
+        raise OSError("disk full")
+
+    monkeypatch.setattr(shutil, "copyfileobj", copy_part_then_fail)
+
+    with pytest.raises(OSError, match="disk full"):
+        storage.put_file("frames/0001.png", source)
+
+    assert storage.get("frames/0001.png") == b"previous"
+    assert files_under(root) == ["frames/0001.png"]
+
+
+def test_list_skips_files_that_are_not_objects(
+    storage: LocalFolderStorage, root: Path
+) -> None:
+    storage.put("frames/0001.png", b"frame")
+    (root / ".DS_Store").write_bytes(b"")
+    (root / "frames" / ".DS_Store").write_bytes(b"")
+    (root / "frames" / "notes for later.txt").write_bytes(b"")
+
+    assert list(storage.list()) == [StoredObject("frames/0001.png", 5)]
+
+
+def test_an_invalid_key_writes_nothing_outside_the_root(
+    storage: LocalFolderStorage, root: Path
+) -> None:
+    with pytest.raises(InvalidKeyError):
+        storage.put("../escape.bin", b"data")
+
+    assert files_under(root.parent) == []
+
+
+def test_link_is_the_file_uri_of_the_object(
+    storage: LocalFolderStorage, root: Path
+) -> None:
+    storage.put("jobs/a/video/final.mp4", b"video")
+
+    link = storage.link("jobs/a/video/final.mp4", timedelta(minutes=5))
+
+    assert link == (root / "jobs" / "a" / "video" / "final.mp4").resolve().as_uri()
