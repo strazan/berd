@@ -50,6 +50,7 @@ MAX_MEAN_CHANNEL_ERROR = 6
 RECORD_VARIABLE = "STAND_IN_RECORD"
 NEXT_VARIABLE = "STAND_IN_NEXT"
 STORAGE_VARIABLE = "STAND_IN_STORAGE"
+ENDED_SUFFIX = ".ended"
 ANIMATE_24_FRAMES = """
 import sys
 
@@ -112,7 +113,13 @@ from pathlib import Path
 record = Path(os.environ["{RECORD_VARIABLE}"]) / str(os.getpid())
 record.write_text(str(os.getsid(0)))
 """
-NEVER_FINISHES = RECORDS_ITS_START + f"time.sleep({STAND_IN_PATIENCE_SECONDS})\n"
+NEVER_FINISHES = (
+    RECORDS_ITS_START
+    + f"""
+time.sleep({STAND_IN_PATIENCE_SECONDS})
+record.with_suffix("{ENDED_SUFFIX}").touch()
+"""
+)
 FAILS = RECORDS_ITS_START + 'sys.exit("the stand-in failed")\n'
 KILLS_THE_PROCESS_THAT_STARTED_IT = RECORDS_ITS_START + "os.kill(os.getppid(), 9)\n"
 FAILS_THE_FIRST_TIME = (
@@ -174,7 +181,11 @@ def move_together(
 
 
 def started(record: Path) -> list[int]:
-    return sorted(int(path.name) for path in record.iterdir())
+    return sorted(int(path.name) for path in record.iterdir() if path.name.isdigit())
+
+
+def ended_on_their_own(record: Path) -> list[Path]:
+    return list(record.glob(f"*{ENDED_SUFFIX}"))
 
 
 def session_of(record: Path, process_id: int) -> int:
@@ -540,6 +551,7 @@ def test_cancel_stops_a_running_render_and_the_job_stays_cancelled(
     wait_for_the_end(storage, job_id)
     assert started(record) == [render]
     assert not is_running(render)
+    assert ended_on_their_own(record) == []
     wait_until(lambda: not is_running(runner), "the process of the job is gone")
     assert backend.status(job_id) == JobStatus(JobState.CANCELLED, 0, 2)
     assert keys(storage, job_id) == [
@@ -567,6 +579,7 @@ def test_cancel_stops_a_running_stitch_and_the_job_stays_cancelled(
     wait_for_the_end(storage, job_id)
     assert len(started(record)) == 1
     assert not is_running(started(record)[0])
+    assert ended_on_their_own(record) == []
     assert backend.status(job_id) == JobStatus(JobState.CANCELLED, 2, 2)
     assert video_key(job_id) not in keys(storage, job_id)
 
@@ -636,6 +649,28 @@ def test_job_that_was_cancelled_can_no_longer_be_closed(storage: Storage) -> Non
 
     assert not move_once(storage, open_key(job_id), closed_key(job_id))
     assert keys(storage, job_id) == [cancel_key(job_id), spec_key(job_id)]
+
+
+@pytest.mark.parametrize("renders", [RENDERS_AT_ONCE, FAILS])
+def test_job_process_that_cannot_close_the_job_publishes_no_result(
+    storage: Storage,
+    stand_in: Callable[[str], Path],
+    record: Path,
+    ffmpeg: Path,
+    renders: str,
+) -> None:
+    job_id = "3f9a1c0b77e2"
+    storage.put(spec_key(job_id), SPEC.to_json().encode())
+    storage.put(closed_key(job_id), b"")
+    backend = LocalBackend(
+        storage, blender=stand_in(renders), ffmpeg=ffmpeg, attempts=1
+    )
+
+    backend.run(job_id)
+
+    assert video_key(job_id) not in keys(storage, job_id)
+    assert error_key(job_id) not in keys(storage, job_id)
+    assert job_status(storage, job_id).state in RUNNING
 
 
 def test_only_one_of_two_moves_of_the_same_object_succeeds(storage: Storage) -> None:
