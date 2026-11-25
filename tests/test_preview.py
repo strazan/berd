@@ -1,6 +1,5 @@
 import json
 import os
-import re
 import runpy
 import subprocess
 import sys
@@ -14,9 +13,6 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PREVIEW_SOURCE = REPO_ROOT / "src" / "blendercloud" / "blender_scripts" / "preview.py"
 BLENDER_SCRIPTS = Path(__file__).resolve().parent / "blender_scripts"
-AGENT_DIR = REPO_ROOT / "agent"
-RULE = AGENT_DIR / "fast-preview.md"
-REGISTRATION = 'bpy.app.driver_namespace["render_preview"] = render_preview\n'
 JPEG_MAGIC = b"\xff\xd8\xff"
 PREVIOUS_PREVIEW = b"previous preview"
 FAST = {"samples": 1, "percent": 10}
@@ -262,39 +258,3 @@ def test_pick_device_keeps_a_configured_gpu_and_otherwise_takes_the_fastest(
     pick_device = runpy.run_path(str(PREVIEW_SOURCE))["pick_device"]
 
     assert pick_device(FakePreferences(configured, devices)) == expected
-
-
-def rule_body(path: Path) -> str:
-    return re.sub(r"\A---\n.*?\n---\n\n", "", path.read_text(), flags=re.DOTALL)
-
-
-def rule_code() -> list[str]:
-    return re.findall(r"```python\n(.*?)```", RULE.read_text(), flags=re.DOTALL)
-
-
-def test_rule_carries_the_preview_function() -> None:
-    definition, _ = rule_code()
-
-    assert definition == f"{PREVIEW_SOURCE.read_text()}\n\n{REGISTRATION}"
-
-
-@pytest.mark.parametrize("form", ["fast-preview.mdc", "fast-preview/SKILL.md"])
-def test_every_form_of_the_rule_has_the_same_text(form: str) -> None:
-    assert (AGENT_DIR / form).read_text().startswith("---\n")
-    assert rule_body(AGENT_DIR / form) == RULE.read_text()
-
-
-def test_rule_code_renders_a_preview_through_a_run_python_tool(
-    blender: Path, tmp_path: Path
-) -> None:
-    definition, check = rule_code()
-
-    calls = run_in_blender(
-        blender, "run_python_tool.py", {"snippets": [definition, check]}, tmp_path
-    )
-
-    result = calls[1]["result"]
-    preview = tmp_path / "tmp" / "blendercloud-previews" / "latest.jpg"
-    assert result["path"] == str(preview)
-    assert result["path"] in calls[1]["printed"]
-    assert preview.read_bytes().startswith(JPEG_MAGIC)

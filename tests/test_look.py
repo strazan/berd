@@ -1,0 +1,156 @@
+from collections.abc import Callable
+from importlib.resources import files
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from blendercloud.core.live_blender import BlenderError, LiveBlender
+from blendercloud.core.look import look
+
+JPEG_MAGIC = b"\xff\xd8\xff"
+MAX_VIEWPORT_SIZE = 1024
+VIEWPORT_SOURCE = (
+    files("blendercloud.blender_scripts").joinpath("viewport.py").read_text()
+)
+
+VIEWPORT = """
+import bpy
+
+window = bpy.context.window_manager.windows[0]
+space = next(area for area in window.screen.areas if area.type == "VIEW_3D").spaces.active
+"""
+STATE = f"""
+{VIEWPORT}
+result = {{
+    "images": sorted(image.name for image in bpy.data.images),
+    "unsaved_changes": bpy.data.is_dirty,
+    "engine": window.scene.render.engine,
+    "shading": space.shading.type,
+}}
+"""
+SHOW = f"""
+{VIEWPORT}
+window.scene.render.engine = {{engine!r}}
+space.shading.type = {{shading!r}}
+"""
+
+DescribeImage = Callable[[bytes], dict[str, Any]]
+
+
+def capture_viewport(
+    blender: LiveBlender, path: Path, **options: Any
+) -> dict[str, Any]:
+    arguments = [
+        repr(str(path)),
+        *(f"{name}={value!r}" for name, value in options.items()),
+    ]
+    return blender.run(
+        f"{VIEWPORT_SOURCE}\n\nresult = capture_viewport({', '.join(arguments)})\n"
+    )
+
+
+@pytest.mark.parametrize("fixture", ["live_blender", "windowed_blender"])
+def test_render_look_is_a_half_resolution_jpeg_of_the_scene(
+    request: pytest.FixtureRequest, describe_image: DescribeImage, fixture: str
+) -> None:
+    seen = look("render", request.getfixturevalue(fixture))
+
+    assert seen.image.startswith(JPEG_MAGIC)
+    assert seen.image == seen.path.read_bytes()
+    assert seen.seconds > 0
+    description = describe_image(seen.image)
+    assert description["size"] == [960, 540]
+    assert description["brightness"] > 0.1
+
+
+def test_viewport_look_is_a_jpeg_of_the_3d_viewport(
+    windowed_blender: LiveBlender, describe_image: DescribeImage
+) -> None:
+    seen = look("viewport", windowed_blender)
+
+    assert seen.image.startswith(JPEG_MAGIC)
+    assert seen.image == seen.path.read_bytes()
+    assert seen.seconds > 0
+    description = describe_image(seen.image)
+    width, height = description["size"]
+    assert 100 < height < width <= MAX_VIEWPORT_SIZE
+    assert description["brightness"] > 0.1
+
+
+def test_each_look_replaces_the_one_before_it(windowed_blender: LiveBlender) -> None:
+    render = look("render", windowed_blender)
+    viewport = look("viewport", windowed_blender)
+
+    assert render.image != viewport.image
+    assert render.path == viewport.path
+    assert render.path.read_bytes() == viewport.image
+    assert list(render.path.parent.iterdir()) == [render.path]
+
+
+@pytest.mark.parametrize("mode", ["render", "viewport"])
+def test_look_leaves_blender_as_it_was(
+    windowed_blender: LiveBlender, mode: str
+) -> None:
+    before = windowed_blender.run(STATE)
+
+    look(mode, windowed_blender)
+
+    assert windowed_blender.run(STATE) == before
+    assert before["unsaved_changes"] is False
+
+
+def test_viewport_look_needs_a_blender_with_a_window(live_blender: LiveBlender) -> None:
+    with pytest.raises(BlenderError, match="runs without a window"):
+        look("viewport", live_blender)
+
+
+def test_rendered_view_of_cycles_is_drawn_solid_and_stays_as_it_was(
+    windowed_blender: LiveBlender, describe_image: DescribeImage
+) -> None:
+    before = windowed_blender.run(STATE)
+    solid = look("viewport", windowed_blender)
+    windowed_blender.run(SHOW.format(engine="CYCLES", shading="RENDERED"))
+    try:
+        rendered = look("viewport", windowed_blender)
+        after = windowed_blender.run(STATE)
+    finally:
+        windowed_blender.run(
+            SHOW.format(engine=before["engine"], shading=before["shading"])
+        )
+
+    assert (before["engine"], before["shading"]) == ("BLENDER_EEVEE", "SOLID")
+    assert (after["engine"], after["shading"]) == ("CYCLES", "RENDERED")
+    assert describe_image(rendered.image)["middle"] == pytest.approx(
+        describe_image(solid.image)["middle"], abs=0.01
+    )
+
+
+def test_viewport_capture_is_scaled_down_to_the_size_asked_for(
+    windowed_blender: LiveBlender, describe_image: DescribeImage, tmp_path: Path
+) -> None:
+    full = describe_image(look("viewport", windowed_blender).image)["size"]
+    target = tmp_path / "new folder" / "small.jpg"
+
+    result = capture_viewport(windowed_blender, target, max_size=200)
+
+    assert result["path"] == str(target)
+    assert result["shading"] == "SOLID"
+    width, height = describe_image(target.read_bytes())["size"]
+    assert width == 200
+    assert height == pytest.approx(200 * full[1] / full[0], abs=1)
+
+
+def test_viewport_capture_that_cannot_be_put_in_place_leaves_nothing_behind(
+    windowed_blender: LiveBlender, tmp_path: Path
+) -> None:
+    target = tmp_path / "captures" / "latest.jpg"
+    target.mkdir(parents=True)
+    before = windowed_blender.run(STATE)
+
+    with pytest.raises(BlenderError, match="IsADirectoryError"):
+        capture_viewport(windowed_blender, target)
+
+    assert list(target.parent.iterdir()) == [target]
+    assert list(target.iterdir()) == []
+    assert windowed_blender.run(STATE) == before

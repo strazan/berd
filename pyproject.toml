@@ -4,9 +4,12 @@ version = "0.1.0"
 description = "Render Blender scenes on cloud GPUs, driven from an AI client"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "mcp>=1.30.0,<2",
+]
 
 [project.scripts]
+bcloud = "blendercloud.cli:main"
 bcloud-worker = "blendercloud.worker.cli:main"
 
 [dependency-groups]
