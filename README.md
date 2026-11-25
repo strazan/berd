@@ -59,3 +59,21 @@ Both print one line of JSON and exit 0 when they succeed, exit 1 with the reason
 | Storage folder | `--storage` | `BLENDERCLOUD_STORAGE` | none, one of the two is required |
 | Blender executable | `--blender` | `BLENDERCLOUD_BLENDER` | `blender` on `PATH` |
 | ffmpeg executable | `--ffmpeg` | | `ffmpeg` on `PATH` |
+
+## Backends
+
+A render backend takes a job, runs it somewhere and can be asked how far it is. `RenderBackend` in `blendercloud.backends.base` is the interface: `submit(job) -> job id`, `status(job id)` and `cancel(job id)`. The status is always computed from what storage holds for the job.
+
+`LocalBackend` in `blendercloud.backends.local` runs a job on this machine. `submit` writes the job to storage, starts a separate process for it and returns at once; that process keeps going after the one that submitted the job exits. It renders the chunks one after another, then stitches the video.
+
+```python
+backend = LocalBackend(storage, blender="/path/to/blender")
+job_id = backend.submit(spec)
+backend.status(job_id)
+backend.cancel(job_id)
+```
+
+- A chunk or a stitch that fails or takes too long is stopped and tried again, `attempts` times in all (default 3). After that the reason is written to `jobs/<job id>/error.txt` and the job is `failed`. The time allowed is `frame_timeout` for each frame of a chunk and `stitch_timeout` for the stitch (default one hour each).
+- `cancel` takes effect at once and for good: a cancelled job never becomes `done`. The work in progress is stopped within about a second.
+- Jobs do not queue. Two jobs submitted together render at the same time.
+
