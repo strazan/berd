@@ -1,4 +1,5 @@
 import json
+import math
 import re
 import secrets
 from collections.abc import Iterable
@@ -31,6 +32,7 @@ class JobSpec:
     blender_version: str
     frame_start: int
     frame_end: int
+    frame_rate: float
     chunk_size: int = DEFAULT_CHUNK_SIZE
 
     def __post_init__(self) -> None:
@@ -46,6 +48,13 @@ class JobSpec:
             raise JobError(
                 f"Frames must satisfy 0 <= frame_start <= frame_end <= {MAX_FRAME}, "
                 f"got {self.frame_start} to {self.frame_end}"
+            )
+        if (
+            type(self.frame_rate) not in (int, float)
+            or not 0 < self.frame_rate < math.inf
+        ):
+            raise JobError(
+                f"frame_rate must be a positive number, got {self.frame_rate!r}"
             )
         if self.chunk_size < 1:
             raise JobError(f"chunk_size must be at least 1, got {self.chunk_size}")

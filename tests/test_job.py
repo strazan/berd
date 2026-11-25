@@ -1,4 +1,5 @@
 import json
+import math
 from collections.abc import Iterable
 from dataclasses import asdict, replace
 from typing import Any
@@ -31,6 +32,7 @@ SPEC = JobSpec(
     blender_version="5.2.5",
     frame_start=1,
     frame_end=24,
+    frame_rate=24,
 )
 
 
@@ -58,12 +60,13 @@ def test_job_json_holds_the_spec_fields() -> None:
         "blender_version": "5.2.5",
         "frame_start": 1,
         "frame_end": 24,
+        "frame_rate": 24,
         "chunk_size": 8,
     }
 
 
 def test_spec_survives_a_round_trip_through_job_json() -> None:
-    spec = replace(SPEC, frame_start=10, frame_end=99, chunk_size=5)
+    spec = replace(SPEC, frame_start=10, frame_end=99, frame_rate=29.97, chunk_size=5)
 
     assert JobSpec.from_json(spec.to_json()) == spec
     assert JobSpec.from_json(spec.to_json().encode()) == spec
@@ -87,6 +90,12 @@ def test_job_json_without_a_chunk_size_gets_the_default() -> None:
         {"frame_end": 24.0},
         {"frame_start": "1"},
         {"frame_start": True},
+        {"frame_rate": 0},
+        {"frame_rate": -24},
+        {"frame_rate": "24"},
+        {"frame_rate": True},
+        {"frame_rate": math.inf},
+        {"frame_rate": math.nan},
         {"chunk_size": 0},
     ],
 )
@@ -104,6 +113,14 @@ def test_spec_rejects_values_that_describe_no_render(changes: dict[str, Any]) ->
         json.dumps({"snapshot_id": "launch-20261125"}),
         json.dumps({**asdict(SPEC), "frame_step": 2}),
         json.dumps({**asdict(SPEC), "frame_end": "24"}),
+        json.dumps({**asdict(SPEC), "frame_rate": None}),
+        json.dumps(
+            {
+                name: value
+                for name, value in asdict(SPEC).items()
+                if name != "frame_rate"
+            }
+        ),
     ],
 )
 def test_from_json_rejects_a_job_json_that_is_not_a_spec(text: str | bytes) -> None:
