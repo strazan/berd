@@ -2,6 +2,56 @@
 
 Render Blender scenes on cloud GPUs, driven from an AI client.
 
+## Rendering a scene
+
+`bcloud` takes the scene that is open in Blender to a video. Today the render runs on the machine the commands run on.
+
+```bash
+bcloud snapshot
+bcloud submit <snapshot id>
+bcloud status <job id>
+bcloud preview <job id>
+bcloud video <job id>
+```
+
+| Command | Does | Prints |
+| --- | --- | --- |
+| `bcloud snapshot` | Saves a packed copy of the open scene to storage, unsaved changes included. See [Snapshot](#snapshot) | The manifest without its list of files: `snapshot_id`, `size`, `sha256`, frame range, `frame_rate`, `engine`, `resolution`, `findings` |
+| `bcloud submit <snapshot id>` | Starts a job that renders every frame of the snapshot and encodes the video. Returns at once; the job keeps running in the background | `job_id`, `snapshot_id`, `frame_start`, `frame_end`, `frame_rate` |
+| `bcloud status <job id>` | Shows how far the job is | `state` (`rendering`, `stitching`, `done`, `failed` or `cancelled`), `frames_done`, `frames_total`, `last_error` |
+| `bcloud preview <job id>` | Writes one rendered frame as a JPEG, scaled down to at most 1024 pixels on its longer side | `frame`, `image` (the path of the JPEG), `width`, `height` |
+| `bcloud video <job id>` | Gives a link to the video of a job that is `done` | `link`, `size` in bytes, `duration` in seconds, `expires_at` |
+| `bcloud cancel <job id>` | Stops a job. A job that has ended stays as it is | The same as `status` |
+
+Every command prints one JSON object and exits 0. When it cannot do its work it prints `bcloud <command>: <reason>` on stderr and exits 1. A command line it does not understand exits 2.
+
+| Option | Command | Default | Sets |
+| --- | --- | --- | --- |
+| `--storage FOLDER` | all | `BLENDERCLOUD_STORAGE`, then `~/blendercloud` | Folder that holds snapshots, frames and videos |
+| `--project FOLDER` | `snapshot` | none | Adds a warning for each file the scene uses from outside this folder |
+| `--force` | `snapshot` | off | Saves the snapshot although the pre-flight check found an error |
+| `--blender PATH` | `submit` | `BLENDERCLOUD_BLENDER`, then `blender` on `PATH` | Blender that renders the job |
+| `--ffmpeg PATH` | `submit` | `BLENDERCLOUD_FFMPEG`, then `ffmpeg` on `PATH` | ffmpeg that encodes the video |
+| `--frame N` | `preview` | The last frame rendered so far | Frame to show |
+| `--size PIXELS` | `preview` | 1024 | Longer side of the image at most, 512 to 1024. A smaller frame is not enlarged |
+| `--output FILE` | `preview` | `blendercloud-previews/<job id>_frame_0001.jpg` in the temporary directory | Where the JPEG is written |
+| `--expires-in MINUTES` | `video` | 60 | How long the link stays valid. A link into a storage folder is a `file://` address and does not expire |
+
+`bcloud snapshot` talks to the Blender that `look` talks to: it must be open with the MCP add-on enabled, on the port in `BLENDER_MCP_PORT` (default 9876). When the pre-flight check finds an error, the command prints every finding, saves nothing and exits 1.
+
+`bcloud submit` refuses a job that cannot finish on this machine, before anything is written or started:
+
+- The snapshot must be complete in storage.
+- The scene must render every frame of its range. A frame step other than 1 is refused.
+- The Blender executable must exist and be the version that saved the snapshot.
+- ffmpeg must exist and have the `libx264` encoder.
+
+The frame rate of the video is the one of the scene. Blender keeps the base of its frame rate as a 32-bit number, so 24 over 1.001 arrives as 24 over 1.0010000467; the snapshot rounds the base to six decimals, and the video plays at exactly 24000/1001.
+
+A preview of a frame with transparency shows it over black.
+
+The same operations are plain functions in `blendercloud.operations`: `snapshot`, `submit`, `status`, `cancel`, `fetch_preview` and `fetch_video`. `bcloud` only parses the command line, calls them and prints what they return.
+
 ## Preview page
 
 A local page that always shows the newest preview image, so the scene can be watched in a browser tab while the agent works on it.

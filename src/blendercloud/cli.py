@@ -1,12 +1,206 @@
 import argparse
-from collections.abc import Sequence
+import json
+import sys
+import tempfile
+from collections.abc import Callable, Sequence
+from datetime import timedelta
+from functools import partial
+from pathlib import Path
+from typing import Any
 
-from blendercloud import connect, mcp_server
+from blendercloud import connect, mcp_server, operations
+from blendercloud.core.job import JobError, frame_name
+from blendercloud.core.live_blender import BlenderError
+from blendercloud.core.snapshot import PreflightError, SnapshotError
+from blendercloud.core.storage import InvalidKeyError, ObjectNotFoundError
+from blendercloud.operations import (
+    BLENDER_VARIABLE,
+    DEFAULT_LINK_LIFETIME,
+    DEFAULT_PREVIEW_SIZE,
+    DEFAULT_STORAGE_FOLDER,
+    FFMPEG_VARIABLE,
+    PREVIEW_SIZES,
+    STORAGE_VARIABLE,
+    OperationError,
+)
+
+PREVIEW_FOLDER = "blendercloud-previews"
+
+Verb = Callable[[argparse.Namespace], dict[str, Any]]
 
 
 def serve_mcp(options: argparse.Namespace) -> int:
     mcp_server.run()
     return 0
+
+
+def snapshot(options: argparse.Namespace) -> dict[str, Any]:
+    storage = operations.local_storage(options.storage)
+    try:
+        return operations.snapshot(
+            storage, project=options.project, force=options.force
+        )
+    except PreflightError as error:
+        lines = [
+            "The scene is not ready to render on a worker.",
+            *(f"{finding.severity}: {finding.message}" for finding in error.findings),
+            "Fix the scene, or save the snapshot as it is with --force.",
+        ]
+        raise OperationError("\n".join(lines)) from error
+
+
+def submit(options: argparse.Namespace) -> dict[str, Any]:
+    storage = operations.local_storage(options.storage)
+    backend = operations.local_backend(storage, options.blender, options.ffmpeg)
+    return operations.submit(storage, backend, options.snapshot)
+
+
+def status(options: argparse.Namespace) -> dict[str, Any]:
+    return operations.status(operations.local_storage(options.storage), options.job)
+
+
+def cancel(options: argparse.Namespace) -> dict[str, Any]:
+    storage = operations.local_storage(options.storage)
+    return operations.cancel(operations.local_backend(storage), options.job)
+
+
+def preview(options: argparse.Namespace) -> dict[str, Any]:
+    storage = operations.local_storage(options.storage)
+    found = operations.fetch_preview(storage, options.job, options.frame, options.size)
+    image = options.output
+    if image is None:
+        folder = Path(tempfile.gettempdir()) / PREVIEW_FOLDER
+        folder.mkdir(parents=True, exist_ok=True)
+        name = Path(frame_name(found.frame)).with_suffix(".jpg")
+        image = folder / f"{found.job_id}_{name}"
+    image.write_bytes(found.image)
+    return {
+        "job_id": found.job_id,
+        "frame": found.frame,
+        "image": str(image.absolute()),
+        "width": found.width,
+        "height": found.height,
+    }
+
+
+def video(options: argparse.Namespace) -> dict[str, Any]:
+    storage = operations.local_storage(options.storage)
+    return operations.fetch_video(storage, options.job, options.expires_in)
+
+
+def report(name: str, verb: Verb, options: argparse.Namespace) -> int:
+    try:
+        result = verb(options)
+    except (
+        OperationError,
+        JobError,
+        SnapshotError,
+        BlenderError,
+        InvalidKeyError,
+        ObjectNotFoundError,
+        OSError,
+    ) as error:
+        print(f"bcloud {name}: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def preview_size(value: str) -> int:
+    if not value.isdecimal() or int(value) not in PREVIEW_SIZES:
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is not a size from {PREVIEW_SIZES[0]} to {PREVIEW_SIZES[-1]}"
+        )
+    return int(value)
+
+
+def minutes(value: str) -> timedelta:
+    if not value.isdecimal() or int(value) < 1:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a number of minutes")
+    return timedelta(minutes=int(value))
+
+
+def add_render_commands(commands: Any) -> None:
+    def add(name: str, verb: Verb, help: str) -> argparse.ArgumentParser:
+        command = commands.add_parser(
+            name, help=help, description=f"{help[0].upper()}{help[1:]}."
+        )
+        command.add_argument(
+            "--storage",
+            metavar="FOLDER",
+            help=(
+                f"storage folder (default: ${STORAGE_VARIABLE}, "
+                f"then ~/{DEFAULT_STORAGE_FOLDER})"
+            ),
+        )
+        command.set_defaults(run=partial(report, name, verb))
+        return command
+
+    command = add(
+        "snapshot",
+        snapshot,
+        "save a packed copy of the scene that is open in Blender to storage",
+    )
+    command.add_argument(
+        "--project",
+        type=Path,
+        metavar="FOLDER",
+        help="warn about files the scene uses from outside this folder",
+    )
+    command.add_argument(
+        "--force",
+        action="store_true",
+        help="save the snapshot although the scene is not ready to render",
+    )
+    command = add("submit", submit, "start rendering a snapshot into a video")
+    command.add_argument("snapshot", help="snapshot id")
+    command.add_argument(
+        "--blender",
+        metavar="PATH",
+        help=f"Blender executable (default: ${BLENDER_VARIABLE}, then blender)",
+    )
+    command.add_argument(
+        "--ffmpeg",
+        metavar="PATH",
+        help=f"ffmpeg executable (default: ${FFMPEG_VARIABLE}, then ffmpeg)",
+    )
+    add("status", status, "show how far a job is").add_argument("job", help="job id")
+    command = add(
+        "preview", preview, "write one rendered frame of a job as a small JPEG"
+    )
+    command.add_argument("job", help="job id")
+    command.add_argument(
+        "--frame", type=int, help="frame to show (default: the last one rendered)"
+    )
+    command.add_argument(
+        "--size",
+        type=preview_size,
+        default=DEFAULT_PREVIEW_SIZE,
+        metavar="PIXELS",
+        help=(
+            f"longer side of the image at most, {PREVIEW_SIZES[0]} to "
+            f"{PREVIEW_SIZES[-1]} (default: {DEFAULT_PREVIEW_SIZE})"
+        ),
+    )
+    command.add_argument(
+        "--output",
+        type=Path,
+        metavar="FILE",
+        help=f"where to write the image (default: {PREVIEW_FOLDER}/ in the temporary directory)",
+    )
+    command = add("video", video, "print a link to the finished video of a job")
+    command.add_argument("job", help="job id")
+    command.add_argument(
+        "--expires-in",
+        type=minutes,
+        default=DEFAULT_LINK_LIFETIME,
+        metavar="MINUTES",
+        help=(
+            "minutes the link stays valid "
+            f"(default: {DEFAULT_LINK_LIFETIME // timedelta(minutes=1)})"
+        ),
+    )
+    add("cancel", cancel, "stop a job").add_argument("job", help="job id")
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
@@ -19,5 +213,6 @@ def main(arguments: Sequence[str] | None = None) -> int:
         "mcp", help="serve the tools to an AI client as an MCP server on stdio"
     ).set_defaults(run=serve_mcp)
     connect.add_command(commands)
+    add_render_commands(commands)
     options = parser.parse_args(arguments)
     return options.run(options)

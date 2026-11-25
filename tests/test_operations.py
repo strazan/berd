@@ -1,0 +1,641 @@
+import io
+import json
+import os
+import sys
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from fractions import Fraction
+from functools import partial
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+import pytest
+from PIL import Image
+
+from blendercloud import operations
+from blendercloud.backends.local import LocalBackend, closed_key
+from blendercloud.core.job import (
+    JobError,
+    JobSpec,
+    cancel_key,
+    error_key,
+    frame_key,
+    spec_key,
+    video_key,
+)
+from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
+from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.snapshot import (
+    Manifest,
+    PackedFile,
+    manifest_key,
+    read_manifest,
+    scene_key,
+)
+from blendercloud.core.storage import Storage
+from blendercloud.operations import (
+    BLENDER_VARIABLE,
+    FFMPEG_VARIABLE,
+    STORAGE_VARIABLE,
+    OperationError,
+)
+from blendercloud.worker.stitch import MAX_FRAME_RATE_DENOMINATOR
+
+JOB_ID = "5c07d2e9a1b4"
+MANIFEST = Manifest(
+    snapshot_id="3f9a1c0b77e2",
+    created_at="2026-11-25T23:10:00+00:00",
+    blender_version="5.2.5",
+    source=None,
+    scene="Scene",
+    engine="CYCLES",
+    frame_start=3,
+    frame_end=10,
+    frame_step=1,
+    frame_rate=24 / 1.001,
+    resolution=(16, 16),
+    size=5,
+    sha256="ab" * 32,
+    files=(PackedFile(path="scene.blend", size=5, sha256="cd" * 32),),
+    findings=(),
+)
+SPEC = JobSpec(
+    snapshot_id=MANIFEST.snapshot_id,
+    blender_version=MANIFEST.blender_version,
+    frame_start=3,
+    frame_end=10,
+    frame_rate=24 / 1.001,
+)
+WAIT_SECONDS = 120
+RECORD_VARIABLE = "STAND_IN_RECORD"
+BLENDER_THAT_NEVER_FINISHES = f"""#!{sys.executable}
+import os
+import sys
+import time
+from pathlib import Path
+
+if sys.argv[1:] == ["--version"]:
+    print("Blender VERSION LTS")
+    print("\\tbuild date: 2026-11-24")
+    sys.exit()
+Path(os.environ["{RECORD_VARIABLE}"]).write_text(str(os.getpid()))
+time.sleep(60)
+"""
+FFMPEG_WITH_ENCODERS = f"""#!{sys.executable}
+import sys
+
+if sys.argv[1:] == ["-hide_banner", "-encoders"]:
+    print("Encoders:")
+    print(" V....D ENCODER              H.264 / AVC / MPEG-4 AVC")
+    print(" A....D aac                  AAC (Advanced Audio Coding)")
+    sys.exit()
+sys.exit("This ffmpeg must not encode.")
+"""
+SAYS_NOTHING = f"#!{sys.executable}\n"
+NEVER_ANSWERS = f"#!{sys.executable}\nimport time\n\ntime.sleep(60)\n"
+NOT_A_PROGRAM = "Blender 5.2.5\n"
+
+
+def wait_until(condition: Callable[[], bool], what: str) -> None:
+    deadline = time.monotonic() + WAIT_SECONDS
+    while not condition():
+        if time.monotonic() > deadline:
+            pytest.fail(f"Gave up waiting until {what}")
+        time.sleep(0.02)
+
+
+def is_running(process_id: int) -> bool:
+    try:
+        os.kill(process_id, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def has_ended(storage: Storage, job_id: str) -> bool:
+    keys = {stored.key for stored in storage.list(f"jobs/{job_id}/")}
+    return closed_key(job_id) in keys or cancel_key(job_id) not in keys
+
+
+def png(
+    size: tuple[int, int] = (16, 16),
+    color: int | tuple[int, ...] = (128, 128, 128),
+    mode: str = "RGB",
+) -> bytes:
+    data = io.BytesIO()
+    Image.new(mode, size, color).save(data, format="PNG")
+    return data.getvalue()
+
+
+def decoded(jpeg: bytes) -> Image.Image:
+    image = Image.open(io.BytesIO(jpeg))
+    assert image.format == "JPEG"
+    return image
+
+
+def store_snapshot(storage: Storage, **changes: object) -> Manifest:
+    manifest = replace(MANIFEST, **changes)
+    storage.put(scene_key(manifest.snapshot_id), b"scene")
+    storage.put(manifest_key(manifest.snapshot_id), manifest.to_json().encode())
+    return manifest
+
+
+def store_job(storage: Storage, frames: range | tuple[int, ...] = ()) -> None:
+    storage.put(spec_key(JOB_ID), SPEC.to_json().encode())
+    for frame in frames:
+        storage.put(frame_key(JOB_ID, frame), png())
+
+
+@pytest.fixture
+def storage(tmp_path: Path) -> Storage:
+    return LocalFolderStorage(tmp_path / "storage")
+
+
+@pytest.fixture
+def tool(tmp_path: Path) -> Callable[[str], Path]:
+    def write(script: str) -> Path:
+        path = tmp_path / f"tool-{len(list(tmp_path.glob('tool-*')))}"
+        path.write_text(script)
+        path.chmod(0o755)
+        return path
+
+    return write
+
+
+@pytest.fixture
+def stand_in_blender(tool: Callable[[str], Path]) -> Path:
+    return tool(BLENDER_THAT_NEVER_FINISHES.replace("VERSION", "5.2.5"))
+
+
+@pytest.fixture
+def stand_in_ffmpeg(tool: Callable[[str], Path]) -> Path:
+    return tool(FFMPEG_WITH_ENCODERS.replace("ENCODER", "libx264"))
+
+
+@pytest.fixture
+def record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "record"
+    monkeypatch.setenv(RECORD_VARIABLE, str(path))
+    return path
+
+
+@pytest.fixture
+def backend(
+    storage: Storage, stand_in_blender: Path, stand_in_ffmpeg: Path, record: Path
+) -> Iterator[LocalBackend]:
+    backend = LocalBackend(storage, blender=stand_in_blender, ffmpeg=stand_in_ffmpeg)
+    yield backend
+    for job_id in {stored.key.split("/")[1] for stored in storage.list("jobs/")}:
+        backend.cancel(job_id)
+        wait_until(partial(has_ended, storage, job_id), "the job has ended")
+
+
+def test_storage_is_the_named_folder_then_the_variable_then_a_folder_at_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv(STORAGE_VARIABLE, raising=False)
+    operations.local_storage().put("default", b"")
+    monkeypatch.setenv(STORAGE_VARIABLE, "~/from-variable")
+    operations.local_storage().put("variable", b"")
+    operations.local_storage(tmp_path / "named").put("named", b"")
+
+    assert sorted(
+        path.relative_to(tmp_path).as_posix()
+        for path in tmp_path.rglob("*")
+        if path.is_file()
+    ) == ["home/blendercloud/default", "home/from-variable/variable", "named/named"]
+
+
+def test_tools_are_the_named_ones_then_the_variables_then_found_by_name(
+    storage: Storage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(BLENDER_VARIABLE, raising=False)
+    monkeypatch.delenv(FFMPEG_VARIABLE, raising=False)
+    by_name = operations.local_backend(storage)
+    monkeypatch.setenv(BLENDER_VARIABLE, "/opt/blender/blender")
+    monkeypatch.setenv(FFMPEG_VARIABLE, "/opt/ffmpeg")
+    by_variable = operations.local_backend(storage)
+    named = operations.local_backend(storage, "/named/blender", "/named/ffmpeg")
+
+    assert (by_name.blender, by_name.ffmpeg) == ("blender", "ffmpeg")
+    assert (by_variable.blender, by_variable.ffmpeg) == (
+        "/opt/blender/blender",
+        "/opt/ffmpeg",
+    )
+    assert (named.blender, named.ffmpeg) == ("/named/blender", "/named/ffmpeg")
+    assert by_name.storage is storage
+
+
+def test_snapshot_returns_the_manifest_without_its_list_of_files(
+    storage: Storage, live_blender: LiveBlender, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(PORT_VARIABLE, str(live_blender.port))
+
+    saved = operations.snapshot(storage)
+
+    manifest = read_manifest(storage, saved["snapshot_id"])
+    assert json.loads(json.dumps(saved)) == {
+        "snapshot_id": manifest.snapshot_id,
+        "created_at": manifest.created_at,
+        "blender_version": manifest.blender_version,
+        "source": None,
+        "scene": "Scene",
+        "engine": manifest.engine,
+        "frame_start": 1,
+        "frame_end": 250,
+        "frame_step": 1,
+        "frame_rate": 24,
+        "resolution": [1920, 1080],
+        "size": manifest.size,
+        "sha256": manifest.sha256,
+        "findings": [],
+    }
+
+
+def test_snapshot_with_a_port_that_is_no_port_says_which_variable_is_wrong(
+    storage: Storage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(PORT_VARIABLE, "blender")
+
+    with pytest.raises(OperationError, match=PORT_VARIABLE):
+        operations.snapshot(storage)
+
+
+def test_submit_starts_a_job_with_the_frames_and_the_frame_rate_of_the_snapshot(
+    storage: Storage, backend: LocalBackend, record: Path
+) -> None:
+    store_snapshot(storage)
+
+    submitted = operations.submit(storage, backend, MANIFEST.snapshot_id)
+
+    job_id = submitted["job_id"]
+    assert submitted == {
+        "job_id": job_id,
+        "snapshot_id": MANIFEST.snapshot_id,
+        "frame_start": 3,
+        "frame_end": 10,
+        "frame_rate": 24 / 1.001,
+    }
+    spec = JobSpec.from_json(storage.get(spec_key(job_id)))
+    assert spec == SPEC
+    assert Fraction(spec.frame_rate).limit_denominator(
+        MAX_FRAME_RATE_DENOMINATOR
+    ) == Fraction(24000, 1001)
+    wait_until(record.exists, "the render has started")
+    assert operations.status(storage, job_id) == {
+        "job_id": job_id,
+        "state": "rendering",
+        "frames_done": 0,
+        "frames_total": 8,
+        "last_error": None,
+    }
+
+
+@pytest.mark.parametrize("snapshot_id", ["3f9a1c0b77e2", "no snapshot", "../jobs"])
+def test_submit_of_a_snapshot_that_is_not_in_storage_starts_nothing(
+    storage: Storage, backend: LocalBackend, snapshot_id: str
+) -> None:
+    store_snapshot(storage, snapshot_id="another")
+
+    with pytest.raises(OperationError, match=f"no snapshot {snapshot_id}"):
+        operations.submit(storage, backend, snapshot_id)
+
+    assert storage.list("jobs/") == []
+
+
+def test_snapshot_without_a_manifest_is_not_complete_and_is_not_submitted(
+    storage: Storage, backend: LocalBackend
+) -> None:
+    storage.put(scene_key(MANIFEST.snapshot_id), b"scene")
+
+    with pytest.raises(OperationError, match="no snapshot"):
+        operations.submit(storage, backend, MANIFEST.snapshot_id)
+
+    assert storage.list("jobs/") == []
+
+
+def test_snapshot_of_a_scene_that_skips_frames_is_refused(
+    storage: Storage, backend: LocalBackend
+) -> None:
+    store_snapshot(storage, frame_step=2)
+
+    with pytest.raises(OperationError, match="frame step of 2"):
+        operations.submit(storage, backend, MANIFEST.snapshot_id)
+
+    assert storage.list("jobs/") == []
+
+
+@pytest.mark.parametrize(
+    ("blender_script", "ffmpeg_script", "message"),
+    [
+        (None, FFMPEG_WITH_ENCODERS, "Blender was not found as '.*/missing'"),
+        (SAYS_NOTHING, FFMPEG_WITH_ENCODERS, "did not report a Blender version"),
+        (NOT_A_PROGRAM, FFMPEG_WITH_ENCODERS, "did not report a Blender version"),
+        (
+            BLENDER_THAT_NEVER_FINISHES.replace("VERSION", "4.2.1"),
+            FFMPEG_WITH_ENCODERS,
+            r"is Blender 4\.2\.1, and the snapshot was saved with Blender 5\.2\.5",
+        ),
+        (BLENDER_THAT_NEVER_FINISHES, None, "ffmpeg was not found as '.*/missing'"),
+        (
+            BLENDER_THAT_NEVER_FINISHES,
+            FFMPEG_WITH_ENCODERS.replace("ENCODER", "libx265"),
+            "does not list the encoder libx264",
+        ),
+        (BLENDER_THAT_NEVER_FINISHES, SAYS_NOTHING, "does not list the encoder"),
+    ],
+    ids=[
+        "no-blender",
+        "not-a-blender",
+        "blender-that-cannot-run",
+        "another-blender-version",
+        "no-ffmpeg",
+        "ffmpeg-without-the-encoder",
+        "not-an-ffmpeg",
+    ],
+)
+def test_submit_without_the_tools_the_job_needs_says_so_and_starts_nothing(
+    storage: Storage,
+    tool: Callable[[str], Path],
+    tmp_path: Path,
+    record: Path,
+    blender_script: str | None,
+    ffmpeg_script: str | None,
+    message: str,
+) -> None:
+    store_snapshot(storage)
+    tools = [
+        tmp_path / "missing"
+        if script is None
+        else tool(script.replace("VERSION", "5.2.5").replace("ENCODER", "libx264"))
+        for script in (blender_script, ffmpeg_script)
+    ]
+    backend = LocalBackend(storage, blender=tools[0], ffmpeg=tools[1])
+
+    with pytest.raises(OperationError, match=message):
+        operations.submit(storage, backend, MANIFEST.snapshot_id)
+
+    assert storage.list("jobs/") == []
+    assert not record.exists()
+
+
+def test_blender_that_does_not_answer_is_not_waited_for(
+    storage: Storage,
+    tool: Callable[[str], Path],
+    stand_in_ffmpeg: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(operations, "TOOL_SECONDS", 0.2)
+    store_snapshot(storage)
+    backend = LocalBackend(storage, blender=tool(NEVER_ANSWERS), ffmpeg=stand_in_ffmpeg)
+
+    with pytest.raises(OperationError, match="did not report a Blender version"):
+        operations.submit(storage, backend, MANIFEST.snapshot_id)
+
+    assert storage.list("jobs/") == []
+
+
+def test_tool_named_without_a_folder_is_looked_up_on_path(
+    storage: Storage,
+    stand_in_blender: Path,
+    stand_in_ffmpeg: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PATH", str(stand_in_blender.parent))
+    by_name = LocalBackend(
+        storage, blender=stand_in_blender.name, ffmpeg=stand_in_ffmpeg.name
+    )
+
+    operations.check_tools(by_name, "5.2.5")
+    with pytest.raises(OperationError, match="Blender was not found as 'blender'"):
+        operations.check_tools(LocalBackend(storage), "5.2.5")
+
+
+def test_status_tells_the_state_the_frames_and_the_last_error(storage: Storage) -> None:
+    store_job(storage, frames=(3, 4, 7))
+    rendering = operations.status(storage, JOB_ID)
+    storage.put(error_key(JOB_ID), b"Rendering frames 3 to 10 failed")
+
+    failed = operations.status(storage, JOB_ID)
+
+    assert rendering == {
+        "job_id": JOB_ID,
+        "state": "rendering",
+        "frames_done": 3,
+        "frames_total": 8,
+        "last_error": None,
+    }
+    assert failed == {
+        **rendering,
+        "state": "failed",
+        "last_error": "Rendering frames 3 to 10 failed",
+    }
+    assert type(failed["state"]) is str
+    assert json.loads(json.dumps(failed)) == failed
+
+
+def test_job_that_is_not_in_storage_is_reported_by_every_operation(
+    storage: Storage,
+) -> None:
+    for operation in (
+        operations.status,
+        operations.fetch_preview,
+        operations.fetch_video,
+    ):
+        with pytest.raises(OperationError, match=f"There is no job {JOB_ID}"):
+            operation(storage, JOB_ID)
+    with pytest.raises(OperationError, match=f"There is no job {JOB_ID}"):
+        operations.cancel(LocalBackend(storage), JOB_ID)
+    with pytest.raises(JobError, match="Job id"):
+        operations.status(storage, "Not A Job")
+
+
+def test_cancel_stops_a_running_job_and_returns_its_state(
+    storage: Storage, backend: LocalBackend, record: Path
+) -> None:
+    store_snapshot(storage)
+    job_id = operations.submit(storage, backend, MANIFEST.snapshot_id)["job_id"]
+    wait_until(record.exists, "the render has started")
+
+    cancelled = operations.cancel(backend, job_id)
+
+    assert cancelled == {
+        "job_id": job_id,
+        "state": "cancelled",
+        "frames_done": 0,
+        "frames_total": 8,
+        "last_error": None,
+    }
+    wait_until(
+        lambda: not is_running(int(record.read_text())), "the render has stopped"
+    )
+    assert operations.status(storage, job_id) == cancelled
+    assert operations.cancel(backend, job_id) == cancelled
+
+
+def test_cancel_of_a_finished_job_returns_it_as_done(storage: Storage) -> None:
+    store_job(storage, frames=SPEC.frames)
+    storage.put(video_key(JOB_ID), b"video")
+
+    assert operations.cancel(LocalBackend(storage), JOB_ID)["state"] == "done"
+    assert cancel_key(JOB_ID) not in {stored.key for stored in storage.list("jobs/")}
+
+
+def test_preview_without_a_frame_shows_the_last_frame_rendered(
+    storage: Storage,
+) -> None:
+    store_job(storage, frames=(3, 4, 7))
+    storage.put(frame_key(JOB_ID, 7), png(color=(200, 30, 30)))
+
+    preview = operations.fetch_preview(storage, JOB_ID)
+
+    assert (preview.job_id, preview.frame) == (JOB_ID, 7)
+    assert (preview.width, preview.height) == (16, 16)
+    red, green, blue = decoded(preview.image).convert("RGB").getpixel((8, 8))
+    assert abs(red - 200) < 8 and abs(green - 30) < 8 and abs(blue - 30) < 8
+
+
+def test_preview_of_a_named_frame_shows_that_frame(storage: Storage) -> None:
+    store_job(storage, frames=(3, 4, 7))
+    storage.put(frame_key(JOB_ID, 4), png(color=(30, 200, 30)))
+
+    preview = operations.fetch_preview(storage, JOB_ID, frame=4)
+
+    assert preview.frame == 4
+    assert decoded(preview.image).convert("RGB").getpixel((8, 8))[1] > 190
+
+
+@pytest.mark.parametrize(
+    ("rendered", "frame", "message"),
+    [
+        ((), None, f"No frame of job {JOB_ID} is rendered yet"),
+        ((3, 4), 5, "Frame 5 .* is not rendered yet: 2 of 8 frames are done"),
+        ((3, 4), 11, "renders frames 3 to 10, and 11 is not one of them"),
+        ((3, 4), 2, "renders frames 3 to 10, and 2 is not one of them"),
+    ],
+)
+def test_preview_of_a_frame_that_is_not_there_says_how_far_the_job_is(
+    storage: Storage, rendered: tuple[int, ...], frame: int | None, message: str
+) -> None:
+    store_job(storage, frames=rendered)
+
+    with pytest.raises(OperationError, match=message):
+        operations.fetch_preview(storage, JOB_ID, frame)
+
+
+@pytest.mark.parametrize(
+    ("frame_size", "size", "preview_size"),
+    [
+        ((3840, 2160), 1024, (1024, 576)),
+        ((3840, 2160), 512, (512, 288)),
+        ((1080, 1920), 800, (450, 800)),
+        ((640, 360), 1024, (640, 360)),
+    ],
+)
+def test_preview_is_scaled_down_to_the_size_and_never_up(
+    storage: Storage,
+    frame_size: tuple[int, int],
+    size: int,
+    preview_size: tuple[int, int],
+) -> None:
+    store_job(storage)
+    storage.put(frame_key(JOB_ID, 3), png(size=frame_size))
+
+    preview = operations.fetch_preview(storage, JOB_ID, size=size)
+
+    assert (preview.width, preview.height) == preview_size
+    assert decoded(preview.image).size == preview_size
+
+
+def test_preview_size_defaults_to_the_largest_allowed(storage: Storage) -> None:
+    store_job(storage)
+    storage.put(frame_key(JOB_ID, 3), png(size=(2048, 2048)))
+
+    assert operations.fetch_preview(storage, JOB_ID).width == 1024
+
+
+@pytest.mark.parametrize("size", [511, 1025, 0])
+def test_preview_size_outside_the_range_is_refused(storage: Storage, size: int) -> None:
+    store_job(storage, frames=(3,))
+
+    with pytest.raises(OperationError, match=f"512 to 1024 pixels .* not {size}"):
+        operations.fetch_preview(storage, JOB_ID, size=size)
+
+
+def test_preview_of_a_transparent_frame_shows_it_over_black(storage: Storage) -> None:
+    store_job(storage)
+    frame = Image.new("RGBA", (16, 16), (255, 255, 255, 0))
+    frame.paste((255, 255, 255, 255), (0, 0, 8, 16))
+    data = io.BytesIO()
+    frame.save(data, format="PNG")
+    storage.put(frame_key(JOB_ID, 3), data.getvalue())
+
+    shown = decoded(operations.fetch_preview(storage, JOB_ID).image).convert("L")
+
+    assert shown.getpixel((2, 8)) > 240
+    assert shown.getpixel((13, 8)) < 15
+
+
+def test_preview_of_a_16_bit_gray_frame_keeps_its_brightness(storage: Storage) -> None:
+    store_job(storage)
+    storage.put(frame_key(JOB_ID, 3), png(color=96 * 256, mode="I;16"))
+
+    shown = decoded(operations.fetch_preview(storage, JOB_ID).image)
+
+    assert abs(shown.convert("L").getpixel((8, 8)) - 96) < 3
+
+
+def test_video_of_a_finished_job_is_a_link_with_its_size_and_duration(
+    storage: Storage,
+) -> None:
+    store_job(storage, frames=SPEC.frames)
+    storage.put(video_key(JOB_ID), b"the video")
+    before = datetime.now(UTC).replace(microsecond=0)
+
+    video = operations.fetch_video(storage, JOB_ID, timedelta(minutes=5))
+
+    assert set(video) == {"job_id", "link", "size", "duration", "expires_at"}
+    assert Path(unquote(urlparse(video["link"]).path)).read_bytes() == b"the video"
+    assert (video["job_id"], video["size"]) == (JOB_ID, 9)
+    assert video["duration"] == 0.334
+    expires_at = datetime.fromisoformat(video["expires_at"])
+    assert timedelta(minutes=5) <= expires_at - before <= timedelta(minutes=6)
+    assert json.loads(json.dumps(video)) == video
+
+
+def test_video_link_lasts_an_hour_unless_told_otherwise(storage: Storage) -> None:
+    store_job(storage)
+    storage.put(video_key(JOB_ID), b"the video")
+
+    expires_at = operations.fetch_video(storage, JOB_ID)["expires_at"]
+
+    lifetime = datetime.fromisoformat(expires_at) - datetime.now(UTC)
+    assert timedelta(minutes=59) < lifetime <= timedelta(hours=1)
+
+
+@pytest.mark.parametrize(
+    ("frames", "marker", "message"),
+    [
+        ((3, 4), None, "has no video: it is rendering, 2 of 8 frames are done"),
+        (SPEC.frames, None, "has no video: it is stitching, 8 of 8 frames are done"),
+        (
+            (3, 4),
+            error_key(JOB_ID),
+            r"has no video: it failed after 2 of 8 frames\. Blender exited",
+        ),
+        ((3,), cancel_key(JOB_ID), "has no video: it was cancelled after 1 of 8"),
+    ],
+    ids=["rendering", "stitching", "failed", "cancelled"],
+)
+def test_video_of_a_job_that_is_not_done_says_where_the_job_stands(
+    storage: Storage, frames: tuple[int, ...], marker: str | None, message: str
+) -> None:
+    store_job(storage, frames=frames)
+    if marker:
+        storage.put(marker, b"Blender exited with status 1")
+
+    with pytest.raises(OperationError, match=message):
+        operations.fetch_video(storage, JOB_ID)

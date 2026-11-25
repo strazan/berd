@@ -1,6 +1,165 @@
-import pytest
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlparse
 
+import pytest
+from PIL import Image
+
+from blendercloud.backends.local import closed_key, open_key
 from blendercloud.cli import main
+from blendercloud.core.job import (
+    JobSpec,
+    cancel_key,
+    frame_key,
+    job_prefix,
+    spec_key,
+    video_key,
+)
+from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
+from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.snapshot import (
+    Manifest,
+    PackedFile,
+    manifest_key,
+    read_manifest,
+    scene_key,
+)
+from blendercloud.core.storage import Storage
+from blendercloud.operations import (
+    BLENDER_VARIABLE,
+    FFMPEG_VARIABLE,
+    STORAGE_VARIABLE,
+)
+
+BCLOUD = Path(sys.executable).with_name("bcloud")
+BCLOUD_TIMEOUT_SECONDS = 120
+WAIT_SECONDS = 120
+MAX_MEAN_CHANNEL_ERROR = 6
+JOB_ID = "5c07d2e9a1b4"
+SNAPSHOT_ID = "3f9a1c0b77e2"
+SPEC = JobSpec(
+    snapshot_id=SNAPSHOT_ID,
+    blender_version="5.2.5",
+    frame_start=3,
+    frame_end=10,
+    frame_rate=24,
+)
+RENDER_VERBS = ["snapshot", "submit", "status", "preview", "video", "cancel"]
+OPEN = """
+import bpy
+
+bpy.ops.wm.open_mainfile(filepath={path!r}, load_ui=False)
+"""
+ANIMATE_24_FRAMES_AT_23_976 = """
+import bpy
+
+scene = bpy.context.scene
+scene.frame_end = 24
+scene.render.fps = 24
+scene.render.fps_base = 1.001
+cube = bpy.data.objects["Cube"]
+cube.keyframe_insert("rotation_euler", frame=1)
+cube.rotation_euler.z = 3
+cube.keyframe_insert("rotation_euler", frame=24)
+"""
+ADD_CLOTH = """
+import bpy
+
+bpy.data.objects["Cube"].modifiers.new("Cloth", "CLOTH")
+"""
+USE_IMAGE = """
+import bpy
+
+bpy.data.images.load({path!r}).use_fake_user = True
+"""
+
+Bcloud = Callable[..., tuple[int, str, str]]
+
+
+def frame_image(size: tuple[int, int] = (16, 16)) -> bytes:
+    data = io.BytesIO()
+    Image.new("RGB", size, (128, 128, 128)).save(data, format="PNG")
+    return data.getvalue()
+
+
+def wait_until(condition: Callable[[], bool], what: str) -> None:
+    deadline = time.monotonic() + WAIT_SECONDS
+    while not condition():
+        if time.monotonic() > deadline:
+            pytest.fail(f"Gave up waiting until {what}")
+        time.sleep(0.02)
+
+
+def store_snapshot(storage: Storage, blender_version: str) -> None:
+    manifest = Manifest(
+        snapshot_id=SNAPSHOT_ID,
+        created_at="2026-11-25T23:10:00+00:00",
+        blender_version=blender_version,
+        source=None,
+        scene="Scene",
+        engine="CYCLES",
+        frame_start=1,
+        frame_end=2,
+        frame_step=1,
+        frame_rate=24,
+        resolution=(16, 16),
+        size=5,
+        sha256="ab" * 32,
+        files=(PackedFile(path="scene.blend", size=5, sha256="cd" * 32),),
+        findings=(),
+    )
+    storage.put(scene_key(SNAPSHOT_ID), b"scene")
+    storage.put(manifest_key(SNAPSHOT_ID), manifest.to_json().encode())
+
+
+def store_job(storage: Storage, frames: tuple[int, ...] = ()) -> None:
+    storage.put(spec_key(JOB_ID), SPEC.to_json().encode())
+    for frame in frames:
+        storage.put(frame_key(JOB_ID, frame), frame_image())
+
+
+def keys(storage: Storage, job_id: str) -> list[str]:
+    return [stored.key for stored in storage.list(job_prefix(job_id))]
+
+
+@pytest.fixture
+def storage_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = tmp_path / "storage"
+    monkeypatch.setenv(STORAGE_VARIABLE, str(root))
+    return root
+
+
+@pytest.fixture
+def storage(storage_root: Path) -> Storage:
+    return LocalFolderStorage(storage_root)
+
+
+@pytest.fixture
+def bcloud(capsys: pytest.CaptureFixture[str]) -> Bcloud:
+    def run(*arguments: object) -> tuple[int, str, str]:
+        exit_status = main([str(argument) for argument in arguments])
+        captured = capsys.readouterr()
+        return exit_status, captured.out, captured.err
+
+    return run
+
+
+@pytest.fixture
+def open_scene(
+    scratch_blender: LiveBlender, scene_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> LiveBlender:
+    scratch_blender.run(OPEN.format(path=str(scene_file)))
+    monkeypatch.setenv(PORT_VARIABLE, str(scratch_blender.port))
+    return scratch_blender
 
 
 def test_bcloud_without_a_command_exits_with_its_usage(
@@ -32,3 +191,386 @@ def test_mcp_command_has_no_option_to_serve_over_the_network(
 
     assert exit_.value.code == 2
     assert "unrecognized arguments" in capsys.readouterr().err
+
+
+def test_help_names_the_render_verbs(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        main(["--help"])
+
+    commands = [
+        line.split()[0]
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith("    ") and line[4] != " "
+    ]
+    assert commands == ["mcp", "connect", *RENDER_VERBS]
+
+
+def test_open_scene_goes_from_snapshot_to_a_playable_video_through_the_verbs(
+    open_scene: LiveBlender,
+    scene_size: tuple[int, int],
+    blender: Path,
+    ffmpeg: Path,
+    probe_video: Callable[[Path], dict[str, Any]],
+    read_pixels: Callable[[Path], bytes],
+    tmp_path: Path,
+) -> None:
+    open_scene.run(ANIMATE_24_FRAMES_AT_23_976)
+    storage = LocalFolderStorage(tmp_path / "storage")
+    environment = {
+        **os.environ,
+        PORT_VARIABLE: str(open_scene.port),
+        STORAGE_VARIABLE: str(tmp_path / "storage"),
+        BLENDER_VARIABLE: str(blender),
+        FFMPEG_VARIABLE: str(ffmpeg),
+    }
+
+    def bcloud(*arguments: object) -> dict[str, Any]:
+        completed = subprocess.run(
+            [BCLOUD, *map(str, arguments)],
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=BCLOUD_TIMEOUT_SECONDS,
+        )
+        assert completed.returncode == 0, completed.stderr
+        return json.loads(completed.stdout)
+
+    snapshot = bcloud("snapshot")
+    job = bcloud("submit", snapshot["snapshot_id"])
+    job_id = job["job_id"]
+    try:
+        seen = [bcloud("status", job_id)]
+        deadline = time.monotonic() + WAIT_SECONDS
+        while seen[-1]["state"] in ("rendering", "stitching"):
+            assert time.monotonic() < deadline, seen[-1]
+            seen.append(bcloud("status", job_id))
+        preview = bcloud("preview", job_id, "--frame", 12, "--output", tmp_path / "12")
+        video = bcloud("video", job_id)
+    finally:
+        bcloud("cancel", job_id)
+        wait_until(
+            lambda: closed_key(job_id) in keys(storage, job_id), "the job has ended"
+        )
+
+    width, height = scene_size
+    assert (snapshot["frame_start"], snapshot["frame_end"]) == (1, 24)
+    assert snapshot["resolution"] == [width, height]
+    assert snapshot["findings"] == []
+    assert job == {
+        "job_id": job_id,
+        "snapshot_id": snapshot["snapshot_id"],
+        "frame_start": 1,
+        "frame_end": 24,
+        "frame_rate": 24 / 1.001,
+    }
+    assert seen[0]["state"] == "rendering"
+    assert seen[-1] == {
+        "job_id": job_id,
+        "state": "done",
+        "frames_done": 24,
+        "frames_total": 24,
+        "last_error": None,
+    }
+    assert [status["frames_done"] for status in seen] == sorted(
+        status["frames_done"] for status in seen
+    )
+    assert preview == {
+        "job_id": job_id,
+        "frame": 12,
+        "image": str(tmp_path / "12"),
+        "width": width,
+        "height": height,
+    }
+    frame = tmp_path / "12.png"
+    storage.get_file(frame_key(job_id, 12), frame)
+    shown, rendered = read_pixels(tmp_path / "12"), read_pixels(frame)
+    error = sum(abs(a - b) for a, b in zip(shown, rendered, strict=True))
+    assert error / len(rendered) < MAX_MEAN_CHANNEL_ERROR
+    played = Path(unquote(urlparse(video["link"]).path))
+    assert video["link"].startswith("file://")
+    assert played == tmp_path / "storage" / video_key(job_id)
+    assert probe_video(played) == {
+        "codec_name": "h264",
+        "pix_fmt": "yuv420p",
+        "width": width,
+        "height": height,
+        "r_frame_rate": "24000/1001",
+        "nb_read_frames": "24",
+        "color_space": "bt709",
+    }
+    assert (video["size"], video["duration"]) == (played.stat().st_size, 1.001)
+
+
+def test_scene_that_is_not_ready_is_not_saved_unless_forced(
+    open_scene: LiveBlender, storage: Storage, bcloud: Bcloud
+) -> None:
+    open_scene.run(ADD_CLOTH)
+
+    refused = bcloud("snapshot")
+    stored_when_refused = list(storage.list())
+    exit_status, forced, _ = bcloud("snapshot", "--force")
+
+    assert refused == (
+        1,
+        "",
+        "bcloud snapshot: The scene is not ready to render on a worker.\n"
+        "error: Simulations need a bake that is stored in the scene file: "
+        "Cube: Cloth is not baked.\n"
+        "Fix the scene, or save the snapshot as it is with --force.\n",
+    )
+    assert stored_when_refused == []
+    assert exit_status == 0
+    saved = json.loads(forced)
+    assert [finding["check"] for finding in saved["findings"]] == ["simulation"]
+    assert read_manifest(storage, saved["snapshot_id"]).findings[0].severity == "error"
+
+
+def test_files_from_outside_the_project_folder_are_named_only_when_it_is_given(
+    open_scene: LiveBlender,
+    scene_file: Path,
+    storage: Storage,
+    bcloud: Bcloud,
+    tmp_path: Path,
+) -> None:
+    download = tmp_path / "downloads" / "sky.png"
+    download.parent.mkdir()
+    download.write_bytes(frame_image())
+    open_scene.run(USE_IMAGE.format(path=str(download)))
+
+    _, without_project, _ = bcloud("snapshot")
+    _, with_project, _ = bcloud("snapshot", "--project", scene_file.parent)
+
+    assert json.loads(without_project)["findings"] == []
+    assert json.loads(with_project)["findings"] == [
+        {
+            "severity": "warning",
+            "check": "outside_project",
+            "message": (
+                "The snapshot holds files from outside the project folder "
+                f"{scene_file.parent}: {download}."
+            ),
+        }
+    ]
+    assert "files" not in json.loads(with_project)
+
+
+def test_snapshot_without_a_blender_to_talk_to_exits_1_and_says_how_to_start_one(
+    storage: Storage,
+    bcloud: Bcloud,
+    unused_port: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(PORT_VARIABLE, str(unused_port))
+
+    exit_status, out, error = bcloud("snapshot")
+
+    assert (exit_status, out) == (1, "")
+    assert error.startswith(
+        f"bcloud snapshot: No Blender is listening on 127.0.0.1:{unused_port}."
+    )
+    assert list(storage.list()) == []
+
+
+def test_status_reads_the_job_from_the_storage_folder_of_the_variable(
+    storage: Storage, bcloud: Bcloud
+) -> None:
+    store_job(storage, frames=(3, 4))
+
+    exit_status, out, error = bcloud("status", JOB_ID)
+
+    assert (exit_status, error) == (0, "")
+    assert json.loads(out) == {
+        "job_id": JOB_ID,
+        "state": "rendering",
+        "frames_done": 2,
+        "frames_total": 8,
+        "last_error": None,
+    }
+
+
+def test_storage_option_names_another_folder_than_the_variable(
+    storage: Storage, bcloud: Bcloud, tmp_path: Path
+) -> None:
+    store_job(LocalFolderStorage(tmp_path / "elsewhere"), frames=(3,))
+
+    exit_status, out, _ = bcloud("status", JOB_ID, "--storage", tmp_path / "elsewhere")
+
+    assert exit_status == 0
+    assert json.loads(out)["frames_done"] == 1
+    assert bcloud("status", JOB_ID)[0] == 1
+
+
+def test_storage_is_a_folder_in_the_home_directory_when_nothing_names_one(
+    bcloud: Bcloud, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(STORAGE_VARIABLE, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    store_job(LocalFolderStorage(tmp_path / "blendercloud"))
+
+    assert bcloud("status", JOB_ID)[0] == 0
+
+
+@pytest.mark.parametrize("verb", ["status", "preview", "video", "cancel"])
+def test_verb_for_a_job_that_is_not_in_storage_exits_1_and_says_so(
+    storage: Storage, bcloud: Bcloud, verb: str
+) -> None:
+    assert bcloud(verb, JOB_ID) == (
+        1,
+        "",
+        f"bcloud {verb}: There is no job {JOB_ID}.\n",
+    )
+
+
+@pytest.mark.parametrize(
+    ("tools", "message"),
+    [
+        (["--blender", "MISSING"], "Blender was not found as 'MISSING'. "),
+        (["--ffmpeg", "MISSING"], "ffmpeg was not found as 'MISSING'. "),
+    ],
+)
+def test_submit_without_blender_or_ffmpeg_exits_1_and_starts_no_job(
+    storage: Storage,
+    bcloud: Bcloud,
+    blender: Path,
+    blender_version: str,
+    ffmpeg: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tools: list[str],
+    message: str,
+) -> None:
+    monkeypatch.setenv(BLENDER_VARIABLE, str(blender))
+    monkeypatch.setenv(FFMPEG_VARIABLE, str(ffmpeg))
+    missing = str(tmp_path / "missing")
+    store_snapshot(storage, blender_version)
+
+    exit_status, out, error = bcloud(
+        "submit", SNAPSHOT_ID, *(tool.replace("MISSING", missing) for tool in tools)
+    )
+
+    assert (exit_status, out) == (1, "")
+    assert error.startswith("bcloud submit: " + message.replace("MISSING", missing))
+    assert storage.list("jobs/") == []
+
+
+def test_submit_of_a_snapshot_that_is_not_in_storage_exits_1(
+    storage: Storage, bcloud: Bcloud
+) -> None:
+    assert bcloud("submit", SNAPSHOT_ID) == (
+        1,
+        "",
+        f"bcloud submit: There is no snapshot {SNAPSHOT_ID}. "
+        "Save a snapshot of the scene first.\n",
+    )
+
+
+def test_preview_is_written_to_the_temporary_directory_unless_a_file_is_named(
+    storage: Storage,
+    bcloud: Bcloud,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "temporary"))
+    (tmp_path / "temporary").mkdir()
+    store_job(storage, frames=(3, 4))
+    storage.put(frame_key(JOB_ID, 7), frame_image((2048, 1024)))
+
+    _, by_default, _ = bcloud("preview", JOB_ID)
+    _, named, _ = bcloud(
+        "preview", JOB_ID, "--frame", 7, "--size", 512, "--output", tmp_path / "small"
+    )
+
+    default_image = (
+        tmp_path / "temporary" / "blendercloud-previews" / f"{JOB_ID}_frame_0007.jpg"
+    )
+    assert json.loads(by_default) == {
+        "job_id": JOB_ID,
+        "frame": 7,
+        "image": str(default_image),
+        "width": 1024,
+        "height": 512,
+    }
+    assert json.loads(named) == {
+        "job_id": JOB_ID,
+        "frame": 7,
+        "image": str(tmp_path / "small"),
+        "width": 512,
+        "height": 256,
+    }
+    for image, size in ((default_image, (1024, 512)), (tmp_path / "small", (512, 256))):
+        with Image.open(image) as written:
+            assert (written.format, written.size) == ("JPEG", size)
+
+
+def test_video_prints_a_link_that_lasts_as_long_as_asked(
+    storage: Storage, storage_root: Path, bcloud: Bcloud
+) -> None:
+    store_job(storage)
+    storage.put(video_key(JOB_ID), b"the video")
+
+    exit_status, out, _ = bcloud("video", JOB_ID, "--expires-in", 5)
+
+    video = json.loads(out)
+    lifetime = datetime.fromisoformat(video["expires_at"]) - datetime.now(UTC)
+    assert exit_status == 0
+    assert video["link"] == (storage_root / video_key(JOB_ID)).as_uri()
+    assert (video["size"], video["duration"]) == (9, 0.333)
+    assert timedelta(minutes=4) < lifetime <= timedelta(minutes=5)
+
+
+def test_video_of_a_job_that_is_still_rendering_exits_1_and_says_how_far_it_is(
+    storage: Storage, bcloud: Bcloud
+) -> None:
+    store_job(storage, frames=(3, 4))
+
+    assert bcloud("video", JOB_ID) == (
+        1,
+        "",
+        f"bcloud video: Job {JOB_ID} has no video: "
+        "it is rendering, 2 of 8 frames are done.\n",
+    )
+
+
+def test_cancel_marks_the_job_as_cancelled_and_prints_its_state(
+    storage: Storage, bcloud: Bcloud
+) -> None:
+    store_job(storage, frames=(3,))
+    storage.put(open_key(JOB_ID), b"")
+
+    exit_status, out, _ = bcloud("cancel", JOB_ID)
+
+    assert exit_status == 0
+    assert json.loads(out) == {
+        "job_id": JOB_ID,
+        "state": "cancelled",
+        "frames_done": 1,
+        "frames_total": 8,
+        "last_error": None,
+    }
+    assert cancel_key(JOB_ID) in keys(storage, JOB_ID)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["submit"],
+        ["status"],
+        ["cancel"],
+        ["snapshot", SNAPSHOT_ID],
+        ["preview", JOB_ID, "--frame", "first"],
+        ["preview", JOB_ID, "--size", "511"],
+        ["preview", JOB_ID, "--size", "1025"],
+        ["preview", JOB_ID, "--size", "large"],
+        ["video", JOB_ID, "--expires-in", "0"],
+        ["video", JOB_ID, "--expires-in", "soon"],
+    ],
+)
+def test_command_line_that_is_not_understood_exits_2(
+    storage: Storage, capsys: pytest.CaptureFixture[str], arguments: list[str]
+) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        main(arguments)
+
+    assert stopped.value.code == 2
+    assert "usage: bcloud" in capsys.readouterr().err
+    assert list(storage.list()) == []
