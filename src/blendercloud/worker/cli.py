@@ -8,6 +8,7 @@ from typing import Any
 
 from blendercloud.core.job import Chunk, JobError
 from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.snapshot import SnapshotError
 from blendercloud.core.storage import InvalidKeyError, ObjectNotFoundError, Storage
 from blendercloud.worker.render_chunk import RenderError, render_chunk
 from blendercloud.worker.stitch import StitchError, stitch
@@ -76,6 +77,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         JobError,
         RenderError,
         StitchError,
+        SnapshotError,
         InvalidKeyError,
         ObjectNotFoundError,
         OSError,

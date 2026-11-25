@@ -21,12 +21,12 @@ from blendercloud.core.job import (
     spec_key,
 )
 from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.snapshot import scene_key
 from blendercloud.core.storage import Storage, StoredObject
 from blendercloud.worker.png import png_size
 from blendercloud.worker.render_chunk import (
     RenderError,
     render_chunk,
-    scene_key,
     store_frame,
 )
 

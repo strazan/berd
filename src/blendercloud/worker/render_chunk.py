@@ -18,28 +18,17 @@ from blendercloud.core.job import (
     rendered_frames,
     spec_key,
 )
+from blendercloud.core.snapshot import fetch_snapshot
 from blendercloud.core.storage import Storage
 from blendercloud.worker.png import PngError, png_size
 
 RENDER_SCRIPT = Path(blender_scripts.__file__).with_name("render_frames.py")
 FRAME_MARKER = "blendercloud-frame "
-SCENE_NAME = "scene.blend"
 LOG_TAIL_LINES = 20
 
 
 class RenderError(Exception):
     pass
-
-
-def scene_key(snapshot_id: str) -> str:
-    return f"snapshots/{snapshot_id}/{SCENE_NAME}"
-
-
-def fetch_scene(storage: Storage, snapshot_id: str, directory: Path) -> Path:
-    directory.mkdir()
-    scene = directory / SCENE_NAME
-    storage.get_file(scene_key(snapshot_id), scene)
-    return scene
 
 
 def render_chunk(
@@ -68,7 +57,7 @@ def render_chunk(
         stored.append(frame)
 
     with tempfile.TemporaryDirectory() as directory:
-        scene = fetch_scene(storage, spec.snapshot_id, Path(directory) / "snapshot")
+        scene = fetch_snapshot(storage, spec.snapshot_id, Path(directory) / "snapshot")
         run_blender(
             [
                 str(blender),
