@@ -222,6 +222,14 @@ def windowed_blender(
     yield from serve_blender(on_a_display(blender), folder)
 
 
+@pytest.fixture(scope="session")
+def scratch_blender(
+    blender: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[LiveBlender]:
+    folder = tmp_path_factory.mktemp("scratch-blender")
+    yield from serve_blender(on_a_display(blender), folder)
+
+
 @pytest.fixture
 def describe_image(
     live_blender: LiveBlender, tmp_path: Path

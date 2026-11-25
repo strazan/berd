@@ -16,7 +16,7 @@ The page shows the most recently modified PNG, JPEG or WebP and swaps in each ne
 
 ## Development
 
-Tooling is [uv](https://docs.astral.sh/uv/) 0.13.10; `pyproject.toml` rejects any other version.
+Tooling is [uv](https://docs.astral.sh/uv/) 0.13.10; `pyproject.toml` rejects any other version. Python is 3.13, the Python inside the pinned Blender; `uv sync` downloads it.
 
 ```bash
 curl -LsSf https://astral.sh/uv/0.13.10/install.sh | sh
@@ -39,11 +39,68 @@ The tests of `bcloud connect` run MCP sessions through an SSH server they start 
 
 Tests reach Blender through the `blender` fixture, which is the path of the executable. It is the fetched build unless `BLENDERCLOUD_BLENDER` points at another one. The `blender_version` fixture is the pinned version. Only Linux x86_64 has a pinned build; on other platforms, install the pinned version and set `BLENDERCLOUD_BLENDER`.
 
-Tests that need a running Blender take the `live_blender` fixture, a `LiveBlender` connected to a headless Blender, or `windowed_blender`, one with a window. Both Blenders answer on a socket the way the Blender MCP add-on does. The window opens on a virtual display where `xvfb-run` is installed, which Linux without a display needs (`sudo apt-get install xvfb`).
+Tests that need a running Blender take the `live_blender` fixture, a `LiveBlender` connected to a headless Blender, or `windowed_blender`, one with a window. A test that opens its own scene file takes `scratch_blender`, a second Blender with a window that no other fixture shares. All three answer on a socket the way the Blender MCP add-on does. The window opens on a virtual display where `xvfb-run` is installed, which Linux without a display needs (`sudo apt-get install xvfb`).
+
+## Snapshot
+
+A snapshot is a copy of the scene that is open in Blender, packed with every file the scene uses. Renders run from snapshots, so the scene can be edited while it renders.
+
+```python
+from blendercloud.core.snapshot import fetch_snapshot, read_manifest, save_snapshot
+
+manifest = save_snapshot(storage)
+manifest = read_manifest(storage, manifest.snapshot_id)
+scene = fetch_snapshot(storage, manifest.snapshot_id, folder)
+```
+
+`save_snapshot(storage, blender=None, *, project=None, force=False)` talks to the Blender that `look` talks to, unless it is given another `LiveBlender`. It takes three steps:
+
+1. The running Blender saves a copy of the scene, unsaved changes included, into a temporary folder. The open scene, its file on disk and its unsaved state stay as they are.
+2. A second Blender, in the background, finds the files the copy uses with [Blender Asset Tracer](https://projects.blender.org/blender/blender-asset-tracer) and makes every path relative to the scene. It also checks the scene; see pre-flight below.
+3. The scene and its files go to storage. The manifest is written last, so a snapshot that has a manifest is complete.
+
+| Object | Holds |
+| --- | --- |
+| `snapshots/<snapshot id>/scene.blend` | The scene |
+| `snapshots/<snapshot id>/files.tar.zst` | Every other file: linked libraries, textures, all images of an image sequence. A tar archive compressed with Zstandard that unpacks into `files/` beside the scene. Left out when the scene uses no files |
+| `snapshots/<snapshot id>/manifest.json` | The manifest |
+
+`fetch_snapshot` creates the folder, puts the scene and its files into it and returns the path of the scene. The worker gets its scene this way. It refuses an archive with an entry that would land outside the folder.
+
+### Manifest
+
+| Field | Holds |
+| --- | --- |
+| `snapshot_id` | 12 hex characters |
+| `created_at` | Time of the snapshot in UTC, ISO 8601 |
+| `blender_version` | Version of the Blender that saved the scene, such as `5.2.5` |
+| `source` | Path of the `.blend` that was open, `null` for a scene that was never saved |
+| `scene`, `engine` | Name of the scene that renders, and its render engine |
+| `frame_start`, `frame_end`, `frame_step` | Frame range of the scene |
+| `frame_rate` | Frames per second, as the job spec takes it |
+| `resolution` | Width and height in pixels, after the resolution percentage |
+| `files` | Path, size and SHA256 of every file, `scene.blend` first |
+| `size` | Bytes of all files together, before compression |
+| `sha256` | One hash for the whole snapshot: the SHA256 of the lines `<sha256>  <path>`, one per file, sorted by path |
+| `findings` | What the pre-flight check found: `severity`, `check` and `message` |
+
+### Pre-flight
+
+| Check | Severity | Found when |
+| --- | --- | --- |
+| `missing_file` | error | A file the scene uses is not on disk |
+| `simulation` | error | Cloth, a soft body, particles, dynamic paint, rigid bodies or a fluid is not baked, or is baked to a disk cache next to the scene file. Workers render frames in any order, and a snapshot does not carry that cache |
+| `engine` | error | The render engine is not Cycles, EEVEE or Workbench, so it comes from an add-on |
+| `scripts` | warning | The scene has a driver that runs Python, or a script that registers itself. Workers do not run them |
+| `outside_project` | warning | A file comes from outside the folder passed as `project`. It is in the snapshot all the same. Without `project` nothing is flagged |
+
+An error stops the snapshot with `PreflightError`, which carries the findings, and nothing is stored. With `force=True` the snapshot is saved anyway and its manifest keeps the findings.
+
+Not checked: bakes of Geometry Nodes simulation zones, and add-ons other than the render engine.
 
 ## Worker
 
-`bcloud-worker` does the work of one render job. The job is a `jobs/<job id>/job.json` in storage, and its scene is the `.blend` at `snapshots/<snapshot id>/scene.blend`.
+`bcloud-worker` does the work of one render job. The job is a `jobs/<job id>/job.json` in storage, and its scene is the snapshot under `snapshots/<snapshot id>/`.
 
 ```bash
 bcloud-worker render-chunk --job <job id> --start 1 --end 8

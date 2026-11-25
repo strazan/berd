@@ -19,6 +19,7 @@ from blendercloud.core.job import (
     video_key,
 )
 from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.snapshot import files_key
 from blendercloud.core.storage import Storage
 from blendercloud.worker.cli import BLENDER_VARIABLE, STORAGE_VARIABLE, main
 from blendercloud.worker.render_chunk import scene_key
@@ -184,6 +185,27 @@ def test_job_that_cannot_run_exits_1_and_says_why(
     assert captured.out == ""
     assert captured.err.startswith("bcloud-worker: ")
     assert message in captured.err
+
+
+def test_snapshot_whose_files_cannot_be_unpacked_exits_1_and_says_why(
+    storage: Storage,
+    storage_root: Path,
+    scene_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    storage.put(files_key(SNAPSHOT_ID), b"not an archive")
+    monkeypatch.setenv(STORAGE_VARIABLE, str(storage_root))
+    monkeypatch.setenv(BLENDER_VARIABLE, NO_BLENDER)
+
+    exit_status = main(["render-chunk", "--job", JOB_ID, "--start", "1", "--end", "1"])
+
+    assert exit_status == 1
+    assert capsys.readouterr().err.startswith(
+        f"bcloud-worker: The files of snapshot {SNAPSHOT_ID} cannot be unpacked"
+    )
+    assert status(storage) == JobStatus(JobState.RENDERING, 0, 4)
 
 
 @pytest.mark.parametrize(
