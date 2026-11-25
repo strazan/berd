@@ -1,0 +1,271 @@
+import json
+from collections.abc import Iterable
+from dataclasses import asdict, replace
+from typing import Any
+
+import pytest
+
+from blendercloud.core.job import (
+    MAX_FRAME,
+    Chunk,
+    JobError,
+    JobSpec,
+    JobState,
+    JobStatus,
+    cancel_key,
+    error_key,
+    frame_key,
+    frame_name,
+    frames_prefix,
+    job_prefix,
+    new_job_id,
+    rendered_frames,
+    spec_key,
+    status_from_keys,
+    video_key,
+)
+
+JOB_ID = "3f9a1c0b77e2"
+SPEC = JobSpec(
+    snapshot_id="launch-20261125",
+    blender_version="5.2.5",
+    frame_start=1,
+    frame_end=24,
+)
+
+
+@pytest.fixture
+def files() -> dict[str, bytes]:
+    return {spec_key(JOB_ID): SPEC.to_json().encode()}
+
+
+def add_frames(files: dict[str, bytes], frames: Iterable[int]) -> None:
+    files.update({frame_key(JOB_ID, frame): b"png" for frame in frames})
+
+
+def status_in(files: dict[str, bytes]) -> JobStatus:
+    spec = JobSpec.from_json(files[spec_key(JOB_ID)])
+    keys = [key for key in files if key.startswith(job_prefix(JOB_ID))]
+    error = files.get(error_key(JOB_ID))
+    return status_from_keys(
+        JOB_ID, spec, keys, None if error is None else error.decode()
+    )
+
+
+def test_job_json_holds_the_spec_fields() -> None:
+    assert json.loads(SPEC.to_json()) == {
+        "snapshot_id": "launch-20261125",
+        "blender_version": "5.2.5",
+        "frame_start": 1,
+        "frame_end": 24,
+        "chunk_size": 8,
+    }
+
+
+def test_spec_survives_a_round_trip_through_job_json() -> None:
+    spec = replace(SPEC, frame_start=10, frame_end=99, chunk_size=5)
+
+    assert JobSpec.from_json(spec.to_json()) == spec
+    assert JobSpec.from_json(spec.to_json().encode()) == spec
+
+
+def test_job_json_without_a_chunk_size_gets_the_default() -> None:
+    fields = asdict(SPEC)
+    del fields["chunk_size"]
+
+    assert JobSpec.from_json(json.dumps(fields)) == SPEC
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"snapshot_id": ""},
+        {"blender_version": None},
+        {"frame_start": -1},
+        {"frame_start": 25},
+        {"frame_end": MAX_FRAME + 1},
+        {"frame_end": 24.0},
+        {"frame_start": "1"},
+        {"frame_start": True},
+        {"chunk_size": 0},
+    ],
+)
+def test_spec_rejects_values_that_describe_no_render(changes: dict[str, Any]) -> None:
+    with pytest.raises(JobError):
+        replace(SPEC, **changes)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "not json",
+        b"\xff",
+        "[]",
+        json.dumps({"snapshot_id": "launch-20261125"}),
+        json.dumps({**asdict(SPEC), "frame_step": 2}),
+        json.dumps({**asdict(SPEC), "frame_end": "24"}),
+    ],
+)
+def test_from_json_rejects_a_job_json_that_is_not_a_spec(text: str | bytes) -> None:
+    with pytest.raises(JobError):
+        JobSpec.from_json(text)
+
+
+@pytest.mark.parametrize(
+    ("frame_start", "frame_end", "chunk_size", "expected"),
+    [
+        (1, 24, 8, [Chunk(1, 8), Chunk(9, 16), Chunk(17, 24)]),
+        (3, 22, 8, [Chunk(3, 10), Chunk(11, 18), Chunk(19, 22)]),
+        (7, 7, 8, [Chunk(7, 7)]),
+        (0, 2, 1, [Chunk(0, 0), Chunk(1, 1), Chunk(2, 2)]),
+    ],
+)
+def test_chunks_split_the_frame_range(
+    frame_start: int, frame_end: int, chunk_size: int, expected: list[Chunk]
+) -> None:
+    spec = replace(
+        SPEC, frame_start=frame_start, frame_end=frame_end, chunk_size=chunk_size
+    )
+
+    assert spec.chunks() == expected
+
+
+def test_chunks_cover_every_frame_once_and_only_the_last_is_short() -> None:
+    for frame_start in (0, 1, 5):
+        for frame_count in range(1, 21):
+            for chunk_size in range(1, 11):
+                spec = replace(
+                    SPEC,
+                    frame_start=frame_start,
+                    frame_end=frame_start + frame_count - 1,
+                    chunk_size=chunk_size,
+                )
+                chunks = spec.chunks()
+
+                covered = [frame for chunk in chunks for frame in chunk.frames]
+                assert covered == list(spec.frames)
+                assert all(len(chunk.frames) == chunk_size for chunk in chunks[:-1])
+                assert 1 <= len(chunks[-1].frames) <= chunk_size
+
+
+def test_default_chunk_size_splits_300_frames_into_38_chunks() -> None:
+    assert len(replace(SPEC, frame_end=300).chunks()) == 38
+
+
+def test_job_files_live_under_the_job_prefix() -> None:
+    assert job_prefix(JOB_ID) == "jobs/3f9a1c0b77e2/"
+    assert spec_key(JOB_ID) == "jobs/3f9a1c0b77e2/job.json"
+    assert frames_prefix(JOB_ID) == "jobs/3f9a1c0b77e2/frames/"
+    assert frame_key(JOB_ID, 7) == "jobs/3f9a1c0b77e2/frames/frame_0007.png"
+    assert video_key(JOB_ID) == "jobs/3f9a1c0b77e2/video/render.mp4"
+    assert cancel_key(JOB_ID) == "jobs/3f9a1c0b77e2/cancelled"
+    assert error_key(JOB_ID) == "jobs/3f9a1c0b77e2/error.txt"
+
+
+@pytest.mark.parametrize(
+    ("frame", "name"),
+    [
+        (0, "frame_0000.png"),
+        (7, "frame_0007.png"),
+        (9999, "frame_9999.png"),
+        (10000, "frame_10000.png"),
+        (MAX_FRAME, "frame_1048574.png"),
+    ],
+)
+def test_frame_names_pad_to_four_digits_and_widen_beyond(frame: int, name: str) -> None:
+    assert frame_name(frame) == name
+
+
+@pytest.mark.parametrize("frame", [-1, MAX_FRAME + 1, 1.0, "1", True])
+def test_frame_name_rejects_what_is_not_a_frame_number(frame: Any) -> None:
+    with pytest.raises(JobError):
+        frame_name(frame)
+
+
+@pytest.mark.parametrize(
+    "job_id",
+    ["", "..", "../3f9a1c0b77e2", "a/b", "Render", "-rf", "job id", "a" * 65, None],
+)
+def test_keys_reject_a_job_id_that_is_not_one_safe_path_segment(job_id: Any) -> None:
+    with pytest.raises(JobError):
+        job_prefix(job_id)
+
+
+def test_new_job_ids_are_valid_and_distinct() -> None:
+    job_ids = {new_job_id() for _ in range(100)}
+
+    assert len(job_ids) == 100
+    assert all(job_prefix(job_id) == f"jobs/{job_id}/" for job_id in job_ids)
+
+
+def test_status_follows_a_job_from_submit_to_video(files: dict[str, bytes]) -> None:
+    assert status_in(files) == JobStatus(JobState.RENDERING, 0, 24)
+
+    add_frames(files, range(9, 17))
+    assert status_in(files) == JobStatus(JobState.RENDERING, 8, 24)
+
+    add_frames(files, SPEC.frames)
+    assert status_in(files) == JobStatus(JobState.STITCHING, 24, 24)
+
+    files[video_key(JOB_ID)] = b"mp4"
+    assert status_in(files) == JobStatus(JobState.DONE, 24, 24)
+
+
+def test_status_counts_only_finished_frames_of_this_job() -> None:
+    keys = [
+        frame_key(JOB_ID, 1),
+        frame_key(JOB_ID, 2),
+        frame_key(JOB_ID, 3) + ".part",
+        frames_prefix(JOB_ID) + "frame_4.png",
+        frame_key(JOB_ID, 25),
+        frame_key("another-job", 5),
+        video_key(JOB_ID) + ".part",
+        video_key("another-job"),
+    ]
+
+    assert rendered_frames(JOB_ID, SPEC, keys) == {1, 2}
+    assert status_from_keys(JOB_ID, SPEC, keys) == JobStatus(JobState.RENDERING, 2, 24)
+
+
+def test_job_stays_done_after_its_frames_are_deleted(files: dict[str, bytes]) -> None:
+    files[video_key(JOB_ID)] = b"mp4"
+
+    assert status_in(files) == JobStatus(JobState.DONE, 24, 24)
+
+
+def test_failed_job_reports_its_error(files: dict[str, bytes]) -> None:
+    add_frames(files, SPEC.frames)
+    files[error_key(JOB_ID)] = b"frame 12 does not decode"
+
+    assert status_in(files) == JobStatus(
+        JobState.FAILED, 24, 24, "frame 12 does not decode"
+    )
+
+
+def test_cancelled_job_keeps_its_frame_count(files: dict[str, bytes]) -> None:
+    add_frames(files, range(1, 9))
+    files[cancel_key(JOB_ID)] = b""
+
+    assert status_in(files) == JobStatus(JobState.CANCELLED, 8, 24)
+
+
+def test_cancel_outranks_a_failure_and_a_video_outranks_both(
+    files: dict[str, bytes],
+) -> None:
+    files[error_key(JOB_ID)] = b"worker stopped"
+    files[cancel_key(JOB_ID)] = b""
+    assert status_in(files) == JobStatus(JobState.CANCELLED, 0, 24)
+
+    files[video_key(JOB_ID)] = b"mp4"
+    assert status_in(files) == JobStatus(JobState.DONE, 24, 24)
+
+
+def test_status_serializes_to_plain_json() -> None:
+    status = JobStatus(JobState.RENDERING, 8, 24)
+
+    assert json.loads(json.dumps(asdict(status))) == {
+        "state": "rendering",
+        "frames_done": 8,
+        "frames_total": 24,
+        "last_error": None,
+    }
