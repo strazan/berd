@@ -5,6 +5,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -20,6 +21,7 @@ from blendercloud.core.live_blender import LiveBlender
 BLENDER_OVERRIDE_VARIABLE = "BLENDERCLOUD_BLENDER"
 BLENDER_TIMEOUT_SECONDS = 120
 BLENDER_SCRIPTS = Path(__file__).resolve().parent / "blender_scripts"
+XVFB_SCREEN = "-screen 0 1280x800x24"
 SCENE_SIZE = (96, 54)
 BUILD_SCENE = """
 import sys
@@ -200,6 +202,38 @@ def live_blender(
 ) -> Iterator[LiveBlender]:
     folder = tmp_path_factory.mktemp("live-blender")
     yield from serve_blender([blender, "--background"], folder)
+
+
+def on_a_display(blender: Path) -> list[str | Path]:
+    xvfb_run = shutil.which("xvfb-run")
+    if xvfb_run:
+        return [xvfb_run, "--auto-servernum", f"--server-args={XVFB_SCREEN}", blender]
+    has_display = os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+    if sys.platform == "linux" and not has_display:
+        pytest.fail("A Blender with a window needs a display. Install xvfb.")
+    return [blender]
+
+
+@pytest.fixture(scope="session")
+def windowed_blender(
+    blender: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[LiveBlender]:
+    folder = tmp_path_factory.mktemp("windowed-blender")
+    yield from serve_blender(on_a_display(blender), folder)
+
+
+@pytest.fixture
+def describe_image(
+    live_blender: LiveBlender, tmp_path: Path
+) -> Callable[[bytes], dict[str, Any]]:
+    source = (BLENDER_SCRIPTS / "describe_image.py").read_text()
+    path = tmp_path / "described-image"
+
+    def describe(image: bytes) -> dict[str, Any]:
+        path.write_bytes(image)
+        return live_blender.run(f"{source}\n\nresult = describe_image({str(path)!r})\n")
+
+    return describe
 
 
 @pytest.fixture
