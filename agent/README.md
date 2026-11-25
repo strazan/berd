@@ -87,3 +87,108 @@ claude mcp add --scope user blendercloud -- /Users/you/.local/bin/bcloud mcp
 ```
 
 Blender must be open with the MCP add-on enabled. `look` is marked as read-only, so a client can be set to run it without asking each time.
+
+That block is for a Blender on the same machine as the AI client. For a Blender on another machine, `bcloud connect` writes the configuration.
+
+## Blender on another machine
+
+`bcloud connect` sets up the AI clients on this machine for a Blender that runs on another one, the Blender host. From then on each client starts two MCP servers on the host, over SSH:
+
+| Server | Runs on the host | For |
+| --- | --- | --- |
+| `blender` | The Blender MCP server | Editing the scene |
+| `blendercloud` | `bcloud mcp` | `look` |
+
+Both run next to Blender and speak MCP over stdio through the SSH connection. Neither listens on a network port, and SSH forwards none.
+
+```bash
+bcloud connect ws-alice
+```
+
+```text
+Wrote /Users/alice/.ssh/blendercloud_config
+Wrote /Users/alice/.ssh/config
+Wrote /Users/alice/.cursor/mcp.json
+Wrote /Users/alice/Library/Application Support/Claude/claude_desktop_config.json
+Registered blender and blendercloud with Claude Code
+blender answers over SSH with 26 tools
+blendercloud answers over SSH with 1 tool
+```
+
+`ws-alice` is the host name or the IP address of the Blender host.
+
+| Option | Default | Sets |
+| --- | --- | --- |
+| `--user` | `blender` | User to log in as |
+| `--port` | 22 | SSH port of the host |
+| `--identity FILE` | The keys SSH finds on its own | Private key to log in with |
+| `--bcloud PATH` | `/opt/blendercloud/bin/bcloud` | `bcloud` on the host |
+| `--blender-mcp PATH` | `/opt/blendercloud/bin/blender-mcp` | The Blender MCP server on the host |
+| `--no-check` | | Write the configuration without connecting to the host |
+
+The host needs:
+
+- **An SSH login that asks nothing and needs no SSH agent.** A client app cannot answer a prompt, and a client may start its servers without the environment of the terminal, so without `SSH_AUTH_SOCK`. A key without a passphrase, given with `--identity`, works in every client, and so does a login that needs no key, such as Tailscale SSH.
+- **Blender open with the MCP add-on enabled**, as for a local Blender. `BLENDER_MCP_PORT` is read on the host: SSH does not carry the variable over from this machine.
+- **`bcloud` and the Blender MCP server** at the two paths. Both paths are absolute paths on the host.
+
+### What it writes
+
+| Where | What |
+| --- | --- |
+| `~/.ssh/blendercloud_config` | The SSH host `blender-ws`. Written anew on every run |
+| `~/.ssh/config` | One line at the top that includes the file above |
+| `~/.cursor/mcp.json` | The entries `blender` and `blendercloud` |
+| `claude_desktop_config.json` of Claude Desktop | The same two entries |
+| Claude Code | The same two entries for the user, through `claude mcp add-json`, when `claude` is on `PATH` |
+
+```json
+{
+  "mcpServers": {
+    "blender": {
+      "command": "/usr/bin/ssh",
+      "args": ["-T", "blender-ws", "/opt/blendercloud/bin/blender-mcp"]
+    },
+    "blendercloud": {
+      "command": "/usr/bin/ssh",
+      "args": ["-T", "blender-ws", "/opt/blendercloud/bin/bcloud", "mcp"]
+    }
+  }
+}
+```
+
+- **Everything else stays.** Other servers and settings of a client are kept, and so is the rest of `~/.ssh/config`. An entry that is already named `blender` or `blendercloud` is replaced, which includes the `blendercloud` entry for a local Blender.
+- **A second run changes no file.** A run for another address changes only `~/.ssh/blendercloud_config`.
+- **Nothing is written when a client's configuration cannot be read**, for example when it is not valid JSON. The command names the file and stops.
+- **New files can be read by the user only.** A file that exists keeps its mode, and a file that is a link stays a link.
+- **Claude Desktop reads its configuration when it starts.** Restart it after the first run.
+
+The SSH host is written with these settings:
+
+| Setting | Why |
+| --- | --- |
+| `BatchMode yes` | SSH fails instead of waiting for an answer nobody can give |
+| `StrictHostKeyChecking accept-new` | The key of the host is stored at the first connection. A host that later shows another key is refused |
+| `ConnectTimeout 15`, `ServerAliveInterval 30` | A host that is off is reported within seconds, and a connection that died ends the server instead of hanging |
+| `ForwardAgent no` | The host runs code that a model wrote. It gets no use of the SSH agent of this machine |
+| `IdentitiesOnly yes`, with `--identity` | Only the given key is offered |
+
+They come first in `~/.ssh/config`, so a `Host *` section there does not change them. Settings the host does not name, such as `ProxyJump` or `IdentityAgent`, still apply from that file. `ssh blender-ws` works in a terminal as well, for example to forward the port of the preview page.
+
+### The check
+
+After writing, `bcloud connect` starts both servers and asks each for its tools. It starts them the way a client may: with the home directory and `PATH`, and without the rest of the terminal's environment, so a login that only works through the SSH agent fails here as it would in such a client. A server that does not answer is reported with what SSH or the host said:
+
+```text
+bcloud connect: blendercloud does not answer over SSH.
+bash: line 1: /opt/blendercloud/bin/bcloud: No such file or directory
+The connection closed before the server answered.
+```
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | The configuration is written and both servers answer, or `--no-check` was given |
+| 1 | The configuration could not be written, or it is written and a server does not answer |
+| 2 | The command line is not understood |
+
+`bcloud connect` is for macOS and Linux. It has not been run on Windows.

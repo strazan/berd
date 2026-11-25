@@ -29,6 +29,8 @@ uv run ruff format
 
 The tests also need `ffmpeg` and `ffprobe` on `PATH`.
 
+The tests of `bcloud connect` run MCP sessions through an SSH server they start themselves, as the current user and on a free port of `127.0.0.1`. They need `ssh`, `sshd` and `libnss_wrapper`, which lets `ssh` take a temporary folder for the home directory (`sudo apt-get install openssh-server libnss-wrapper`). `libnss_wrapper` exists on Linux only; on other systems the tests that need it are skipped.
+
 ### Blender
 
 `locks/versions.toml` pins the Blender version and, per platform, the archive, its SHA256 and where to download it.
