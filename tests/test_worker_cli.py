@@ -19,9 +19,10 @@ from blendercloud.core.job import (
     video_key,
 )
 from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.snapshot import files_key, scene_key
+from blendercloud.core.snapshot import files_key
 from blendercloud.core.storage import Storage
 from blendercloud.worker.cli import BLENDER_VARIABLE, STORAGE_VARIABLE, main
+from blendercloud.worker.render_chunk import scene_key
 
 JOB_ID = "3f9a1c0b77e2"
 SNAPSHOT_ID = "launch-20261125"

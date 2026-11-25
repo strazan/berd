@@ -19,6 +19,7 @@ from blendercloud.core.job import (
     spec_key,
 )
 from blendercloud.core.snapshot import fetch_snapshot
+from blendercloud.core.snapshot import scene_key as scene_key
 from blendercloud.core.storage import Storage
 from blendercloud.worker.png import PngError, png_size
 
