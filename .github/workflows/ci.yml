@@ -44,12 +44,13 @@ jobs:
           version: ${{ env.PINNED_UV_VERSION }}
           checksum: ${{ env.PINNED_UV_SHA256 }}
       - run: uv sync --locked
-      - name: Install ffmpeg, a virtual display and the system libraries Blender links against
+      - name: Install ffmpeg, a virtual display, an SSH server and the system libraries Blender links against
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             ffmpeg \
             libgl1 libgl1-mesa-dri libice6 libsm6 libx11-6 libxext6 libxfixes3 libxi6 libxkbcommon0 libxrender1 \
+            libnss-wrapper openssh-server \
             xvfb
       - name: Cache the Blender archive
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
