@@ -1,0 +1,93 @@
+import os
+import shutil
+import stat
+import uuid
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from datetime import timedelta
+from operator import attrgetter
+from pathlib import Path
+from typing import BinaryIO
+
+from blendercloud.core.storage import (
+    ObjectNotFoundError,
+    StoredObject,
+    is_valid_key,
+    validate_key,
+    validate_link_lifetime,
+    validate_prefix,
+)
+
+STAGING_DIRECTORY = ".staging"
+
+
+class LocalFolderStorage:
+    def __init__(self, root: Path) -> None:
+        self._root = root.resolve()
+        self._staging = self._root / STAGING_DIRECTORY
+
+    def put(self, key: str, data: bytes) -> None:
+        with self._staged_write(key) as staged:
+            staged.write(data)
+
+    def put_file(self, key: str, source: Path) -> None:
+        with self._staged_write(key) as staged, source.open("rb") as file:
+            shutil.copyfileobj(file, staged)
+
+    def get(self, key: str) -> bytes:
+        return self._existing_path(key).read_bytes()
+
+    def get_file(self, key: str, destination: Path) -> None:
+        shutil.copyfile(self._existing_path(key), destination)
+
+    def rename(self, source: str, destination: str) -> None:
+        source_path = self._existing_path(source)
+        destination_path = self._path(destination)
+        destination_path.parent.mkdir(parents=True, exist_ok=True)
+        source_path.replace(destination_path)
+
+    def link(self, key: str, expires_in: timedelta) -> str:
+        validate_link_lifetime(expires_in)
+        return self._existing_path(key).as_uri()
+
+    def list(self, prefix: str = "") -> Sequence[StoredObject]:
+        validate_prefix(prefix)
+        objects = []
+        for directory, _, names in (self._root / prefix.rpartition("/")[0]).walk():
+            for name in names:
+                path = directory / name
+                key = path.relative_to(self._root).as_posix()
+                if not (is_valid_key(key) and key.startswith(prefix)):
+                    continue
+                try:
+                    status = path.stat()
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISREG(status.st_mode):
+                    objects.append(StoredObject(key=key, size=status.st_size))
+        return sorted(objects, key=attrgetter("key"))
+
+    def _path(self, key: str) -> Path:
+        validate_key(key)
+        return self._root / key
+
+    def _existing_path(self, key: str) -> Path:
+        path = self._path(key)
+        if not path.is_file():
+            raise ObjectNotFoundError(f"No object at {key!r}")
+        return path
+
+    @contextmanager
+    def _staged_write(self, key: str) -> Iterator[BinaryIO]:
+        path = self._path(key)
+        self._staging.mkdir(parents=True, exist_ok=True)
+        staged_path = self._staging / uuid.uuid4().hex
+        try:
+            with staged_path.open("xb") as staged:
+                yield staged
+                staged.flush()
+                os.fsync(staged.fileno())
+            path.parent.mkdir(parents=True, exist_ok=True)
+            staged_path.replace(path)
+        finally:
+            staged_path.unlink(missing_ok=True)
