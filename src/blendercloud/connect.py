@@ -32,6 +32,13 @@ DEFAULT_BLENDER_MCP = "/opt/blendercloud/bin/blender-mcp"
 CLAUDE_DESKTOP_CONFIG = "claude_desktop_config.json"
 CLAUDE_CODE_SECONDS = 60
 CHECK_SECONDS = 60
+AGENT_VARIABLE = "SSH_AUTH_SOCK"
+REFUSED_LOGIN = "Permission denied"
+WITHOUT_AGENT = (
+    "The check starts the servers the way an AI client may start them, without "
+    "the SSH agent of this terminal. Log in with a key that has no passphrase: "
+    "--identity FILE."
+)
 
 Server = dict[str, Any]
 
@@ -189,9 +196,7 @@ def register_with_claude_code(servers: Mapping[str, Server]) -> bool:
 
 
 async def tools_of(server: Server) -> list[str]:
-    parameters = StdioServerParameters(
-        command=server["command"], args=server["args"], env=dict(os.environ)
-    )
+    parameters = StdioServerParameters(command=server["command"], args=server["args"])
     with tempfile.TemporaryFile("w+", errors="replace") as errors:
         try:
             async with (
@@ -240,6 +245,8 @@ def check(servers: Mapping[str, Server]) -> bool:
             f"{reason}",
             file=sys.stderr,
         )
+        if REFUSED_LOGIN in reason and AGENT_VARIABLE in os.environ:
+            print(WITHOUT_AGENT, file=sys.stderr)
     return not silent
 
 

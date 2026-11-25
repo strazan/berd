@@ -128,7 +128,7 @@ blendercloud answers over SSH with 1 tool
 
 The host needs:
 
-- **An SSH login that asks nothing.** A client app cannot answer a prompt. A key without a passphrase, given with `--identity`, works in every client, and so does a login that needs no key, such as Tailscale SSH. A key that only the SSH agent holds works in the clients that pass `SSH_AUTH_SOCK` on to the servers they start.
+- **An SSH login that asks nothing and needs no SSH agent.** A client app cannot answer a prompt, and a client may start its servers without the environment of the terminal, so without `SSH_AUTH_SOCK`. A key without a passphrase, given with `--identity`, works in every client, and so does a login that needs no key, such as Tailscale SSH.
 - **Blender open with the MCP add-on enabled**, as for a local Blender. `BLENDER_MCP_PORT` is read on the host: SSH does not carry the variable over from this machine.
 - **`bcloud` and the Blender MCP server** at the two paths. Both paths are absolute paths on the host.
 
@@ -177,7 +177,7 @@ They come first in `~/.ssh/config`, so a `Host *` section there does not change 
 
 ### The check
 
-After writing, `bcloud connect` starts both servers the way a client does and asks each for its tools. A server that does not answer is reported with what SSH or the host said:
+After writing, `bcloud connect` starts both servers and asks each for its tools. It starts them the way a client may: with the home directory and `PATH`, and without the rest of the terminal's environment, so a login that only works through the SSH agent fails here as it would in such a client. A server that does not answer is reported with what SSH or the host said:
 
 ```text
 bcloud connect: blendercloud does not answer over SSH.

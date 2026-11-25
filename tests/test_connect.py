@@ -5,6 +5,7 @@ import grp
 import json
 import os
 import pwd
+import shlex
 import shutil
 import signal
 import socket
@@ -51,6 +52,12 @@ StrictModes no
 PermitUserRC no
 DisableForwarding yes
 SetEnv {port_variable}={blender_port}
+"""
+SSH_WITH_ANOTHER_HOME = """#!/bin/sh
+export LD_PRELOAD={nss_wrapper}
+export NSS_WRAPPER_PASSWD={passwd_file}
+export NSS_WRAPPER_GROUP={group_file}
+exec {ssh} "$@"
 """
 STOCK_SERVER = """#!{python}
 from mcp.server.fastmcp import FastMCP
@@ -132,16 +139,12 @@ class SshServer:
     stock_server: Path
 
     @property
+    def address(self) -> list[str]:
+        return ["127.0.0.1", "--port", str(self.port), "--user", self.user]
+
+    @property
     def arguments(self) -> list[str | Path]:
-        return [
-            "127.0.0.1",
-            "--port",
-            str(self.port),
-            "--user",
-            self.user,
-            "--identity",
-            self.identity,
-        ]
+        return [*self.address, "--identity", self.identity]
 
 
 def tool(name: str, package: str) -> str:
@@ -182,27 +185,26 @@ def designer(laptop: Laptop, nss_wrapper: str, tmp_path: Path) -> dict[str, str]
     )
     group_file = tmp_path / "group"
     group_file.write_text(f"{group.gr_name}:x:{group.gr_gid}:\n")
-    environment = {
-        "HOME": str(laptop.home),
-        "PATH": str(laptop.tools),
-        "LD_PRELOAD": nss_wrapper,
-        "NSS_WRAPPER_PASSWD": str(passwd_file),
-        "NSS_WRAPPER_GROUP": str(group_file),
-    }
-    seen = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)",
-        ],
-        env=environment,
-        check=True,
-        capture_output=True,
-        text=True,
+    ssh = laptop.ssh.resolve()
+    laptop.ssh.unlink()
+    laptop.ssh.write_text(
+        SSH_WITH_ANOTHER_HOME.format(
+            nss_wrapper=nss_wrapper,
+            passwd_file=shlex.quote(str(passwd_file)),
+            group_file=shlex.quote(str(group_file)),
+            ssh=shlex.quote(str(ssh)),
+        )
     )
-    if seen.stdout.strip() != str(laptop.home):
-        pytest.fail("libnss_wrapper did not give the designer another home directory.")
-    return environment
+    laptop.ssh.chmod(0o755)
+    laptop.ssh_config.parent.mkdir()
+    laptop.ssh_config.write_text("Host probe\n  HostName in-the-other-home\n")
+    settings = subprocess.run(
+        [laptop.ssh, "-G", "probe"], check=True, capture_output=True, text=True
+    )
+    shutil.rmtree(laptop.ssh_config.parent)
+    if "hostname in-the-other-home\n" not in settings.stdout:
+        pytest.fail("libnss_wrapper did not give ssh another home directory.")
+    return {"HOME": str(laptop.home), "PATH": str(laptop.tools)}
 
 
 @pytest.fixture(scope="session")
@@ -270,6 +272,33 @@ def ssh_server(
         with contextlib.suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGTERM)
         process.wait()
+
+
+@pytest.fixture(scope="session")
+def ssh_agent(
+    ssh_server: SshServer, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[Path]:
+    agent_socket = tmp_path_factory.mktemp("ssh-agent") / "socket"
+    agent = subprocess.Popen(
+        [tool("ssh-agent", "openssh-client"), "-D", "-a", agent_socket],
+        stdout=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + SSHD_START_SECONDS
+        while not agent_socket.exists():
+            if agent.poll() is not None or time.monotonic() > deadline:
+                pytest.fail("ssh-agent did not start.")
+            time.sleep(0.05)
+        subprocess.run(
+            [tool("ssh-add", "openssh-client"), "-q", ssh_server.identity],
+            env={"SSH_AUTH_SOCK": str(agent_socket)},
+            check=True,
+            capture_output=True,
+        )
+        yield agent_socket
+    finally:
+        agent.terminate()
+        agent.wait()
 
 
 def connect(*arguments: str | Path) -> int:
@@ -760,15 +789,31 @@ def test_connect_does_not_reach_the_host_without_the_authorised_key(
     designer: dict[str, str], ssh_server: SshServer
 ) -> None:
     completed = bcloud_connect(
-        designer,
-        "127.0.0.1",
-        "--port",
-        str(ssh_server.port),
-        "--user",
-        ssh_server.user,
-        "--identity",
-        ssh_server.other_key,
+        designer, *ssh_server.address, "--identity", ssh_server.other_key
     )
 
     assert completed.returncode == 1
     assert "Permission denied (publickey)" in completed.stderr
+    assert "SSH agent" not in completed.stderr
+
+
+def test_the_check_logs_in_without_the_ssh_agent_as_a_client_may(
+    laptop: Laptop, designer: dict[str, str], ssh_server: SshServer, ssh_agent: Path
+) -> None:
+    with_agent = {**designer, "SSH_AUTH_SOCK": str(ssh_agent)}
+
+    completed = bcloud_connect(with_agent, *ssh_server.address)
+
+    in_a_terminal = subprocess.run(
+        [laptop.ssh, "-T", "blender-ws", "echo", "logged in"],
+        env=with_agent,
+        capture_output=True,
+        text=True,
+    )
+    assert in_a_terminal.stdout == "logged in\n", in_a_terminal.stderr
+    assert completed.returncode == 1
+    assert "Permission denied (publickey)" in completed.stderr
+    assert completed.stderr.endswith(
+        "without the SSH agent of this terminal. "
+        "Log in with a key that has no passphrase: --identity FILE.\n"
+    )
