@@ -6,6 +6,9 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = []
 
+[project.scripts]
+bcloud-worker = "blendercloud.worker.cli:main"
+
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
