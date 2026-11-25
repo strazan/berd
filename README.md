@@ -2,6 +2,18 @@
 
 Render Blender scenes on cloud GPUs, driven from an AI client.
 
+## Preview page
+
+A local page that always shows the newest preview image, so the scene can be watched in a browser tab while the agent works on it.
+
+```bash
+uv run python -m blendercloud.preview_page <path>
+```
+
+`<path>` is the folder preview images are written to, or one image file that is replaced in place. The command prints the address of the page, `http://127.0.0.1:8765/` unless `--port` picks another port.
+
+The page shows the most recently modified PNG, JPEG or WebP and swaps in each new one once its file has stopped changing. It listens on `127.0.0.1` only. To watch from another machine, forward the port over SSH.
+
 ## Development
 
 Tooling is [uv](https://docs.astral.sh/uv/) 0.13.10; `pyproject.toml` rejects any other version.

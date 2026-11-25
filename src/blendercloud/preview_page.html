@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Blender preview</title>
+    <style>
+      body {
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+        margin: 0;
+        background: #1d1d1d;
+        color: #d0d0d0;
+        font: 13px/1.4 system-ui, sans-serif;
+      }
+      header {
+        padding: 6px 10px;
+        background: #111;
+      }
+      main {
+        flex: 1;
+        min-height: 0;
+      }
+      img {
+        display: block;
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+      }
+    </style>
+  </head>
+  <body>
+    <header role="status">Waiting for the first preview…</header>
+    <main></main>
+    <script>
+      const bar = document.querySelector("header");
+      const stage = document.querySelector("main");
+      let caption = bar.textContent;
+      let wanted = null;
+
+      const events = new EventSource("events");
+      events.onopen = () => {
+        bar.textContent = caption;
+      };
+      events.onerror = () => {
+        bar.textContent = "Disconnected, retrying…";
+      };
+      events.onmessage = async (message) => {
+        const preview = JSON.parse(message.data);
+        const image = new Image();
+        image.alt = preview.name;
+        image.src = "image?v=" + preview.version;
+        wanted = preview.version;
+        try {
+          await image.decode();
+        } catch {
+          return;
+        }
+        if (wanted !== preview.version) {
+          return;
+        }
+        stage.replaceChildren(image);
+        const time = new Date(preview.modified * 1000).toLocaleTimeString();
+        caption = `${preview.name} · ${time}`;
+        bar.textContent = caption;
+      };
+    </script>
+  </body>
+</html>
