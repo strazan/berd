@@ -1,0 +1,12 @@
+[blender]
+version = "5.2.5"
+
+[blender.linux-x86_64]
+archive = "blender-5.2.5-linux-x64.tar.xz"
+sha256 = "6a93f1316ea794dec3027129fbc05f48b368184be25a8f993dd0301a6020a204"
+urls = [
+    "https://download.blender.org/release/Blender5.2/blender-5.2.5-linux-x64.tar.xz",
+    "https://mirror.clarkson.edu/blender/release/Blender5.2/blender-5.2.5-linux-x64.tar.xz",
+    "https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.2/blender-5.2.5-linux-x64.tar.xz",
+    "https://mirrors.dotsrc.org/blender/release/Blender5.2/blender-5.2.5-linux-x64.tar.xz",
+]
