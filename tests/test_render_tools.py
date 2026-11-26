@@ -19,7 +19,8 @@ from mcp.types import CallToolResult, ImageContent, TextContent
 from PIL import Image
 
 from blendercloud import operations
-from blendercloud.backends.local import LocalBackend, closed_key, open_key
+from blendercloud.backends.job_process import closed_key, open_key
+from blendercloud.backends.local import LocalBackend
 from blendercloud.core.job import JobSpec, cancel_key, frame_key, spec_key, video_key
 from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
 from blendercloud.core.local_storage import LocalFolderStorage

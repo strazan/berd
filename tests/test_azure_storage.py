@@ -15,13 +15,13 @@ from azure.core.exceptions import ResourceNotFoundError
 from PIL import Image
 
 from blendercloud.backends.base import job_status
-from blendercloud.backends.local import (
+from blendercloud.backends.job_process import (
     CANCEL,
     RESULT,
-    LocalBackend,
     claim_key,
     closed_key,
 )
+from blendercloud.backends.local import LocalBackend
 from blendercloud.core.azure_storage import AzureBlobStorage, split_container_url
 from blendercloud.core.job import (
     JobSpec,
