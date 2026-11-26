@@ -19,6 +19,10 @@ class ObjectNotFoundError(LookupError):
     pass
 
 
+class ObjectExistsError(Exception):
+    pass
+
+
 @dataclass(frozen=True)
 class StoredObject:
     key: str
@@ -27,6 +31,8 @@ class StoredObject:
 
 class Storage(Protocol):
     def put(self, key: str, data: bytes) -> None: ...
+
+    def create(self, key: str, data: bytes) -> None: ...
 
     def put_file(self, key: str, source: Path) -> None: ...
 

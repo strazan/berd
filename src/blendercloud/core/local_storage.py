@@ -2,7 +2,7 @@ import os
 import shutil
 import stat
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import timedelta
 from operator import attrgetter
@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from blendercloud.core.storage import (
+    ObjectExistsError,
     ObjectNotFoundError,
     StoredObject,
     is_valid_key,
@@ -28,6 +29,20 @@ class LocalFolderStorage:
 
     def put(self, key: str, data: bytes) -> None:
         with self._staged_write(key) as staged:
+            staged.write(data)
+
+    def create(self, key: str, data: bytes) -> None:
+        def link(staged_path: Path, path: Path) -> None:
+            try:
+                path.hardlink_to(staged_path)
+            except FileExistsError as error:
+                if path.is_dir():
+                    raise
+                raise ObjectExistsError(
+                    f"There is already an object at {key!r}"
+                ) from error
+
+        with self._staged_write(key, link) as staged:
             staged.write(data)
 
     def put_file(self, key: str, source: Path) -> None:
@@ -78,7 +93,9 @@ class LocalFolderStorage:
         return path
 
     @contextmanager
-    def _staged_write(self, key: str) -> Iterator[BinaryIO]:
+    def _staged_write(
+        self, key: str, publish: Callable[[Path, Path], object] = Path.replace
+    ) -> Iterator[BinaryIO]:
         path = self._path(key)
         self._staging.mkdir(parents=True, exist_ok=True)
         staged_path = self._staging / uuid.uuid4().hex
@@ -88,6 +105,6 @@ class LocalFolderStorage:
                 staged.flush()
                 os.fsync(staged.fileno())
             path.parent.mkdir(parents=True, exist_ok=True)
-            staged_path.replace(path)
+            publish(staged_path, path)
         finally:
             staged_path.unlink(missing_ok=True)

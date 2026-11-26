@@ -15,7 +15,15 @@ from typing import Any
 import pytest
 
 from blendercloud.backends.base import job_status
-from blendercloud.backends.local import LocalBackend, closed_key, move_once, open_key
+from blendercloud.backends.local import (
+    CANCEL,
+    RESULT,
+    LocalBackend,
+    claim,
+    claim_key,
+    closed_key,
+    open_key,
+)
 from blendercloud.core.job import (
     JobError,
     JobSpec,
@@ -173,11 +181,11 @@ def is_running(process_id: int) -> bool:
     return True
 
 
-def move_together(
-    storage: Storage, together: threading.Barrier, source: str, destination: str
+def claim_together(
+    storage: Storage, together: threading.Barrier, job_id: str, ending: bytes
 ) -> bool:
     together.wait()
-    return move_once(storage, source, destination)
+    return claim(storage, job_id, ending)
 
 
 def started(record: Path) -> list[int]:
@@ -556,8 +564,10 @@ def test_cancel_stops_a_running_render_and_the_job_stays_cancelled(
     assert backend.status(job_id) == JobStatus(JobState.CANCELLED, 0, 2)
     assert keys(storage, job_id) == [
         cancel_key(job_id),
+        claim_key(job_id),
         closed_key(job_id),
         spec_key(job_id),
+        open_key(job_id),
     ]
 
 
@@ -640,19 +650,51 @@ def test_cancel_of_a_failed_job_changes_nothing(
     assert keys(storage, job_id) == before
 
 
-def test_job_that_was_cancelled_can_no_longer_be_closed(storage: Storage) -> None:
+def test_job_that_was_cancelled_can_no_longer_be_claimed_for_a_result(
+    storage: Storage,
+) -> None:
     job_id = "3f9a1c0b77e2"
     storage.put(spec_key(job_id), SPEC.to_json().encode())
     storage.put(open_key(job_id), b"")
 
     LocalBackend(storage).cancel(job_id)
 
-    assert not move_once(storage, open_key(job_id), closed_key(job_id))
-    assert keys(storage, job_id) == [cancel_key(job_id), spec_key(job_id)]
+    assert not claim(storage, job_id, RESULT)
+    assert storage.get(claim_key(job_id)) == CANCEL
+    assert keys(storage, job_id) == [
+        cancel_key(job_id),
+        claim_key(job_id),
+        spec_key(job_id),
+        open_key(job_id),
+    ]
+
+
+def test_job_that_was_claimed_for_a_result_can_no_longer_be_cancelled(
+    storage: Storage,
+) -> None:
+    job_id = "3f9a1c0b77e2"
+    storage.put(spec_key(job_id), SPEC.to_json().encode())
+    storage.put(open_key(job_id), b"")
+    assert claim(storage, job_id, RESULT)
+
+    LocalBackend(storage).cancel(job_id)
+
+    assert storage.get(claim_key(job_id)) == RESULT
+    assert cancel_key(job_id) not in keys(storage, job_id)
+    assert job_status(storage, job_id).state in RUNNING
+
+
+def test_job_that_the_backend_did_not_start_is_not_cancelled(storage: Storage) -> None:
+    job_id = "3f9a1c0b77e2"
+    storage.put(spec_key(job_id), SPEC.to_json().encode())
+
+    LocalBackend(storage).cancel(job_id)
+
+    assert keys(storage, job_id) == [spec_key(job_id)]
 
 
 @pytest.mark.parametrize("renders", [RENDERS_AT_ONCE, FAILS])
-def test_job_process_that_cannot_close_the_job_publishes_no_result(
+def test_job_process_that_cannot_claim_the_job_publishes_no_result(
     storage: Storage,
     stand_in: Callable[[str], Path],
     record: Path,
@@ -661,7 +703,7 @@ def test_job_process_that_cannot_close_the_job_publishes_no_result(
 ) -> None:
     job_id = "3f9a1c0b77e2"
     storage.put(spec_key(job_id), SPEC.to_json().encode())
-    storage.put(closed_key(job_id), b"")
+    assert claim(storage, job_id, RESULT)
     backend = LocalBackend(
         storage, blender=stand_in(renders), ffmpeg=ffmpeg, attempts=1
     )
@@ -670,30 +712,58 @@ def test_job_process_that_cannot_close_the_job_publishes_no_result(
 
     assert video_key(job_id) not in keys(storage, job_id)
     assert error_key(job_id) not in keys(storage, job_id)
+    assert cancel_key(job_id) not in keys(storage, job_id)
+    assert closed_key(job_id) in keys(storage, job_id)
     assert job_status(storage, job_id).state in RUNNING
 
 
-def test_only_one_of_two_moves_of_the_same_object_succeeds(storage: Storage) -> None:
+def test_cancel_that_stopped_after_its_claim_is_finished_by_the_next_cancel(
+    storage: Storage,
+) -> None:
+    job_id = "3f9a1c0b77e2"
+    storage.put(spec_key(job_id), SPEC.to_json().encode())
+    storage.put(open_key(job_id), b"")
+    assert claim(storage, job_id, CANCEL)
+    assert job_status(storage, job_id) == JobStatus(JobState.RENDERING, 0, 2)
+
+    LocalBackend(storage).cancel(job_id)
+
+    assert job_status(storage, job_id) == JobStatus(JobState.CANCELLED, 0, 2)
+
+
+def test_cancel_that_stopped_after_its_claim_is_finished_by_the_job_process(
+    storage: Storage,
+    run_to_the_end: Callable[..., str],
+    stand_in: Callable[[str], Path],
+    record: Path,
+) -> None:
+    backend = LocalBackend(storage, blender=stand_in(NEVER_FINISHES))
+    job_id = run_to_the_end(backend, wait=False)
+    wait_until(lambda: started(record), "the render has started")
+
+    assert claim(storage, job_id, CANCEL)
+    wait_until(lambda: closed_key(job_id) in keys(storage, job_id), "the job is closed")
+
+    assert backend.status(job_id) == JobStatus(JobState.CANCELLED, 0, 2)
+    assert not is_running(started(record)[0])
+    assert ended_on_their_own(record) == []
+
+
+def test_only_one_of_a_cancel_and_a_result_claims_a_job(storage: Storage) -> None:
+    endings = [CANCEL, RESULT]
     with ThreadPoolExecutor(max_workers=2) as pool:
         for round_number in range(300):
-            source = f"race/{round_number}/open"
-            destinations = [
-                f"race/{round_number}/closed",
-                f"race/{round_number}/cancelled",
-            ]
-            storage.put(source, b"")
+            job_id = f"race-{round_number}"
             together = threading.Barrier(2)
 
-            moves = [
-                pool.submit(move_together, storage, together, source, destination)
-                for destination in destinations
+            claims = [
+                pool.submit(claim_together, storage, together, job_id, ending)
+                for ending in endings
             ]
-            moved = [move.result() for move in moves]
+            claimed = [claimant.result() for claimant in claims]
 
-            assert sorted(moved) == [False, True]
-            assert [stored.key for stored in storage.list(f"race/{round_number}/")] == [
-                destinations[moved.index(True)]
-            ]
+            assert sorted(claimed) == [False, True]
+            assert storage.get(claim_key(job_id)) == endings[claimed.index(True)]
 
 
 def test_unknown_job_has_no_status_and_cannot_be_cancelled(storage: Storage) -> None:
