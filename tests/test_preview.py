@@ -22,7 +22,7 @@ RECORDING_WARM_UP = BLENDER_SCRIPTS / "recording_warm_up.py"
 JPEG_MAGIC = b"\xff\xd8\xff"
 PREVIOUS_PREVIEW = b"previous preview"
 FAST = {"samples": 1, "percent": 10}
-WARM_UP_FOLDER = Path("blendercloud") / "gpu-warm-up"
+STATE_FOLDER = Path("blendercloud") / "gpu-warm-up"
 SECOND_BLENDER_SECONDS = 60
 LIMIT_SECONDS = 0.5
 
@@ -303,13 +303,35 @@ class Machine:
     devices: tuple[FakeDevice, ...] = (FakeDevice("METAL"), FakeDevice("CPU", False))
 
 
-def preview_functions_on(
+@dataclass
+class FakeCyclesPreferences(FakePreferences):
+    metalrt: str = "AUTO"
+    bl_rna: SimpleNamespace = field(
+        default_factory=lambda: SimpleNamespace(
+            properties=[
+                SimpleNamespace(
+                    identifier="rna_type", type="POINTER", is_readonly=True
+                ),
+                SimpleNamespace(identifier="metalrt", type="ENUM", is_readonly=False),
+                SimpleNamespace(
+                    identifier="devices", type="COLLECTION", is_readonly=True
+                ),
+            ]
+        )
+    )
+
+
+def warm_up_functions(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    monkeypatch.setitem(sys.modules, "bpy", MagicMock())
+    return runpy.run_path(str(WARM_UP_SCRIPT))["warm_device"].__globals__
+
+
+def gpu_settings_on(
     machine: Machine, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> dict[str, Any]:
-    bpy = MagicMock()
-    bpy.app.version_string, bpy.app.build_hash = machine.blender, machine.build
-    monkeypatch.setitem(sys.modules, "bpy", bpy)
-    names = runpy.run_path(str(PREVIEW_SOURCE))["gpu_settings"].__globals__
+) -> tuple[dict[str, Any], Path]:
+    names = warm_up_functions(monkeypatch)
+    names["bpy"].app.version_string = machine.blender
+    names["bpy"].app.build_hash = machine.build
     names["platform"] = SimpleNamespace(
         system=lambda: machine.system,
         release=lambda: machine.release,
@@ -317,21 +339,13 @@ def preview_functions_on(
         machine=lambda: machine.processor,
     )
     names["NVIDIA_DRIVER"] = tmp_path / "nvidia-driver-version"
+    names["NVIDIA_DRIVER"].unlink(missing_ok=True)
     if machine.driver:
         names["NVIDIA_DRIVER"].write_text(machine.driver)
-    return names
-
-
-def gpu_settings_on(
-    machine: Machine, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> tuple[dict[str, Any], Path]:
-    names = preview_functions_on(machine, monkeypatch, tmp_path)
-    preferences = FakePreferences(machine.backend, list(machine.devices))
-    saved = [
-        (preferences, SimpleNamespace(identifier="metalrt"), machine.metalrt),
-        (object(), SimpleNamespace(identifier="samples"), 32),
-    ]
-    settings = names["gpu_settings"](preferences, saved, machine.backend)
+    preferences = FakeCyclesPreferences(
+        machine.backend, list(machine.devices), machine.metalrt
+    )
+    settings = names["gpu_settings"](preferences, machine.backend)
     return settings, names["state_file_of"](settings)
 
 
@@ -377,6 +391,46 @@ def test_warm_up_counts_only_for_the_blender_system_and_gpu_settings_it_ran_with
     assert state_file_of_the_other.parent == state_file.parent
 
 
+def test_warm_up_still_counts_when_a_device_of_another_backend_is_listed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with_another = Machine(devices=(*Machine().devices, FakeDevice("OPTIX")))
+
+    _, state_file = gpu_settings_on(Machine(), monkeypatch, tmp_path)
+    _, state_file_with_another = gpu_settings_on(with_another, monkeypatch, tmp_path)
+
+    assert state_file_with_another == state_file
+
+
+def test_second_blender_takes_the_backend_the_preferences_and_the_devices_of_the_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    select_gpu = warm_up_functions(monkeypatch)["select_gpu"]
+    devices = [
+        FakeDevice("OPTIX"),
+        FakeDevice("CUDA", id="GPU 0"),
+        FakeDevice("CUDA", id="GPU 1"),
+        FakeDevice("CPU", False, id="CPU"),
+    ]
+    preferences = FakeCyclesPreferences("NONE", devices, metalrt="AUTO")
+    settings = {
+        "backend": "CUDA",
+        "preferences": {"compute_device_type": "NONE", "metalrt": "OFF"},
+        "devices": [["GPU 0", "CUDA", False], ["CPU", "CPU", True]],
+    }
+
+    select_gpu(preferences, settings)
+
+    assert preferences.compute_device_type == "CUDA"
+    assert preferences.metalrt == "OFF"
+    assert [(device.type, device.id, device.use) for device in devices] == [
+        ("OPTIX", "GPU 0", True),
+        ("CUDA", "GPU 0", False),
+        ("CUDA", "GPU 1", True),
+        ("CPU", "CPU", True),
+    ]
+
+
 @pytest.mark.parametrize(
     ("variable", "folder"),
     [("XDG_CACHE_HOME", Path()), ("HOME", Path(".cache"))],
@@ -389,7 +443,7 @@ def test_state_of_a_warm_up_is_kept_next_to_the_kernels_cycles_compiles(
 
     _, state_file = gpu_settings_on(Machine(), monkeypatch, tmp_path)
 
-    assert state_file.parent == tmp_path / folder / WARM_UP_FOLDER
+    assert state_file.parent == tmp_path / folder / STATE_FOLDER
     assert state_file.suffix == ".json"
 
 
@@ -410,7 +464,7 @@ def eventually[T](find: Callable[[], T | None]) -> T:
 
 
 def state_files(cache: Path) -> list[Path]:
-    return sorted((cache / WARM_UP_FOLDER).glob("*.json"))
+    return sorted((cache / STATE_FOLDER).glob("*.json"))
 
 
 def preview_with_a_gpu(
@@ -418,6 +472,7 @@ def preview_with_a_gpu(
     tmp_path: Path,
     cache: Path,
     warm_up_script: Path | None = RECORDING_WARM_UP,
+    gpu: bool = True,
 ) -> dict[str, Any]:
     arguments: dict[str, Any] = dict(FAST)
     if warm_up_script:
@@ -425,10 +480,22 @@ def preview_with_a_gpu(
     case = {
         "source": str(PREVIEW_SOURCE),
         "target": str(tmp_path / "previews" / "latest.jpg"),
-        "preferences": {},
         "arguments": arguments,
+        "gpu": gpu,
     }
     return run_in_blender(blender, "warm_up_scenario.py", case, tmp_path, cache)
+
+
+def second_blender(report: dict[str, Any], script: Path, state_file: Path) -> list[str]:
+    return [
+        report["blender"],
+        "--background",
+        "--factory-startup",
+        "--python",
+        str(script),
+        "--",
+        str(state_file),
+    ]
 
 
 def warm_up_in_a_second_blender(
@@ -436,7 +503,7 @@ def warm_up_in_a_second_blender(
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     state_file = tmp_path / "state.json"
     state_file.write_text(json.dumps(state))
-    case = {"source": str(PREVIEW_SOURCE), "state_file": str(state_file), **options}
+    case = {"source": str(WARM_UP_SCRIPT), "state_file": str(state_file), **options}
     cache = tmp_path / "cache"
     script = "second_blender_scenario.py"
     return start_blender(blender, script, case, tmp_path, cache), state_file
@@ -445,7 +512,7 @@ def warm_up_in_a_second_blender(
 def keep_state(
     cache: Path, first_preview: FirstPreview, state: str, age: float = 0
 ) -> Path:
-    state_file = cache / WARM_UP_FOLDER / first_preview.state_file.name
+    state_file = cache / STATE_FOLDER / first_preview.state_file.name
     state_file.parent.mkdir(parents=True)
     state_file.write_text(json.dumps({**first_preview.start["state"], "state": state}))
     written = time.time() - age
@@ -475,22 +542,17 @@ def test_preview_renders_on_the_cpu_while_the_gpu_has_not_rendered_on_this_machi
     assert report["during"]["cycles"]["device"] == "CPU"
     assert report["during"]["preferences"] == report["before"]["preferences"]
     assert report["after"]["cycles"] == report["before"]["cycles"]
-    assert report["started"] == [str(first_preview.state_file)]
+    assert report["started"] == [
+        second_blender(report, RECORDING_WARM_UP, first_preview.state_file)
+    ]
 
 
-def test_second_blender_is_started_on_its_own_to_warm_the_gpu_up(
+def test_second_blender_starts_on_its_own_with_the_cache_folder_of_the_first(
     first_preview: FirstPreview,
 ) -> None:
     report, start = first_preview.report, first_preview.start
 
-    assert start["arguments"] == [
-        "--background",
-        "--factory-startup",
-        "--python",
-        str(RECORDING_WARM_UP),
-        "--",
-        str(first_preview.state_file),
-    ]
+    assert start["arguments"] == report["started"][0][1:]
     assert start["blender"] == report["blender"]
     assert (start["background"], start["factory_startup"]) == (True, True)
     assert start["session"] != report["session"]
@@ -514,6 +576,7 @@ def test_second_blender_is_told_the_gpu_settings_of_the_first(
         platform.machine(),
     ]
     assert state["preferences"] == preferences
+    assert [state["backend"], True] in [device[1:] for device in state["devices"]]
     assert {(name, kind, use) for name, kind, use in state["devices"]} <= {
         (device["id"], device["type"], device["use"]) for device in devices
     }
@@ -545,6 +608,7 @@ def test_preview_renders_on_the_gpu_once_a_second_blender_has_rendered_on_it(
     ],
 )
 def test_warm_up_that_did_not_get_ready_is_tried_again_after_a_quarter_of_an_hour(
+    monkeypatch: pytest.MonkeyPatch,
     blender: Path,
     tmp_path: Path,
     first_preview: FirstPreview,
@@ -552,15 +616,29 @@ def test_warm_up_that_did_not_get_ready_is_tried_again_after_a_quarter_of_an_hou
     seconds_until_the_next_try: int,
     started: bool,
 ) -> None:
+    retry_seconds = warm_up_functions(monkeypatch)["RETRY_SECONDS"]
     cache = tmp_path / "cache"
-    age = first_preview.report["retry_seconds"] - seconds_until_the_next_try
+    age = retry_seconds - seconds_until_the_next_try
     state_file = keep_state(cache, first_preview, state, age)
 
     report = preview_with_a_gpu(blender, tmp_path, cache)
 
-    assert first_preview.report["retry_seconds"] == 15 * 60
+    again = [second_blender(report, RECORDING_WARM_UP, state_file)]
+    assert retry_seconds == 15 * 60
     assert report["result"]["device"] == "CPU"
-    assert report["started"] == ([str(state_file)] if started else [])
+    assert report["started"] == (again if started else [])
+
+
+def test_preview_without_a_gpu_starts_no_second_blender(
+    blender: Path, tmp_path: Path
+) -> None:
+    cache = tmp_path / "cache"
+
+    report = preview_with_a_gpu(blender, tmp_path, cache, gpu=False)
+
+    assert report["result"]["device"] == "CPU"
+    assert report["started"] == []
+    assert state_files(cache) == []
 
 
 def test_preview_takes_the_gpu_as_it_is_set_when_no_warm_up_script_is_given(
@@ -586,7 +664,7 @@ def test_preview_renders_on_the_cpu_when_the_state_of_the_warm_up_cannot_be_kept
 
     assert report["result"]["device"] == "CPU"
     assert Path(report["result"]["path"]).read_bytes().startswith(JPEG_MAGIC)
-    assert cache.is_file()
+    assert report["started"] == []
 
 
 def test_second_blender_says_when_it_cannot_render_on_the_gpu(
@@ -602,8 +680,10 @@ def test_second_blender_says_when_it_cannot_render_on_the_gpu(
         return state if state["state"] != "warming" else None
 
     state = eventually(outcome)
+    [state_file] = state_files(cache)
     backend = report["backend"]
     assert report["result"]["device"] == "CPU"
+    assert report["started"] == [second_blender(report, WARM_UP_SCRIPT, state_file)]
     assert state["state"] == "failed"
     assert state["error"] == (
         f"RuntimeError: The second Blender rendered on CPU, not on {backend}."

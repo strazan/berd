@@ -7,31 +7,30 @@ from pathlib import Path
 import bpy
 
 FOREVER_SECONDS = 3600
-PREVIEW_SCENARIO = Path(__file__).with_name("preview_scenario.py")
-describe_settings = runpy.run_path(str(PREVIEW_SCENARIO))["describe_settings"]
+SCRIPTS = Path(__file__).parent
+describe_settings = runpy.run_path(str(SCRIPTS / "preview_scenario.py"))[
+    "describe_settings"
+]
+list_a_gpu = runpy.run_path(str(SCRIPTS / "listed_gpu.py"))["list_a_gpu"]
 
 
 def main() -> None:
     case = json.loads(Path(sys.argv[-1]).read_text())
-    names = runpy.run_path(case["source"])["warm_up"].__globals__
-    backend = json.loads(Path(case["state_file"]).read_text())["backend"]
+    warm_up = runpy.run_path(case["source"])["warm_up"]
     report: dict[str, object] = {}
-
-    def claimed_gpu(preferences: bpy.types.AddonPreferences) -> str:
-        return backend
 
     def record_write(*_: object) -> None:
         report["during"] = describe_settings()
 
-    def render_forever(*_: object, **__: object) -> None:
+    def never_get_done(*_: object) -> None:
         time.sleep(FOREVER_SECONDS)
 
-    names["pick_device"] = claimed_gpu
+    list_a_gpu(bpy.context.preferences.addons["cycles"].preferences)
     if "limit_seconds" in case:
-        names["WARM_UP_LIMIT_SECONDS"] = case["limit_seconds"]
-        names["render_preview"] = render_forever
+        warm_up.__globals__["LIMIT_SECONDS"] = case["limit_seconds"]
+        bpy.app.handlers.render_init.append(never_get_done)
     bpy.app.handlers.render_write.append(record_write)
-    names["warm_up"](case["state_file"])
+    warm_up(Path(case["state_file"]))
     Path(case["report"]).write_text(json.dumps(report))
 
 

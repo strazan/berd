@@ -5,8 +5,16 @@ from pathlib import Path
 
 import bpy
 
+WARM_UP_SCRIPT = (
+    Path(__file__).resolve().parents[2]
+    / "src"
+    / "blendercloud"
+    / "blender_scripts"
+    / "warm_gpu.py"
+)
 
-def main() -> None:
+
+def record_the_start() -> None:
     state_file = Path(sys.argv[sys.argv.index("--") + 1])
     start = {
         "arguments": sys.argv[1:],
@@ -22,5 +30,9 @@ def main() -> None:
     partial.replace(state_file.with_suffix(".start"))
 
 
+# The first Blender gets the functions of warm_gpu.py from this file, so the second
+# Blender it starts runs this file, which records the start instead of rendering.
 if __name__ == "__main__":
-    main()
+    record_the_start()
+else:
+    exec(compile(WARM_UP_SCRIPT.read_text(), __file__, "exec"))

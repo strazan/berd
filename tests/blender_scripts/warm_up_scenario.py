@@ -1,59 +1,43 @@
 import json
 import os
 import runpy
+import subprocess
 import sys
 from pathlib import Path
 
 import bpy
 
-GPU_BACKENDS = ("OPTIX", "METAL")
-PREVIEW_SCENARIO = Path(__file__).with_name("preview_scenario.py")
-describe_settings = runpy.run_path(str(PREVIEW_SCENARIO))["describe_settings"]
-
-
-def backend_with_every_gpu_off(preferences: bpy.types.AddonPreferences) -> str:
-    configured = preferences.compute_device_type
-    for backend in GPU_BACKENDS:
-        try:
-            preferences.compute_device_type = backend
-        except TypeError:
-            continue
-        for device in preferences.get_devices_for_type(backend):
-            device.use = False
-        preferences.compute_device_type = configured
-        return backend
-    raise RuntimeError(f"This Blender has none of {GPU_BACKENDS}.")
+SCRIPTS = Path(__file__).parent
+describe_settings = runpy.run_path(str(SCRIPTS / "preview_scenario.py"))[
+    "describe_settings"
+]
+gpus = runpy.run_path(str(SCRIPTS / "listed_gpu.py"))
 
 
 def main() -> None:
     case = json.loads(Path(sys.argv[-1]).read_text())
-    names = runpy.run_path(case["source"])["render_preview"].__globals__
-    render_preview, start_warm_up = names["render_preview"], names["start_warm_up"]
+    render_preview = runpy.run_path(case["source"])["render_preview"]
     preferences = bpy.context.preferences.addons["cycles"].preferences
-    backend = backend_with_every_gpu_off(preferences)
-    started: list[str] = []
+    backend = gpus["list_a_gpu" if case["gpu"] else "switch_gpus_off"](preferences)
+    start_process = subprocess.Popen
+    started: list[list[str]] = []
     report: dict[str, object] = {
         "backend": backend,
         "blender": bpy.app.binary_path,
         "session": os.getsid(0),
-        "retry_seconds": names["WARM_UP_RETRY_SECONDS"],
         "started": started,
     }
 
-    def claimed_gpu(preferences: bpy.types.AddonPreferences) -> str:
-        return backend
-
-    def recorded_start(script: str, state_file: Path, settings: object) -> None:
-        started.append(str(state_file))
-        start_warm_up(script, state_file, settings)
+    def recorded_start(
+        command: list[str], **options: object
+    ) -> subprocess.Popen[bytes]:
+        started.append(command)
+        return start_process(command, **options)
 
     def record_write(*_: object) -> None:
         report["during"] = describe_settings()
 
-    names["pick_device"] = claimed_gpu
-    names["start_warm_up"] = recorded_start
-    for name, value in case["preferences"].items():
-        setattr(preferences, name, value)
+    subprocess.Popen = recorded_start
     bpy.app.handlers.render_write.append(record_write)
     report["before"] = describe_settings()
     try:
