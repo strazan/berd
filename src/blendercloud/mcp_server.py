@@ -3,6 +3,7 @@ import functools
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from datetime import timedelta
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
@@ -154,4 +155,7 @@ def cancel_job(job_id: str) -> dict[str, Any]:
 
 
 def run() -> None:
+    # FastMCP takes no version, and a server without one tells clients the version
+    # of the MCP SDK.
+    server._mcp_server.version = version("blendercloud")
     server.run(transport="stdio")
