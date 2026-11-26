@@ -20,6 +20,8 @@ from blendercloud.backends.local import LocalBackend, closed_key, open_key
 from blendercloud.core.job import (
     JobError,
     JobSpec,
+    JobState,
+    JobStatus,
     cancel_key,
     error_key,
     frame_key,
@@ -549,6 +551,23 @@ def test_status_of_a_job_that_has_ended_does_not_wait(
 
     assert found == operations.status(storage, JOB_ID)
     assert seconds < AT_ONCE_SECONDS
+
+
+@pytest.mark.parametrize(
+    ("first", "found", "moved_on"),
+    [
+        ((JobState.RENDERING, 2), (JobState.RENDERING, 2), False),
+        ((JobState.RENDERING, 2), (JobState.RENDERING, 3), True),
+        ((JobState.RENDERING, 8), (JobState.STITCHING, 8), True),
+        ((JobState.STITCHING, 8), (JobState.STITCHING, 8), False),
+        ((JobState.DONE, 8), (JobState.DONE, 8), True),
+    ],
+    ids=["nothing-new", "another-frame", "another-state", "stitching", "ended"],
+)
+def test_job_has_moved_on_when_its_state_or_its_frames_differ_or_it_has_ended(
+    first: tuple[JobState, int], found: tuple[JobState, int], moved_on: bool
+) -> None:
+    assert operations.moved_on(JobStatus(*first, 8), JobStatus(*found, 8)) is moved_on
 
 
 @pytest.mark.parametrize("wait_seconds", [31, 3600, -1])
