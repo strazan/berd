@@ -3,17 +3,15 @@ import json
 import os
 import sys
 from collections.abc import Sequence
-from pathlib import Path
 from typing import Any
 
 from blendercloud.core.job import Chunk, JobError
-from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.snapshot import SnapshotError
 from blendercloud.core.storage import InvalidKeyError, ObjectNotFoundError, Storage
+from blendercloud.core.storage_setting import STORAGE_VARIABLE, storage_named
 from blendercloud.worker.render_chunk import RenderError, render_chunk
 from blendercloud.worker.stitch import StitchError, stitch
 
-STORAGE_VARIABLE = "BLENDERCLOUD_STORAGE"
 BLENDER_VARIABLE = "BLENDERCLOUD_BLENDER"
 
 
@@ -72,7 +70,7 @@ def parse(arguments: Sequence[str] | None) -> argparse.Namespace:
 def main(arguments: Sequence[str] | None = None) -> int:
     options = parse(arguments)
     try:
-        result = options.run(LocalFolderStorage(Path(options.storage)), options)
+        result = options.run(storage_named(options.storage), options)
     except (
         JobError,
         RenderError,

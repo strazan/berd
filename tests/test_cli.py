@@ -35,11 +35,8 @@ from blendercloud.core.snapshot import (
     scene_key,
 )
 from blendercloud.core.storage import Storage
-from blendercloud.operations import (
-    BLENDER_VARIABLE,
-    FFMPEG_VARIABLE,
-    STORAGE_VARIABLE,
-)
+from blendercloud.core.storage_setting import STORAGE_VARIABLE
+from blendercloud.operations import BLENDER_VARIABLE, FFMPEG_VARIABLE
 
 BCLOUD = Path(sys.executable).with_name("bcloud")
 BCLOUD_TIMEOUT_SECONDS = 120

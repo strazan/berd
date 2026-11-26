@@ -43,7 +43,6 @@ from blendercloud.operations import (
     BLENDER_VARIABLE,
     FFMPEG_VARIABLE,
     MAX_WAIT_SECONDS,
-    STORAGE_VARIABLE,
     OperationError,
 )
 from blendercloud.worker.stitch import MAX_FRAME_RATE_DENOMINATOR
@@ -249,23 +248,6 @@ def backend(
     storage: Storage, stand_in_blender: Path, stand_in_ffmpeg: Path, record: Path
 ) -> LocalBackend:
     return LocalBackend(storage, blender=stand_in_blender, ffmpeg=stand_in_ffmpeg)
-
-
-def test_storage_is_the_named_folder_then_the_variable_then_a_folder_at_home(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.delenv(STORAGE_VARIABLE, raising=False)
-    operations.local_storage().put("default", b"")
-    monkeypatch.setenv(STORAGE_VARIABLE, "~/from-variable")
-    operations.local_storage().put("variable", b"")
-    operations.local_storage(tmp_path / "named").put("named", b"")
-
-    assert sorted(
-        path.relative_to(tmp_path).as_posix()
-        for path in tmp_path.rglob("*")
-        if path.is_file()
-    ) == ["home/blendercloud/default", "home/from-variable/variable", "named/named"]
 
 
 def test_tools_are_the_named_ones_then_the_variables_then_found_by_name(

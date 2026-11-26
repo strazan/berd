@@ -152,6 +152,24 @@ def test_storage_and_blender_come_from_the_environment_when_not_given(
     assert json.loads(capsys.readouterr().out) == {"job": JOB_ID, "rendered": []}
 
 
+def test_tilde_at_the_start_of_the_storage_folder_is_the_home_directory(
+    storage: Storage,
+    storage_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for frame in range(1, 5):
+        storage.put(frame_key(JOB_ID, frame), b"rendered earlier")
+    monkeypatch.setenv("HOME", str(storage_root.parent))
+    monkeypatch.setenv(BLENDER_VARIABLE, NO_BLENDER)
+    render = ["render-chunk", "--job", JOB_ID, "--start", "1", "--end", "4"]
+
+    exit_status = main([*render, "--storage", f"~/{storage_root.name}"])
+
+    assert exit_status == 0
+    assert json.loads(capsys.readouterr().out) == {"job": JOB_ID, "rendered": []}
+
+
 @pytest.mark.parametrize(
     ("arguments", "message"),
     [

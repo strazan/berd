@@ -18,7 +18,8 @@ from mcp.types import CallToolResult, ImageContent, Implementation, TextContent
 
 from blendercloud import mcp_server, operations
 from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
-from blendercloud.operations import STORAGE_VARIABLE, OperationError
+from blendercloud.core.storage_setting import STORAGE_VARIABLE
+from blendercloud.operations import OperationError
 
 BCLOUD = Path(sys.executable).with_name("bcloud")
 MAX_DEFINITION_CHARACTERS = 800
