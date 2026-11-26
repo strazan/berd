@@ -71,7 +71,7 @@ The same operations are plain functions in `blendercloud.operations`: `snapshot`
 - **Where the files are.** The tools run on the machine `bcloud mcp` runs on. With a storage folder, the link of `fetch_video` is a `file://` address on that machine.
 - **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job` as destructive.
 - **Size.** The definitions of all seven tools together stay under 4,000 characters, so they cost a client little context. A test fails when they grow past that.
-- **Order.** [The render-flow skill](agent/README.md#render-flow) teaches an agent which tool to call when, from the open scene to the video.
+- **Order.** [The render-flow skill](agent/README.md#render-flow) teaches an agent which tool to call when, from the open scene to the video. [`bcloud skills`](agent/README.md#installing-the-rule-and-the-skills) installs it for Cursor, Claude Code and Claude Desktop.
 
 ## Preview page
 
