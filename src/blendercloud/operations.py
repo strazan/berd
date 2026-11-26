@@ -27,7 +27,6 @@ from blendercloud.core.job import (
     video_key,
 )
 from blendercloud.core.live_blender import LiveBlender
-from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.snapshot import (
     Manifest,
     PreflightError,
@@ -35,10 +34,9 @@ from blendercloud.core.snapshot import (
     save_snapshot,
 )
 from blendercloud.core.storage import InvalidKeyError, ObjectNotFoundError, Storage
-from blendercloud.worker.cli import BLENDER_VARIABLE, STORAGE_VARIABLE
+from blendercloud.worker.cli import BLENDER_VARIABLE
 
 FFMPEG_VARIABLE = "BLENDERCLOUD_FFMPEG"
-DEFAULT_STORAGE_FOLDER = "blendercloud"
 DEFAULT_LINK_LIFETIME = timedelta(hours=1)
 PREVIEW_SIZES = range(512, 1025)
 DEFAULT_PREVIEW_SIZE = PREVIEW_SIZES[-1]
@@ -63,15 +61,6 @@ class Preview:
     image: bytes
     width: int
     height: int
-
-
-def local_storage(folder: Path | str | None = None) -> LocalFolderStorage:
-    folder = (
-        folder
-        or os.environ.get(STORAGE_VARIABLE)
-        or Path.home() / DEFAULT_STORAGE_FOLDER
-    )
-    return LocalFolderStorage(Path(folder).expanduser())
 
 
 def local_backend(
