@@ -109,7 +109,7 @@ The tests of `bcloud connect` run MCP sessions through an SSH server they start 
 
 Tests reach Blender through the `blender` fixture, which is the path of the executable. It is the fetched build unless `BLENDERCLOUD_BLENDER` points at another one. The `blender_version` fixture is the pinned version. Only Linux x86_64 has a pinned build; on other platforms, install the pinned version and set `BLENDERCLOUD_BLENDER`.
 
-Tests that need a running Blender take the `live_blender` fixture, a `LiveBlender` connected to a headless Blender, or `windowed_blender`, one with a window. A test that opens its own scene file takes `scratch_blender`, a second Blender with a window that no other fixture shares. All three answer on a socket the way the Blender MCP add-on does. The window opens on a virtual display where `xvfb-run` is installed, which Linux without a display needs (`sudo apt-get install xvfb`).
+Tests that need a running Blender take the `live_blender` fixture, a `LiveBlender` connected to a headless Blender, or `windowed_blender`, one with a window. A test that opens its own scene file takes `scratch_blender`, a second Blender with a window that no other fixture shares. All three answer on a socket the way the Blender MCP add-on does. `community_blender` is a headless Blender that answers the way the add-on of `mcp-for-blender` does. The window opens on a virtual display where `xvfb-run` is installed, which Linux without a display needs (`sudo apt-get install xvfb`).
 
 ## Snapshot
 

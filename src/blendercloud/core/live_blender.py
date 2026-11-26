@@ -1,15 +1,23 @@
-import json
+import contextlib
 import os
+import selectors
 import socket
+import threading
+import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Self
+
+from blendercloud.core.wire_formats import WIRE_FORMATS, WireFormat
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 9876
 PORT_VARIABLE = "BLENDER_MCP_PORT"
 CONNECT_TIMEOUT = 5.0
+HANDSHAKE_TIMEOUT = 10.0
 DEFAULT_TIMEOUT = 300.0
-END_OF_MESSAGE = b"\0"
+HELLO = ""
+ONE_RUN_AT_A_TIME = threading.Lock()
 
 
 class BlenderUnreachableError(ConnectionError):
@@ -30,6 +38,7 @@ def exception_in(traceback: str) -> str:
 class LiveBlender:
     port: int = DEFAULT_PORT
     timeout: float = DEFAULT_TIMEOUT
+    handshake_timeout: float = HANDSHAKE_TIMEOUT
 
     @classmethod
     def from_environment(cls) -> Self:
@@ -39,58 +48,92 @@ class LiveBlender:
         return cls(port=int(port))
 
     def run(self, code: str) -> dict[str, Any]:
-        reply = self._exchange({"type": "execute", "code": code, "strict_json": True})
-        if reply.get("status") == "ok" and isinstance(reply.get("result"), dict):
-            return reply["result"]
-        if reply.get("status") == "error" and isinstance(reply.get("message"), str):
-            error = BlenderError(exception_in(reply["message"]))
-            error.add_note(reply["message"])
-            raise error
-        raise BlenderUnreachableError(
-            f"{self._address} did not answer like the MCP add-on of Blender."
-        )
+        with ONE_RUN_AT_A_TIME:
+            answer = self._answer(self._wire_format(), code)
+        if isinstance(answer, dict):
+            status, message = answer.get("status"), answer.get("message")
+            if status == "ok" and isinstance(answer.get("result"), dict):
+                return answer["result"]
+            if status == "error" and isinstance(message, str):
+                error = BlenderError(exception_in(message))
+                error.add_note(message)
+                raise error
+        raise BlenderUnreachableError(self._unlike_an_addon)
 
     @property
     def _address(self) -> str:
         return f"{HOST}:{self.port}"
 
-    def _exchange(self, request: dict[str, Any]) -> dict[str, Any]:
+    @property
+    def _unlike_an_addon(self) -> str:
+        return (
+            f"What listens on {self._address} did not answer like a Blender MCP "
+            "add-on. The add-ons of Blender Lab and of mcp-for-blender are supported."
+        )
+
+    def _wire_format(self) -> WireFormat:
         try:
-            connection = socket.create_connection(
-                (HOST, self.port), timeout=CONNECT_TIMEOUT
+            answered = self._first_answer(WIRE_FORMATS, HELLO, self.handshake_timeout)
+        except TimeoutError as error:
+            raise BlenderUnreachableError(
+                f"Blender on {self._address} did not answer within "
+                f"{self.handshake_timeout:g} seconds. It is busy, or what listens on "
+                "that port is not a Blender MCP add-on."
+            ) from error
+        if answered is None:
+            raise BlenderUnreachableError(self._unlike_an_addon)
+        return answered[0]
+
+    def _answer(self, wire_format: WireFormat, code: str) -> Any:
+        try:
+            answered = self._first_answer([wire_format], code, self.timeout)
+        except TimeoutError as error:
+            raise BlenderUnreachableError(
+                f"Blender on {self._address} did not finish within {self.timeout:g} "
+                "seconds."
+            ) from error
+        if answered is None:
+            raise BlenderUnreachableError(
+                f"Blender on {self._address} ended the connection without a usable "
+                "answer. It may have quit."
             )
+        return answered[1]
+
+    def _first_answer(
+        self, wire_formats: Sequence[WireFormat], code: str, timeout: float
+    ) -> tuple[WireFormat, Any] | None:
+        deadline = time.monotonic() + timeout
+        with contextlib.ExitStack() as stack:
+            selector = stack.enter_context(selectors.DefaultSelector())
+            for wire_format in wire_formats:
+                connection = stack.enter_context(self._connect())
+                with contextlib.suppress(OSError):
+                    connection.sendall(wire_format.request(code))
+                    waiting = (wire_format, bytearray())
+                    selector.register(connection, selectors.EVENT_READ, waiting)
+            while selector.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not (ready := selector.select(remaining)):
+                    raise TimeoutError
+                for key, _ in ready:
+                    wire_format, received = key.data
+                    try:
+                        chunk = key.fileobj.recv(65536)
+                        received += chunk
+                        answer = wire_format.answer(bytes(received))
+                    except (OSError, ValueError):
+                        chunk, answer = b"", None
+                    if answer is not None:
+                        return wire_format, answer
+                    if not chunk:
+                        selector.unregister(key.fileobj)
+        return None
+
+    def _connect(self) -> socket.socket:
+        try:
+            return socket.create_connection((HOST, self.port), timeout=CONNECT_TIMEOUT)
         except OSError as error:
             raise BlenderUnreachableError(
                 f"No Blender is listening on {self._address}. Start Blender with its "
                 f"MCP add-on enabled, or set {PORT_VARIABLE} to the port of the add-on."
             ) from error
-        received = bytearray()
-        try:
-            with connection:
-                connection.settimeout(self.timeout)
-                connection.sendall(json.dumps(request).encode() + END_OF_MESSAGE)
-                while END_OF_MESSAGE not in received:
-                    chunk = connection.recv(65536)
-                    if not chunk:
-                        break
-                    received += chunk
-        except TimeoutError as error:
-            raise BlenderUnreachableError(
-                f"Blender on {self._address} did not answer within {self.timeout:g} "
-                "seconds. It is busy, or the add-on on that port is not the MCP "
-                "add-on of Blender."
-            ) from error
-        except OSError as error:
-            raise BlenderUnreachableError(
-                f"The connection to Blender on {self._address} failed: {error}"
-            ) from error
-        message, end, _ = bytes(received).partition(END_OF_MESSAGE)
-        try:
-            reply = json.loads(message) if end else None
-        except ValueError:
-            reply = None
-        if not isinstance(reply, dict):
-            raise BlenderUnreachableError(
-                f"{self._address} closed the connection without a complete answer."
-            )
-        return reply

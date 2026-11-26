@@ -4,6 +4,7 @@ import io
 import json
 import os
 import shlex
+import socket
 import sys
 import threading
 import time
@@ -110,6 +111,7 @@ DescribeImage = Callable[[bytes], dict[str, Any]]
 AddonAnswering = Callable[
     [bytes | None], AbstractContextManager[tuple[int, list[bytes]]]
 ]
+Service = Callable[[Callable[[socket.socket], None]], AbstractContextManager[int]]
 
 
 def in_session[T](
@@ -300,10 +302,13 @@ def test_look_is_listed_as_a_read_only_tool_with_two_modes(unused_port: int) -> 
     assert len(definition) < MAX_DEFINITION_CHARACTERS
 
 
+@pytest.mark.parametrize("fixture", ["live_blender", "community_blender"])
 def test_look_returns_a_render_of_the_scene_as_an_image(
-    live_blender: LiveBlender, describe_image: DescribeImage
+    request: pytest.FixtureRequest, describe_image: DescribeImage, fixture: str
 ) -> None:
-    image = image_in(call_look(live_blender.port, "render"))
+    blender: LiveBlender = request.getfixturevalue(fixture)
+
+    image = image_in(call_look(blender.port, "render"))
 
     description = describe_image(image)
     assert description["format"] == "JPEG"
@@ -326,6 +331,16 @@ def test_look_says_when_no_blender_is_listening(unused_port: int) -> None:
     error = error_in(call_look(unused_port, "render"))
 
     assert f"No Blender is listening on 127.0.0.1:{unused_port}" in error
+
+
+def test_look_says_when_what_listens_is_not_an_addon(service: Service) -> None:
+    def hang_up(connection: socket.socket) -> None:
+        pass
+
+    with service(hang_up) as port:
+        error = error_in(call_look(port, "render"))
+
+    assert f"What listens on 127.0.0.1:{port} did not answer like" in error
 
 
 def test_look_passes_on_the_error_blender_reports(live_blender: LiveBlender) -> None:

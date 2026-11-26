@@ -16,12 +16,15 @@ from typing import Any
 import pytest
 
 import fetch_blender
-from blendercloud.core.live_blender import LiveBlender
+from blendercloud.core.live_blender import HELLO, LiveBlender
+from blendercloud.core.wire_formats import OFFICIAL
 
 BLENDER_OVERRIDE_VARIABLE = "BLENDERCLOUD_BLENDER"
 BLENDER_TIMEOUT_SECONDS = 120
 BLENDER_SCRIPTS = Path(__file__).resolve().parent / "blender_scripts"
 XVFB_SCREEN = "-screen 0 1280x800x24"
+HELLO_REQUEST = OFFICIAL.request(HELLO)
+HELLO_ANSWER = b'{"status": "ok", "result": {}}\0'
 SCENE_SIZE = (96, 54)
 BUILD_SCENE = """
 import sys
@@ -52,6 +55,7 @@ VIDEO_STREAM_ENTRIES = (
 AddonAnswering = Callable[
     [bytes | None], AbstractContextManager[tuple[int, list[bytes]]]
 ]
+Service = Callable[[Callable[[socket.socket], None]], AbstractContextManager[int]]
 
 
 def media_tool(name: str) -> Path:
@@ -163,7 +167,9 @@ def probe_video() -> Callable[[Path], dict[str, Any]]:
     return probe
 
 
-def serve_blender(command: list[str | Path], folder: Path) -> Iterator[LiveBlender]:
+def serve_blender(
+    command: list[str | Path], folder: Path, addon: str = "mcp_addon.py"
+) -> Iterator[LiveBlender]:
     port_file = folder / "port"
     log_file = folder / "blender.log"
     temporary = folder / "tmp"
@@ -174,7 +180,7 @@ def serve_blender(command: list[str | Path], folder: Path) -> Iterator[LiveBlend
                 *command,
                 "--factory-startup",
                 "--python",
-                BLENDER_SCRIPTS / "mcp_addon.py",
+                BLENDER_SCRIPTS / addon,
                 "--",
                 port_file,
             ],
@@ -202,6 +208,15 @@ def live_blender(
 ) -> Iterator[LiveBlender]:
     folder = tmp_path_factory.mktemp("live-blender")
     yield from serve_blender([blender, "--background"], folder)
+
+
+@pytest.fixture(scope="session")
+def community_blender(
+    blender: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[LiveBlender]:
+    folder = tmp_path_factory.mktemp("community-blender")
+    command = [blender, "--background"]
+    yield from serve_blender(command, folder, addon="community_addon.py")
 
 
 def on_a_display(blender: Path) -> list[str | Path]:
@@ -251,34 +266,60 @@ def unused_port() -> int:
 
 
 @contextmanager
+def serving(handle: Callable[[socket.socket], None]) -> Iterator[int]:
+    stopped = threading.Event()
+
+    def serve(connection: socket.socket) -> None:
+        with connection, contextlib.suppress(OSError):
+            handle(connection)
+
+    def accept() -> None:
+        while not stopped.is_set():
+            with contextlib.suppress(TimeoutError):
+                connection, _ = listener.accept()
+                threads.append(threading.Thread(target=serve, args=(connection,)))
+                threads[-1].start()
+
+    threads = [threading.Thread(target=accept)]
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(0.05)
+        threads[0].start()
+        try:
+            yield listener.getsockname()[1]
+        finally:
+            stopped.set()
+            for thread in threads:
+                thread.join()
+
+
+@pytest.fixture
+def service() -> Service:
+    return serving
+
+
+@contextmanager
 def answering(answer: bytes | None) -> Iterator[tuple[int, list[bytes]]]:
     requests: list[bytes] = []
-    client_is_done = threading.Event()
 
-    def serve() -> None:
-        connection, _ = listener.accept()
-        with connection:
-            request = bytearray()
-            while not request.endswith(b"\0"):
-                chunk = connection.recv(65536)
-                if not chunk:
-                    return
-                request += chunk
-            requests.append(bytes(request))
-            if answer is None:
-                client_is_done.wait()
-            else:
-                connection.sendall(answer)
+    def handle(connection: socket.socket) -> None:
+        request = bytearray()
+        while not request.endswith(b"\0"):
+            chunk = connection.recv(65536)
+            if not chunk:
+                return
+            request += chunk
+        if request == HELLO_REQUEST:
+            connection.sendall(HELLO_ANSWER)
+            return
+        requests.append(bytes(request))
+        if answer is not None:
+            connection.sendall(answer)
+            return
+        while connection.recv(65536):
+            pass
 
-    with socket.create_server(("127.0.0.1", 0)) as listener:
-        listener.settimeout(10)
-        thread = threading.Thread(target=serve)
-        thread.start()
-        try:
-            yield listener.getsockname()[1], requests
-        finally:
-            client_is_done.set()
-            thread.join()
+    with serving(handle) as port:
+        yield port, requests
 
 
 @pytest.fixture

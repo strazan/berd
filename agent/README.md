@@ -44,15 +44,26 @@ Mode `render`:
 
 ### How it reaches Blender
 
-`bcloud mcp` runs on the machine Blender runs on, as the same user. It sends its own code straight to the socket of the Blender MCP add-on (the official one, from Blender Lab) and reads the image file Blender writes. No Blender MCP server is involved, so `look` works with or without one running.
+`bcloud mcp` runs on the machine Blender runs on, as the same user. It sends its own code straight to the socket of the MCP add-on in Blender and reads the image file Blender writes. No Blender MCP server is involved, so `look` works with or without one running.
+
+It works with both add-ons, and nothing has to be set to say which one Blender has:
+
+| Add-on | Comes with |
+| --- | --- |
+| MCP, from Blender Lab | The official Blender MCP server |
+| MCP for Blender | `mcp-for-blender`, the community server |
+
+- **Finding the add-on.** Before each look, `bcloud` asks the add-on to run nothing, once in the format of each add-on, and goes on in the format that gets an answer. The code of the look is sent once, in that format.
+- **No answer.** When neither request is answered within 10 seconds, `look` fails and says that Blender is busy or that what listens on the port is not a Blender MCP add-on. A port that nothing listens on is reported at once.
+- **One at a time.** Blender runs one request at a time, so looks that are asked for together wait for each other inside `bcloud`.
+- **Safe mode of `mcp-for-blender`.** `look` works with safe mode on and off. Safe mode is a check in the MCP server of `mcp-for-blender`, on the code a model asks that server to run. `look` does not pass through that server, and a model cannot give it code: the model chooses a mode, and `bcloud` sends code of its own.
 
 | Setting | Value |
 | --- | --- |
 | Address of the add-on | `127.0.0.1`, always |
-| Port | `BLENDER_MCP_PORT`, the variable the Blender MCP server reads too. Default 9876 |
+| Port | `BLENDER_MCP_PORT`, the variable the official Blender MCP server reads too. Default 9876, the default of both add-ons |
+| Time for the add-on to answer at all | 10 seconds |
 | Time allowed for one look | 300 seconds |
-
-The add-on of `mcp-for-blender` speaks another protocol and is not supported: with it, `look` waits out the 300 seconds and reports that Blender did not answer.
 
 `bcloud mcp` speaks MCP over stdio only. It has no option that makes it listen on a network port.
 
