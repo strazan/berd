@@ -47,6 +47,7 @@ WAIT_SECONDS = 120
 MAX_MEAN_CHANNEL_ERROR = 6
 LATER_SECONDS = 0.3
 SOON_SECONDS = 1.5
+TIMES = ("seconds_running", "seconds_left")
 JOB_ID = "5c07d2e9a1b4"
 SNAPSHOT_ID = "3f9a1c0b77e2"
 SPEC = JobSpec(
@@ -128,6 +129,10 @@ def store_job(storage: Storage, frames: tuple[int, ...] = ()) -> None:
     storage.put(spec_key(JOB_ID), SPEC.to_json().encode())
     for frame in frames:
         storage.put(frame_key(JOB_ID, frame), frame_image())
+
+
+def progress(status: dict[str, Any]) -> dict[str, Any]:
+    return {name: value for name, value in status.items() if name not in TIMES}
 
 
 def keys(storage: Storage, job_id: str) -> list[str]:
@@ -267,13 +272,23 @@ def test_open_scene_goes_from_snapshot_to_a_playable_video_through_the_verbs(
         "frame_rate": 24 / 1.001,
     }
     assert seen[0]["state"] == "rendering"
-    assert seen[-1] == {
+    assert progress(seen[-1]) == {
         "job_id": job_id,
         "state": "done",
         "frames_done": 24,
         "frames_total": 24,
         "last_error": None,
     }
+    assert seen[-1]["seconds_left"] is None
+    assert 0 < seen[-1]["seconds_running"] <= WAIT_SECONDS
+    assert [status["seconds_running"] for status in seen] == sorted(
+        status["seconds_running"] for status in seen
+    )
+    assert all(
+        (status["seconds_left"] is not None)
+        == (status["state"] == "rendering" and status["frames_done"] > 0)
+        for status in seen
+    )
     assert [status["frames_done"] for status in seen] == sorted(
         status["frames_done"] for status in seen
     )
@@ -382,13 +397,33 @@ def test_status_reads_the_job_from_the_storage_folder_of_the_variable(
     exit_status, out, error = bcloud("status", JOB_ID)
 
     assert (exit_status, error) == (0, "")
-    assert json.loads(out) == {
+    assert progress(json.loads(out)) == {
         "job_id": JOB_ID,
         "state": "rendering",
         "frames_done": 2,
         "frames_total": 8,
         "last_error": None,
     }
+
+
+def test_status_prints_how_long_the_job_has_run_and_about_how_long_the_rest_takes(
+    storage: Storage, storage_root: Path, bcloud: Bcloud
+) -> None:
+    store_job(storage, frames=(3, 4))
+    now = datetime.now(UTC)
+    for key, seconds_ago in (
+        (spec_key(JOB_ID), 100),
+        (frame_key(JOB_ID, 3), 70),
+        (frame_key(JOB_ID, 4), 40),
+    ):
+        written = (now - timedelta(seconds=seconds_ago)).timestamp()
+        os.utime(storage_root / key, (written, written))
+
+    _, out, _ = bcloud("status", JOB_ID)
+
+    printed = json.loads(out)
+    assert 100 <= printed["seconds_running"] <= 100 + SOON_SECONDS
+    assert printed["seconds_left"] == 60 / 2 * 6
 
 
 def test_status_waits_for_another_state_only_when_it_is_asked_to(
@@ -408,7 +443,7 @@ def test_status_waits_for_another_state_only_when_it_is_asked_to(
     assert json.loads(at_once)["state"] == "rendering"
     assert answered - started < LATER_SECONDS
     assert (exit_status, error) == (0, "")
-    assert json.loads(waited) == {
+    assert progress(json.loads(waited)) == {
         "job_id": JOB_ID,
         "state": "cancelled",
         "frames_done": 2,
@@ -586,7 +621,7 @@ def test_cancel_marks_the_job_as_cancelled_and_prints_its_state(
     exit_status, out, _ = bcloud("cancel", JOB_ID)
 
     assert exit_status == 0
-    assert json.loads(out) == {
+    assert progress(json.loads(out)) == {
         "job_id": JOB_ID,
         "state": "cancelled",
         "frames_done": 1,

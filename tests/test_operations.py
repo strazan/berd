@@ -10,6 +10,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 from urllib.parse import unquote, urlparse
 
 import pytest
@@ -37,7 +38,7 @@ from blendercloud.core.snapshot import (
     read_manifest,
     scene_key,
 )
-from blendercloud.core.storage import Storage
+from blendercloud.core.storage import Storage, StoredObject
 from blendercloud.operations import (
     BLENDER_VARIABLE,
     FFMPEG_VARIABLE,
@@ -74,6 +75,8 @@ SPEC = JobSpec(
 )
 WAIT_SECONDS = 120
 AT_ONCE_SECONDS = 0.5
+TIMES = ("seconds_running", "seconds_left")
+FRAME_SECONDS = 1.2
 LATER_SECONDS = 0.3
 SOON_SECONDS = 1.5
 RECORD_VARIABLE = "STAND_IN_RECORD"
@@ -115,6 +118,18 @@ class RecordsLinks(LocalFolderStorage):
         return super().link(key, expires_in)
 
 
+class KeepsNoTimes(LocalFolderStorage):
+    def __init__(self, root: Path, of: str = "") -> None:
+        super().__init__(root)
+        self.of = of
+
+    def list(self, prefix: str = "") -> list[StoredObject]:
+        return [
+            StoredObject(stored.key, stored.size) if self.of in stored.key else stored
+            for stored in super().list(prefix)
+        ]
+
+
 def wait_until(condition: Callable[[], bool], what: str) -> None:
     deadline = time.monotonic() + WAIT_SECONDS
     while not condition():
@@ -149,6 +164,14 @@ def is_running(process_id: int) -> bool:
 
 def keys(storage: Storage) -> set[str]:
     return {stored.key for stored in storage.list("jobs/")}
+
+
+def progress(status: dict[str, Any]) -> dict[str, Any]:
+    return {name: value for name, value in status.items() if name not in TIMES}
+
+
+def write_at(tmp_path: Path, key: str, time: datetime) -> None:
+    os.utime(tmp_path / "storage" / key, (time.timestamp(), time.timestamp()))
 
 
 def png(
@@ -324,7 +347,7 @@ def test_submit_starts_a_job_with_the_frames_and_the_frame_rate_of_the_snapshot(
         MAX_FRAME_RATE_DENOMINATOR
     ) == Fraction(24000, 1001)
     wait_until(record.exists, "the render has started")
-    assert operations.status(storage, job_id) == {
+    assert progress(operations.status(storage, job_id)) == {
         "job_id": job_id,
         "state": "rendering",
         "frames_done": 0,
@@ -455,10 +478,10 @@ def test_tool_named_without_a_folder_is_looked_up_on_path(
 
 def test_status_tells_the_state_the_frames_and_the_last_error(storage: Storage) -> None:
     store_job(storage, frames=(3, 4, 7))
-    rendering = operations.status(storage, JOB_ID)
+    rendering = progress(operations.status(storage, JOB_ID))
     storage.put(error_key(JOB_ID), b"Rendering frames 3 to 10 failed")
 
-    failed = operations.status(storage, JOB_ID)
+    failed = progress(operations.status(storage, JOB_ID))
 
     assert rendering == {
         "job_id": JOB_ID,
@@ -474,6 +497,89 @@ def test_status_tells_the_state_the_frames_and_the_last_error(storage: Storage) 
     }
     assert type(failed["state"]) is str
     assert json.loads(json.dumps(failed)) == failed
+
+
+def test_status_tells_how_long_a_job_has_run_and_about_how_long_the_rest_takes(
+    storage: Storage, tmp_path: Path
+) -> None:
+    store_job(storage, frames=(3, 4))
+    now = datetime.now(UTC)
+    write_at(tmp_path, spec_key(JOB_ID), now - timedelta(seconds=100))
+    write_at(tmp_path, frame_key(JOB_ID, 3), now - timedelta(seconds=70))
+    write_at(tmp_path, frame_key(JOB_ID, 4), now - timedelta(seconds=40))
+
+    found = operations.status(storage, JOB_ID)
+
+    assert set(found) - set(progress(found)) == {"seconds_running", "seconds_left"}
+    assert 100 <= found["seconds_running"] <= 100 + SOON_SECONDS
+    assert found["seconds_left"] == 60 / 2 * 6
+    assert json.loads(json.dumps(found)) == found
+
+
+def test_status_tells_the_times_from_what_any_storage_keeps(
+    each_storage: Storage,
+) -> None:
+    each_storage.put(spec_key(JOB_ID), SPEC.to_json().encode())
+    time.sleep(FRAME_SECONDS)
+    each_storage.put(f"jobs/{JOB_ID}/incoming/5f2c/frame_0003.png", png())
+    each_storage.rename(
+        f"jobs/{JOB_ID}/incoming/5f2c/frame_0003.png", frame_key(JOB_ID, 3)
+    )
+
+    rendering = operations.status(each_storage, JOB_ID)
+    time.sleep(FRAME_SECONDS)
+    each_storage.put(error_key(JOB_ID), b"Rendering frames 3 to 10 failed")
+    failed = operations.status(each_storage, JOB_ID)
+    time.sleep(FRAME_SECONDS)
+
+    assert 1 <= rendering["seconds_running"] <= 1 + 2 * SOON_SECONDS
+    assert 7 * 1 <= rendering["seconds_left"] <= 7 * (1 + 2 * SOON_SECONDS)
+    assert 2 <= failed["seconds_running"] <= 2 + 2 * SOON_SECONDS
+    assert failed["seconds_left"] is None
+    assert operations.status(each_storage, JOB_ID) == failed
+
+
+def test_status_has_no_times_with_a_storage_that_keeps_none(tmp_path: Path) -> None:
+    storage = KeepsNoTimes(tmp_path / "storage")
+    store_job(storage, frames=(3, 4))
+
+    found = operations.status(storage, JOB_ID)
+
+    assert (found["seconds_running"], found["seconds_left"]) == (None, None)
+    assert (found["state"], found["frames_done"]) == ("rendering", 2)
+
+
+def test_status_estimates_nothing_with_a_storage_that_keeps_no_times_of_the_frames(
+    tmp_path: Path,
+) -> None:
+    storage = KeepsNoTimes(tmp_path / "storage", of="/frames/")
+    store_job(storage, frames=(3, 4))
+    write_at(tmp_path, spec_key(JOB_ID), datetime.now(UTC) - timedelta(seconds=100))
+
+    found = operations.status(storage, JOB_ID)
+
+    assert 100 <= found["seconds_running"] <= 100 + SOON_SECONDS
+    assert (found["frames_done"], found["seconds_left"]) == (2, None)
+
+
+def test_status_of_a_job_that_has_ended_tells_how_long_it_ran_and_nothing_left(
+    storage: Storage, tmp_path: Path
+) -> None:
+    store_job(storage, frames=SPEC.frames)
+    storage.put(video_key(JOB_ID), b"the video")
+    submitted = datetime.now(UTC) - timedelta(hours=3)
+    for key in keys(storage):
+        write_at(tmp_path, key, submitted + timedelta(seconds=200))
+    write_at(tmp_path, spec_key(JOB_ID), submitted)
+    write_at(tmp_path, video_key(JOB_ID), submitted + timedelta(seconds=250))
+
+    found = operations.status(storage, JOB_ID)
+
+    assert (found["state"], found["seconds_running"], found["seconds_left"]) == (
+        "done",
+        250,
+        None,
+    )
 
 
 def test_status_answers_at_once_unless_it_is_asked_to_wait(storage: Storage) -> None:
@@ -533,7 +639,7 @@ def test_status_that_waits_answers_after_the_wait_when_the_state_has_not_changed
 
     found, seconds = timed(lambda: operations.status(storage, JOB_ID, 1))
 
-    assert found == operations.status(storage, JOB_ID)
+    assert progress(found) == progress(operations.status(storage, JOB_ID))
     assert 1 <= seconds < 1 + AT_ONCE_SECONDS
 
 
@@ -625,17 +731,19 @@ def test_cancel_stops_a_running_job_and_returns_its_state(
 
     cancelled = operations.cancel(backend, job_id)
 
-    assert cancelled == {
+    assert progress(cancelled) == {
         "job_id": job_id,
         "state": "cancelled",
         "frames_done": 0,
         "frames_total": 8,
         "last_error": None,
     }
+    assert cancelled["seconds_left"] is None
+    assert 0 <= cancelled["seconds_running"] < WAIT_SECONDS
     wait_until(lambda: closed_key(job_id) in keys(storage), "the job has ended")
     assert not is_running(int(record.read_text()))
-    assert operations.status(storage, job_id) == cancelled
-    assert operations.cancel(backend, job_id) == cancelled
+    assert progress(operations.status(storage, job_id)) == progress(cancelled)
+    assert progress(operations.cancel(backend, job_id)) == progress(cancelled)
 
 
 def test_cancel_of_a_finished_job_returns_it_as_done(storage: Storage) -> None:
