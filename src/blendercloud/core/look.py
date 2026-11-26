@@ -1,15 +1,17 @@
 from dataclasses import dataclass
-from importlib.resources import files
 from pathlib import Path
 from typing import Literal
 
+from blendercloud import blender_scripts
 from blendercloud.core.live_blender import LiveBlender
 
 Mode = Literal["viewport", "render"]
 
-FUNCTIONS: dict[Mode, tuple[str, str]] = {
-    "viewport": ("viewport.py", "capture_viewport"),
-    "render": ("preview.py", "render_preview"),
+SCRIPTS = Path(blender_scripts.__file__).parent
+WARM_UP_SCRIPT = SCRIPTS / "warm_gpu.py"
+CALLS: dict[Mode, tuple[str, str]] = {
+    "viewport": ("viewport.py", "capture_viewport()"),
+    "render": ("preview.py", f"render_preview(warm_up_script={str(WARM_UP_SCRIPT)!r})"),
 }
 
 
@@ -21,9 +23,9 @@ class Look:
 
 
 def look(mode: Mode, blender: LiveBlender | None = None) -> Look:
-    script, function = FUNCTIONS[mode]
-    source = files("blendercloud.blender_scripts").joinpath(script).read_text()
+    script, call = CALLS[mode]
+    source = (SCRIPTS / script).read_text()
     blender = blender or LiveBlender.from_environment()
-    result = blender.run(f"{source}\n\nresult = {function}()\n")
+    result = blender.run(f"{source}\n\nresult = {call}\n")
     path = Path(result["path"])
     return Look(image=path.read_bytes(), path=path, seconds=result["seconds"])
