@@ -1,4 +1,5 @@
 import threading
+import time
 import urllib.request
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -10,6 +11,7 @@ import pytest
 from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.storage import (
     InvalidKeyError,
+    ObjectExistsError,
     ObjectNotFoundError,
     Storage,
     StoredObject,
@@ -19,6 +21,7 @@ from blendercloud.core.storage import (
 
 LINK_LIFETIME = timedelta(minutes=5)
 CLOCK_TOLERANCE = timedelta(seconds=2)
+CREATE_ROUNDS = 40
 
 
 @pytest.fixture
@@ -58,6 +61,84 @@ def test_put_replaces_an_existing_object(storage: Storage) -> None:
     storage.put("jobs/a/job.json", b"second")
 
     assert storage.get("jobs/a/job.json") == b"second"
+
+
+def test_create_stores_an_object_where_there_is_none(storage: Storage) -> None:
+    storage.create("jobs/a/claim", b"cancel")
+
+    assert storage.get("jobs/a/claim") == b"cancel"
+    assert list(storage.list()) == [StoredObject("jobs/a/claim", 6)]
+
+
+@pytest.mark.parametrize("written_with", ["put", "create"])
+def test_create_refuses_a_key_that_has_an_object_and_keeps_that_object(
+    storage: Storage, written_with: str
+) -> None:
+    getattr(storage, written_with)("jobs/a/claim", b"first")
+
+    with pytest.raises(ObjectExistsError):
+        storage.create("jobs/a/claim", b"second")
+
+    assert storage.get("jobs/a/claim") == b"first"
+    assert list(storage.list()) == [StoredObject("jobs/a/claim", 5)]
+
+
+def test_only_one_create_of_a_key_succeeds_when_several_run_at_once(
+    storage: Storage,
+) -> None:
+    contenders = [b"cancel", b"job", b"third", b"fourth"]
+
+    def create_together(together: threading.Barrier, key: str, data: bytes) -> bool:
+        together.wait()
+        try:
+            storage.create(key, data)
+        except ObjectExistsError:
+            return False
+        return True
+
+    with ThreadPoolExecutor(max_workers=len(contenders)) as pool:
+        for round_number in range(CREATE_ROUNDS):
+            key = f"race/{round_number}/claim"
+            together = threading.Barrier(len(contenders))
+
+            creates = [
+                pool.submit(create_together, together, key, data) for data in contenders
+            ]
+            created = [create.result() for create in creates]
+
+            assert sorted(created) == [False, False, False, True]
+            assert storage.get(key) == contenders[created.index(True)]
+
+
+def test_a_reader_sees_an_object_being_created_only_as_a_whole(
+    storage: Storage,
+) -> None:
+    data = bytes([1]) * 1_000_000
+    created = threading.Event()
+
+    def sizes_of_partial_reads() -> list[int]:
+        sizes = []
+        round_number = 0
+        while not created.is_set():
+            try:
+                found = storage.get(f"whole/{round_number}.bin")
+            except ObjectNotFoundError:
+                time.sleep(0)
+                continue
+            if found != data:
+                sizes.append(len(found))
+            round_number += 1
+        return sizes
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        reader = executor.submit(sizes_of_partial_reads)
+        try:
+            for round_number in range(CREATE_ROUNDS):
+                storage.create(f"whole/{round_number}.bin", data)
+        finally:
+            created.set()
+
+    assert reader.result() == []
 
 
 def test_get_file_writes_what_put_file_stored(
@@ -258,6 +339,8 @@ def test_every_operation_rejects_an_invalid_key(
 
     with pytest.raises(InvalidKeyError):
         storage.put("../escape.bin", b"data")
+    with pytest.raises(InvalidKeyError):
+        storage.create("../escape.bin", b"data")
     with pytest.raises(InvalidKeyError):
         storage.put_file("../escape.bin", source)
     with pytest.raises(InvalidKeyError):

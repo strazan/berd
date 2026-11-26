@@ -9,7 +9,11 @@ from typing import BinaryIO
 import pytest
 
 from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.storage import InvalidKeyError, StoredObject
+from blendercloud.core.storage import (
+    InvalidKeyError,
+    ObjectExistsError,
+    StoredObject,
+)
 
 WRITTEN = datetime(2026, 11, 25, 23, 10, tzinfo=UTC)
 
@@ -71,6 +75,30 @@ def test_a_write_that_fails_midway_leaves_only_the_previous_object(
 
     assert storage.get("frames/0001.png") == b"previous"
     assert files_under(root) == ["frames/0001.png"]
+
+
+def test_create_leaves_no_second_file_behind(
+    storage: LocalFolderStorage, root: Path
+) -> None:
+    storage.create("jobs/a/claim", b"cancel")
+    with pytest.raises(ObjectExistsError):
+        storage.create("jobs/a/claim", b"job")
+
+    assert files_under(root) == ["jobs/a/claim"]
+    assert (root / "jobs" / "a" / "claim").stat().st_nlink == 1
+
+
+def test_create_of_a_key_that_other_keys_start_with_fails_as_put_does(
+    storage: LocalFolderStorage, root: Path
+) -> None:
+    storage.put("jobs/a/job.json", b"{}")
+
+    with pytest.raises(OSError):
+        storage.put("jobs/a", b"data")
+    with pytest.raises(OSError):
+        storage.create("jobs/a", b"data")
+
+    assert files_under(root) == ["jobs/a/job.json"]
 
 
 def test_list_skips_files_that_are_not_objects(
