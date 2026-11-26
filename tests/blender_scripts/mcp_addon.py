@@ -1,5 +1,5 @@
-import contextlib
 import json
+import select
 import socket
 import sys
 import traceback
@@ -9,6 +9,8 @@ import bpy
 
 END_OF_MESSAGE = b"\0"
 POLL_SECONDS = 0.05
+FOLLOW_UP_SECONDS = 0.05
+REQUESTS_PER_POLL = 2
 
 
 def execute(request: bytes) -> dict[str, object]:
@@ -32,7 +34,7 @@ def execute(request: bytes) -> dict[str, object]:
     return {"status": "ok", "result": result}
 
 
-def answer(listener: socket.socket) -> None:
+def answer(listener: socket.socket) -> bool:
     connection, _ = listener.accept()
     with connection:
         connection.settimeout(10)
@@ -40,10 +42,11 @@ def answer(listener: socket.socket) -> None:
         while END_OF_MESSAGE not in request:
             chunk = connection.recv(65536)
             if not chunk:
-                return
+                return False
             request += chunk
         reply = execute(bytes(request).partition(END_OF_MESSAGE)[0])
         connection.sendall(json.dumps(reply).encode() + END_OF_MESSAGE)
+    return True
 
 
 def viewport_is_laid_out() -> bool:
@@ -70,13 +73,16 @@ def main() -> None:
         while True:
             answer(listener)
 
-    listener.setblocking(False)
-
     def poll() -> float:
         if not port_file.exists() and viewport_is_laid_out():
             announce()
-        with contextlib.suppress(BlockingIOError):
-            answer(listener)
+        answered, wait = 0, 0.0
+        while (
+            answered < REQUESTS_PER_POLL and select.select([listener], [], [], wait)[0]
+        ):
+            if answer(listener):
+                answered += 1
+                wait = FOLLOW_UP_SECONDS
         return POLL_SECONDS
 
     bpy.app.timers.register(poll, persistent=True)
