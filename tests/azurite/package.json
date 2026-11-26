@@ -1,0 +1,8 @@
+{
+  "name": "blendercloud-storage-emulator",
+  "private": true,
+  "description": "Azurite, the Azure Storage emulator the storage tests run against",
+  "dependencies": {
+    "azurite": "3.38.0"
+  }
+}
