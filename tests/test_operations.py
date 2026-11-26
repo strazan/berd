@@ -485,42 +485,47 @@ def test_status_answers_at_once_unless_it_is_asked_to_wait(storage: Storage) -> 
     assert seconds < AT_ONCE_SECONDS
 
 
-def test_status_that_waits_answers_as_soon_as_another_frame_is_done(
+def test_status_that_waits_is_not_ended_by_a_frame_and_shows_it_when_the_wait_ends(
     storage: Storage,
 ) -> None:
     store_job(storage, frames=(3, 4))
 
     with later(storage.put, frame_key(JOB_ID, 5), png()):
-        found, seconds = timed(lambda: operations.status(storage, JOB_ID, 30))
+        found, seconds = timed(lambda: operations.status(storage, JOB_ID, 1))
 
     assert (found["state"], found["frames_done"]) == ("rendering", 3)
-    assert seconds < LATER_SECONDS + SOON_SECONDS
+    assert 1 <= seconds < 1 + AT_ONCE_SECONDS
 
 
 @pytest.mark.parametrize(
-    ("frames", "marker", "state"),
+    ("frames", "written", "state", "frames_done"),
     [
-        (SPEC.frames, video_key(JOB_ID), "done"),
-        ((3, 4), cancel_key(JOB_ID), "cancelled"),
-        ((3, 4), error_key(JOB_ID), "failed"),
+        (SPEC.frames[:-1], frame_key(JOB_ID, SPEC.frame_end), "stitching", 8),
+        (SPEC.frames, video_key(JOB_ID), "done", 8),
+        ((3, 4), cancel_key(JOB_ID), "cancelled", 2),
+        ((3, 4), error_key(JOB_ID), "failed", 2),
     ],
-    ids=["done", "cancelled", "failed"],
+    ids=["stitching", "done", "cancelled", "failed"],
 )
 def test_status_that_waits_answers_as_soon_as_the_state_changes(
-    storage: Storage, frames: tuple[int, ...], marker: str, state: str
+    storage: Storage,
+    frames: tuple[int, ...],
+    written: str,
+    state: str,
+    frames_done: int,
 ) -> None:
     store_job(storage, frames=frames)
     before = operations.status(storage, JOB_ID)
 
-    with later(storage.put, marker, b"Blender exited with status 1"):
+    with later(storage.put, written, png()):
         found, seconds = timed(lambda: operations.status(storage, JOB_ID, 30))
 
     assert before["state"] in ("rendering", "stitching")
-    assert (found["state"], found["frames_done"]) == (state, before["frames_done"])
+    assert (found["state"], found["frames_done"]) == (state, frames_done)
     assert seconds < LATER_SECONDS + SOON_SECONDS
 
 
-def test_status_that_waits_answers_after_the_wait_when_the_job_has_not_moved_on(
+def test_status_that_waits_answers_after_the_wait_when_the_state_has_not_changed(
     storage: Storage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(operations, "WAIT_POLL_SECONDS", 0.9)
@@ -554,20 +559,30 @@ def test_status_of_a_job_that_has_ended_does_not_wait(
 
 
 @pytest.mark.parametrize(
-    ("first", "found", "moved_on"),
+    ("first", "found", "ends_wait"),
     [
         ((JobState.RENDERING, 2), (JobState.RENDERING, 2), False),
-        ((JobState.RENDERING, 2), (JobState.RENDERING, 3), True),
-        ((JobState.RENDERING, 8), (JobState.STITCHING, 8), True),
+        ((JobState.RENDERING, 2), (JobState.RENDERING, 3), False),
+        ((JobState.RENDERING, 7), (JobState.STITCHING, 8), True),
         ((JobState.STITCHING, 8), (JobState.STITCHING, 8), False),
+        ((JobState.STITCHING, 8), (JobState.DONE, 8), True),
+        ((JobState.RENDERING, 2), (JobState.FAILED, 2), True),
         ((JobState.DONE, 8), (JobState.DONE, 8), True),
     ],
-    ids=["nothing-new", "another-frame", "another-state", "stitching", "ended"],
+    ids=[
+        "nothing-new",
+        "another-frame",
+        "all-frames",
+        "stitching",
+        "video",
+        "failed",
+        "ended-before",
+    ],
 )
-def test_job_has_moved_on_when_its_state_or_its_frames_differ_or_it_has_ended(
-    first: tuple[JobState, int], found: tuple[JobState, int], moved_on: bool
+def test_wait_ends_when_the_state_is_another_one_or_the_job_has_ended(
+    first: tuple[JobState, int], found: tuple[JobState, int], ends_wait: bool
 ) -> None:
-    assert operations.moved_on(JobStatus(*first, 8), JobStatus(*found, 8)) is moved_on
+    assert operations.ends_wait(JobStatus(*first, 8), JobStatus(*found, 8)) is ends_wait
 
 
 @pytest.mark.parametrize("wait_seconds", [31, 3600, -1])

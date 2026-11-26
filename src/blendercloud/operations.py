@@ -202,17 +202,14 @@ def status(storage: Storage, job_id: str, wait_seconds: int = 0) -> dict[str, An
     deadline = time.monotonic() + wait_seconds
     with known_job(job_id):
         first = found = job_status(storage, job_id)
-        while not moved_on(first, found) and (left := deadline - time.monotonic()) > 0:
+        while not ends_wait(first, found) and (left := deadline - time.monotonic()) > 0:
             time.sleep(min(WAIT_POLL_SECONDS, left))
             found = job_status(storage, job_id)
     return described(job_id, found)
 
 
-def moved_on(first: JobStatus, found: JobStatus) -> bool:
-    return found.state not in RUNNING or (found.state, found.frames_done) != (
-        first.state,
-        first.frames_done,
-    )
+def ends_wait(first: JobStatus, found: JobStatus) -> bool:
+    return found.state not in RUNNING or found.state is not first.state
 
 
 def cancel(backend: RenderBackend, job_id: str) -> dict[str, Any]:

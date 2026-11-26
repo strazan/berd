@@ -298,9 +298,7 @@ def test_open_scene_goes_from_snapshot_to_a_video_link_through_the_tools(
     assert [status["frames_done"] for status in seen] == sorted(
         status["frames_done"] for status in seen
     )
-    assert len({(status["state"], status["frames_done"]) for status in seen}) == len(
-        seen
-    )
+    assert len({status["state"] for status in seen}) == len(seen)
     facts, image = preview_in(preview)
     assert facts == {"job_id": job_id, "frame": 2, "width": width, "height": height}
     assert image == operations.fetch_preview(storage, job_id, 2).image
@@ -561,7 +559,7 @@ def test_preview_or_video_that_cannot_be_given_says_how_far_the_job_is(
     ]
 
 
-def test_status_that_waits_answers_when_a_frame_arrives_and_does_not_hold_up_others(
+def test_status_that_waits_is_ended_by_another_state_and_not_by_a_frame(
     storage: Storage, settings: Settings, unused_port: int
 ) -> None:
     store_job(storage, frames=(3, 4))
@@ -570,34 +568,35 @@ def test_status_that_waits_answers_when_a_frame_arrives_and_does_not_hold_up_oth
 
     async def wait_and_ask(
         session: ClientSession,
-    ) -> tuple[dict[str, Any], bool, float, dict[str, Any], float]:
+    ) -> tuple[dict[str, Any], float, bool, dict[str, Any], float]:
         asked = time.monotonic()
-        moving_on = asyncio.create_task(session.call_tool("job_status", waiting))
+        changing = asyncio.create_task(session.call_tool("job_status", waiting))
         at_once = json_in(await session.call_tool("job_status", job))
         answered = time.monotonic()
-        await asyncio.sleep(LATER_SECONDS)
-        still_waiting = not moving_on.done()
-        stored = time.monotonic()
         storage.put(frame_key(JOB_ID, 5), frame_image())
+        await asyncio.sleep(SOON_SECONDS)
+        still_waiting = not changing.done()
+        storage.put(cancel_key(JOB_ID), b"")
+        cancelled = time.monotonic()
         async with asyncio.timeout(WAIT_SECONDS):
-            moved_on = json_in(await moving_on)
+            changed = json_in(await changing)
         return (
             at_once,
-            still_waiting,
             answered - asked,
-            moved_on,
-            time.monotonic() - stored,
+            still_waiting,
+            changed,
+            time.monotonic() - cancelled,
         )
 
-    at_once, still_waiting, seconds_at_once, moved_on, seconds_after_the_frame = (
+    at_once, seconds_at_once, still_waiting, changed, seconds_after_the_cancel = (
         in_session(unused_port, settings, wait_and_ask)
     )
 
     assert (at_once["state"], at_once["frames_done"]) == ("rendering", 2)
     assert seconds_at_once < AT_ONCE_SECONDS
     assert still_waiting
-    assert moved_on == {**at_once, "frames_done": 3}
-    assert seconds_after_the_frame < SOON_SECONDS
+    assert changed == {**at_once, "state": "cancelled", "frames_done": 3}
+    assert seconds_after_the_cancel < SOON_SECONDS
 
 
 def test_status_of_a_job_that_has_ended_is_not_waited_for_and_a_long_wait_is_refused(
