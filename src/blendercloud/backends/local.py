@@ -27,7 +27,11 @@ from blendercloud.core.job import (
     spec_key,
     video_key,
 )
-from blendercloud.core.storage import ObjectNotFoundError, Storage
+from blendercloud.core.storage import (
+    ObjectExistsError,
+    ObjectNotFoundError,
+    Storage,
+)
 from blendercloud.worker.render_chunk import render_chunk
 from blendercloud.worker.stitch import stitch
 
@@ -41,6 +45,8 @@ backend.run(job_id)
 POLL_SECONDS = 0.25
 STOP_GRACE_SECONDS = 10
 STOPPED_BY_SIGNAL_STATUS = 128
+CANCEL = b"cancel"
+RESULT = b"result"
 
 
 class JobCancelledError(Exception):
@@ -55,24 +61,31 @@ def open_key(job_id: str) -> str:
     return job_prefix(job_id) + "open"
 
 
+def claim_key(job_id: str) -> str:
+    return job_prefix(job_id) + "claim"
+
+
 def closed_key(job_id: str) -> str:
     return job_prefix(job_id) + "closed"
 
 
-def move_once(storage: Storage, source: str, destination: str) -> bool:
+def content(storage: Storage, key: str) -> bytes | None:
     try:
-        storage.rename(source, destination)
-    except (ObjectNotFoundError, FileNotFoundError):
+        return storage.get(key)
+    except ObjectNotFoundError:
+        return None
+
+
+def claim(storage: Storage, job_id: str, ending: bytes) -> bool:
+    try:
+        storage.create(claim_key(job_id), ending)
+    except ObjectExistsError:
         return False
     return True
 
 
 def is_cancelled(storage: Storage, job_id: str) -> bool:
-    try:
-        storage.get(cancel_key(job_id))
-    except ObjectNotFoundError:
-        return False
-    return True
+    return content(storage, claim_key(job_id)) == CANCEL
 
 
 class StagingStorage:
@@ -190,7 +203,10 @@ class LocalBackend:
 
     def cancel(self, job_id: str) -> None:
         self.storage.get(spec_key(job_id))
-        move_once(self.storage, open_key(job_id), cancel_key(job_id))
+        if content(self.storage, open_key(job_id)) is None:
+            return
+        claim(self.storage, job_id, CANCEL)
+        self._mark_if_cancelled(job_id)
 
     def run(self, job_id: str) -> None:
         try:
@@ -199,14 +215,17 @@ class LocalBackend:
             pass
         except Exception as error:
             message = str(error) if isinstance(error, JobFailedError) else repr(error)
-            if move_once(self.storage, open_key(job_id), closed_key(job_id)):
+            if claim(self.storage, job_id, RESULT):
                 self.storage.put(error_key(job_id), message.encode())
-                return
         else:
-            if move_once(self.storage, open_key(job_id), closed_key(job_id)):
+            if claim(self.storage, job_id, RESULT):
                 self.storage.rename(staged_video_key, video_key(job_id))
-                return
+        self._mark_if_cancelled(job_id)
         self.storage.put(closed_key(job_id), b"")
+
+    def _mark_if_cancelled(self, job_id: str) -> None:
+        if is_cancelled(self.storage, job_id):
+            self.storage.put(cancel_key(job_id), b"")
 
     def _render_and_stitch(self, job_id: str) -> str:
         spec = JobSpec.from_json(self.storage.get(spec_key(job_id)))
