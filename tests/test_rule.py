@@ -8,7 +8,7 @@ import pytest
 from blendercloud.core.look import Mode
 from blendercloud.mcp_server import server
 
-AGENT_DIR = Path(__file__).resolve().parent.parent / "agent"
+AGENT_DIR = Path(__file__).resolve().parent.parent / "src" / "blendercloud" / "agent"
 RULE = AGENT_DIR / "fast-preview.md"
 
 

@@ -8,7 +8,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from blendercloud import connect, mcp_server, operations
+from blendercloud import connect, mcp_server, operations, skills
 from blendercloud.core.job import JobError, frame_name
 from blendercloud.core.live_blender import BlenderError
 from blendercloud.core.snapshot import PreflightError, SnapshotError
@@ -233,6 +233,7 @@ def command_line() -> argparse.ArgumentParser:
         "mcp", help="serve the tools to an AI client as an MCP server on stdio"
     ).set_defaults(run=serve_mcp)
     connect.add_command(commands)
+    skills.add_command(commands)
     add_render_commands(commands)
     return parser
 

@@ -30,7 +30,7 @@ from blendercloud.operations import (
     OperationError,
 )
 
-AGENT_DIR = Path(__file__).resolve().parent.parent / "agent"
+AGENT_DIR = Path(__file__).resolve().parent.parent / "src" / "blendercloud" / "agent"
 SKILL = AGENT_DIR / "render-flow" / "SKILL.md"
 SKILLS = sorted(AGENT_DIR.glob("*/SKILL.md"))
 HOST = BlenderHost("host", "user", 22, None, "bcloud", "blender-mcp")
@@ -42,7 +42,7 @@ WAIT = re.compile(r"`wait_seconds` (\d+)")
 SERVER = re.compile(r"MCP server `([^`]+)`")
 PLACEHOLDER = re.compile(r"<([^>]+)>")
 OPERATIONS = ["snapshot", "submit", "status", "fetch_preview", "fetch_video", "cancel"]
-COMMANDS_THAT_ARE_NO_STEP = {"mcp", "connect"}
+COMMANDS_THAT_ARE_NO_STEP = {"mcp", "connect", "skills"}
 RESERVED_BY_CLAUDE = ("anthropic", "claude")
 MAX_NAME_CHARACTERS = 64
 MAX_DESCRIPTION_CHARACTERS = 1024
