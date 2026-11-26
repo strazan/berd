@@ -6,13 +6,15 @@ An agent that edits a Blender scene through an MCP server tends to check its own
 
 The rule needs the `blendercloud` MCP server in the AI client. [Connecting an AI client](#connecting-an-ai-client) shows how to add it.
 
-The same text ships in three forms:
+The same text ships in three forms, in `src/blendercloud/agent/`:
 
-| File | Use |
+| File | Form |
 | --- | --- |
-| `fast-preview.mdc` | Cursor rule. Copy it to `.cursor/rules/` in the project. |
-| `fast-preview.md` | Paste it into the project's `AGENTS.md` or `CLAUDE.md`. |
-| `fast-preview/` | Claude skill. Copy the folder to `.claude/skills/` in the project or in the home directory. |
+| `fast-preview.mdc` | Cursor rule that always applies |
+| `fast-preview.md` | Plain text: a rule for Claude Code, or a paragraph for an `AGENTS.md` or `CLAUDE.md` |
+| `fast-preview/` | Skill, for a client that reads no rule file |
+
+[`bcloud skills`](#installing-the-rule-and-the-skills) puts each form where a client reads it.
 
 A test fails when the three files differ from each other, when the rule and `look` disagree about the modes, or when the rule sends final frames to a tool the server does not have.
 
@@ -99,6 +101,8 @@ claude mcp add --scope user blendercloud -- /Users/you/.local/bin/bcloud mcp
 
 Blender must be open with the MCP add-on enabled. `look` is marked as read-only, so a client can be set to run it without asking each time.
 
+`bcloud skills` then gives the client the rule and the skills. See [Installing the rule and the skills](#installing-the-rule-and-the-skills).
+
 That block is for a Blender on the same machine as the AI client. For a Blender on another machine, `bcloud connect` writes the configuration.
 
 ## Render tools
@@ -126,31 +130,77 @@ That block is for a Blender on the same machine as the AI client. For a Blender 
 
 ## Render flow
 
-`render-flow/` is a skill. It teaches an agent the way from the open scene to a video: look at the scene, save a snapshot, submit the render, follow the job, look at a frame of it, fetch the video, cancel. It also says what to ask the user and what to do when a step fails.
+`src/blendercloud/agent/render-flow/` is a skill. It teaches an agent the way from the open scene to a video: look at the scene, save a snapshot, submit the render, follow the job, look at a frame of it, fetch the video, cancel. It also says what to ask the user and what to do when a step fails.
 
 The fast-preview rule is always in the context of the agent. The skill is not: a client shows the agent its name and description, and the agent reads the rest when the user asks for final frames or a video.
 
-Cursor, Claude Code and Claude Desktop read the same folder, with `SKILL.md` in it:
-
-| Client | Where the folder goes |
-| --- | --- |
-| Cursor | `~/.cursor/skills/` for every project, or `.cursor/skills/` in one project |
-| Claude Code | `~/.claude/skills/` for every project, or `.claude/skills/` in one project. Cursor reads these two folders as well, so one copy there serves both |
-| Claude Desktop | A zip file of the folder, uploaded under Customize, Skills. Skills there need code execution switched on |
-
-```bash
-cp -r agent/render-flow ~/.claude/skills/
-(cd agent && zip -r render-flow.zip render-flow)
-```
-
-Nothing installs the skill yet. `bcloud connect` writes the MCP configuration and no skill.
+Cursor, Claude Code and Claude Desktop take the same folder, with `SKILL.md` in it. [`bcloud skills`](#installing-the-rule-and-the-skills) installs it.
 
 The skill names the tools of `bcloud mcp` with their arguments, the `bcloud` commands with their options, the fields it reads from their results and the states of a job. A test fails when the skill and the code disagree:
 
 - The skill names a tool, an argument, a command, an option, a field, a state or a setting that `bcloud` does not have, or calls a required argument optional.
-- A tool of the server, a command of `bcloud` other than `mcp` and `connect`, or a state of a job has no place in the skill. A new tool can make a sentence such as "no tool waits for a job" untrue, so it has to be added to the skill before the test passes.
+- A tool of the server, a command of `bcloud` other than `mcp`, `connect` and `skills`, or a state of a job has no place in the skill. A new tool can make a sentence such as "no tool waits for a job" untrue, so it has to be added to the skill before the test passes.
 - The command in a step does other work than the tool in that step.
-- The name or the description of a skill in this folder breaks a limit of Cursor or of Claude.
+- The name or the description of a skill in `src/blendercloud/agent/` breaks a limit of Cursor or of Claude.
+
+## Installing the rule and the skills
+
+The rule and the skills are part of the `bcloud` package. One command puts them where the AI clients on this machine read them:
+
+```bash
+bcloud skills
+```
+
+```text
+Wrote /Users/alice/.cursor/skills/fast-preview/SKILL.md
+Wrote /Users/alice/.cursor/skills/render-flow/SKILL.md
+Wrote /Users/alice/.claude/skills/fast-preview/SKILL.md
+Wrote /Users/alice/.claude/skills/render-flow/SKILL.md
+Wrote /Users/alice/.claude/rules/fast-preview.md
+Wrote /Users/alice/blendercloud-skills/fast-preview.zip
+Wrote /Users/alice/blendercloud-skills/render-flow.zip
+Wrote /Users/alice/.config/blendercloud/skills.json
+Cursor reads rules from a project folder only. For the fast-preview rule in a project: bcloud skills --project FOLDER
+Claude Desktop reads no folder. Upload the zip files in /Users/alice/blendercloud-skills under Customize, Skills.
+```
+
+| Client | Gets | Where | Why there |
+| --- | --- | --- | --- |
+| Cursor | Both skills | `~/.cursor/skills/` | Cursor's own folder for the skills of a user, in every project. The app and its command line client read it |
+| Cursor | The rule | `.cursor/rules/fast-preview.mdc` in each folder named with `--project` | Cursor reads rule files from a project only. Its rules for every project are typed into its settings. Without the rule file, the fast-preview skill carries the same text |
+| Claude Code | Both skills | `~/.claude/skills/` | The only folder Claude Code reads for the skills of a user |
+| Claude Code | The rule | `~/.claude/rules/fast-preview.md` | A rule in that folder applies in every project |
+| Claude Desktop | Both skills, one zip file each | `~/blendercloud-skills/` | Claude Desktop reads no folder. It takes a skill as an upload |
+
+| Option | Does |
+| --- | --- |
+| `--project FOLDER` | Also installs the rule as a Cursor rule of that project folder. Can be given more than once |
+| `--force` | Replaces a file although `bcloud` did not write what is in it now |
+
+- **One folder for each client.** Each client gets the skills in its own folder, once.
+- **Claude Code only where it is.** Its files are written when `claude` is on `PATH` or `~/.claude` exists. Otherwise the command says that it skipped Claude Code. A machine with only Cursor then holds each skill once.
+- **Cursor reads Claude's folder too.** Cursor also loads skills from `~/.claude/skills/`, unless "Include third-party Plugins, Skills, and other configs" is switched off in its settings. On a machine with both clients it finds each skill in both folders, with the same text. If it lists a skill twice, switch that setting off: Cursor then reads only its own folder.
+- **Claude Desktop.** Upload each zip file under Customize, Skills, with the + button. Skills there need code execution switched on. After a line that says `Updated` for a zip file, upload it again.
+- **The skills match the `bcloud` that installed them.** Run `bcloud skills` again after an update of `bcloud`. With [`bcloud connect`](#blender-on-another-machine) the tools are those of the `bcloud` on the Blender host, so keep both machines on one version.
+- **`bcloud connect` installs no rule and no skill.** A Blender on this machine needs them as well, and there `bcloud connect` never runs.
+
+### What happens to a file that is already there
+
+`bcloud skills` keeps the SHA256 of every file as it wrote it, in `~/.config/blendercloud/skills.json`. With that it tells its own files from files that someone changed:
+
+| Line | The file | Exit code |
+| --- | --- | --- |
+| `Wrote` | Was not there | 0 |
+| `Unchanged` | Holds what this `bcloud` ships. Nothing is written | 0 |
+| `Updated` | Holds what an earlier `bcloud` wrote, and this one ships another text | 0 |
+| `Kept` | Holds something `bcloud` did not write: it was changed by hand, or it was there before. It stays as it is | 1 |
+| `Replaced` | As for `Kept`, with `--force` | 0 |
+
+- **A second run changes no file.** Every line then says `Unchanged`.
+- **Nothing is written when a file cannot be read**, for example when a folder is in its place. The command names it and exits 1.
+- **A file that is a link stays a link**, and a file that exists keeps its mode.
+- **Other files in a skill folder stay.** The command writes the files of the skill and touches nothing else.
+- **A zip file is the same bytes every time**, so an unchanged skill is an unchanged zip file.
 
 ## Blender on another machine
 
