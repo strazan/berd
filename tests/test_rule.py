@@ -1,3 +1,4 @@
+import asyncio
 import re
 from pathlib import Path
 from typing import get_args
@@ -5,6 +6,7 @@ from typing import get_args
 import pytest
 
 from blendercloud.core.look import Mode
+from blendercloud.mcp_server import server
 
 AGENT_DIR = Path(__file__).resolve().parent.parent / "agent"
 RULE = AGENT_DIR / "fast-preview.md"
@@ -26,3 +28,13 @@ def test_rule_tells_the_agent_when_to_use_each_mode_of_look() -> None:
     )
 
     assert sorted(modes) == sorted(get_args(Mode))
+
+
+def test_rule_sends_final_frames_to_a_tool_the_server_has() -> None:
+    [named] = re.findall(
+        r"^- Final frames are rendered with `(\w+)`, only when the user asks for them\.$",
+        RULE.read_text(),
+        re.M,
+    )
+
+    assert named in {tool.name for tool in asyncio.run(server.list_tools())}

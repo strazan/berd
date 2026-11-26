@@ -52,6 +52,26 @@ A preview of a frame with transparency shows it over black.
 
 The same operations are plain functions in `blendercloud.operations`: `snapshot`, `submit`, `status`, `cancel`, `fetch_preview` and `fetch_video`. `bcloud` only parses the command line, calls them and prints what they return.
 
+### As MCP tools
+
+`bcloud mcp` serves the same operations to an AI client as tools, next to [`look`](agent/README.md#look), so a client without a shell can render too. Each tool calls the function its command calls.
+
+| Tool | Command | Arguments | Returns |
+| --- | --- | --- | --- |
+| `save_snapshot` | `bcloud snapshot` | `project` and `force`, both optional | The JSON object the command prints |
+| `submit_render` | `bcloud submit` | `snapshot_id` | The JSON object the command prints, at once |
+| `job_status` | `bcloud status` | `job_id` | The JSON object the command prints |
+| `fetch_preview_frame` | `bcloud preview` | `job_id`; `frame` and `size`, both optional | A JSON object with `job_id`, `frame`, `width` and `height`, then the JPEG as an image the model sees. No file is written |
+| `fetch_video` | `bcloud video` | `job_id`; `expires_in_minutes`, optional | The JSON object the command prints |
+| `cancel_job` | `bcloud cancel` | `job_id` | The JSON object the command prints |
+
+- **No tool waits for a render.** `submit_render` returns the job id, and the job goes on in the background, also after the client has closed the server. The client calls `job_status` to see how far it is.
+- **Errors.** A tool that cannot do its work returns an error with the reason its command prints, such as `Error executing tool submit_render: Blender was not found as 'blender'. Set BLENDERCLOUD_BLENDER to the Blender executable.` When the pre-flight check finds an error, `save_snapshot` saves nothing and returns every finding on a line of its own. Its `force` argument saves the snapshot anyway.
+- **Settings.** The server takes no options. It reads `BLENDERCLOUD_STORAGE`, `BLENDERCLOUD_BLENDER`, `BLENDERCLOUD_FFMPEG` and `BLENDER_MCP_PORT` from its environment and falls back to the defaults of the commands.
+- **Where the files are.** The tools run on the machine `bcloud mcp` runs on. With a storage folder, the link of `fetch_video` is a `file://` address on that machine.
+- **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job` as destructive.
+- **Size.** The definitions of all seven tools together stay under 4,000 characters, so they cost a client little context. A test fails when they grow past that.
+
 ## Preview page
 
 A local page that always shows the newest preview image, so the scene can be watched in a browser tab while the agent works on it.

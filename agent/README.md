@@ -14,11 +14,11 @@ The same text ships in three forms:
 | `fast-preview.md` | Paste it into the project's `AGENTS.md` or `CLAUDE.md`. |
 | `fast-preview/` | Claude skill. Copy the folder to `.claude/skills/` in the project or in the home directory. |
 
-A test fails when the three files differ from each other, or when the rule and `look` disagree about the modes.
+A test fails when the three files differ from each other, when the rule and `look` disagree about the modes, or when the rule sends final frames to a tool the server does not have.
 
 ## `look`
 
-`bcloud mcp` is an MCP server with one tool, `look`. It returns a JPEG of the scene that is open in the running Blender. The image comes back in the tool result, so a client that cannot open files, such as Claude Desktop, sees it too.
+`look` is a tool of `bcloud mcp`, an MCP server. It returns a JPEG of the scene that is open in the running Blender. The image comes back in the tool result, so a client that cannot open files, such as Claude Desktop, sees it too.
 
 | Mode | Image | For |
 | --- | --- | --- |
@@ -101,6 +101,29 @@ Blender must be open with the MCP add-on enabled. `look` is marked as read-only,
 
 That block is for a Blender on the same machine as the AI client. For a Blender on another machine, `bcloud connect` writes the configuration.
 
+## Render tools
+
+`bcloud mcp` also has the tools that take the open scene to a video: `save_snapshot`, `submit_render`, `job_status`, `fetch_preview_frame`, `fetch_video` and `cancel_job`. [As MCP tools](../README.md#as-mcp-tools) describes them. The fast-preview rule names `submit_render` as the way to render final frames.
+
+`submit_render` starts Blender and ffmpeg on the machine the server runs on. An app that is not started from a shell does not search the shell's `PATH` for them either. When `submit_render` reports that one was not found, name both in the entry of the server:
+
+```json
+{
+  "mcpServers": {
+    "blendercloud": {
+      "command": "/Users/you/.local/bin/bcloud",
+      "args": ["mcp"],
+      "env": {
+        "BLENDERCLOUD_BLENDER": "/Applications/Blender.app/Contents/MacOS/Blender",
+        "BLENDERCLOUD_FFMPEG": "/opt/homebrew/bin/ffmpeg"
+      }
+    }
+  }
+}
+```
+
+`BLENDERCLOUD_STORAGE` in the same place names the folder for snapshots, frames and videos. Without it they go to `blendercloud` in the home directory.
+
 ## Blender on another machine
 
 `bcloud connect` sets up the AI clients on this machine for a Blender that runs on another one, the Blender host. From then on each client starts two MCP servers on the host, over SSH:
@@ -108,7 +131,7 @@ That block is for a Blender on the same machine as the AI client. For a Blender 
 | Server | Runs on the host | For |
 | --- | --- | --- |
 | `blender` | The Blender MCP server | Editing the scene |
-| `blendercloud` | `bcloud mcp` | `look` |
+| `blendercloud` | `bcloud mcp` | `look` and the render tools |
 
 Both run next to Blender and speak MCP over stdio through the SSH connection. Neither listens on a network port, and SSH forwards none.
 
@@ -123,7 +146,7 @@ Wrote /Users/alice/.cursor/mcp.json
 Wrote /Users/alice/Library/Application Support/Claude/claude_desktop_config.json
 Registered blender and blendercloud with Claude Code
 blender answers over SSH with 26 tools
-blendercloud answers over SSH with 1 tool
+blendercloud answers over SSH with 7 tools
 ```
 
 `ws-alice` is the host name or the IP address of the Blender host.
@@ -142,6 +165,7 @@ The host needs:
 - **An SSH login that asks nothing and needs no SSH agent.** A client app cannot answer a prompt, and a client may start its servers without the environment of the terminal, so without `SSH_AUTH_SOCK`. A key without a passphrase, given with `--identity`, works in every client, and so does a login that needs no key, such as Tailscale SSH.
 - **Blender open with the MCP add-on enabled**, as for a local Blender. `BLENDER_MCP_PORT` is read on the host: SSH does not carry the variable over from this machine.
 - **`bcloud` and the Blender MCP server** at the two paths. Both paths are absolute paths on the host.
+- **For the render tools, Blender and ffmpeg where the server finds them**: on the `PATH` of the SSH login, or named on the host by `BLENDERCLOUD_BLENDER` and `BLENDERCLOUD_FFMPEG`. Snapshots, frames and videos are stored on the host.
 
 ### What it writes
 

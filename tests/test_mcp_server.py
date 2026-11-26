@@ -3,6 +3,7 @@ import base64
 import json
 import socket
 import sys
+import threading
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager
 from pathlib import Path
@@ -11,13 +12,28 @@ from typing import Any
 import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult, ImageContent, TextContent
 
+from blendercloud import mcp_server, operations
 from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
+from blendercloud.operations import STORAGE_VARIABLE, OperationError
 
 BCLOUD = Path(sys.executable).with_name("bcloud")
 MAX_DEFINITION_CHARACTERS = 800
+MAX_CHARACTERS_OF_ALL_DEFINITIONS = 4000
 PING_SECONDS = 5
+REQUIRED_ARGUMENTS = {
+    "look": ["mode"],
+    "save_snapshot": [],
+    "submit_render": ["snapshot_id"],
+    "job_status": ["job_id"],
+    "fetch_preview_frame": ["job_id"],
+    "fetch_video": ["job_id"],
+    "cancel_job": ["job_id"],
+}
+READ_ONLY_TOOLS = {"look", "job_status", "fetch_preview_frame", "fetch_video"}
+OPERATIONS = ["snapshot", "submit", "status", "fetch_preview", "fetch_video", "cancel"]
 REFUSE_TO_LISTEN = """
 import socket
 
@@ -168,3 +184,64 @@ def test_server_answers_a_ping_while_blender_is_busy(
 
     with addon_answering(None) as (port, requests):
         assert in_session(port, ping_during_a_look)
+
+
+def test_render_tools_are_listed_after_look_with_definitions_that_stay_small(
+    unused_port: int,
+) -> None:
+    listing = in_session(unused_port, lambda session: session.list_tools())
+
+    required = {
+        tool.name: tool.inputSchema.get("required", []) for tool in listing.tools
+    }
+    definitions = [
+        json.dumps(tool.model_dump(exclude_none=True)) for tool in listing.tools
+    ]
+    assert list(required.items()) == list(REQUIRED_ARGUMENTS.items())
+    assert sum(map(len, definitions)) < MAX_CHARACTERS_OF_ALL_DEFINITIONS
+    assert all(tool.outputSchema is None for tool in listing.tools)
+
+
+def test_only_tools_that_change_nothing_are_marked_read_only(unused_port: int) -> None:
+    listing = in_session(unused_port, lambda session: session.list_tools())
+
+    hints = {tool.name: tool.annotations for tool in listing.tools}
+    assert {
+        name for name, hint in hints.items() if hint.readOnlyHint
+    } == READ_ONLY_TOOLS
+    assert {
+        name: hint.destructiveHint
+        for name, hint in hints.items()
+        if name not in READ_ONLY_TOOLS
+    } == {"save_snapshot": False, "submit_render": False, "cancel_job": True}
+    assert {hint.openWorldHint for hint in hints.values()} == {False}
+
+
+def test_every_tool_does_its_work_on_a_thread_and_leaves_the_event_loop_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worked_on: dict[str, threading.Thread] = {}
+
+    def recording(name: str) -> Callable[..., None]:
+        def work(*arguments: object, **options: object) -> None:
+            worked_on[name] = threading.current_thread()
+            raise OperationError("recorded")
+
+        return work
+
+    async def call_every_tool() -> threading.Thread:
+        for tool, required in REQUIRED_ARGUMENTS.items():
+            arguments = dict.fromkeys(required, "render")
+            with pytest.raises(ToolError, match="recorded"):
+                await mcp_server.server.call_tool(tool, arguments)
+        return threading.current_thread()
+
+    monkeypatch.setenv(STORAGE_VARIABLE, str(tmp_path))
+    monkeypatch.setattr(mcp_server, "look_at_blender", recording("look"))
+    for name in OPERATIONS:
+        monkeypatch.setattr(operations, name, recording(name))
+
+    event_loop = asyncio.run(call_every_tool())
+
+    assert sorted(worked_on) == sorted(["look", *OPERATIONS])
+    assert event_loop not in worked_on.values()
