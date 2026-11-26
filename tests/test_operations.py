@@ -38,7 +38,7 @@ from blendercloud.core.snapshot import (
     read_manifest,
     scene_key,
 )
-from blendercloud.core.storage import Storage
+from blendercloud.core.storage import Storage, StoredObject
 from blendercloud.operations import (
     BLENDER_VARIABLE,
     FFMPEG_VARIABLE,
@@ -115,6 +115,13 @@ class RecordsLinks(LocalFolderStorage):
     def link(self, key: str, expires_in: timedelta) -> str:
         self.asked.append((key, expires_in))
         return super().link(key, expires_in)
+
+
+class KeepsNoTimes(LocalFolderStorage):
+    def list(self, prefix: str = "") -> list[StoredObject]:
+        return [
+            StoredObject(stored.key, stored.size) for stored in super().list(prefix)
+        ]
 
 
 def wait_until(condition: Callable[[], bool], what: str) -> None:
@@ -501,6 +508,16 @@ def test_status_tells_how_long_a_job_has_run_and_about_how_long_the_rest_takes(
     assert 100 <= found["seconds_running"] <= 100 + SOON_SECONDS
     assert found["seconds_left"] == 60 / 2 * 6
     assert json.loads(json.dumps(found)) == found
+
+
+def test_status_has_no_times_with_a_storage_that_keeps_none(tmp_path: Path) -> None:
+    storage = KeepsNoTimes(tmp_path / "storage")
+    store_job(storage, frames=(3, 4))
+
+    found = operations.status(storage, JOB_ID)
+
+    assert (found["seconds_running"], found["seconds_left"]) == (None, None)
+    assert (found["state"], found["frames_done"]) == ("rendering", 2)
 
 
 def test_status_of_a_job_that_has_ended_tells_how_long_it_ran_and_nothing_left(
