@@ -40,6 +40,7 @@ from blendercloud.operations import (
 
 BCLOUD = Path(sys.executable).with_name("bcloud")
 WAIT_SECONDS = 120
+AT_ONCE_SECONDS = 0.5
 LATER_SECONDS = 0.3
 SOON_SECONDS = 1.5
 JOB_ID = "5c07d2e9a1b4"
@@ -593,7 +594,7 @@ def test_status_that_waits_answers_when_a_frame_arrives_and_does_not_hold_up_oth
     )
 
     assert (at_once["state"], at_once["frames_done"]) == ("rendering", 2)
-    assert seconds_at_once < SOON_SECONDS
+    assert seconds_at_once < AT_ONCE_SECONDS
     assert still_waiting
     assert moved_on == {**at_once, "frames_done": 3}
     assert seconds_after_the_frame < SOON_SECONDS

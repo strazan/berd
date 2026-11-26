@@ -205,6 +205,14 @@ def test_render_tools_are_listed_after_look_with_definitions_that_stay_small(
     assert all(tool.outputSchema is None for tool in listing.tools)
 
 
+def test_job_status_does_not_wait_unless_it_is_asked_to(unused_port: int) -> None:
+    listing = in_session(unused_port, lambda session: session.list_tools())
+
+    job_status = {tool.name: tool for tool in listing.tools}["job_status"]
+    wait = job_status.inputSchema["properties"]["wait_seconds"]
+    assert (wait["type"], wait["default"]) == ("integer", 0)
+
+
 def test_only_tools_that_change_nothing_are_marked_read_only(unused_port: int) -> None:
     listing = in_session(unused_port, lambda session: session.list_tools())
 

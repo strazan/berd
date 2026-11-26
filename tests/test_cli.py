@@ -420,6 +420,22 @@ def test_status_waits_for_the_job_to_move_on_only_when_it_is_asked_to(
     assert moved_on - answered < LATER_SECONDS + SOON_SECONDS
 
 
+@pytest.mark.parametrize("wait", ["31", "soon"])
+def test_wait_that_status_does_not_take_is_refused_with_the_range_it_takes(
+    storage: Storage, capsys: pytest.CaptureFixture[str], wait: str
+) -> None:
+    store_job(storage, frames=(3, 4))
+
+    with pytest.raises(SystemExit) as stopped:
+        main(["status", JOB_ID, "--wait", wait])
+
+    assert stopped.value.code == 2
+    assert capsys.readouterr().err.endswith(
+        f"bcloud status: error: argument --wait: {wait!r} is not a wait "
+        "from 0 to 30 seconds\n"
+    )
+
+
 def test_storage_option_names_another_folder_than_the_variable(
     storage: Storage, bcloud: Bcloud, tmp_path: Path
 ) -> None:
