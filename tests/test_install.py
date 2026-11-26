@@ -67,7 +67,7 @@ except AzurePackagesMissingError as error:
 @pytest.fixture(scope="module")
 def plain_install(uv: str, tmp_path_factory: pytest.TempPathFactory) -> Path:
     environment = tmp_path_factory.mktemp("plain-install") / "environment"
-    subprocess.run(
+    installed = subprocess.run(
         [
             uv,
             "sync",
@@ -79,10 +79,12 @@ def plain_install(uv: str, tmp_path_factory: pytest.TempPathFactory) -> Path:
         ],
         cwd=REPOSITORY,
         env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(environment)},
-        check=True,
         capture_output=True,
+        text=True,
         timeout=INSTALL_SECONDS,
     )
+    if installed.returncode != 0:
+        pytest.fail(f"uv did not install the package:\n{installed.stderr}")
     return environment / "bin"
 
 
@@ -165,9 +167,13 @@ def test_modal_client_of_a_plain_install_imports_without_a_token(
 
 
 def test_package_requires_one_exact_version_of_the_modal_client() -> None:
-    modal = [name for name in requires("blendercloud") if name.startswith("modal")]
+    required = [
+        requirement
+        for requirement in requires("blendercloud")
+        if requirement.startswith("modal")
+    ]
 
-    assert modal == [f"modal=={version('modal')}"]
+    assert required == [f"modal=={version('modal')}"]
 
 
 def test_azure_blob_storage_in_a_plain_install_says_what_to_install(
