@@ -31,6 +31,7 @@ KEPT_ONE = (
     "bcloud skills: 1 file was kept, because bcloud did not write what is in there "
     "now. --force replaces what was kept.\n"
 )
+KEPT_FOUR = KEPT_ONE.replace("1 file was", "4 files were")
 NOTES_OF_A_DESIGNER = b"\nIn this studio, always render at 4K.\n"
 BUILD_SECONDS = 120
 
@@ -339,9 +340,10 @@ def test_zip_file_is_the_same_whenever_it_is_made() -> None:
     assert archive == skills.zipped("a-skill", dict(reversed(contents.items())))
     with zipfile.ZipFile(io.BytesIO(archive)) as unpacked:
         assert unpacked.namelist() == ["a-skill/SKILL.md", "a-skill/scripts/check.py"]
-        assert {entry.date_time for entry in unpacked.infolist()} == {
-            (1980, 1, 1, 0, 0, 0)
-        }
+        assert {
+            (entry.date_time, entry.create_system, entry.external_attr >> 16)
+            for entry in unpacked.infolist()
+        } == {((1980, 1, 1, 0, 0, 0), 3, 0o100644)}
         assert unpacked.read("a-skill/scripts/check.py") == b"print()\n"
 
 
@@ -351,11 +353,14 @@ def test_skill_with_more_files_than_one_is_installed_whole(
     (earlier_version / "render-flow" / "scripts").mkdir()
     (earlier_version / "render-flow" / "scripts" / "wait.py").write_text("print()\n")
     (earlier_version / "render-flow" / ".DS_Store").write_bytes(b"\0")
+    (earlier_version / "notes").mkdir()
+    (earlier_version / "notes" / "TODO.md").write_text("No skill.\n")
     monkeypatch.setattr(skills, "shipped", lambda: earlier_version)
 
     bcloud("skills")
 
     installed = home / ".cursor" / "skills" / "render-flow"
+    assert sorted(path.name for path in installed.parent.iterdir()) == SKILLS
     assert sorted(
         str(path.relative_to(installed)) for path in installed.rglob("*")
     ) == [
@@ -401,17 +406,22 @@ def test_nothing_is_written_when_a_file_cannot_be_read(
     assert tree(home) == {}
 
 
+@pytest.mark.parametrize("damaged", ["not the record", "[]", '{"a file": 5}'])
 def test_record_that_cannot_be_read_makes_bcloud_keep_what_differs(
-    home: Path, bcloud: Bcloud, earlier_version: Path, monkeypatch: pytest.MonkeyPatch
+    home: Path,
+    bcloud: Bcloud,
+    earlier_version: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    damaged: str,
 ) -> None:
     with monkeypatch.context() as patch:
         patch.setattr(skills, "shipped", lambda: earlier_version)
         bcloud("skills")
-    record(home).write_text("not the record")
+    record(home).write_text(damaged)
 
-    exit_status, out, _ = bcloud("skills")
+    exit_status, out, err = bcloud("skills")
 
-    assert exit_status == 1
+    assert (exit_status, err) == (1, KEPT_FOUR)
     assert out.startswith(
         lines("Kept", *skill_files(home, ".cursor"), *zip_files(home))
     )
