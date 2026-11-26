@@ -31,10 +31,18 @@ from blendercloud.core.snapshot import (
     scene_key,
 )
 from blendercloud.core.storage import Storage
-from blendercloud.operations import BLENDER_VARIABLE, FFMPEG_VARIABLE, STORAGE_VARIABLE
+from blendercloud.operations import (
+    BLENDER_VARIABLE,
+    FFMPEG_VARIABLE,
+    MAX_WAIT_SECONDS,
+    STORAGE_VARIABLE,
+)
 
 BCLOUD = Path(sys.executable).with_name("bcloud")
 WAIT_SECONDS = 120
+AT_ONCE_SECONDS = 0.5
+LATER_SECONDS = 0.3
+SOON_SECONDS = 1.5
 JOB_ID = "5c07d2e9a1b4"
 SNAPSHOT_ID = "3f9a1c0b77e2"
 SPEC = JobSpec(
@@ -256,14 +264,14 @@ def test_open_scene_goes_from_snapshot_to_a_video_link_through_the_tools(
         seen = [json_in(await session.call_tool("job_status", job))]
         async with asyncio.timeout(WAIT_SECONDS):
             while seen[-1]["state"] in ("rendering", "stitching"):
-                await asyncio.sleep(0.05)
-                seen.append(json_in(await session.call_tool("job_status", job)))
+                seen.append(json_in(await session.call_tool("job_status", waiting)))
         preview = await session.call_tool("fetch_preview_frame", {**job, "frame": 2})
         return seen, preview, json_in(await session.call_tool("fetch_video", job))
 
     snapshot, submitted = in_session(open_scene.port, settings, start)
     job_id = submitted["job_id"]
     job = {"job_id": job_id}
+    waiting = {**job, "wait_seconds": MAX_WAIT_SECONDS}
     seen, preview, video = in_session(open_scene.port, settings, follow)
 
     width, height = scene_size
@@ -289,6 +297,9 @@ def test_open_scene_goes_from_snapshot_to_a_video_link_through_the_tools(
     }
     assert [status["frames_done"] for status in seen] == sorted(
         status["frames_done"] for status in seen
+    )
+    assert len({(status["state"], status["frames_done"]) for status in seen}) == len(
+        seen
     )
     facts, image = preview_in(preview)
     assert facts == {"job_id": job_id, "frame": 2, "width": width, "height": height}
@@ -548,6 +559,74 @@ def test_preview_or_video_that_cannot_be_given_says_how_far_the_job_is(
         "Error executing tool fetch_video: "
         f"Job {JOB_ID} has no video: it is rendering, 2 of 8 frames are done.",
     ]
+
+
+def test_status_that_waits_answers_when_a_frame_arrives_and_does_not_hold_up_others(
+    storage: Storage, settings: Settings, unused_port: int
+) -> None:
+    store_job(storage, frames=(3, 4))
+    job = {"job_id": JOB_ID}
+    waiting = {**job, "wait_seconds": MAX_WAIT_SECONDS}
+
+    async def wait_and_ask(
+        session: ClientSession,
+    ) -> tuple[dict[str, Any], bool, float, dict[str, Any], float]:
+        asked = time.monotonic()
+        moving_on = asyncio.create_task(session.call_tool("job_status", waiting))
+        at_once = json_in(await session.call_tool("job_status", job))
+        answered = time.monotonic()
+        await asyncio.sleep(LATER_SECONDS)
+        still_waiting = not moving_on.done()
+        stored = time.monotonic()
+        storage.put(frame_key(JOB_ID, 5), frame_image())
+        async with asyncio.timeout(WAIT_SECONDS):
+            moved_on = json_in(await moving_on)
+        return (
+            at_once,
+            still_waiting,
+            answered - asked,
+            moved_on,
+            time.monotonic() - stored,
+        )
+
+    at_once, still_waiting, seconds_at_once, moved_on, seconds_after_the_frame = (
+        in_session(unused_port, settings, wait_and_ask)
+    )
+
+    assert (at_once["state"], at_once["frames_done"]) == ("rendering", 2)
+    assert seconds_at_once < AT_ONCE_SECONDS
+    assert still_waiting
+    assert moved_on == {**at_once, "frames_done": 3}
+    assert seconds_after_the_frame < SOON_SECONDS
+
+
+def test_status_of_a_job_that_has_ended_is_not_waited_for_and_a_long_wait_is_refused(
+    storage: Storage, settings: Settings, unused_port: int
+) -> None:
+    store_job(storage, frames=(3, 4))
+    storage.put(cancel_key(JOB_ID), b"")
+
+    async def ask(
+        session: ClientSession,
+    ) -> tuple[CallToolResult, CallToolResult, float]:
+        asked = time.monotonic()
+        ended = await session.call_tool(
+            "job_status", {"job_id": JOB_ID, "wait_seconds": MAX_WAIT_SECONDS}
+        )
+        too_long = await session.call_tool(
+            "job_status", {"job_id": JOB_ID, "wait_seconds": MAX_WAIT_SECONDS + 1}
+        )
+        return ended, too_long, time.monotonic() - asked
+
+    ended, too_long, seconds = in_session(unused_port, settings, ask)
+
+    assert json_in(ended) == operations.status(storage, JOB_ID)
+    assert json_in(ended)["state"] == "cancelled"
+    assert error_in(too_long) == (
+        "Error executing tool job_status: "
+        "A wait is 0 to 30 seconds, not 31. To wait longer, call again."
+    )
+    assert seconds < SOON_SECONDS
 
 
 def test_video_comes_back_as_a_link_that_lasts_an_hour_or_as_long_as_asked(

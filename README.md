@@ -32,6 +32,7 @@ Every command prints one JSON object and exits 0. When it cannot do its work it 
 | `--force` | `snapshot` | off | Saves the snapshot although the pre-flight check found an error |
 | `--blender PATH` | `submit` | `BLENDERCLOUD_BLENDER`, then `blender` on `PATH` | Blender that renders the job |
 | `--ffmpeg PATH` | `submit` | `BLENDERCLOUD_FFMPEG`, then `ffmpeg` on `PATH` | ffmpeg that encodes the video |
+| `--wait SECONDS` | `status` | 0 | Answers as soon as the state or the number of frames done is no longer what it was when the command started, and after this many seconds at the latest. 0 to 30. A job that has ended is answered at once |
 | `--frame N` | `preview` | The last frame rendered so far | Frame to show |
 | `--size PIXELS` | `preview` | 1024 | Longer side of the image at most, 512 to 1024. A smaller frame is not enlarged |
 | `--output FILE` | `preview` | `blendercloud-previews/<job id>_frame_0001.jpg` in the temporary directory | Where the JPEG is written |
@@ -60,12 +61,13 @@ The same operations are plain functions in `blendercloud.operations`: `snapshot`
 | --- | --- | --- | --- |
 | `save_snapshot` | `bcloud snapshot` | `project` and `force`, both optional | The JSON object the command prints |
 | `submit_render` | `bcloud submit` | `snapshot_id` | The JSON object the command prints, at once |
-| `job_status` | `bcloud status` | `job_id` | The JSON object the command prints |
+| `job_status` | `bcloud status` | `job_id`; `wait_seconds`, optional | The JSON object the command prints |
 | `fetch_preview_frame` | `bcloud preview` | `job_id`; `frame` and `size`, both optional | A JSON object with `job_id`, `frame`, `width` and `height`, then the JPEG as an image the model sees. No file is written |
 | `fetch_video` | `bcloud video` | `job_id`; `expires_in_minutes`, optional | The JSON object the command prints |
 | `cancel_job` | `bcloud cancel` | `job_id` | The JSON object the command prints |
 
 - **No tool waits for a render.** `submit_render` returns the job id, and the job goes on in the background, also after the client has closed the server. The client calls `job_status` to see how far it is.
+- **`job_status` can wait for the job to move on, for 30 seconds at most.** With `wait_seconds` it answers as soon as the state or the number of frames done is no longer what it was when the call began, and after that many seconds at the latest. A client without a shell can follow a job this way without calling over and over. A job that has ended is answered at once. The most is 30 seconds because an AI client gives up on a tool call that takes too long: the shortest such limit found for Cursor, Claude Desktop and Claude Code is 60 seconds, and the wait stays at half of it. A longer wait is refused. Without `wait_seconds` the tool answers at once, as before.
 - **Errors.** A tool that cannot do its work returns an error with the reason its command prints, such as `Error executing tool submit_render: Blender was not found as 'blender'. Set BLENDERCLOUD_BLENDER to the Blender executable.` When the pre-flight check finds an error, `save_snapshot` saves nothing and returns every finding on a line of its own. Its `force` argument saves the snapshot anyway.
 - **Settings.** The server takes no options. It reads `BLENDERCLOUD_STORAGE`, `BLENDERCLOUD_BLENDER`, `BLENDERCLOUD_FFMPEG` and `BLENDER_MCP_PORT` from its environment and falls back to the defaults of the commands.
 - **Where the files are.** The tools run on the machine `bcloud mcp` runs on. With a storage folder, the link of `fetch_video` is a `file://` address on that machine.

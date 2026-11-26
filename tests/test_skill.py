@@ -25,6 +25,7 @@ from blendercloud.core.snapshot import Manifest, PackedFile, manifest_key
 from blendercloud.operations import (
     BLENDER_VARIABLE,
     FFMPEG_VARIABLE,
+    MAX_WAIT_SECONDS,
     STORAGE_VARIABLE,
     OperationError,
 )
@@ -37,6 +38,7 @@ COLUMNS = ["Step", "Tool", "Arguments", "Command", "Returns"]
 CODE = re.compile(r"`([^`]+)`")
 ARGUMENT = re.compile(r"`(\w+)`( \(optional\))?")
 MODE = re.compile(r'`mode` "(\w+)"')
+WAIT = re.compile(r"`wait_seconds` (\d+)")
 SERVER = re.compile(r"MCP server `([^`]+)`")
 PLACEHOLDER = re.compile(r"<([^>]+)>")
 OPERATIONS = ["snapshot", "submit", "status", "fetch_preview", "fetch_video", "cancel"]
@@ -55,6 +57,7 @@ SAMPLES = {
     "frame": "3",
     "pixels": "512",
     "minutes": "5",
+    "seconds": "5",
     "path": "tool",
 }
 MANIFEST = Manifest(
@@ -280,6 +283,12 @@ def test_skill_names_every_state_a_job_can_be_in() -> None:
     named = set(CODE.findall(skill()[1]))
 
     assert {state.value for state in JobState} <= named
+
+
+def test_skill_asks_job_status_for_the_longest_wait_and_no_longer() -> None:
+    waits = WAIT.findall(skill()[1])
+
+    assert set(waits) == {str(MAX_WAIT_SECONDS)}
 
 
 @pytest.mark.usefixtures("finished_job")

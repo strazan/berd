@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
@@ -42,6 +43,10 @@ PREVIEW_SIZES = range(512, 1025)
 DEFAULT_PREVIEW_SIZE = PREVIEW_SIZES[-1]
 JPEG_QUALITY = 85
 VIDEO_ENCODER = "libx264"
+MAX_WAIT_SECONDS = 30
+WAITS = range(MAX_WAIT_SECONDS + 1)
+WAIT_POLL_SECONDS = 0.5
+RUNNING = (JobState.RENDERING, JobState.STITCHING)
 TOOL_SECONDS = 60
 BLENDER_VERSION = re.compile(r"^Blender (\d+\.\d+\.\d+)", re.MULTILINE)
 LISTED_VIDEO_ENCODER = re.compile(rf"^\s*V\S*\s+{VIDEO_ENCODER}\s", re.MULTILINE)
@@ -188,9 +193,26 @@ def answer_of(tool: str, *arguments: str) -> str:
         return ""
 
 
-def status(storage: Storage, job_id: str) -> dict[str, Any]:
+def status(storage: Storage, job_id: str, wait_seconds: int = 0) -> dict[str, Any]:
+    if wait_seconds not in WAITS:
+        raise OperationError(
+            f"A wait is {WAITS[0]} to {MAX_WAIT_SECONDS} seconds, not {wait_seconds}. "
+            "To wait longer, call again."
+        )
+    deadline = time.monotonic() + wait_seconds
     with known_job(job_id):
-        return described(job_id, job_status(storage, job_id))
+        first = found = job_status(storage, job_id)
+        while not moved_on(first, found) and (left := deadline - time.monotonic()) > 0:
+            time.sleep(min(WAIT_POLL_SECONDS, left))
+            found = job_status(storage, job_id)
+    return described(job_id, found)
+
+
+def moved_on(first: JobStatus, found: JobStatus) -> bool:
+    return found.state not in RUNNING or (found.state, found.frames_done) != (
+        first.state,
+        first.frames_done,
+    )
 
 
 def cancel(backend: RenderBackend, job_id: str) -> dict[str, Any]:

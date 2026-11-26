@@ -18,7 +18,7 @@ The tools are on the MCP server `blendercloud`. Each one except `look` is also a
 | Look at the scene | `look` | `mode` | none | An image |
 | Save a snapshot | `save_snapshot` | `project` (optional), `force` (optional) | `bcloud snapshot` | `snapshot_id`, `frame_start`, `frame_end`, `frame_step`, `frame_rate`, `resolution`, `engine`, `findings` |
 | Submit the render | `submit_render` | `snapshot_id` | `bcloud submit <snapshot id>` | `job_id` |
-| Follow the job | `job_status` | `job_id` | `bcloud status <job id>` | `state`, `frames_done`, `frames_total`, `last_error` |
+| Follow the job | `job_status` | `job_id`, `wait_seconds` (optional) | `bcloud status <job id>` | `state`, `frames_done`, `frames_total`, `last_error` |
 | Look at a frame | `fetch_preview_frame` | `job_id`, `frame` (optional), `size` (optional) | `bcloud preview <job id>` | `frame`, `width`, `height` and the image |
 | Fetch the video | `fetch_video` | `job_id`, `expires_in_minutes` (optional) | `bcloud video <job id>` | `link`, `size`, `duration`, `expires_at` |
 | Cancel the job | `cancel_job` | `job_id` | `bcloud cancel <job id>` | `state`, `frames_done`, `frames_total`, `last_error` |
@@ -26,7 +26,7 @@ The tools are on the MCP server `blendercloud`. Each one except `look` is also a
 The last column names the fields the steps below use. A result holds more.
 
 - **Use the tools when the server is connected.** They run on the machine Blender runs on, also when that is another machine than yours.
-- **Use the commands only in a shell on the machine Blender runs on.** An optional argument is an option there: `bcloud snapshot --project <folder> --force`, `bcloud preview <job id> --frame <frame> --size <pixels>`, `bcloud video <job id> --expires-in <minutes>`. Each command explains its options with --help.
+- **Use the commands only in a shell on the machine Blender runs on.** An optional argument is an option there: `bcloud snapshot --project <folder> --force`, `bcloud status <job id> --wait <seconds>`, `bcloud preview <job id> --frame <frame> --size <pixels>`, `bcloud video <job id> --expires-in <minutes>`. Each command explains its options with --help.
 - **Tools and commands share one storage** when they run on one machine and `BLENDERCLOUD_STORAGE` is the same for both. A job that was submitted one way can then be followed the other way.
 - **With neither, stop.** Tell the user that the `blendercloud` MCP server is not connected.
 - **None of them changes the scene.** A change to the scene goes through the Blender MCP server, `blender`. Without that server, the user makes the change in Blender.
@@ -46,9 +46,11 @@ The last column names the fields the steps below use. A result holds more.
 
 3. **Submit the render.** Call `submit_render` with the `snapshot_id`. It returns a `job_id` at once, and the job renders in the background. Always tell the user the job id: nothing lists jobs, so a job id that is lost cannot be found again. Submit once. A second call starts a second job, and both render at the same time.
 
-4. **Follow the job.** Call `job_status` with the `job_id` until `state` is `done`, `failed` or `cancelled`. Before that it is `rendering`, then `stitching` while the video is encoded. `frames_done` of `frames_total` is the progress.
-   - **Wait before each call.** No tool waits for a job, and nothing tells you when it ends. Wait about 10 seconds at first and up to a minute for a long job, for example with a sleep in a shell. For a long job, work out from two calls and the time between them how long the rest takes, and tell the user.
-   - **No way to wait.** Do not call again and again. Tell the user how far the job is, and call again when they ask. The job goes on without you.
+4. **Follow the job.** Call `job_status` with the `job_id` and `wait_seconds` 30, and call it again until `state` is `done`, `failed` or `cancelled`, or until the job turns out to be a long one. Before a job ends its state is `rendering`, then `stitching` while the video is encoded. `frames_done` of `frames_total` is the progress.
+   - **The call does the waiting.** With `wait_seconds` it answers as soon as `state` or `frames_done` is no longer what it was when the call began, and after that many seconds at the latest. The most is `wait_seconds` 30. An answer that shows nothing new means the wait passed and the job is still at work: call again. Do not wait another way between the calls. Other calls, such as the one in step 5, can go in between.
+   - **One look.** Without `wait_seconds` the call answers at once. Use that when the user only asks how far a job is.
+   - **A long job.** No call waits for a whole job, and nothing tells you when a job ends. A call brings one frame, or a few when frames get done between your calls, so a job with many frames takes many calls, however fast it renders. Take the first answer as the start. After three more answers, divide the frames that got done since the start by three: that is what one call brings. If the frames that are left need more than about twenty more calls at that rate, stop following. Tell the user the job id, how far the job is, that it goes on without you, and that nothing will tell them when it ends: when they ask, you take one look.
+   - **How long the rest takes.** If you can tell the time, work out from two answers and the time between them how long the rest takes, and tell the user. If you cannot, do not guess a time. Say only what the answers show: one that showed nothing new means that a frame takes longer than the wait.
    - **Blender stays free.** The user can go on working in the scene while the job renders, and so can you.
 
 5. **Look at a frame.** As soon as `frames_done` is above 0, call `fetch_preview_frame` with the `job_id`. It returns the last frame rendered so far, and `frame` says which one that is. Pass `frame` to see another one. Compare the image with the scene as you saw it and with what the user asked for, and tell the user what it shows. If the job renders the wrong thing, cancel it instead of letting it finish. `bcloud preview <job id>` writes the frame to a JPEG file and prints the path as `image`: open that file to see the frame, and give the user the path.
@@ -71,3 +73,4 @@ An error says what is wrong. What to do about it:
 | Blender did not answer in time | Blender is busy. Call again |
 | There is no such snapshot or job | Check the id. If you do not have the right one, ask the user |
 | A frame is not rendered yet, or the job has no video yet | Follow the job and try again later |
+| The client gives up on a call to `job_status` before it answers | The client allows one call less time than you asked the call to wait. Call again with a smaller `wait_seconds`. The job is not touched by this |
