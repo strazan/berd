@@ -4,7 +4,7 @@ import stat
 import uuid
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from operator import attrgetter
 from pathlib import Path
 from typing import BinaryIO
@@ -64,7 +64,8 @@ class LocalFolderStorage:
                 except FileNotFoundError:
                     continue
                 if stat.S_ISREG(status.st_mode):
-                    objects.append(StoredObject(key=key, size=status.st_size))
+                    modified = datetime.fromtimestamp(status.st_mtime, UTC)
+                    objects.append(StoredObject(key, status.st_size, modified))
         return sorted(objects, key=attrgetter("key"))
 
     def _path(self, key: str) -> Path:
