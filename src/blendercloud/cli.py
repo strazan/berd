@@ -13,15 +13,18 @@ from blendercloud.core.job import JobError, frame_name
 from blendercloud.core.live_blender import BlenderError
 from blendercloud.core.snapshot import PreflightError, SnapshotError
 from blendercloud.core.storage import InvalidKeyError, ObjectNotFoundError
+from blendercloud.core.storage_setting import (
+    DEFAULT_STORAGE_FOLDER,
+    STORAGE_VARIABLE,
+    chosen_storage,
+)
 from blendercloud.operations import (
     BLENDER_VARIABLE,
     DEFAULT_LINK_LIFETIME,
     DEFAULT_PREVIEW_SIZE,
-    DEFAULT_STORAGE_FOLDER,
     FFMPEG_VARIABLE,
     MAX_WAIT_SECONDS,
     PREVIEW_SIZES,
-    STORAGE_VARIABLE,
     WAITS,
     OperationError,
 )
@@ -37,7 +40,7 @@ def serve_mcp(options: argparse.Namespace) -> int:
 
 
 def snapshot(options: argparse.Namespace) -> dict[str, Any]:
-    storage = operations.local_storage(options.storage)
+    storage = chosen_storage(options.storage)
     try:
         return operations.snapshot(
             storage, project=options.project, force=options.force
@@ -49,23 +52,23 @@ def snapshot(options: argparse.Namespace) -> dict[str, Any]:
 
 
 def submit(options: argparse.Namespace) -> dict[str, Any]:
-    storage = operations.local_storage(options.storage)
+    storage = chosen_storage(options.storage)
     backend = operations.local_backend(storage, options.blender, options.ffmpeg)
     return operations.submit(storage, backend, options.snapshot)
 
 
 def status(options: argparse.Namespace) -> dict[str, Any]:
-    storage = operations.local_storage(options.storage)
+    storage = chosen_storage(options.storage)
     return operations.status(storage, options.job, options.wait)
 
 
 def cancel(options: argparse.Namespace) -> dict[str, Any]:
-    storage = operations.local_storage(options.storage)
+    storage = chosen_storage(options.storage)
     return operations.cancel(operations.local_backend(storage), options.job)
 
 
 def preview(options: argparse.Namespace) -> dict[str, Any]:
-    storage = operations.local_storage(options.storage)
+    storage = chosen_storage(options.storage)
     found = operations.fetch_preview(storage, options.job, options.frame, options.size)
     image = options.output
     if image is None:
@@ -84,7 +87,7 @@ def preview(options: argparse.Namespace) -> dict[str, Any]:
 
 
 def video(options: argparse.Namespace) -> dict[str, Any]:
-    storage = operations.local_storage(options.storage)
+    storage = chosen_storage(options.storage)
     return operations.fetch_video(storage, options.job, options.expires_in)
 
 

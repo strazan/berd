@@ -14,6 +14,7 @@ from blendercloud import operations
 from blendercloud.core.look import Mode
 from blendercloud.core.look import look as look_at_blender
 from blendercloud.core.snapshot import PreflightError
+from blendercloud.core.storage_setting import chosen_storage
 from blendercloud.operations import (
     DEFAULT_LINK_LIFETIME,
     DEFAULT_PREVIEW_SIZE,
@@ -94,7 +95,7 @@ def look(mode: Mode) -> Image:
 def save_snapshot(project: str | None = None, force: bool = False) -> dict[str, Any]:
     try:
         return operations.snapshot(
-            operations.local_storage(),
+            chosen_storage(),
             project=Path(project).expanduser() if project else None,
             force=force,
         )
@@ -107,7 +108,7 @@ def save_snapshot(project: str | None = None, force: bool = False) -> dict[str, 
 )
 @on_a_thread
 def submit_render(snapshot_id: str) -> dict[str, Any]:
-    storage = operations.local_storage()
+    storage = chosen_storage()
     return operations.submit(storage, operations.local_backend(storage), snapshot_id)
 
 
@@ -116,7 +117,7 @@ def submit_render(snapshot_id: str) -> dict[str, Any]:
 )
 @on_a_thread
 def job_status(job_id: str, wait_seconds: int = 0) -> dict[str, Any]:
-    return operations.status(operations.local_storage(), job_id, wait_seconds)
+    return operations.status(chosen_storage(), job_id, wait_seconds)
 
 
 @server.tool(
@@ -128,7 +129,7 @@ def job_status(job_id: str, wait_seconds: int = 0) -> dict[str, Any]:
 def fetch_preview_frame(
     job_id: str, frame: int | None = None, size: int = DEFAULT_PREVIEW_SIZE
 ) -> tuple[dict[str, Any], Image]:
-    storage = operations.local_storage()
+    storage = chosen_storage()
     preview = asdict(operations.fetch_preview(storage, job_id, frame, size))
     image = Image(data=preview.pop("image"), format="jpeg")
     return preview, image
@@ -142,7 +143,7 @@ def fetch_video(
     job_id: str, expires_in_minutes: int = DEFAULT_LINK_MINUTES
 ) -> dict[str, Any]:
     lifetime = timedelta(minutes=expires_in_minutes)
-    return operations.fetch_video(operations.local_storage(), job_id, lifetime)
+    return operations.fetch_video(chosen_storage(), job_id, lifetime)
 
 
 @server.tool(
@@ -150,7 +151,7 @@ def fetch_video(
 )
 @on_a_thread
 def cancel_job(job_id: str) -> dict[str, Any]:
-    storage = operations.local_storage()
+    storage = chosen_storage()
     return operations.cancel(operations.local_backend(storage), job_id)
 
 

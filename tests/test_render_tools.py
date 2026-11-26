@@ -32,11 +32,11 @@ from blendercloud.core.snapshot import (
     scene_key,
 )
 from blendercloud.core.storage import Storage
+from blendercloud.core.storage_setting import STORAGE_VARIABLE
 from blendercloud.operations import (
     BLENDER_VARIABLE,
     FFMPEG_VARIABLE,
     MAX_WAIT_SECONDS,
-    STORAGE_VARIABLE,
 )
 
 BCLOUD = Path(sys.executable).with_name("bcloud")

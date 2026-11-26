@@ -113,6 +113,14 @@ The tests also need `ffmpeg` and `ffprobe` on `PATH`.
 
 The tests of `bcloud connect` run MCP sessions through an SSH server they start themselves, as the current user and on a free port of `127.0.0.1`. They need `ssh`, `sshd` and `libnss_wrapper`, which lets `ssh` take a temporary folder for the home directory (`sudo apt-get install openssh-server libnss-wrapper`). `libnss_wrapper` exists on Linux only; on other systems the tests that need it are skipped.
 
+### What an install brings
+
+`pyproject.toml` names what the package requires, and `uv.lock` pins the versions the tests run with.
+
+- **The Modal client is required, at one exact version.** Every install then runs the version of `modal` the code was checked with, and a newer client arrives only with a change of that line in `pyproject.toml`. Nothing calls it yet. Importing it needs no Modal token.
+- **The Azure packages are the extra `azure`.** A plain install leaves out `azure-identity`, `azure-storage-blob` and the packages only they need; see [Azure Blob](#azure-blob). `uv sync` installs them, because the `dev` group names `blendercloud[azure]`, so the tests of the Azure Blob storage run in every checkout and in CI.
+- **A plain install is tested.** `tests/test_install.py` installs the package from `uv.lock` into a new environment, without the `dev` group and without the extra. There it checks that no Azure package is present, that every module imports, that `bcloud` and `bcloud-worker` start, that `modal` imports, and that making an `AzureBlobStorage` says what to install. `uv` takes the packages from its cache, where `uv sync` put them.
+
 ### Blender
 
 `locks/versions.toml` pins the Blender version and, per platform, the archive, its SHA256 and where to download it.
@@ -266,6 +274,7 @@ A write is all or nothing: a reader gets the object as it was or as it is now. A
 storage = AzureBlobStorage("https://<account>.blob.core.windows.net/<container>")
 ```
 
+- **Install.** The Azure packages are not part of a plain install. They come with the extra `azure`: install `blendercloud[azure]` in place of `blendercloud`, from a checkout with `uv tool install '.[azure]'` in place of `uv tool install .`. Without the extra the module still imports, and making an `AzureBlobStorage`, also by unpickling one, raises `AzurePackagesMissingError`, whose message names the extra and that line.
 - **Signing in.** The storage signs in as the identity the Azure SDK finds on the machine, in the order of its `DefaultAzureCredential`: a service principal in `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`, a managed identity, or the account of `az login`. It signs in when it is first used. The identity needs the role Storage Blob Data Contributor on the container, and to make links also Storage Blob Delegator on the storage account.
 - **No account key.** Nothing above uses the key of the storage account, so the account can have its keys turned off. `AzureBlobStorage(container_url, account_key)` signs in with an account key instead. That is how the tests reach the storage emulator. An account key opens every container of the account and does not expire, so it does not belong on a designer's machine.
 - **Links.** A link is the address of the blob with a permission (a shared access signature) to read that one blob until the lifetime is over. It cannot write, delete or list, and a link to an `https://` address works over https only. Signed in as an identity, the storage asks Azure for a key that is valid as long as the link and signs the permission with it (a user delegation key). The longest lifetime is 24 hours; a longer one raises `ValueError`.
@@ -274,3 +283,16 @@ storage = AzureBlobStorage("https://<account>.blob.core.windows.net/<container>"
 - **Kind of file.** A blob is stored with the content type of its extension, so the link to an `.mp4` plays in a browser instead of downloading.
 - **Other processes.** A storage is its address and, if given, the account key, and nothing else. It can be pickled and handed to another process, which signs in for itself.
 - **Errors.** What Azure refuses, and a network that fails, arrive as the exceptions of `azure.core.exceptions`.
+
+### Which storage a command uses
+
+One setting picks the storage: the `--storage` option of a command, or `BLENDERCLOUD_STORAGE`. `blendercloud.core.storage_setting` is the one module that turns the setting into a storage. Nothing else in the package builds a storage, and a test fails when another module does.
+
+| Function | Gives |
+| --- | --- |
+| `storage_named(setting)` | The storage a setting names. Today every setting names a folder, and a `~` at its start is the home directory |
+| `chosen_storage(setting=None)` | The storage the setting names. Without a setting, the one `BLENDERCLOUD_STORAGE` names, and without that the folder `blendercloud` in the home directory |
+
+- `bcloud` and the tools of `bcloud mcp` call `chosen_storage`, the commands with their `--storage` option.
+- `bcloud-worker` has no default. It takes its `--storage` option, or else the variable, to `storage_named`.
+- A backend builds no storage. `LocalBackend` works on the one it is given and hands that one to the process of the job.

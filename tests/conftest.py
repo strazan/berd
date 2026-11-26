@@ -105,6 +105,14 @@ def media_tool(name: str) -> Path:
 
 
 @pytest.fixture(scope="session")
+def uv() -> str:
+    found = os.environ.get("UV") or shutil.which("uv")
+    if found is None:
+        pytest.fail("No uv to build and install the package with.")
+    return found
+
+
+@pytest.fixture(scope="session")
 def blender_version() -> str:
     return fetch_blender.pinned_version()
 
