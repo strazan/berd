@@ -31,6 +31,7 @@ from blendercloud.core.job import (
     job_prefix,
     video_key,
 )
+from blendercloud.core.storage import ObjectNotFoundError
 from blendercloud.worker.render_chunk import scene_key
 
 LINK_LIFETIME = timedelta(minutes=5)
@@ -261,6 +262,28 @@ def test_link_tells_what_kind_of_file_it_serves(
         assert response.headers["Content-Type"] == content_type
 
 
+def test_put_file_replaces_an_existing_object(
+    azure_blob_storage: AzureBlobStorage, tmp_path: Path
+) -> None:
+    storage = azure_blob_storage
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"second render")
+    storage.put("jobs/a/video/render.mp4", b"first render")
+
+    storage.put_file("jobs/a/video/render.mp4", source)
+
+    assert storage.get("jobs/a/video/render.mp4") == b"second render"
+
+
+def test_rename_of_a_missing_object_onto_its_own_key_says_that_it_is_missing(
+    azure_blob_storage: AzureBlobStorage,
+) -> None:
+    with pytest.raises(ObjectNotFoundError):
+        azure_blob_storage.rename("missing.bin", "missing.bin")
+
+    assert keys(azure_blob_storage) == []
+
+
 def test_file_that_takes_several_requests_is_stored_moved_and_read_whole(
     azure_blob_storage: AzureBlobStorage, tmp_path: Path
 ) -> None:
@@ -360,6 +383,8 @@ def test_address_of_a_container_is_the_address_of_the_account_and_a_name(
         "https://studio.blob.core.windows.net/alice?sv=2026-10-06&sig=secret",
         "https://studio.blob.core.windows.net/alice#frames",
         "file:///home/alice/blendercloud",
+        "ftp://studio.blob.core.windows.net/alice",
+        "https:///alice",
     ],
 )
 def test_address_that_is_not_a_container_is_refused(container_url: str) -> None:

@@ -411,7 +411,8 @@ def no_sign_in_to_a_cloud(monkeypatch: pytest.MonkeyPatch) -> None:
 def serving_azurite(folder: Path, *options: str | Path) -> Iterator[str]:
     if not AZURITE.is_file():
         pytest.fail(
-            f"No Azurite at {AZURITE}. Run `npm ci --prefix tests/azurite` "
+            f"No Azurite at {AZURITE}. Run "
+            "`npm ci --prefix tests/azurite --ignore-scripts` "
             "to run the Azure Blob storage tests."
         )
     log_file = folder / "azurite.log"
@@ -464,11 +465,17 @@ def azurite(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
 def azurite_with_sign_in(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Iterator[tuple[str, Path]]:
+    openssl = shutil.which("openssl")
+    if openssl is None:
+        pytest.fail(
+            "No openssl on PATH. The Azure Blob storage tests make the "
+            "certificate of the storage emulator with it."
+        )
     folder = tmp_path_factory.mktemp("azurite-with-sign-in")
     certificate, key = folder / "certificate.pem", folder / "key.pem"
     subprocess.run(
         [
-            media_tool("openssl"),
+            openssl,
             "req",
             "-x509",
             "-newkey",

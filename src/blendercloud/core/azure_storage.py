@@ -1,4 +1,5 @@
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import cache
@@ -65,10 +66,14 @@ def account(
     return BlobServiceClient(account_url, credential=account_key or identity), identity
 
 
-def not_found(key: str, error: ResourceNotFoundError) -> Exception:
-    if error.error_code != BLOB_NOT_FOUND:
-        return error
-    return ObjectNotFoundError(f"No object at {key!r}")
+@contextmanager
+def reading(key: str) -> Iterator[None]:
+    try:
+        yield
+    except ResourceNotFoundError as error:
+        if error.error_code != BLOB_NOT_FOUND:
+            raise
+        raise ObjectNotFoundError(f"No object at {key!r}") from error
 
 
 @dataclass(frozen=True)
@@ -159,10 +164,8 @@ class AzureBlobStorage:
 
     def _existing(self, key: str) -> BlobClient:
         blob = self._blob(key)
-        try:
+        with reading(key):
             blob.get_blob_properties()
-        except ResourceNotFoundError as error:
-            raise not_found(key, error) from error
         return blob
 
     def _upload(self, key: str, data: bytes | IO[bytes], overwrite: bool) -> None:
@@ -176,10 +179,8 @@ class AzureBlobStorage:
         )
 
     def _download(self, key: str) -> StorageStreamDownloader[bytes]:
-        try:
+        with reading(key):
             return self._blob(key).download_blob()
-        except ResourceNotFoundError as error:
-            raise not_found(key, error) from error
 
     def _readable_by_the_service(self, key: str) -> tuple[str, str | None]:
         url = self._blob(key).url
