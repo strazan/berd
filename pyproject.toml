@@ -7,6 +7,7 @@ requires-python = "==3.13.*"
 dependencies = [
     "blender-asset-tracer==2.2.1",
     "mcp>=1.30.0,<2",
+    "pillow>=13.0.0",
     "zstandard>=0.25.0",
 ]
 
