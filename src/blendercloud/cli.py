@@ -41,12 +41,9 @@ def snapshot(options: argparse.Namespace) -> dict[str, Any]:
             storage, project=options.project, force=options.force
         )
     except PreflightError as error:
-        lines = [
-            "The scene is not ready to render on a worker.",
-            *(f"{finding.severity}: {finding.message}" for finding in error.findings),
-            "Fix the scene, or save the snapshot as it is with --force.",
-        ]
-        raise OperationError("\n".join(lines)) from error
+        raise operations.not_ready(
+            error, "Fix the scene, or save the snapshot as it is with --force."
+        ) from error
 
 
 def submit(options: argparse.Namespace) -> dict[str, Any]:

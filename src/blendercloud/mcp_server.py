@@ -1,10 +1,18 @@
 import asyncio
+import functools
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
 
 from mcp.server.fastmcp import FastMCP, Image
 from mcp.types import ToolAnnotations
 
+from blendercloud import operations
 from blendercloud.core.look import Mode
 from blendercloud.core.look import look as look_at_blender
+from blendercloud.core.snapshot import PreflightError
+from blendercloud.operations import DEFAULT_PREVIEW_SIZE, PREVIEW_SIZES
 
 LOOK_DESCRIPTION = (
     "Image of the scene that is open in Blender. Changes nothing in the scene.\n"
@@ -13,17 +21,123 @@ LOOK_DESCRIPTION = (
     'mode "render": a preview render through the scene camera with Cycles, '
     "at half resolution and few samples. Takes seconds. For lighting and materials."
 )
+SAVE_SNAPSHOT_DESCRIPTION = (
+    "Saves a snapshot: a packed copy of the scene that is open in Blender, "
+    "unsaved changes included. Changes nothing in the scene. Returns snapshot_id, "
+    "frame range, resolution and the findings of a check of the scene.\n"
+    "When the check finds an error, nothing is saved and the error lists the "
+    "findings. force saves the snapshot anyway.\n"
+    "project: a folder. Files the scene uses from outside it are listed as warnings."
+)
+SUBMIT_RENDER_DESCRIPTION = (
+    "Starts a job that renders every frame of a snapshot and encodes the video. "
+    "Returns job_id at once: the job runs in the background. "
+    "Call job_status to follow it."
+)
+JOB_STATUS_DESCRIPTION = (
+    "How far a job is: state (rendering, stitching, done, failed or cancelled), "
+    "frames_done, frames_total and last_error."
+)
+FETCH_PREVIEW_FRAME_DESCRIPTION = (
+    "One rendered frame of a job as an image, also while the job is rendering.\n"
+    "frame: the last frame rendered so far, unless given.\n"
+    f"size: longer side of the image at most, {PREVIEW_SIZES[0]} to "
+    f"{PREVIEW_SIZES[-1]} pixels."
+)
+FETCH_VIDEO_DESCRIPTION = (
+    "Link to the video of a job that is done, with its size in bytes, "
+    "its duration in seconds and when the link expires."
+)
+CANCEL_JOB_DESCRIPTION = (
+    "Stops a job for good and returns its state. A job that has ended stays as it is."
+)
+SAVE_AS_IT_IS = (
+    "Fix the scene and save a snapshot again. "
+    "Set force to true only if the user wants the scene rendered as it is."
+)
+READS = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
+ADDS = ToolAnnotations(destructiveHint=False, openWorldHint=False)
+STOPS = ToolAnnotations(destructiveHint=True, idempotentHint=True, openWorldHint=False)
 
 server = FastMCP("blendercloud")
 
 
+def on_a_thread[**P, T](work: Callable[P, T]) -> Callable[P, Awaitable[T]]:
+    @functools.wraps(work)
+    async def tool(*arguments: P.args, **options: P.kwargs) -> T:
+        return await asyncio.to_thread(work, *arguments, **options)
+
+    return tool
+
+
+@server.tool(description=LOOK_DESCRIPTION, annotations=READS)
+@on_a_thread
+def look(mode: Mode) -> Image:
+    return Image(data=look_at_blender(mode).image, format="jpeg")
+
+
 @server.tool(
-    description=LOOK_DESCRIPTION,
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    description=SAVE_SNAPSHOT_DESCRIPTION, annotations=ADDS, structured_output=False
 )
-async def look(mode: Mode) -> Image:
-    seen = await asyncio.to_thread(look_at_blender, mode)
-    return Image(data=seen.image, format="jpeg")
+@on_a_thread
+def save_snapshot(project: str | None = None, force: bool = False) -> dict[str, Any]:
+    try:
+        return operations.snapshot(
+            operations.local_storage(),
+            project=Path(project).expanduser() if project else None,
+            force=force,
+        )
+    except PreflightError as error:
+        raise operations.not_ready(error, SAVE_AS_IT_IS) from error
+
+
+@server.tool(
+    description=SUBMIT_RENDER_DESCRIPTION, annotations=ADDS, structured_output=False
+)
+@on_a_thread
+def submit_render(snapshot_id: str) -> dict[str, Any]:
+    storage = operations.local_storage()
+    return operations.submit(storage, operations.local_backend(storage), snapshot_id)
+
+
+@server.tool(
+    description=JOB_STATUS_DESCRIPTION, annotations=READS, structured_output=False
+)
+@on_a_thread
+def job_status(job_id: str) -> dict[str, Any]:
+    return operations.status(operations.local_storage(), job_id)
+
+
+@server.tool(
+    description=FETCH_PREVIEW_FRAME_DESCRIPTION,
+    annotations=READS,
+    structured_output=False,
+)
+@on_a_thread
+def fetch_preview_frame(
+    job_id: str, frame: int | None = None, size: int = DEFAULT_PREVIEW_SIZE
+) -> tuple[dict[str, Any], Image]:
+    storage = operations.local_storage()
+    preview = asdict(operations.fetch_preview(storage, job_id, frame, size))
+    image = Image(data=preview.pop("image"), format="jpeg")
+    return preview, image
+
+
+@server.tool(
+    description=FETCH_VIDEO_DESCRIPTION, annotations=READS, structured_output=False
+)
+@on_a_thread
+def fetch_video(job_id: str) -> dict[str, Any]:
+    return operations.fetch_video(operations.local_storage(), job_id)
+
+
+@server.tool(
+    description=CANCEL_JOB_DESCRIPTION, annotations=STOPS, structured_output=False
+)
+@on_a_thread
+def cancel_job(job_id: str) -> dict[str, Any]:
+    storage = operations.local_storage()
+    return operations.cancel(operations.local_backend(storage), job_id)
 
 
 def run() -> None:

@@ -701,7 +701,6 @@ def test_look_runs_over_ssh_with_the_configuration_connect_wrote(
         ssh_server.stock_server,
     )
     assert completed.returncode == 0, completed.stderr
-    assert "blendercloud answers over SSH with 1 tool\n" in completed.stdout
 
     async def look(session: ClientSession) -> tuple[list[str], CallToolResult]:
         listing = await session.list_tools()
@@ -714,7 +713,9 @@ def test_look_runs_over_ssh_with_the_configuration_connect_wrote(
     assert server == servers_in(laptop.cursor_config)["blendercloud"]
     tools, result = in_session(server, designer, look)
 
-    assert tools == ["look"]
+    answered = f"blendercloud answers over SSH with {len(tools)} tools\n"
+    assert "look" in tools
+    assert answered in completed.stdout
     assert result.isError is False, result.content
     [content] = result.content
     assert isinstance(content, ImageContent)

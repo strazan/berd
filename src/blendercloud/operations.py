@@ -26,7 +26,12 @@ from blendercloud.core.job import (
 )
 from blendercloud.core.live_blender import LiveBlender
 from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.snapshot import Manifest, read_manifest, save_snapshot
+from blendercloud.core.snapshot import (
+    Manifest,
+    PreflightError,
+    read_manifest,
+    save_snapshot,
+)
 from blendercloud.core.storage import InvalidKeyError, ObjectNotFoundError, Storage
 from blendercloud.worker.cli import BLENDER_VARIABLE, STORAGE_VARIABLE
 
@@ -95,6 +100,15 @@ def summary(manifest: Manifest) -> dict[str, Any]:
     fields = asdict(manifest)
     del fields["files"]
     return fields
+
+
+def not_ready(error: PreflightError, way_out: str) -> OperationError:
+    lines = [
+        "The scene is not ready to render on a worker.",
+        *(f"{finding.severity}: {finding.message}" for finding in error.findings),
+        way_out,
+    ]
+    return OperationError("\n".join(lines))
 
 
 def submit(storage: Storage, backend: LocalBackend, snapshot_id: str) -> dict[str, Any]:
