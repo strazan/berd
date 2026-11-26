@@ -200,7 +200,7 @@ def add_render_commands(commands: Any) -> None:
     add("cancel", cancel, "stop a job").add_argument("job", help="job id")
 
 
-def main(arguments: Sequence[str] | None = None) -> int:
+def command_line() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="bcloud",
         description="Render Blender scenes on cloud GPUs, driven from an AI client.",
@@ -211,5 +211,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
     ).set_defaults(run=serve_mcp)
     connect.add_command(commands)
     add_render_commands(commands)
-    options = parser.parse_args(arguments)
+    return parser
+
+
+def main(arguments: Sequence[str] | None = None) -> int:
+    options = command_line().parse_args(arguments)
     return options.run(options)

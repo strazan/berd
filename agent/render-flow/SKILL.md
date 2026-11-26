@@ -1,0 +1,73 @@
+---
+name: render-flow
+description: Renders the scene that is open in Blender into a video with the blendercloud tools, from a snapshot of the scene to a link to the video. Use when the user asks for final frames, a final render, an animation or a video of a Blender scene, or asks about a render job, such as how far it is, how a frame of it looks, where its video is, or to stop it.
+---
+
+# Rendering the Blender scene into a video
+
+A final render runs as a job in the background. It renders a snapshot: a packed copy of the scene that is open in Blender. Start a job only when the user asks for final frames or a video. To check your own work, look at the scene instead.
+
+Never render final frames another way, such as a render inside Blender: it freezes Blender for the length of the render.
+
+## Tools
+
+The tools are on the MCP server `blendercloud`. Each one except `look` is also a `bcloud` command that prints the same JSON.
+
+| Step | Tool | Arguments | Command | Returns |
+| --- | --- | --- | --- | --- |
+| Look at the scene | `look` | `mode` | none | An image |
+| Save a snapshot | `save_snapshot` | `project` (optional), `force` (optional) | `bcloud snapshot` | `snapshot_id`, `frame_start`, `frame_end`, `frame_step`, `frame_rate`, `resolution`, `engine`, `findings` |
+| Submit the render | `submit_render` | `snapshot_id` | `bcloud submit <snapshot id>` | `job_id` |
+| Follow the job | `job_status` | `job_id` | `bcloud status <job id>` | `state`, `frames_done`, `frames_total`, `last_error` |
+| Look at a frame | `fetch_preview_frame` | `job_id`, `frame` (optional), `size` (optional) | `bcloud preview <job id>` | `frame`, `width`, `height` and the image |
+| Fetch the video | `fetch_video` | `job_id`, `expires_in_minutes` (optional) | `bcloud video <job id>` | `link`, `size`, `duration`, `expires_at` |
+| Cancel the job | `cancel_job` | `job_id` | `bcloud cancel <job id>` | `state`, `frames_done`, `frames_total`, `last_error` |
+
+The last column names the fields the steps below use. A result holds more.
+
+- **Use the tools when the server is connected.** They run on the machine Blender runs on, also when that is another machine than yours.
+- **Use the commands only in a shell on the machine Blender runs on.** An optional argument is an option there: `bcloud snapshot --project <folder> --force`, `bcloud preview <job id> --frame <frame> --size <pixels>`, `bcloud video <job id> --expires-in <minutes>`. Each command explains its options with --help.
+- **Tools and commands share one storage** when they run on one machine and `BLENDERCLOUD_STORAGE` is the same for both. A job that was submitted one way can then be followed the other way.
+- **With neither, stop.** Tell the user that the `blendercloud` MCP server is not connected.
+- **None of them changes the scene.** A change to the scene goes through the Blender MCP server, `blender`. Without that server, the user makes the change in Blender.
+
+## Steps
+
+1. **Look at the scene.** Call `look` with `mode` "render". The image is a quick preview of the current frame through the scene camera, the camera a job renders through. It is there to catch what is plainly wrong before a render, such as a black image, an empty frame or the wrong camera. Otherwise go on. Without the tool, go on to the next step.
+
+2. **Save a snapshot.** Call `save_snapshot`. The open scene stays as it is, and its unsaved changes are in the snapshot. Read the result before you go on:
+   - **What will render.** Every frame from `frame_start` to `frame_end`, at `resolution`, with `engine`. Tell the user the number of frames, how long they play at `frame_rate` frames per second, and the `resolution`. A new Blender scene has 250 frames at 1920 by 1080. If the user asked for other numbers, do not submit: ask which are right. If the user named none, go on.
+   - **Warnings.** `findings` that are warnings do not stop a render. Pass them on to the user.
+   - **A scene that is not ready.** Nothing is saved, and the error lists what was found, one finding per line. Tell the user what was found and ask what to do. Change the scene, or set `force`, only when the user says so. `force` renders the scene as it is, and what was found then shows in the frames or fails the job.
+   - **Frame step.** `frame_step` must be 1, because a job renders every frame of the range. If it is not, tell the user and ask before you change it.
+   - **Project folder.** When the user names the folder of the project, pass it as `project`. Files the scene takes from outside it then come back as warnings. They are in the snapshot all the same.
+
+   A snapshot does not change afterwards. After a change to the scene, look again and save a new snapshot.
+
+3. **Submit the render.** Call `submit_render` with the `snapshot_id`. It returns a `job_id` at once, and the job renders in the background. Always tell the user the job id: nothing lists jobs, so a job id that is lost cannot be found again. Submit once. A second call starts a second job, and both render at the same time.
+
+4. **Follow the job.** Call `job_status` with the `job_id` until `state` is `done`, `failed` or `cancelled`. Before that it is `rendering`, then `stitching` while the video is encoded. `frames_done` of `frames_total` is the progress.
+   - **Wait before each call.** No tool waits for a job, and nothing tells you when it ends. Wait about 10 seconds at first and up to a minute for a long job, for example with a sleep in a shell. For a long job, work out from two calls and the time between them how long the rest takes, and tell the user.
+   - **No way to wait.** Do not call again and again. Tell the user how far the job is, and call again when they ask. The job goes on without you.
+   - **Blender stays free.** The user can go on working in the scene while the job renders, and so can you.
+
+5. **Look at a frame.** As soon as `frames_done` is above 0, call `fetch_preview_frame` with the `job_id`. It returns the last frame rendered so far, and `frame` says which one that is. Pass `frame` to see another one. Compare the image with the scene as you saw it and with what the user asked for, and tell the user what it shows. If the job renders the wrong thing, cancel it instead of letting it finish. `bcloud preview <job id>` writes the frame to a JPEG file and prints the path as `image`: open that file to see the frame, and give the user the path.
+
+6. **Fetch the video.** When `state` is `done`, call `fetch_video` with the `job_id`. Give the user the `link`, with the `duration` in seconds and the `size` in bytes.
+   - **A link that starts with file://** is a file on the machine the tools run on. It keeps working, whatever `expires_at` says. Tell the user when that is not their machine.
+   - **Any other link** works until `expires_at`. The video stays: call `fetch_video` again for a new link.
+
+7. **Cancel the job.** Call `cancel_job` with the `job_id` when the user wants the job stopped, or when a frame shows that it renders the wrong thing. This is final: a cancelled job gets no video. The frames it rendered stay, and `fetch_preview_frame` still shows them. To render the video after all, submit the snapshot again: the new job starts at the first frame.
+
+## When something goes wrong
+
+An error says what is wrong. What to do about it:
+
+| What happened | Do this |
+| --- | --- |
+| `state` is `failed` | `last_error` holds the reason. Tell the user. Nothing retries a job: when the cause is gone, submit the snapshot again |
+| Blender or ffmpeg was not found, or Blender is another version than the snapshot | This is a setting of the machine the tools run on, and you cannot change it through the tools. Tell the user to set the variable the error names, `BLENDERCLOUD_BLENDER` or `BLENDERCLOUD_FFMPEG`, in the env block of the `blendercloud` server in the MCP configuration of their client, and to restart the client. When Blender runs on another machine, the variable is set on that machine instead. The path of the open Blender is bpy.app.binary_path, which the `blender` server can read. Afterwards, submit the snapshot again. In a shell, `bcloud submit <snapshot id> --blender <path> --ffmpeg <path>` sets them for one job |
+| No Blender is listening | Blender is not open, or its MCP add-on is off. Ask the user to open Blender |
+| Blender did not answer in time | Blender is busy. Call again |
+| There is no such snapshot or job | Check the id. If you do not have the right one, ask the user |
+| A frame is not rendered yet, or the job has no video yet | Follow the job and try again later |

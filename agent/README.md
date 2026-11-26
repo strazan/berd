@@ -124,6 +124,34 @@ That block is for a Blender on the same machine as the AI client. For a Blender 
 
 `BLENDERCLOUD_STORAGE` in the same place names the folder for snapshots, frames and videos. Without it they go to `blendercloud` in the home directory.
 
+## Render flow
+
+`render-flow/` is a skill. It teaches an agent the way from the open scene to a video: look at the scene, save a snapshot, submit the render, follow the job, look at a frame of it, fetch the video, cancel. It also says what to ask the user and what to do when a step fails.
+
+The fast-preview rule is always in the context of the agent. The skill is not: a client shows the agent its name and description, and the agent reads the rest when the user asks for final frames or a video.
+
+Cursor, Claude Code and Claude Desktop read the same folder, with `SKILL.md` in it:
+
+| Client | Where the folder goes |
+| --- | --- |
+| Cursor | `~/.cursor/skills/` for every project, or `.cursor/skills/` in one project |
+| Claude Code | `~/.claude/skills/` for every project, or `.claude/skills/` in one project. Cursor reads these two folders as well, so one copy there serves both |
+| Claude Desktop | A zip file of the folder, uploaded under Customize, Skills. Skills there need code execution switched on |
+
+```bash
+cp -r agent/render-flow ~/.claude/skills/
+(cd agent && zip -r render-flow.zip render-flow)
+```
+
+Nothing installs the skill yet. `bcloud connect` writes the MCP configuration and no skill.
+
+The skill names the tools of `bcloud mcp` with their arguments, the `bcloud` commands with their options, the fields it reads from their results and the states of a job. A test fails when the skill and the code disagree:
+
+- The skill names a tool, an argument, a command, an option, a field, a state or a setting that `bcloud` does not have, or calls a required argument optional.
+- A tool of the server, a command of `bcloud` other than `mcp` and `connect`, or a state of a job has no place in the skill. A new tool can make a sentence such as "no tool waits for a job" untrue, so it has to be added to the skill before the test passes.
+- The command in a step does other work than the tool in that step.
+- The name or the description of a skill in this folder breaks a limit of Cursor or of Claude.
+
 ## Blender on another machine
 
 `bcloud connect` sets up the AI clients on this machine for a Blender that runs on another one, the Blender host. From then on each client starts two MCP servers on the host, over SSH:

@@ -1,0 +1,310 @@
+import argparse
+import asyncio
+import io
+import json
+import re
+import shlex
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, get_args
+
+import pytest
+from mcp.server.fastmcp.exceptions import ToolError
+from mcp.types import TextContent
+from PIL import Image
+
+from blendercloud import cli, mcp_server, operations
+from blendercloud.backends.local import LocalBackend
+from blendercloud.connect import BlenderHost, servers_on
+from blendercloud.core.job import JobSpec, JobState, frame_key, spec_key, video_key
+from blendercloud.core.live_blender import PORT_VARIABLE
+from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.look import Look, Mode
+from blendercloud.core.snapshot import Manifest, PackedFile, manifest_key
+from blendercloud.operations import (
+    BLENDER_VARIABLE,
+    FFMPEG_VARIABLE,
+    STORAGE_VARIABLE,
+    OperationError,
+)
+
+AGENT_DIR = Path(__file__).resolve().parent.parent / "agent"
+SKILL = AGENT_DIR / "render-flow" / "SKILL.md"
+SKILLS = sorted(AGENT_DIR.glob("*/SKILL.md"))
+HOST = BlenderHost("host", "user", 22, None, "bcloud", "blender-mcp")
+COLUMNS = ["Step", "Tool", "Arguments", "Command", "Returns"]
+CODE = re.compile(r"`([^`]+)`")
+ARGUMENT = re.compile(r"`(\w+)`( \(optional\))?")
+MODE = re.compile(r'`mode` "(\w+)"')
+SERVER = re.compile(r"MCP server `([^`]+)`")
+PLACEHOLDER = re.compile(r"<([^>]+)>")
+OPERATIONS = ["snapshot", "submit", "status", "fetch_preview", "fetch_video", "cancel"]
+COMMANDS_THAT_ARE_NO_STEP = {"mcp", "connect"}
+RESERVED_BY_CLAUDE = ("anthropic", "claude")
+MAX_NAME_CHARACTERS = 64
+MAX_DESCRIPTION_CHARACTERS = 1024
+MAX_BODY_LINES = 500
+JOB_ID = "5c07d2e9a1b4"
+SNAPSHOT_ID = "3f9a1c0b77e2"
+IDS = {"snapshot_id": SNAPSHOT_ID, "job_id": JOB_ID, "mode": "render"}
+SAMPLES = {
+    "snapshot id": SNAPSHOT_ID,
+    "job id": JOB_ID,
+    "folder": "project",
+    "frame": "3",
+    "pixels": "512",
+    "minutes": "5",
+    "path": "tool",
+}
+MANIFEST = Manifest(
+    snapshot_id=SNAPSHOT_ID,
+    created_at="2026-11-25T23:10:00+00:00",
+    blender_version="5.2.5",
+    source=None,
+    scene="Scene",
+    engine="CYCLES",
+    frame_start=3,
+    frame_end=10,
+    frame_step=1,
+    frame_rate=24,
+    resolution=(16, 16),
+    size=5,
+    sha256="ab" * 32,
+    files=(PackedFile(path="scene.blend", size=5, sha256="cd" * 32),),
+    findings=(),
+)
+SPEC = JobSpec(
+    snapshot_id=SNAPSHOT_ID,
+    blender_version=MANIFEST.blender_version,
+    frame_start=MANIFEST.frame_start,
+    frame_end=MANIFEST.frame_end,
+    frame_rate=MANIFEST.frame_rate,
+)
+
+
+@dataclass(frozen=True)
+class Step:
+    tool: str
+    required: list[str]
+    optional: list[str]
+    command: str | None
+    returns: set[str]
+
+
+def skill(path: Path = SKILL) -> tuple[dict[str, str], str]:
+    frontmatter, body = re.fullmatch(
+        r"---\n(.+?)\n---\n\n(.+)", path.read_text(), re.DOTALL
+    ).groups()
+    return dict(line.split(": ", 1) for line in frontmatter.splitlines()), body
+
+
+def steps() -> list[Step]:
+    rows = [
+        [cell.strip() for cell in line.strip("|").split("|")]
+        for line in skill()[1].splitlines()
+        if line.startswith("|")
+    ]
+    header, _, *rows = [row for row in rows if len(row) == len(COLUMNS)]
+    assert header == COLUMNS
+    found = []
+    for _, tool, arguments, command, returns in rows:
+        named = ARGUMENT.findall(arguments)
+        found.append(
+            Step(
+                tool=CODE.fullmatch(tool)[1],
+                required=[name for name, optional in named if not optional],
+                optional=[name for name, optional in named if optional],
+                command=CODE.fullmatch(command)[1] if command != "none" else None,
+                returns=set(CODE.findall(returns)),
+            )
+        )
+    return found
+
+
+def arguments_of(command: str) -> list[str]:
+    program, *arguments = shlex.split(
+        PLACEHOLDER.sub(lambda named: SAMPLES[named[1]], command)
+    )
+    assert program == cli.command_line().prog
+    return arguments
+
+
+def commands_in(text: str) -> list[str]:
+    program = cli.command_line().prog
+    return [code for code in CODE.findall(text) if code.startswith(f"{program} ")]
+
+
+def commands_of(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
+    [commands] = [
+        action
+        for action in parser._actions
+        if isinstance(action, argparse._SubParsersAction)
+    ]
+    return dict(commands.choices)
+
+
+def jpeg() -> bytes:
+    data = io.BytesIO()
+    Image.new("RGB", (16, 16), (128, 128, 128)).save(data, format="JPEG")
+    return data.getvalue()
+
+
+def png() -> bytes:
+    data = io.BytesIO()
+    Image.new("RGB", (16, 16), (128, 128, 128)).save(data, format="PNG")
+    return data.getvalue()
+
+
+def answer_of_tool(step: Step) -> dict[str, Any]:
+    arguments = {name: IDS[name] for name in step.required}
+    content = asyncio.run(mcp_server.server.call_tool(step.tool, arguments))
+    answer: dict[str, Any] = {}
+    for part in content:
+        if isinstance(part, TextContent):
+            answer |= json.loads(part.text)
+    return answer
+
+
+def answer_of_command(step: Step, capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
+    assert cli.main(arguments_of(step.command)) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+@pytest.fixture
+def finished_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = LocalFolderStorage(tmp_path / "storage")
+    storage.put(manifest_key(SNAPSHOT_ID), MANIFEST.to_json().encode())
+    storage.put(spec_key(JOB_ID), SPEC.to_json().encode())
+    storage.put(frame_key(JOB_ID, SPEC.frame_start), png())
+    storage.put(video_key(JOB_ID), b"the video")
+    looked = Look(image=jpeg(), path=tmp_path / "latest.jpg", seconds=0.1)
+    monkeypatch.setenv(STORAGE_VARIABLE, str(tmp_path / "storage"))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(mcp_server, "look_at_blender", lambda mode: looked)
+    monkeypatch.setattr(operations, "save_snapshot", lambda *_, **__: MANIFEST)
+    monkeypatch.setattr(operations, "check_tools", lambda *_: None)
+    monkeypatch.setattr(LocalBackend, "submit", lambda backend, job: JOB_ID)
+
+
+@pytest.mark.parametrize("path", SKILLS, ids=lambda path: path.parent.name)
+def test_skill_has_a_name_and_a_description_that_cursor_and_claude_accept(
+    path: Path,
+) -> None:
+    fields, body = skill(path)
+
+    name, description = fields["name"], fields["description"]
+    assert list(fields) == ["name", "description"]
+    assert name == path.parent.name
+    assert re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name)
+    assert len(name) <= MAX_NAME_CHARACTERS
+    assert not any(word in name for word in RESERVED_BY_CLAUDE)
+    assert 0 < len(description) <= MAX_DESCRIPTION_CHARACTERS
+    assert not any(mark in description for mark in ("<", ">", ": ", " #"))
+    assert len(body.splitlines()) <= MAX_BODY_LINES
+
+
+def test_skill_has_a_step_for_every_tool_of_the_server_with_its_arguments() -> None:
+    served = {
+        tool.name: (
+            tool.inputSchema.get("required", []),
+            list(tool.inputSchema["properties"]),
+        )
+        for tool in asyncio.run(mcp_server.server.list_tools())
+    }
+
+    named = {
+        step.tool: (step.required, step.required + step.optional) for step in steps()
+    }
+    assert named == served
+    assert SERVER.findall(skill()[1]) == [mcp_server.server.name]
+
+
+def test_skill_has_a_step_for_every_command_of_bcloud_that_is_not_about_setup() -> None:
+    commands = set(commands_of(cli.command_line())) - COMMANDS_THAT_ARE_NO_STEP
+
+    named = [arguments_of(step.command)[0] for step in steps() if step.command]
+    assert sorted(named) == sorted(commands)
+
+
+def test_every_command_line_in_the_skill_is_one_bcloud_understands() -> None:
+    parser = cli.command_line()
+    commands = commands_in(skill()[1])
+
+    for command in commands:
+        name, *arguments = arguments_of(command)
+        options = {argument for argument in arguments if argument.startswith("--")}
+        parser.parse_args([name, *arguments])
+        assert options <= set(commands_of(parser)[name]._option_string_actions)
+    assert {step.command for step in steps() if step.command} <= set(commands)
+
+
+def test_command_of_a_step_does_the_work_of_its_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    done: list[str] = []
+
+    def recording(name: str) -> Any:
+        def work(*arguments: object, **options: object) -> None:
+            done.append(name)
+            raise OperationError("recorded")
+
+        return work
+
+    monkeypatch.setenv(STORAGE_VARIABLE, str(tmp_path))
+    for name in OPERATIONS:
+        monkeypatch.setattr(operations, name, recording(name))
+    with_a_command = [step for step in steps() if step.command]
+
+    for step in with_a_command:
+        arguments = {name: IDS[name] for name in step.required}
+        with pytest.raises(ToolError, match="recorded"):
+            asyncio.run(mcp_server.server.call_tool(step.tool, arguments))
+        assert cli.main(arguments_of(step.command)) == 1
+
+    assert done[0::2] == done[1::2]
+    assert sorted(done[0::2]) == sorted(OPERATIONS)
+
+
+@pytest.mark.usefixtures("finished_job")
+def test_tool_and_command_of_a_step_return_the_fields_the_skill_names(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for step in steps():
+        assert step.returns <= set(answer_of_tool(step)), step.tool
+        if step.command:
+            assert step.returns <= set(answer_of_command(step, capsys)), step.command
+
+
+def test_skill_names_every_state_a_job_can_be_in() -> None:
+    named = set(CODE.findall(skill()[1]))
+
+    assert {state.value for state in JobState} <= named
+
+
+@pytest.mark.usefixtures("finished_job")
+def test_skill_names_nothing_that_bcloud_does_not_have(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    body = skill()[1]
+    program = cli.command_line().prog
+    known = {
+        program,
+        mcp_server.server.name,
+        *servers_on(HOST, "ssh"),
+        STORAGE_VARIABLE,
+        BLENDER_VARIABLE,
+        FFMPEG_VARIABLE,
+        PORT_VARIABLE,
+        *(state.value for state in JobState),
+    }
+    for tool in asyncio.run(mcp_server.server.list_tools()):
+        known |= {tool.name, *tool.inputSchema["properties"]}
+    for step in steps():
+        known |= set(answer_of_tool(step))
+        if step.command:
+            known |= set(answer_of_command(step, capsys))
+
+    named = set(CODE.findall(body)) - set(commands_in(body))
+    assert sorted(named - known) == []
+    assert set(MODE.findall(body)) <= set(get_args(Mode))
