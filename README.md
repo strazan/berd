@@ -62,7 +62,7 @@ The same operations are plain functions in `blendercloud.operations`: `snapshot`
 | `submit_render` | `bcloud submit` | `snapshot_id` | The JSON object the command prints, at once |
 | `job_status` | `bcloud status` | `job_id` | The JSON object the command prints |
 | `fetch_preview_frame` | `bcloud preview` | `job_id`; `frame` and `size`, both optional | A JSON object with `job_id`, `frame`, `width` and `height`, then the JPEG as an image the model sees. No file is written |
-| `fetch_video` | `bcloud video` | `job_id` | The JSON object the command prints. The link is asked for one hour |
+| `fetch_video` | `bcloud video` | `job_id`; `expires_in_minutes`, optional | The JSON object the command prints |
 | `cancel_job` | `bcloud cancel` | `job_id` | The JSON object the command prints |
 
 - **No tool waits for a render.** `submit_render` returns the job id, and the job goes on in the background, also after the client has closed the server. The client calls `job_status` to see how far it is.

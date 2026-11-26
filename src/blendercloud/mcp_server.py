@@ -2,6 +2,7 @@ import asyncio
 import functools
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +13,11 @@ from blendercloud import operations
 from blendercloud.core.look import Mode
 from blendercloud.core.look import look as look_at_blender
 from blendercloud.core.snapshot import PreflightError
-from blendercloud.operations import DEFAULT_PREVIEW_SIZE, PREVIEW_SIZES
+from blendercloud.operations import (
+    DEFAULT_LINK_LIFETIME,
+    DEFAULT_PREVIEW_SIZE,
+    PREVIEW_SIZES,
+)
 
 LOOK_DESCRIPTION = (
     "Image of the scene that is open in Blender. Changes nothing in the scene.\n"
@@ -55,6 +60,7 @@ SAVE_AS_IT_IS = (
     "Fix the scene and save a snapshot again. "
     "Set force to true only if the user wants the scene rendered as it is."
 )
+DEFAULT_LINK_MINUTES = DEFAULT_LINK_LIFETIME // timedelta(minutes=1)
 READS = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 ADDS = ToolAnnotations(destructiveHint=False, openWorldHint=False)
 STOPS = ToolAnnotations(destructiveHint=True, idempotentHint=True, openWorldHint=False)
@@ -127,8 +133,11 @@ def fetch_preview_frame(
     description=FETCH_VIDEO_DESCRIPTION, annotations=READS, structured_output=False
 )
 @on_a_thread
-def fetch_video(job_id: str) -> dict[str, Any]:
-    return operations.fetch_video(operations.local_storage(), job_id)
+def fetch_video(
+    job_id: str, expires_in_minutes: int = DEFAULT_LINK_MINUTES
+) -> dict[str, Any]:
+    lifetime = timedelta(minutes=expires_in_minutes)
+    return operations.fetch_video(operations.local_storage(), job_id, lifetime)
 
 
 @server.tool(

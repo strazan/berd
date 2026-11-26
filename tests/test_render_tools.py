@@ -550,19 +550,38 @@ def test_preview_or_video_that_cannot_be_given_says_how_far_the_job_is(
     ]
 
 
-def test_video_comes_back_as_a_link_with_its_size_and_duration(
+def test_video_comes_back_as_a_link_that_lasts_an_hour_or_as_long_as_asked(
     storage: Storage, storage_root: Path, settings: Settings, unused_port: int
 ) -> None:
     store_job(storage)
     storage.put(video_key(JOB_ID), b"the video")
 
-    video = json_in(call_tool(unused_port, settings, "fetch_video", job_id=JOB_ID))
+    for_an_hour, for_five_minutes, for_no_time = call_tools(
+        unused_port,
+        settings,
+        ("fetch_video", {"job_id": JOB_ID}),
+        ("fetch_video", {"job_id": JOB_ID, "expires_in_minutes": 5}),
+        ("fetch_video", {"job_id": JOB_ID, "expires_in_minutes": 0}),
+    )
 
-    lifetime = datetime.fromisoformat(video.pop("expires_at")) - datetime.now(UTC)
-    assert video == {
-        "job_id": JOB_ID,
-        "link": (storage_root / video_key(JOB_ID)).as_uri(),
-        "size": 9,
-        "duration": 0.333,
-    }
-    assert timedelta(minutes=59) < lifetime <= timedelta(hours=1)
+    videos = [json_in(for_an_hour), json_in(for_five_minutes)]
+    now = datetime.now(UTC)
+    an_hour, five_minutes = (
+        datetime.fromisoformat(video.pop("expires_at")) - now for video in videos
+    )
+    assert (
+        videos[0]
+        == videos[1]
+        == {
+            "job_id": JOB_ID,
+            "link": (storage_root / video_key(JOB_ID)).as_uri(),
+            "size": 9,
+            "duration": 0.333,
+        }
+    )
+    assert timedelta(minutes=59) < an_hour <= timedelta(hours=1)
+    assert timedelta(minutes=4) < five_minutes <= timedelta(minutes=5)
+    assert error_in(for_no_time) == (
+        "Error executing tool fetch_video: "
+        "A link needs a positive lifetime, not 0:00:00"
+    )
