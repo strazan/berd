@@ -6,6 +6,7 @@ import sys
 import threading
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,7 @@ import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.server.fastmcp.exceptions import ToolError
-from mcp.types import CallToolResult, ImageContent, TextContent
+from mcp.types import CallToolResult, ImageContent, Implementation, TextContent
 
 from blendercloud import mcp_server, operations
 from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
@@ -95,6 +96,25 @@ def error_in(result: CallToolResult) -> str:
     [content] = result.content
     assert isinstance(content, TextContent)
     return content.text
+
+
+def server_info() -> Implementation:
+    async def connect() -> Implementation:
+        server = StdioServerParameters(command=str(BCLOUD), args=["mcp"])
+        async with (
+            stdio_client(server) as (read, write),
+            ClientSession(read, write) as session,
+        ):
+            return (await session.initialize()).serverInfo
+
+    return asyncio.run(connect())
+
+
+def test_server_tells_the_version_of_blendercloud_not_of_the_mcp_sdk() -> None:
+    told = server_info()
+
+    assert (told.name, told.version) == ("blendercloud", version("blendercloud"))
+    assert told.version != version("mcp")
 
 
 def test_look_is_listed_as_a_read_only_tool_with_two_modes(unused_port: int) -> None:
