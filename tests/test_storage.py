@@ -1,4 +1,5 @@
 import threading
+import time
 import urllib.request
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -122,6 +123,7 @@ def test_a_reader_sees_an_object_being_created_only_as_a_whole(
             try:
                 found = storage.get(f"whole/{round_number}.bin")
             except ObjectNotFoundError:
+                time.sleep(0)
                 continue
             if found != data:
                 sizes.append(len(found))
