@@ -1,4 +1,5 @@
 import os
+import runpy
 import tempfile
 import time
 from pathlib import Path
@@ -56,11 +57,15 @@ def render_preview(
     samples: int = 32,
     percent: int = 50,
     time_limit: float = 10.0,
+    warm_up_script: str | None = None,
 ) -> dict[str, str | float]:
     scene = bpy.context.scene
     render, image, cycles = scene.render, scene.render.image_settings, scene.cycles
     preferences = bpy.context.preferences.addons["cycles"].preferences
     device = pick_device(preferences)
+    if warm_up_script and device != "CPU":
+        warm_device = runpy.run_path(warm_up_script)["warm_device"]
+        device = warm_device(preferences, device)
     saved = snapshot(render) + snapshot(cycles) + snapshot(preferences)
     target = Path(path or DEFAULT_PATH)
     partial = target.with_name(f".{target.name}.{os.getpid()}.part")

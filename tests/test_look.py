@@ -1,4 +1,6 @@
+import json
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
@@ -10,9 +12,11 @@ from blendercloud.core.look import look
 
 JPEG_MAGIC = b"\xff\xd8\xff"
 MAX_VIEWPORT_SIZE = 1024
-VIEWPORT_SOURCE = (
-    files("blendercloud.blender_scripts").joinpath("viewport.py").read_text()
-)
+SCRIPTS = files("blendercloud.blender_scripts")
+VIEWPORT_SOURCE = SCRIPTS.joinpath("viewport.py").read_text()
+WARM_UP_SCRIPT = Path(str(SCRIPTS.joinpath("warm_gpu.py")))
+BYTES_THE_BLENDER_LAB_ADDON_READS_AT_ONCE = 4096
+LONG_PATH_OF_AN_INSTALLED_SCRIPT = 200
 
 VIEWPORT = """
 import bpy
@@ -36,6 +40,9 @@ space.shading.type = {{shading!r}}
 """
 
 DescribeImage = Callable[[bytes], dict[str, Any]]
+AddonAnswering = Callable[
+    [bytes | None], AbstractContextManager[tuple[int, list[bytes]]]
+]
 
 
 def capture_viewport(
@@ -65,6 +72,46 @@ def test_render_look_is_a_half_resolution_jpeg_of_the_scene(
     description = describe_image(seen.image)
     assert description["size"] == preview_size
     assert description["brightness"] > 0.1
+
+
+def requests_of_a_look(
+    addon_answering: AddonAnswering, tmp_path: Path, mode: str
+) -> list[bytes]:
+    image = tmp_path / "latest.jpg"
+    image.write_bytes(JPEG_MAGIC)
+    seen = {"status": "ok", "result": {"path": str(image), "seconds": 0.5}}
+    with addon_answering(json.dumps(seen).encode() + b"\0") as (port, requests):
+        look(mode, LiveBlender(port=port))
+    return requests
+
+
+def test_render_look_tells_blender_which_script_warms_a_gpu_up(
+    addon_answering: AddonAnswering, tmp_path: Path
+) -> None:
+    [request] = requests_of_a_look(addon_answering, tmp_path, "render")
+
+    code = json.loads(request.rstrip(b"\0"))["code"]
+    call = f"render_preview(warm_up_script={str(WARM_UP_SCRIPT)!r})"
+    assert code.startswith(SCRIPTS.joinpath("preview.py").read_text())
+    assert code.endswith(f"\nresult = {call}\n")
+    assert WARM_UP_SCRIPT.is_file()
+
+
+@pytest.mark.parametrize(
+    ("mode", "path_in_the_code"), [("viewport", ""), ("render", str(WARM_UP_SCRIPT))]
+)
+def test_code_of_a_look_reaches_the_blender_lab_addon_in_one_read(
+    addon_answering: AddonAnswering, tmp_path: Path, mode: str, path_in_the_code: str
+) -> None:
+    [request] = requests_of_a_look(addon_answering, tmp_path, mode)
+
+    with_a_long_path = (
+        len(request)
+        - len(path_in_the_code)
+        + (LONG_PATH_OF_AN_INSTALLED_SCRIPT if path_in_the_code else 0)
+    )
+    assert path_in_the_code.encode() in request
+    assert with_a_long_path <= BYTES_THE_BLENDER_LAB_ADDON_READS_AT_ONCE
 
 
 def test_viewport_look_is_a_jpeg_of_the_3d_viewport(
