@@ -390,7 +390,10 @@ def test_second_snapshot_gets_its_own_id_and_leaves_the_first_as_it_was(
 
 
 def test_scene_that_was_never_saved_and_uses_no_files_is_one_scene_file(
-    live_blender: LiveBlender, storage: RecordsWrites, tmp_path: Path
+    live_blender: LiveBlender,
+    storage: RecordsWrites,
+    startup_scene_size: tuple[int, int],
+    tmp_path: Path,
 ) -> None:
     manifest = save_snapshot(storage, live_blender)
 
@@ -401,7 +404,7 @@ def test_scene_that_was_never_saved_and_uses_no_files_is_one_scene_file(
         24,
     )
     assert type(manifest.frame_rate) is int
-    assert manifest.resolution == (1920, 1080)
+    assert manifest.resolution == startup_scene_size
     assert manifest.findings == ()
     assert [file.path for file in manifest.files] == ["scene.blend"]
     assert storage.written == [
