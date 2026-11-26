@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -6,25 +8,8 @@ from functools import cache
 from mimetypes import MimeTypes
 from operator import attrgetter
 from pathlib import Path
-from typing import IO
+from typing import IO, Self
 from urllib.parse import urlsplit
-
-from azure.core.credentials import TokenCredential
-from azure.core.exceptions import (
-    HttpResponseError,
-    ResourceExistsError,
-    ResourceNotFoundError,
-)
-from azure.identity import DefaultAzureCredential
-from azure.storage.blob import (
-    BlobClient,
-    BlobSasPermissions,
-    BlobServiceClient,
-    ContainerClient,
-    ContentSettings,
-    StorageStreamDownloader,
-    generate_blob_sas,
-)
 
 from blendercloud.core.storage import (
     ObjectExistsError,
@@ -36,12 +21,40 @@ from blendercloud.core.storage import (
     validate_prefix,
 )
 
+# The Azure packages are an extra. Without them this module still imports, with its
+# annotations left unevaluated, and making an AzureBlobStorage says what to install.
+try:
+    from azure.core.credentials import TokenCredential
+    from azure.core.exceptions import (
+        HttpResponseError,
+        ResourceExistsError,
+        ResourceNotFoundError,
+    )
+    from azure.identity import DefaultAzureCredential
+    from azure.storage.blob import (
+        BlobClient,
+        BlobSasPermissions,
+        BlobServiceClient,
+        ContainerClient,
+        ContentSettings,
+        StorageStreamDownloader,
+        generate_blob_sas,
+    )
+except ModuleNotFoundError as error:
+    MISSING_MODULE: str | None = error.name
+else:
+    MISSING_MODULE = None
+
 MAX_LINK_HOURS = 24
 COPY_LIFETIME = timedelta(minutes=10)
 CLOCK_DIFFERENCE = timedelta(minutes=15)
 TOKEN_SCOPE = "https://storage.azure.com/.default"
 BLOB_NOT_FOUND = "BlobNotFound"
 FILE_TYPES = MimeTypes()
+
+
+class AzurePackagesMissingError(ImportError):
+    pass
 
 
 def split_container_url(container_url: str) -> tuple[str, str]:
@@ -80,6 +93,16 @@ def reading(key: str) -> Iterator[None]:
 class AzureBlobStorage:
     container_url: str
     account_key: str | None = field(default=None, repr=False)
+
+    def __new__(cls, *settings: object, **named_settings: object) -> Self:
+        if MISSING_MODULE is not None:
+            raise AzurePackagesMissingError(
+                "Azure Blob storage needs the Azure packages, and the module "
+                f"{MISSING_MODULE!r} is not installed. Install blendercloud with its "
+                "azure extra, as blendercloud[azure]. "
+                "From a checkout: uv tool install '.[azure]'"
+            )
+        return super().__new__(cls)
 
     def __post_init__(self) -> None:
         split_container_url(self.container_url)
