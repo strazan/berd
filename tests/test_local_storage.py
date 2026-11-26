@@ -1,5 +1,8 @@
+import os
 import shutil
-from datetime import timedelta
+import time
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import BinaryIO
 
@@ -12,6 +15,8 @@ from blendercloud.core.storage import (
     StoredObject,
 )
 
+WRITTEN = datetime(2026, 11, 25, 23, 10, tzinfo=UTC)
+
 
 @pytest.fixture
 def root(tmp_path: Path) -> Path:
@@ -21,6 +26,17 @@ def root(tmp_path: Path) -> Path:
 @pytest.fixture
 def storage(root: Path) -> LocalFolderStorage:
     return LocalFolderStorage(root)
+
+
+@pytest.fixture
+def time_zone(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], None]]:
+    def move_to(zone: str) -> None:
+        monkeypatch.setenv("TZ", zone)
+        time.tzset()
+
+    yield move_to
+    monkeypatch.undo()
+    time.tzset()
 
 
 def files_under(root: Path) -> list[str]:
@@ -94,6 +110,19 @@ def test_list_skips_files_that_are_not_objects(
     (root / "frames" / "notes for later.txt").write_bytes(b"")
 
     assert list(storage.list()) == [StoredObject("frames/0001.png", 5)]
+
+
+def test_list_tells_the_modification_time_of_the_file_in_utc_in_any_time_zone(
+    storage: LocalFolderStorage, root: Path, time_zone: Callable[[str], None]
+) -> None:
+    storage.put("frames/0001.png", b"frame")
+    os.utime(root / "frames" / "0001.png", (WRITTEN.timestamp(), WRITTEN.timestamp()))
+    time_zone("Asia/Tokyo")
+
+    [stored] = storage.list()
+
+    assert stored.modified == WRITTEN
+    assert stored.modified.utcoffset() == timedelta(0)
 
 
 def test_an_invalid_key_writes_nothing_outside_the_root(
