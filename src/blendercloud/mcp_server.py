@@ -16,6 +16,7 @@ from blendercloud.core.snapshot import PreflightError
 from blendercloud.operations import (
     DEFAULT_LINK_LIFETIME,
     DEFAULT_PREVIEW_SIZE,
+    MAX_WAIT_SECONDS,
     PREVIEW_SIZES,
 )
 
@@ -41,7 +42,9 @@ SUBMIT_RENDER_DESCRIPTION = (
 )
 JOB_STATUS_DESCRIPTION = (
     "How far a job is: state (rendering, stitching, done, failed or cancelled), "
-    "frames_done, frames_total and last_error."
+    "frames_done, frames_total and last_error.\n"
+    "wait_seconds: answers as soon as state or frames_done changes, and after "
+    f"that many seconds at the latest, {MAX_WAIT_SECONDS} at most."
 )
 FETCH_PREVIEW_FRAME_DESCRIPTION = (
     "One rendered frame of a job as an image, also while the job is rendering.\n"
@@ -110,8 +113,8 @@ def submit_render(snapshot_id: str) -> dict[str, Any]:
     description=JOB_STATUS_DESCRIPTION, annotations=READS, structured_output=False
 )
 @on_a_thread
-def job_status(job_id: str) -> dict[str, Any]:
-    return operations.status(operations.local_storage(), job_id)
+def job_status(job_id: str, wait_seconds: int = 0) -> dict[str, Any]:
+    return operations.status(operations.local_storage(), job_id, wait_seconds)
 
 
 @server.tool(

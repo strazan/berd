@@ -19,8 +19,10 @@ from blendercloud.operations import (
     DEFAULT_PREVIEW_SIZE,
     DEFAULT_STORAGE_FOLDER,
     FFMPEG_VARIABLE,
+    MAX_WAIT_SECONDS,
     PREVIEW_SIZES,
     STORAGE_VARIABLE,
+    WAITS,
     OperationError,
 )
 
@@ -53,7 +55,8 @@ def submit(options: argparse.Namespace) -> dict[str, Any]:
 
 
 def status(options: argparse.Namespace) -> dict[str, Any]:
-    return operations.status(operations.local_storage(options.storage), options.job)
+    storage = operations.local_storage(options.storage)
+    return operations.status(storage, options.job, options.wait)
 
 
 def cancel(options: argparse.Namespace) -> dict[str, Any]:
@@ -111,6 +114,14 @@ def preview_size(value: str) -> int:
     return int(value)
 
 
+def wait(value: str) -> int:
+    if not value.isdecimal() or int(value) not in WAITS:
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is not a wait from {WAITS[0]} to {MAX_WAIT_SECONDS} seconds"
+        )
+    return int(value)
+
+
 def minutes(value: str) -> timedelta:
     if not value.isdecimal() or int(value) < 1:
         raise argparse.ArgumentTypeError(f"{value!r} is not a number of minutes")
@@ -161,7 +172,19 @@ def add_render_commands(commands: Any) -> None:
         metavar="PATH",
         help=f"ffmpeg executable (default: ${FFMPEG_VARIABLE}, then ffmpeg)",
     )
-    add("status", status, "show how far a job is").add_argument("job", help="job id")
+    command = add("status", status, "show how far a job is")
+    command.add_argument("job", help="job id")
+    command.add_argument(
+        "--wait",
+        type=wait,
+        default=0,
+        metavar="SECONDS",
+        help=(
+            "answer as soon as the state or the number of frames done changes, "
+            f"and after this many seconds at the latest, {WAITS[0]} to "
+            f"{MAX_WAIT_SECONDS} (default: 0)"
+        ),
+    )
     command = add(
         "preview", preview, "write one rendered frame of a job as a small JPEG"
     )

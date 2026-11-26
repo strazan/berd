@@ -55,6 +55,7 @@ SAMPLES = {
     "frame": "3",
     "pixels": "512",
     "minutes": "5",
+    "seconds": "5",
     "path": "tool",
 }
 MANIFEST = Manifest(

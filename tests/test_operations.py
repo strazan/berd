@@ -2,8 +2,10 @@ import io
 import json
 import os
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from fractions import Fraction
@@ -37,6 +39,7 @@ from blendercloud.core.storage import Storage
 from blendercloud.operations import (
     BLENDER_VARIABLE,
     FFMPEG_VARIABLE,
+    MAX_WAIT_SECONDS,
     STORAGE_VARIABLE,
     OperationError,
 )
@@ -68,6 +71,9 @@ SPEC = JobSpec(
     frame_rate=24 / 1.001,
 )
 WAIT_SECONDS = 120
+AT_ONCE_SECONDS = 0.5
+LATER_SECONDS = 0.3
+SOON_SECONDS = 1.5
 RECORD_VARIABLE = "STAND_IN_RECORD"
 BLENDER_THAT_NEVER_FINISHES = f"""#!{sys.executable}
 import os
@@ -113,6 +119,22 @@ def wait_until(condition: Callable[[], bool], what: str) -> None:
         if time.monotonic() > deadline:
             pytest.fail(f"Gave up waiting until {what}")
         time.sleep(0.02)
+
+
+def timed[T](work: Callable[[], T]) -> tuple[T, float]:
+    started = time.monotonic()
+    result = work()
+    return result, time.monotonic() - started
+
+
+@contextmanager
+def later(work: Callable[..., object], *arguments: object) -> Iterator[None]:
+    timer = threading.Timer(LATER_SECONDS, work, arguments)
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.join()
 
 
 def is_running(process_id: int) -> bool:
@@ -450,6 +472,98 @@ def test_status_tells_the_state_the_frames_and_the_last_error(storage: Storage) 
     }
     assert type(failed["state"]) is str
     assert json.loads(json.dumps(failed)) == failed
+
+
+def test_status_answers_at_once_unless_it_is_asked_to_wait(storage: Storage) -> None:
+    store_job(storage, frames=(3, 4))
+
+    found, seconds = timed(lambda: operations.status(storage, JOB_ID))
+
+    assert (found["state"], found["frames_done"]) == ("rendering", 2)
+    assert seconds < AT_ONCE_SECONDS
+
+
+def test_status_that_waits_answers_as_soon_as_another_frame_is_done(
+    storage: Storage,
+) -> None:
+    store_job(storage, frames=(3, 4))
+
+    with later(storage.put, frame_key(JOB_ID, 5), png()):
+        found, seconds = timed(lambda: operations.status(storage, JOB_ID, 30))
+
+    assert (found["state"], found["frames_done"]) == ("rendering", 3)
+    assert seconds < LATER_SECONDS + SOON_SECONDS
+
+
+@pytest.mark.parametrize(
+    ("frames", "marker", "state"),
+    [
+        (SPEC.frames, video_key(JOB_ID), "done"),
+        ((3, 4), cancel_key(JOB_ID), "cancelled"),
+        ((3, 4), error_key(JOB_ID), "failed"),
+    ],
+    ids=["done", "cancelled", "failed"],
+)
+def test_status_that_waits_answers_as_soon_as_the_state_changes(
+    storage: Storage, frames: tuple[int, ...], marker: str, state: str
+) -> None:
+    store_job(storage, frames=frames)
+    before = operations.status(storage, JOB_ID)
+
+    with later(storage.put, marker, b"Blender exited with status 1"):
+        found, seconds = timed(lambda: operations.status(storage, JOB_ID, 30))
+
+    assert before["state"] in ("rendering", "stitching")
+    assert (found["state"], found["frames_done"]) == (state, before["frames_done"])
+    assert seconds < LATER_SECONDS + SOON_SECONDS
+
+
+def test_status_that_waits_answers_after_the_wait_when_the_job_has_not_moved_on(
+    storage: Storage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(operations, "WAIT_POLL_SECONDS", 0.9)
+    store_job(storage, frames=(3, 4))
+
+    found, seconds = timed(lambda: operations.status(storage, JOB_ID, 1))
+
+    assert found == operations.status(storage, JOB_ID)
+    assert 1 <= seconds < 1 + AT_ONCE_SECONDS
+
+
+@pytest.mark.parametrize(
+    ("frames", "marker"),
+    [
+        (SPEC.frames, video_key(JOB_ID)),
+        ((3, 4), cancel_key(JOB_ID)),
+        ((3, 4), error_key(JOB_ID)),
+    ],
+    ids=["done", "cancelled", "failed"],
+)
+def test_status_of_a_job_that_has_ended_does_not_wait(
+    storage: Storage, frames: tuple[int, ...], marker: str
+) -> None:
+    store_job(storage, frames=frames)
+    storage.put(marker, b"Blender exited with status 1")
+
+    found, seconds = timed(lambda: operations.status(storage, JOB_ID, MAX_WAIT_SECONDS))
+
+    assert found == operations.status(storage, JOB_ID)
+    assert seconds < AT_ONCE_SECONDS
+
+
+@pytest.mark.parametrize("wait_seconds", [31, 3600, -1])
+def test_wait_longer_than_half_a_minute_is_refused_at_once(
+    storage: Storage, wait_seconds: int
+) -> None:
+    store_job(storage, frames=(3, 4))
+
+    with pytest.raises(OperationError) as refused:
+        operations.status(storage, JOB_ID, wait_seconds)
+
+    assert MAX_WAIT_SECONDS == 30
+    assert str(refused.value) == (
+        f"A wait is 0 to 30 seconds, not {wait_seconds}. To wait longer, call again."
+    )
 
 
 def test_job_that_is_not_in_storage_is_reported_by_every_operation(

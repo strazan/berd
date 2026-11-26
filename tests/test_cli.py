@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -44,6 +45,8 @@ BCLOUD = Path(sys.executable).with_name("bcloud")
 BCLOUD_TIMEOUT_SECONDS = 120
 WAIT_SECONDS = 120
 MAX_MEAN_CHANNEL_ERROR = 6
+LATER_SECONDS = 0.3
+SOON_SECONDS = 1.5
 JOB_ID = "5c07d2e9a1b4"
 SNAPSHOT_ID = "3f9a1c0b77e2"
 SPEC = JobSpec(
@@ -388,6 +391,35 @@ def test_status_reads_the_job_from_the_storage_folder_of_the_variable(
     }
 
 
+def test_status_waits_for_the_job_to_move_on_only_when_it_is_asked_to(
+    storage: Storage, bcloud: Bcloud
+) -> None:
+    store_job(storage, frames=(3, 4))
+    another_frame = threading.Timer(
+        LATER_SECONDS, storage.put, (frame_key(JOB_ID, 5), frame_image())
+    )
+
+    started = time.monotonic()
+    _, at_once, _ = bcloud("status", JOB_ID)
+    answered = time.monotonic()
+    another_frame.start()
+    exit_status, waited, error = bcloud("status", JOB_ID, "--wait", 30)
+    moved_on = time.monotonic()
+    another_frame.join()
+
+    assert json.loads(at_once)["frames_done"] == 2
+    assert answered - started < LATER_SECONDS
+    assert (exit_status, error) == (0, "")
+    assert json.loads(waited) == {
+        "job_id": JOB_ID,
+        "state": "rendering",
+        "frames_done": 3,
+        "frames_total": 8,
+        "last_error": None,
+    }
+    assert moved_on - answered < LATER_SECONDS + SOON_SECONDS
+
+
 def test_storage_option_names_another_folder_than_the_variable(
     storage: Storage, bcloud: Bcloud, tmp_path: Path
 ) -> None:
@@ -563,6 +595,9 @@ def test_cancel_marks_the_job_as_cancelled_and_prints_its_state(
         ["preview", JOB_ID, "--size", "large"],
         ["video", JOB_ID, "--expires-in", "0"],
         ["video", JOB_ID, "--expires-in", "soon"],
+        ["status", JOB_ID, "--wait", "31"],
+        ["status", JOB_ID, "--wait", "soon"],
+        ["status", JOB_ID, "--wait"],
     ],
 )
 def test_command_line_that_is_not_understood_exits_2(
