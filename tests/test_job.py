@@ -401,6 +401,20 @@ def test_status_has_no_times_when_storage_does_not_tell_when_the_job_was_submitt
     assert (timed.seconds_running, timed.seconds_left) == (None, None)
 
 
+def test_times_count_from_the_submit_whatever_carries_an_older_time() -> None:
+    written = {
+        spec_key(JOB_ID): SUBMITTED,
+        f"{job_prefix(JOB_ID)}open": after(-20),
+        frame_key(JOB_ID, 1): after(40),
+    }
+
+    status = with_times(
+        JobStatus(JobState.RENDERING, 1, 24), JOB_ID, SPEC, written, after(100)
+    )
+
+    assert (status.seconds_running, status.seconds_left) == (100, 40 * 23)
+
+
 def test_job_has_run_for_no_time_when_the_clock_is_behind_the_storage() -> None:
     written = {spec_key(JOB_ID): SUBMITTED}
     status = JobStatus(JobState.RENDERING, 0, 24)

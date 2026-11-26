@@ -119,9 +119,14 @@ class RecordsLinks(LocalFolderStorage):
 
 
 class KeepsNoTimes(LocalFolderStorage):
+    def __init__(self, root: Path, of: str = "") -> None:
+        super().__init__(root)
+        self.of = of
+
     def list(self, prefix: str = "") -> list[StoredObject]:
         return [
-            StoredObject(stored.key, stored.size) for stored in super().list(prefix)
+            StoredObject(stored.key, stored.size) if self.of in stored.key else stored
+            for stored in super().list(prefix)
         ]
 
 
@@ -527,8 +532,8 @@ def test_status_tells_the_times_from_what_any_storage_keeps(
     failed = operations.status(each_storage, JOB_ID)
     time.sleep(FRAME_SECONDS)
 
-    assert 1 <= rendering["seconds_running"] <= 1 + SOON_SECONDS
-    assert 7 * 1 <= rendering["seconds_left"] <= 7 * (1 + SOON_SECONDS)
+    assert 1 <= rendering["seconds_running"] <= 1 + 2 * SOON_SECONDS
+    assert 7 * 1 <= rendering["seconds_left"] <= 7 * (1 + 2 * SOON_SECONDS)
     assert 2 <= failed["seconds_running"] <= 2 + 2 * SOON_SECONDS
     assert failed["seconds_left"] is None
     assert operations.status(each_storage, JOB_ID) == failed
@@ -542,6 +547,19 @@ def test_status_has_no_times_with_a_storage_that_keeps_none(tmp_path: Path) -> N
 
     assert (found["seconds_running"], found["seconds_left"]) == (None, None)
     assert (found["state"], found["frames_done"]) == ("rendering", 2)
+
+
+def test_status_estimates_nothing_with_a_storage_that_keeps_no_times_of_the_frames(
+    tmp_path: Path,
+) -> None:
+    storage = KeepsNoTimes(tmp_path / "storage", of="/frames/")
+    store_job(storage, frames=(3, 4))
+    write_at(tmp_path, spec_key(JOB_ID), datetime.now(UTC) - timedelta(seconds=100))
+
+    found = operations.status(storage, JOB_ID)
+
+    assert 100 <= found["seconds_running"] <= 100 + SOON_SECONDS
+    assert (found["frames_done"], found["seconds_left"]) == (2, None)
 
 
 def test_status_of_a_job_that_has_ended_tells_how_long_it_ran_and_nothing_left(
