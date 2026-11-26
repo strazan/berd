@@ -303,19 +303,25 @@ class Machine:
     devices: tuple[FakeDevice, ...] = (FakeDevice("METAL"), FakeDevice("CPU", False))
 
 
+def fake_property(
+    identifier: str, kind: str, runtime: bool = True, readonly: bool = False
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        identifier=identifier, type=kind, is_runtime=runtime, is_readonly=readonly
+    )
+
+
 @dataclass
 class FakeCyclesPreferences(FakePreferences):
     metalrt: str = "AUTO"
+    bl_idname: str = "noise"
     bl_rna: SimpleNamespace = field(
         default_factory=lambda: SimpleNamespace(
             properties=[
-                SimpleNamespace(
-                    identifier="rna_type", type="POINTER", is_readonly=True
-                ),
-                SimpleNamespace(identifier="metalrt", type="ENUM", is_readonly=False),
-                SimpleNamespace(
-                    identifier="devices", type="COLLECTION", is_readonly=True
-                ),
+                fake_property("rna_type", "POINTER", runtime=False, readonly=True),
+                fake_property("bl_idname", "STRING", runtime=False),
+                fake_property("metalrt", "ENUM"),
+                fake_property("devices", "COLLECTION", readonly=True),
             ]
         )
     )
@@ -565,6 +571,7 @@ def test_second_blender_is_told_the_gpu_settings_of_the_first(
     report, state = first_preview.report, first_preview.start["state"]
     preferences = dict(report["before"]["preferences"])
     devices = preferences.pop("devices")
+    del preferences["bl_idname"]
 
     assert state["state"] == "warming"
     assert state["backend"] == report["backend"]

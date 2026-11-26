@@ -33,7 +33,8 @@ def driver_version() -> str:
 def values_of(preferences: bpy.types.AddonPreferences) -> dict[str, object]:
     values = {}
     for prop in preferences.bl_rna.properties:
-        if prop.type in {"POINTER", "COLLECTION"} or prop.is_readonly:
+        # Only what the Cycles add-on declares: Blender's own bl_idname reads as noise.
+        if not prop.is_runtime or prop.is_readonly or prop.type == "POINTER":
             continue
         value = getattr(preferences, prop.identifier)
         if not (prop.type == "ENUM" and value == ""):
