@@ -272,3 +272,16 @@ storage = AzureBlobStorage("https://<account>.blob.core.windows.net/<container>"
 - **Kind of file.** A blob is stored with the content type of its extension, so the link to an `.mp4` plays in a browser instead of downloading.
 - **Other processes.** A storage is its address and, if given, the account key, and nothing else. It can be pickled and handed to another process, which signs in for itself.
 - **Errors.** What Azure refuses, and a network that fails, arrive as the exceptions of `azure.core.exceptions`.
+
+### Which storage a command uses
+
+One setting picks the storage: the `--storage` option of a command, or `BLENDERCLOUD_STORAGE`. `blendercloud.core.storage_setting` is the one module that turns the setting into a storage. Nothing else in the package builds a storage, and a test fails when another module does.
+
+| Function | Gives |
+| --- | --- |
+| `storage_named(setting)` | The storage a setting names. Today every setting names a folder, and a `~` at its start is the home directory |
+| `chosen_storage(setting=None)` | The storage the setting names. Without a setting, the one `BLENDERCLOUD_STORAGE` names, and without that the folder `blendercloud` in the home directory |
+
+- `bcloud` and the tools of `bcloud mcp` call `chosen_storage`, the commands with their `--storage` option.
+- `bcloud-worker` has no default. It takes its `--storage` option, or else the variable, to `storage_named`.
+- A backend builds no storage. `LocalBackend` works on the one it is given and hands that one to the process of the job.

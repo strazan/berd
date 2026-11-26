@@ -22,11 +22,11 @@ from blendercloud.core.live_blender import PORT_VARIABLE
 from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.look import Look, Mode
 from blendercloud.core.snapshot import Manifest, PackedFile, manifest_key
+from blendercloud.core.storage_setting import STORAGE_VARIABLE
 from blendercloud.operations import (
     BLENDER_VARIABLE,
     FFMPEG_VARIABLE,
     MAX_WAIT_SECONDS,
-    STORAGE_VARIABLE,
     OperationError,
 )
 
