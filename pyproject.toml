@@ -5,12 +5,17 @@ description = "Render Blender scenes on cloud GPUs, driven from an AI client"
 readme = "README.md"
 requires-python = "==3.13.*"
 dependencies = [
-    "azure-identity>=1.27.0",
-    "azure-storage-blob>=12.31.1",
     "blender-asset-tracer==2.2.1",
     "mcp>=1.30.0,<2",
+    "modal==1.6.4",
     "pillow>=13.0.0",
     "zstandard>=0.25.0",
+]
+
+[project.optional-dependencies]
+azure = [
+    "azure-identity>=1.27.0",
+    "azure-storage-blob>=12.31.1",
 ]
 
 [project.scripts]
@@ -19,6 +24,7 @@ bcloud-worker = "blendercloud.worker.cli:main"
 
 [dependency-groups]
 dev = [
+    "blendercloud[azure]",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
 ]

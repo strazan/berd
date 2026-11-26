@@ -1,6 +1,5 @@
 import io
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -65,13 +64,6 @@ def tree(folder: Path) -> dict[str, tuple[bytes, int]]:
         for path in sorted(folder.rglob("*"))
         if path.is_file()
     }
-
-
-def uv() -> str:
-    found = os.environ.get("UV") or shutil.which("uv")
-    if found is None:
-        pytest.fail("No uv to build the package with.")
-    return found
 
 
 @pytest.fixture
@@ -447,9 +439,11 @@ def test_project_that_is_not_a_folder_exits_2(
     assert tree(home) == {}
 
 
-def test_package_that_is_built_holds_the_rule_and_the_skills(tmp_path: Path) -> None:
+def test_package_that_is_built_holds_the_rule_and_the_skills(
+    uv: str, tmp_path: Path
+) -> None:
     subprocess.run(
-        [uv(), "build", "--out-dir", tmp_path, REPOSITORY],
+        [uv, "build", "--out-dir", tmp_path, REPOSITORY],
         check=True,
         capture_output=True,
         timeout=BUILD_SECONDS,
