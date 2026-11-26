@@ -1,22 +1,32 @@
+import base64
 import contextlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import threading
 import time
+import urllib.request
+import uuid
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
+from azure.core.credentials import AccessToken
 
 import fetch_blender
+from blendercloud.core import azure_storage
+from blendercloud.core.azure_storage import AzureBlobStorage
 from blendercloud.core.live_blender import HELLO, LiveBlender
+from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.storage import Storage
 from blendercloud.core.wire_formats import OFFICIAL
 
 BLENDER_OVERRIDE_VARIABLE = "BLENDERCLOUD_BLENDER"
@@ -58,6 +68,28 @@ bpy.ops.wm.save_as_mainfile(filepath=path)
 VIDEO_STREAM_ENTRIES = (
     "stream=codec_name,pix_fmt,width,height,r_frame_rate,nb_read_frames,color_space"
 )
+AZURITE_FOLDER = Path(__file__).resolve().parent / "azurite"
+AZURITE = AZURITE_FOLDER / "node_modules" / ".bin" / "azurite-blob"
+AZURITE_ACCOUNT = "devstoreaccount1"
+AZURITE_ACCOUNT_KEY = "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
+AZURITE_LISTENS = re.compile(r"successfully listens on (\S+)")
+AZURITE_TIMEOUT_SECONDS = 60
+CERTIFICATE_TIMEOUT_SECONDS = 60
+TOKEN_LIFETIME_SECONDS = 3600
+TOKEN_CLAIMS = {
+    "aud": "https://storage.azure.com",
+    "iss": "https://sts.windows.net/00000000-0000-0000-0000-000000000000/",
+    "oid": "11111111-1111-1111-1111-111111111111",
+    "tid": "00000000-0000-0000-0000-000000000000",
+}
+CLOUD_ACCOUNT_VARIABLE = "BLENDERCLOUD_TEST_AZURE_ACCOUNT"
+FOLDER = "folder"
+AZURE_STORAGES = {
+    "azure-key": "azure_storage_with_the_account_key",
+    "azure-identity": "azure_storage_with_an_identity",
+}
+if os.environ.get(CLOUD_ACCOUNT_VARIABLE):
+    AZURE_STORAGES["azure-cloud"] = "azure_storage_in_the_cloud"
 
 AddonAnswering = Callable[
     [bytes | None], AbstractContextManager[tuple[int, list[bytes]]]
@@ -345,3 +377,165 @@ def answering(answer: bytes | None) -> Iterator[tuple[int, list[bytes]]]:
 @pytest.fixture
 def addon_answering() -> AddonAnswering:
     return answering
+
+
+def token_part(content: dict[str, Any]) -> str:
+    return base64.urlsafe_b64encode(json.dumps(content).encode()).rstrip(b"=").decode()
+
+
+class EmulatorIdentity:
+    def get_token(self, *scopes: str, **options: object) -> AccessToken:
+        now = int(time.time())
+        expires = now + TOKEN_LIFETIME_SECONDS
+        claims = {**TOKEN_CLAIMS, "iat": now, "nbf": now, "exp": expires}
+        header = {"alg": "none", "typ": "JWT"}
+        return AccessToken(
+            f"{token_part(header)}.{token_part(claims)}.unsigned", expires
+        )
+
+
+def refuse_to_sign_in() -> None:
+    pytest.fail(
+        "A test tried to sign in to Azure. Tests use the storage emulator; only "
+        f"with {CLOUD_ACCOUNT_VARIABLE} set do they sign in to an account."
+    )
+
+
+@pytest.fixture(autouse=True)
+def no_sign_in_to_a_cloud(monkeypatch: pytest.MonkeyPatch) -> None:
+    if not os.environ.get(CLOUD_ACCOUNT_VARIABLE):
+        monkeypatch.setattr(azure_storage, "DefaultAzureCredential", refuse_to_sign_in)
+
+
+@contextmanager
+def serving_azurite(folder: Path, *options: str | Path) -> Iterator[str]:
+    if not AZURITE.is_file():
+        pytest.fail(
+            f"No Azurite at {AZURITE}. Run "
+            "`npm ci --prefix tests/azurite --ignore-scripts` "
+            "to run the Azure Blob storage tests."
+        )
+    log_file = folder / "azurite.log"
+    with log_file.open("w") as log:
+        process = subprocess.Popen(
+            [
+                AZURITE,
+                "--inMemoryPersistence",
+                "--disableTelemetry",
+                "--blobHost",
+                "127.0.0.1",
+                "--blobPort",
+                "0",
+                *options,
+            ],
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            cwd=folder,
+            start_new_session=True,
+        )
+    try:
+        deadline = time.monotonic() + AZURITE_TIMEOUT_SECONDS
+        while not (listens := AZURITE_LISTENS.search(log_file.read_text())):
+            if process.poll() is not None or time.monotonic() > deadline:
+                pytest.fail(f"Azurite did not start:\n{log_file.read_text()}")
+            time.sleep(0.05)
+        yield f"{listens[1]}/{AZURITE_ACCOUNT}"
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGTERM)
+        process.wait()
+
+
+def in_a_new_container(
+    account_url: str, account_key: str | None = None
+) -> AzureBlobStorage:
+    container = f"test-{uuid.uuid4().hex}"
+    service, _ = azure_storage.account(account_url, account_key)
+    service.create_container(container)
+    return AzureBlobStorage(f"{account_url}/{container}", account_key)
+
+
+@pytest.fixture(scope="session")
+def azurite(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    with serving_azurite(tmp_path_factory.mktemp("azurite")) as account_url:
+        yield account_url
+
+
+@pytest.fixture(scope="session")
+def azurite_with_sign_in(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[tuple[str, Path]]:
+    openssl = shutil.which("openssl")
+    if openssl is None:
+        pytest.fail(
+            "No openssl on PATH. The Azure Blob storage tests make the "
+            "certificate of the storage emulator with it."
+        )
+    folder = tmp_path_factory.mktemp("azurite-with-sign-in")
+    certificate, key = folder / "certificate.pem", folder / "key.pem"
+    subprocess.run(
+        [
+            openssl,
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            key,
+            "-out",
+            certificate,
+            "-days",
+            "2",
+            "-subj",
+            "/CN=127.0.0.1",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=CERTIFICATE_TIMEOUT_SECONDS,
+    )
+    options = ("--oauth", "basic", "--cert", certificate, "--key", key)
+    with serving_azurite(folder, *options) as account_url:
+        yield account_url, certificate
+
+
+@pytest.fixture
+def azure_storage_with_the_account_key(azurite: str) -> AzureBlobStorage:
+    return in_a_new_container(azurite, AZURITE_ACCOUNT_KEY)
+
+
+@pytest.fixture
+def azure_storage_with_an_identity(
+    azurite_with_sign_in: tuple[str, Path],
+    no_sign_in_to_a_cloud: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> AzureBlobStorage:
+    account_url, certificate = azurite_with_sign_in
+    trusting = ssl.create_default_context(cafile=certificate)
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=trusting))
+    monkeypatch.setattr(urllib.request, "_opener", opener)
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(certificate))
+    monkeypatch.setattr(azure_storage, "DefaultAzureCredential", EmulatorIdentity)
+    return in_a_new_container(account_url)
+
+
+@pytest.fixture
+def azure_storage_in_the_cloud() -> Iterator[AzureBlobStorage]:
+    storage = in_a_new_container(os.environ[CLOUD_ACCOUNT_VARIABLE].rstrip("/"))
+    yield storage
+    account_url, container = azure_storage.split_container_url(storage.container_url)
+    azure_storage.account(account_url, None)[0].delete_container(container)
+
+
+@pytest.fixture(params=AZURE_STORAGES)
+def azure_blob_storage(request: pytest.FixtureRequest) -> AzureBlobStorage:
+    return request.getfixturevalue(AZURE_STORAGES[request.param])
+
+
+@pytest.fixture(params=[FOLDER, *AZURE_STORAGES])
+def each_storage(request: pytest.FixtureRequest, tmp_path: Path) -> Storage:
+    if request.param == FOLDER:
+        return LocalFolderStorage(tmp_path / "storage")
+    return request.getfixturevalue(AZURE_STORAGES[request.param])

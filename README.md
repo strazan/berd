@@ -95,6 +95,7 @@ Tooling is [uv](https://docs.astral.sh/uv/) 0.13.10; `pyproject.toml` rejects an
 curl -LsSf https://astral.sh/uv/0.13.10/install.sh | sh
 uv sync
 uv run python scripts/fetch_blender.py
+npm ci --prefix tests/azurite --ignore-scripts
 uv run pytest
 uv run ruff check
 uv run ruff format
@@ -115,6 +116,25 @@ Tests reach Blender through the `blender` fixture, which is the path of the exec
 Tests that need a running Blender take the `live_blender` fixture, a `LiveBlender` connected to a headless Blender, or `windowed_blender`, one with a window. A test that opens its own scene file takes `scratch_blender`, a second Blender with a window that no other fixture shares. All three answer on a socket the way the Blender MCP add-on does. `community_blender` is a headless Blender that answers the way the add-on of `mcp-for-blender` does. The window opens on a virtual display where `xvfb-run` is installed, which Linux without a display needs (`sudo apt-get install xvfb`).
 
 Each of these Blenders starts with Blender's default scene at 640x360 instead of 1920x1080, which keeps the preview renders in the tests short on a slow machine. The `startup_scene_size` fixture is that size, and `preview_size` is half of it, the size of a preview render.
+
+### Storage emulator
+
+The tests of the Azure Blob storage run against [Azurite](https://github.com/Azure/Azurite), Microsoft's emulator of Azure Storage. `tests/azurite/package-lock.json` pins Azurite and every package it needs, and `npm ci --prefix tests/azurite --ignore-scripts` installs exactly those into `tests/azurite/node_modules/`. Azurite needs Node.js 22 or newer.
+
+The tests start two emulators themselves, on free ports of `127.0.0.1`, with their data in memory and their telemetry off:
+
+- one that takes the account key every Azurite has, a public value that is no secret;
+- one that takes a signed-in identity, over https. The tests make its certificate with `openssl` and sign in with a token they write themselves, which Azurite accepts.
+
+The tests in `tests/test_storage.py` run against a storage folder and against an Azure Blob storage on each of the two emulators. Each test gets a container of its own.
+
+No test signs in to Azure, and a test that tries fails. To run the same tests against a storage account in Azure as well, sign in with `az login` as someone who may create containers in that account and make links (the roles Storage Blob Data Contributor and Storage Blob Delegator on the account), and name the account:
+
+```bash
+BLENDERCLOUD_TEST_AZURE_ACCOUNT=https://<account>.blob.core.windows.net uv run pytest tests/test_storage.py tests/test_azure_storage.py
+```
+
+Each test then also runs in a new container of that account and deletes it afterwards.
 
 ## Snapshot
 
@@ -211,3 +231,36 @@ backend.cancel(job_id)
 - `cancel` takes effect at once and for good: a cancelled job never becomes `done`. The work in progress is stopped within about a second.
 - Jobs do not queue. Two jobs submitted together render at the same time.
 
+## Storage
+
+Snapshots, frames and videos are objects in a storage, each under a key such as `jobs/<job id>/frames/frame_0001.png`. `Storage` in `blendercloud.core.storage` is the interface; snapshots, workers and backends reach their files through it only.
+
+| Operation | Does |
+| --- | --- |
+| `put(key, data)`, `put_file(key, file)` | Writes an object and replaces the one that is there |
+| `create(key, data)` | Writes an object only where there is none, and raises `ObjectExistsError` otherwise. Of several calls for one key at the same time, one succeeds |
+| `get(key)`, `get_file(key, file)` | Reads an object |
+| `rename(source, destination)` | Moves an object and replaces the one at the destination |
+| `link(key, expires_in)` | Gives an address that serves this one object |
+| `list(prefix)` | Lists the objects whose keys start with the prefix, in key order, each with its size and the time it was written |
+
+A write is all or nothing: a reader gets the object as it was or as it is now. A key that has no object raises `ObjectNotFoundError`, and a string that is not a key raises `InvalidKeyError`.
+
+`LocalFolderStorage(folder)` in `blendercloud.core.local_storage` keeps every object as a file under one folder. Its links are `file://` addresses and do not expire. `bcloud` uses it today.
+
+### Azure Blob
+
+`AzureBlobStorage` in `blendercloud.core.azure_storage` keeps every object as a blob in one container of an Azure storage account.
+
+```python
+storage = AzureBlobStorage("https://<account>.blob.core.windows.net/<container>")
+```
+
+- **Signing in.** The storage signs in as the identity the Azure SDK finds on the machine, in the order of its `DefaultAzureCredential`: a service principal in `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`, a managed identity, or the account of `az login`. It signs in when it is first used. The identity needs the role Storage Blob Data Contributor on the container, and to make links also Storage Blob Delegator on the storage account.
+- **No account key.** Nothing above uses the key of the storage account, so the account can have its keys turned off. `AzureBlobStorage(container_url, account_key)` signs in with an account key instead. That is how the tests reach the storage emulator. An account key opens every container of the account and does not expire, so it does not belong on a designer's machine.
+- **Links.** A link is the address of the blob with a permission (a shared access signature) to read that one blob until the lifetime is over. It cannot write, delete or list, and a link to an `https://` address works over https only. Signed in as an identity, the storage asks Azure for a key that is valid as long as the link and signs the permission with it (a user delegation key). The longest lifetime is 24 hours; a longer one raises `ValueError`.
+- **The container must exist.** The storage creates no container. A container that is missing shows as the SDK's `ResourceNotFoundError`, not as a missing object.
+- **`rename` copies, then deletes.** Azure copies the object inside the storage account and replaces the destination in one step; then the storage deletes the source. In between, both keys hold the object, and two renames of one object at the same time can both succeed. Where only one of two may win, use `create`. An object above 5,000 MiB cannot be renamed.
+- **Kind of file.** A blob is stored with the content type of its extension, so the link to an `.mp4` plays in a browser instead of downloading.
+- **Other processes.** A storage is its address and, if given, the account key, and nothing else. It can be pickled and handed to another process, which signs in for itself.
+- **Errors.** What Azure refuses, and a network that fails, arrive as the exceptions of `azure.core.exceptions`.

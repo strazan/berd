@@ -52,6 +52,10 @@ jobs:
             libgl1 libgl1-mesa-dri libice6 libsm6 libx11-6 libxext6 libxfixes3 libxi6 libxkbcommon0 libxrender1 \
             libnss-wrapper openssh-server \
             xvfb
+      - name: Install Azurite, the storage emulator the Azure Blob storage tests start
+        run: |
+          node --version
+          npm ci --prefix tests/azurite --ignore-scripts
       - name: Cache the Blender archive
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
