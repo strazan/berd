@@ -226,7 +226,7 @@ Both print one line of JSON and exit 0 when they succeed, exit 1 with the reason
 
 A render backend takes a job, runs it somewhere and can be asked how far it is. `RenderBackend` in `blendercloud.backends.base` is the interface: `submit(job) -> job id`, `status(job id)` and `cancel(job id)`. The status is always computed from what storage holds for the job, the time the job has run included.
 
-`blendercloud.backends.job_process` holds what every backend does the same way, wherever the job runs: `open_job` writes a new job to storage, `cancel_job` cancels it, and `run_job` ends it with the video or with the reason it failed. A job ends once, as cancelled or with its result, whichever claims it first.
+`blendercloud.backends.job_process` holds what a backend does to a job in storage, wherever the job runs: `open_job` writes a new job, `cancel_job` cancels it, and `run_job` is what the process of a job calls. It runs the render and the stitch it is given, then ends the job with the video or with the reason it failed. A job ends once, as cancelled or with its result, whichever claims it first.
 
 `LocalBackend` in `blendercloud.backends.local` runs a job on this machine. `submit` writes the job to storage, starts a separate process for it and returns at once; that process keeps going after the one that submitted the job exits. It renders the chunks one after another, then stitches the video.
 
