@@ -2,7 +2,7 @@ import threading
 import urllib.request
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -18,6 +18,7 @@ from blendercloud.core.storage import (
 )
 
 LINK_LIFETIME = timedelta(minutes=5)
+CLOCK_TOLERANCE = timedelta(seconds=2)
 
 
 @pytest.fixture
@@ -118,6 +119,31 @@ def test_list_returns_keys_and_sizes_in_key_order(storage: Storage) -> None:
         StoredObject("jobs/a/frames/0002.png", 3),
         StoredObject("jobs/b/job.json", 2),
     ]
+
+
+@pytest.mark.parametrize("publish", [put_directly, put_then_rename])
+def test_list_tells_when_each_object_was_written_as_a_time_in_utc(
+    storage: Storage, source: Path, publish: Callable[[Storage, str, bytes], None]
+) -> None:
+    before = datetime.now(UTC) - CLOCK_TOLERANCE
+
+    publish(storage, "jobs/a/job.json", b"{}")
+    storage.put_file("jobs/a/frames/0001.png", source)
+
+    written = [stored.modified for stored in storage.list("jobs/")]
+    after = datetime.now(UTC) + CLOCK_TOLERANCE
+    assert len(written) == 2
+    assert [time.utcoffset() for time in written] == [timedelta(0)] * 2
+    assert all(before <= time <= after for time in written)
+
+
+def test_objects_are_equal_whatever_time_they_were_written() -> None:
+    written = datetime(2026, 11, 25, 23, 10, tzinfo=UTC)
+
+    assert StoredObject("jobs/a/job.json", 2, written) == StoredObject(
+        "jobs/a/job.json", 2
+    )
+    assert StoredObject("jobs/a/job.json", 2).modified is None
 
 
 def test_list_keeps_the_keys_that_start_with_the_prefix(storage: Storage) -> None:

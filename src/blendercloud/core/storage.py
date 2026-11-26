@@ -1,7 +1,7 @@
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
-from datetime import timedelta
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Protocol
 
@@ -23,6 +23,7 @@ class ObjectNotFoundError(LookupError):
 class StoredObject:
     key: str
     size: int
+    modified: datetime | None = field(default=None, compare=False)
 
 
 class Storage(Protocol):
