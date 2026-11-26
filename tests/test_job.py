@@ -2,6 +2,7 @@ import json
 import math
 from collections.abc import Iterable
 from dataclasses import asdict, replace
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -24,9 +25,11 @@ from blendercloud.core.job import (
     spec_key,
     status_from_keys,
     video_key,
+    with_times,
 )
 
 JOB_ID = "3f9a1c0b77e2"
+SUBMITTED = datetime(2026, 11, 26, 14, 0, tzinfo=UTC)
 SPEC = JobSpec(
     snapshot_id="launch-20261125",
     blender_version="5.2.5",
@@ -39,6 +42,10 @@ SPEC = JobSpec(
 @pytest.fixture
 def files() -> dict[str, bytes]:
     return {spec_key(JOB_ID): SPEC.to_json().encode()}
+
+
+def after(seconds: float) -> datetime:
+    return SUBMITTED + timedelta(seconds=seconds)
 
 
 def add_frames(files: dict[str, bytes], frames: Iterable[int]) -> None:
@@ -285,4 +292,117 @@ def test_status_serializes_to_plain_json() -> None:
         "frames_done": 8,
         "frames_total": 24,
         "last_error": None,
+        "seconds_running": None,
+        "seconds_left": None,
     }
+
+
+def test_job_that_is_at_work_has_run_from_its_submit_until_now() -> None:
+    written = {spec_key(JOB_ID): SUBMITTED, frame_key(JOB_ID, 1): after(40)}
+
+    rendering = with_times(
+        JobStatus(JobState.RENDERING, 1, 24), JOB_ID, SPEC, written, after(95.4)
+    )
+    stitching = with_times(
+        JobStatus(JobState.STITCHING, 24, 24), JOB_ID, SPEC, written, after(950.6)
+    )
+
+    assert (rendering.seconds_running, stitching.seconds_running) == (95, 951)
+    assert rendering == JobStatus(JobState.RENDERING, 1, 24)
+
+
+def test_rest_of_a_rendering_job_is_estimated_from_the_frames_done_so_far() -> None:
+    written = {
+        spec_key(JOB_ID): SUBMITTED,
+        frame_key(JOB_ID, 1): after(40),
+        frame_key(JOB_ID, 3): after(100),
+        frame_key(JOB_ID, 2): after(60),
+    }
+
+    status = with_times(
+        JobStatus(JobState.RENDERING, 3, 24), JOB_ID, SPEC, written, after(130)
+    )
+
+    assert status.seconds_left == round(100 / 3 * 21) == 700
+    assert status.seconds_running == 130
+
+
+def test_estimate_counts_only_the_frames_of_the_job() -> None:
+    written = {
+        spec_key(JOB_ID): SUBMITTED,
+        frame_key(JOB_ID, 1): after(30),
+        frame_key(JOB_ID, 99): after(90),
+        f"{job_prefix(JOB_ID)}incoming/5f2c/frame_0002.png": after(95),
+        f"{job_prefix(JOB_ID)}open": after(1),
+    }
+
+    status = with_times(
+        JobStatus(JobState.RENDERING, 1, 24), JOB_ID, SPEC, written, after(100)
+    )
+
+    assert status.seconds_left == 30 * 23
+
+
+@pytest.mark.parametrize(
+    ("status", "frames"),
+    [
+        (JobStatus(JobState.RENDERING, 0, 24), range(0)),
+        (JobStatus(JobState.STITCHING, 24, 24), SPEC.frames),
+    ],
+    ids=["no-frame-yet", "stitching"],
+)
+def test_rest_is_not_estimated_before_the_first_frame_or_while_stitching(
+    status: JobStatus, frames: range
+) -> None:
+    written = {
+        spec_key(JOB_ID): SUBMITTED,
+        **{frame_key(JOB_ID, frame): after(10 * frame) for frame in frames},
+    }
+
+    assert with_times(status, JOB_ID, SPEC, written, after(300)).seconds_left is None
+
+
+@pytest.mark.parametrize(
+    ("status", "marker"),
+    [
+        (JobStatus(JobState.DONE, 24, 24), video_key(JOB_ID)),
+        (JobStatus(JobState.FAILED, 1, 24, "worker stopped"), error_key(JOB_ID)),
+        (JobStatus(JobState.CANCELLED, 1, 24), f"{job_prefix(JOB_ID)}closed"),
+    ],
+    ids=["done", "failed", "cancelled"],
+)
+def test_job_that_has_ended_ran_until_the_last_thing_was_written_for_it(
+    status: JobStatus, marker: str
+) -> None:
+    written = {
+        spec_key(JOB_ID): SUBMITTED,
+        cancel_key(JOB_ID): SUBMITTED,
+        frame_key(JOB_ID, 1): after(40),
+        marker: after(250),
+    }
+
+    ended = with_times(status, JOB_ID, SPEC, written, after(100_000))
+
+    assert (ended.seconds_running, ended.seconds_left) == (250, None)
+
+
+@pytest.mark.parametrize(
+    "written",
+    [{}, {frame_key(JOB_ID, 1): SUBMITTED, video_key(JOB_ID): SUBMITTED}],
+    ids=["no-times", "no-time-of-the-submit"],
+)
+def test_status_has_no_times_when_storage_does_not_tell_when_the_job_was_submitted(
+    written: dict[str, datetime],
+) -> None:
+    status = JobStatus(JobState.RENDERING, 1, 24)
+
+    timed = with_times(status, JOB_ID, SPEC, written, after(100))
+
+    assert (timed.seconds_running, timed.seconds_left) == (None, None)
+
+
+def test_job_has_run_for_no_time_when_the_clock_is_behind_the_storage() -> None:
+    written = {spec_key(JOB_ID): SUBMITTED}
+    status = JobStatus(JobState.RENDERING, 0, 24)
+
+    assert with_times(status, JOB_ID, SPEC, written, after(-30)).seconds_running == 0

@@ -18,7 +18,7 @@ bcloud video <job id>
 | --- | --- | --- |
 | `bcloud snapshot` | Saves a packed copy of the open scene to storage, unsaved changes included. See [Snapshot](#snapshot) | The manifest without its list of files: `snapshot_id`, `size`, `sha256`, frame range, `frame_rate`, `engine`, `resolution`, `findings` |
 | `bcloud submit <snapshot id>` | Starts a job that renders every frame of the snapshot and encodes the video. Returns at once; the job keeps running in the background | `job_id`, `snapshot_id`, `frame_start`, `frame_end`, `frame_rate` |
-| `bcloud status <job id>` | Shows how far the job is | `state` (`rendering`, `stitching`, `done`, `failed` or `cancelled`), `frames_done`, `frames_total`, `last_error` |
+| `bcloud status <job id>` | Shows how far the job is | `state` (`rendering`, `stitching`, `done`, `failed` or `cancelled`), `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left` |
 | `bcloud preview <job id>` | Writes one rendered frame as a JPEG, scaled down to at most 1024 pixels on its longer side | `frame`, `image` (the path of the JPEG), `width`, `height` |
 | `bcloud video <job id>` | Gives a link to the video of a job that is `done` | `link`, `size` in bytes, `duration` in seconds, `expires_at` |
 | `bcloud cancel <job id>` | Stops a job. A job that has ended stays as it is | The same as `status` |
@@ -50,6 +50,13 @@ Every command prints one JSON object and exits 0. When it cannot do its work it 
 The frame rate of the video is the one of the scene. Blender keeps the base of its frame rate as a 32-bit number, so 24 over 1.001 arrives as 24 over 1.0010000467; the snapshot rounds the base to six decimals, and the video plays at exactly 24000/1001.
 
 A preview of a frame with transparency shows it over black.
+
+`bcloud status` tells the time as well, so that an agent without a clock can pass it on:
+
+- `seconds_running` counts from the submit of the job: until now while the job is at work, and until the last thing was written for it once it has ended.
+- `seconds_left` is an estimate for a job that is rendering: the frames that are left, times the time a frame has taken so far, counted from the submit. It is `null` before the first frame is done, while the video is encoded, and for a job that has ended.
+
+Both are worked out from the times storage keeps for the objects of the job, so they need nothing from the backend that renders it. With a storage that keeps no times both are `null`.
 
 The same operations are plain functions in `blendercloud.operations`: `snapshot`, `submit`, `status`, `cancel`, `fetch_preview` and `fetch_video`. `bcloud` only parses the command line, calls them and prints what they return.
 
@@ -196,7 +203,7 @@ Both print one line of JSON and exit 0 when they succeed, exit 1 with the reason
 
 ## Backends
 
-A render backend takes a job, runs it somewhere and can be asked how far it is. `RenderBackend` in `blendercloud.backends.base` is the interface: `submit(job) -> job id`, `status(job id)` and `cancel(job id)`. The status is always computed from what storage holds for the job.
+A render backend takes a job, runs it somewhere and can be asked how far it is. `RenderBackend` in `blendercloud.backends.base` is the interface: `submit(job) -> job id`, `status(job id)` and `cancel(job id)`. The status is always computed from what storage holds for the job, the time the job has run included.
 
 `LocalBackend` in `blendercloud.backends.local` runs a job on this machine. `submit` writes the job to storage, starts a separate process for it and returns at once; that process keeps going after the one that submitted the job exits. It renders the chunks one after another, then stitches the video.
 

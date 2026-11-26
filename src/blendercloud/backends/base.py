@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from typing import Protocol
 
 from blendercloud.core.job import (
@@ -7,6 +8,7 @@ from blendercloud.core.job import (
     job_prefix,
     spec_key,
     status_from_keys,
+    with_times,
 )
 from blendercloud.core.storage import Storage
 
@@ -19,10 +21,13 @@ class RenderBackend(Protocol):
     def cancel(self, job_id: str) -> None: ...
 
 
-def job_status(storage: Storage, job_id: str) -> JobStatus:
+def job_status(storage: Storage, job_id: str, now: datetime | None = None) -> JobStatus:
     spec = JobSpec.from_json(storage.get(spec_key(job_id)))
-    keys = [stored.key for stored in storage.list(job_prefix(job_id))]
+    objects = storage.list(job_prefix(job_id))
+    keys = [stored.key for stored in objects]
     error = None
     if error_key(job_id) in keys:
         error = storage.get(error_key(job_id)).decode(errors="replace")
-    return status_from_keys(job_id, spec, keys, error)
+    written = {stored.key: stored.modified for stored in objects if stored.modified}
+    status = status_from_keys(job_id, spec, keys, error)
+    return with_times(status, job_id, spec, written, now or datetime.now(UTC))

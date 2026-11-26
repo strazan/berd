@@ -16,6 +16,7 @@ from PIL import Image
 from blendercloud.backends.base import RenderBackend, job_status
 from blendercloud.backends.local import LocalBackend
 from blendercloud.core.job import (
+    RUNNING,
     JobSpec,
     JobState,
     JobStatus,
@@ -46,7 +47,6 @@ VIDEO_ENCODER = "libx264"
 MAX_WAIT_SECONDS = 30
 WAITS = range(MAX_WAIT_SECONDS + 1)
 WAIT_POLL_SECONDS = 0.5
-RUNNING = (JobState.RENDERING, JobState.STITCHING)
 TOOL_SECONDS = 60
 BLENDER_VERSION = re.compile(r"^Blender (\d+\.\d+\.\d+)", re.MULTILINE)
 LISTED_VIDEO_ENCODER = re.compile(rf"^\s*V\S*\s+{VIDEO_ENCODER}\s", re.MULTILINE)

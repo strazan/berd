@@ -2,8 +2,9 @@ import json
 import math
 import re
 import secrets
-from collections.abc import Iterable
-from dataclasses import asdict, dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Self
 
@@ -96,12 +97,17 @@ class JobState(StrEnum):
     CANCELLED = "cancelled"
 
 
+RUNNING = (JobState.RENDERING, JobState.STITCHING)
+
+
 @dataclass(frozen=True)
 class JobStatus:
     state: JobState
     frames_done: int
     frames_total: int
     last_error: str | None = None
+    seconds_running: int | None = field(default=None, compare=False)
+    seconds_left: int | None = field(default=None, compare=False)
 
 
 def new_job_id() -> str:
@@ -168,3 +174,32 @@ def status_from_keys(
     if frames_done == frames_total:
         return JobStatus(JobState.STITCHING, frames_done, frames_total)
     return JobStatus(JobState.RENDERING, frames_done, frames_total)
+
+
+def with_times(
+    status: JobStatus,
+    job_id: str,
+    spec: JobSpec,
+    written: Mapping[str, datetime],
+    now: datetime,
+) -> JobStatus:
+    submitted = written.get(spec_key(job_id))
+    if submitted is None:
+        return status
+    ended = now if status.state in RUNNING else max(written.values())
+    frames = [
+        written[key]
+        for frame in spec.frames
+        if (key := frame_key(job_id, frame)) in written
+    ]
+    left = None
+    if status.state is JobState.RENDERING and frames:
+        per_frame = (max(frames) - submitted) / len(frames)
+        left = whole_seconds(per_frame * (status.frames_total - len(frames)))
+    return replace(
+        status, seconds_running=whole_seconds(ended - submitted), seconds_left=left
+    )
+
+
+def whole_seconds(time: timedelta) -> int:
+    return max(0, round(time.total_seconds()))

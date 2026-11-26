@@ -43,6 +43,7 @@ WAIT_SECONDS = 120
 AT_ONCE_SECONDS = 0.5
 LATER_SECONDS = 0.3
 SOON_SECONDS = 1.5
+TIMES = ("seconds_running", "seconds_left")
 JOB_ID = "5c07d2e9a1b4"
 SNAPSHOT_ID = "3f9a1c0b77e2"
 SPEC = JobSpec(
@@ -138,6 +139,10 @@ def call_tool(
 ) -> CallToolResult:
     [result] = call_tools(port, settings, (tool, arguments))
     return result
+
+
+def progress(status: dict[str, Any]) -> dict[str, Any]:
+    return {name: value for name, value in status.items() if name not in TIMES}
 
 
 def frame_image(size: tuple[int, int] = (16, 16)) -> bytes:
@@ -288,13 +293,23 @@ def test_open_scene_goes_from_snapshot_to_a_video_link_through_the_tools(
         "frame_rate": 24,
     }
     assert seen[-1] == operations.status(storage, job_id)
-    assert seen[-1] == {
+    assert progress(seen[-1]) == {
         "job_id": job_id,
         "state": "done",
         "frames_done": 4,
         "frames_total": 4,
         "last_error": None,
     }
+    assert seen[-1]["seconds_left"] is None
+    assert 0 < seen[-1]["seconds_running"] <= WAIT_SECONDS
+    assert [status["seconds_running"] for status in seen] == sorted(
+        status["seconds_running"] for status in seen
+    )
+    assert all(
+        (status["seconds_left"] is not None)
+        == (status["state"] == "rendering" and status["frames_done"] > 0)
+        for status in seen
+    )
     assert [status["frames_done"] for status in seen] == sorted(
         status["frames_done"] for status in seen
     )
@@ -595,7 +610,11 @@ def test_status_that_waits_is_ended_by_another_state_and_not_by_a_frame(
     assert (at_once["state"], at_once["frames_done"]) == ("rendering", 2)
     assert seconds_at_once < AT_ONCE_SECONDS
     assert still_waiting
-    assert changed == {**at_once, "state": "cancelled", "frames_done": 3}
+    assert progress(changed) == {
+        **progress(at_once),
+        "state": "cancelled",
+        "frames_done": 3,
+    }
     assert seconds_after_the_cancel < SOON_SECONDS
 
 
