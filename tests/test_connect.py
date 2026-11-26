@@ -691,6 +691,7 @@ def test_look_runs_over_ssh_with_the_configuration_connect_wrote(
     designer: dict[str, str],
     ssh_server: SshServer,
     describe_image: DescribeImage,
+    preview_size: list[int],
 ) -> None:
     completed = bcloud_connect(
         designer,
@@ -721,7 +722,7 @@ def test_look_runs_over_ssh_with_the_configuration_connect_wrote(
     assert isinstance(content, ImageContent)
     description = describe_image(base64.b64decode(content.data, validate=True))
     assert description["format"] == "JPEG"
-    assert description["size"] == [960, 540]
+    assert description["size"] == preview_size
     assert description["brightness"] > 0.1
 
 

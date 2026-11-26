@@ -52,7 +52,10 @@ def capture_viewport(
 
 @pytest.mark.parametrize("fixture", ["live_blender", "windowed_blender"])
 def test_render_look_is_a_half_resolution_jpeg_of_the_scene(
-    request: pytest.FixtureRequest, describe_image: DescribeImage, fixture: str
+    request: pytest.FixtureRequest,
+    describe_image: DescribeImage,
+    preview_size: list[int],
+    fixture: str,
 ) -> None:
     seen = look("render", request.getfixturevalue(fixture))
 
@@ -60,7 +63,7 @@ def test_render_look_is_a_half_resolution_jpeg_of_the_scene(
     assert seen.image == seen.path.read_bytes()
     assert seen.seconds > 0
     description = describe_image(seen.image)
-    assert description["size"] == [960, 540]
+    assert description["size"] == preview_size
     assert description["brightness"] > 0.1
 
 

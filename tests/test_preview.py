@@ -18,8 +18,8 @@ PREVIOUS_PREVIEW = b"previous preview"
 FAST = {"samples": 1, "percent": 10}
 
 FINAL_SETTINGS = [
-    ["render.resolution_x", 1920],
-    ["render.resolution_y", 1080],
+    ["render.resolution_x", 640],
+    ["render.resolution_y", 360],
     ["render.resolution_percentage", 100],
     ["render.filepath", "//frames/final_"],
     ["render.use_file_extension", True],
@@ -125,7 +125,7 @@ def test_preview_is_a_half_resolution_jpeg_of_the_scene(
     assert report["result"]["device"] in {"CPU", "OPTIX", "CUDA", "METAL"}
     assert report["result"]["seconds"] > 0
     assert target.read_bytes().startswith(JPEG_MAGIC)
-    assert report["image"]["size"] == [960, 540]
+    assert report["image"]["size"] == [320, 180]
     assert report["image"]["brightness"] > 0.1
 
 
