@@ -26,6 +26,13 @@ XVFB_SCREEN = "-screen 0 1280x800x24"
 HELLO_REQUEST = OFFICIAL.request(HELLO)
 HELLO_ANSWER = b'{"status": "ok", "result": {}}\0'
 SCENE_SIZE = (96, 54)
+STARTUP_SCENE_SIZE = (640, 360)
+SET_STARTUP_SCENE_SIZE = f"""
+import bpy
+
+render = bpy.context.scene.render
+render.resolution_x, render.resolution_y = {STARTUP_SCENE_SIZE}
+"""
 BUILD_SCENE = """
 import sys
 
@@ -85,6 +92,17 @@ def blender() -> Path:
 @pytest.fixture(scope="session")
 def scene_size() -> tuple[int, int]:
     return SCENE_SIZE
+
+
+@pytest.fixture(scope="session")
+def startup_scene_size() -> tuple[int, int]:
+    return STARTUP_SCENE_SIZE
+
+
+@pytest.fixture(scope="session")
+def preview_size(startup_scene_size: tuple[int, int]) -> list[int]:
+    width, height = startup_scene_size
+    return [width // 2, height // 2]
 
 
 @pytest.fixture(scope="session")
@@ -179,6 +197,8 @@ def serve_blender(
             [
                 *command,
                 "--factory-startup",
+                "--python-expr",
+                SET_STARTUP_SCENE_SIZE,
                 "--python",
                 BLENDER_SCRIPTS / addon,
                 "--",

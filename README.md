@@ -112,6 +112,8 @@ Tests reach Blender through the `blender` fixture, which is the path of the exec
 
 Tests that need a running Blender take the `live_blender` fixture, a `LiveBlender` connected to a headless Blender, or `windowed_blender`, one with a window. A test that opens its own scene file takes `scratch_blender`, a second Blender with a window that no other fixture shares. All three answer on a socket the way the Blender MCP add-on does. `community_blender` is a headless Blender that answers the way the add-on of `mcp-for-blender` does. The window opens on a virtual display where `xvfb-run` is installed, which Linux without a display needs (`sudo apt-get install xvfb`).
 
+Each of these Blenders starts with Blender's default scene at 640x360 instead of 1920x1080, which keeps the preview renders in the tests short on a slow machine. The `startup_scene_size` fixture is that size, and `preview_size` is half of it, the size of a preview render.
+
 ## Snapshot
 
 A snapshot is a copy of the scene that is open in Blender, packed with every file the scene uses. Renders run from snapshots, so the scene can be edited while it renders.

@@ -110,7 +110,10 @@ def test_look_is_listed_as_a_read_only_tool_with_two_modes(unused_port: int) -> 
 
 @pytest.mark.parametrize("fixture", ["live_blender", "community_blender"])
 def test_look_returns_a_render_of_the_scene_as_an_image(
-    request: pytest.FixtureRequest, describe_image: DescribeImage, fixture: str
+    request: pytest.FixtureRequest,
+    describe_image: DescribeImage,
+    preview_size: list[int],
+    fixture: str,
 ) -> None:
     blender: LiveBlender = request.getfixturevalue(fixture)
 
@@ -118,7 +121,7 @@ def test_look_returns_a_render_of_the_scene_as_an_image(
 
     description = describe_image(image)
     assert description["format"] == "JPEG"
-    assert description["size"] == [960, 540]
+    assert description["size"] == preview_size
     assert description["brightness"] > 0.1
 
 

@@ -242,7 +242,10 @@ def test_tools_are_the_named_ones_then_the_variables_then_found_by_name(
 
 
 def test_snapshot_returns_the_manifest_without_its_list_of_files(
-    storage: Storage, live_blender: LiveBlender, monkeypatch: pytest.MonkeyPatch
+    storage: Storage,
+    live_blender: LiveBlender,
+    startup_scene_size: tuple[int, int],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(PORT_VARIABLE, str(live_blender.port))
 
@@ -260,7 +263,7 @@ def test_snapshot_returns_the_manifest_without_its_list_of_files(
         "frame_end": 250,
         "frame_step": 1,
         "frame_rate": 24,
-        "resolution": [1920, 1080],
+        "resolution": list(startup_scene_size),
         "size": manifest.size,
         "sha256": manifest.sha256,
         "findings": [],
