@@ -1,4 +1,6 @@
+import json
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
@@ -10,9 +12,8 @@ from blendercloud.core.look import look
 
 JPEG_MAGIC = b"\xff\xd8\xff"
 MAX_VIEWPORT_SIZE = 1024
-VIEWPORT_SOURCE = (
-    files("blendercloud.blender_scripts").joinpath("viewport.py").read_text()
-)
+SCRIPTS = files("blendercloud.blender_scripts")
+VIEWPORT_SOURCE = SCRIPTS.joinpath("viewport.py").read_text()
 
 VIEWPORT = """
 import bpy
@@ -36,6 +37,9 @@ space.shading.type = {{shading!r}}
 """
 
 DescribeImage = Callable[[bytes], dict[str, Any]]
+AddonAnswering = Callable[
+    [bytes | None], AbstractContextManager[tuple[int, list[bytes]]]
+]
 
 
 def capture_viewport(
@@ -65,6 +69,24 @@ def test_render_look_is_a_half_resolution_jpeg_of_the_scene(
     description = describe_image(seen.image)
     assert description["size"] == preview_size
     assert description["brightness"] > 0.1
+
+
+def test_render_look_tells_blender_which_script_warms_a_gpu_up(
+    addon_answering: AddonAnswering, tmp_path: Path
+) -> None:
+    image = tmp_path / "latest.jpg"
+    image.write_bytes(JPEG_MAGIC)
+    seen = {"status": "ok", "result": {"path": str(image), "seconds": 0.5}}
+    script = Path(str(SCRIPTS.joinpath("warm_gpu.py")))
+
+    with addon_answering(json.dumps(seen).encode() + b"\0") as (port, requests):
+        look("render", LiveBlender(port=port))
+
+    [request] = requests
+    code = json.loads(request.rstrip(b"\0"))["code"]
+    assert code.startswith(SCRIPTS.joinpath("preview.py").read_text())
+    assert code.endswith(f"\nresult = render_preview(warm_up_script={str(script)!r})\n")
+    assert script.is_file()
 
 
 def test_viewport_look_is_a_jpeg_of_the_3d_viewport(

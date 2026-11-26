@@ -42,7 +42,21 @@ Mode `render`:
 
 - **Settings.** Everything under the scene's render settings, its Cycles settings and the Cycles preferences is put back, including what Blender changes on its own when the output format changes. One exception: an output color space that was never set cannot be unset again and keeps the default Blender gives it.
 - **Device.** A GPU that is enabled in the Cycles preferences is used as configured. When the preferences select no device, the first of OptiX, CUDA and Metal with an enabled GPU is selected for this render only. Otherwise the render runs on the CPU.
+- **A GPU that has not rendered yet.** The look renders on the CPU, and a second Blender warms the GPU up in the background. See [The first render on a GPU](#the-first-render-on-a-gpu).
 - **Engine.** Always Cycles, also for a scene set to another engine.
+
+### The first render on a GPU
+
+The first time Cycles renders on a GPU, it compiles its kernels. On an Apple M5 Max with Metal that took three minutes, and Blender answers nothing meanwhile. An AI client gives up on a tool call after about one minute, so `look` does not wait for it:
+
+- **Until the GPU has rendered once, a look renders on the CPU.** The first such look also starts a second Blender in the background, which renders a 32-pixel image on the GPU and so compiles the kernels.
+- **Once that render has succeeded, looks use the GPU.** Cycles keeps the compiled kernels on disk, so this holds after Blender is restarted.
+- **The second Blender** is the same executable, started with `--background --factory-startup` and given the Cycles preferences of the first. It has a scene of its own and changes nothing in the first: no setting, no file, not the latest image. It goes on when the first Blender is closed, and ends itself after an hour at the latest.
+- **What is known about a GPU** is kept in `blendercloud/gpu-warm-up/` under `XDG_CACHE_HOME`, or under `~/.cache` when that is not set. Cycles keeps its kernels under the same folder, in `cycles/kernels/`, so the two are lost together. There is one JSON file per GPU setup, with a `state` of `warming`, `ready` or `failed`, the `seconds` the second Blender took and the `error` of one that failed.
+- **A warm-up counts for one setup:** one build of Blender, one version of the system and of the NVIDIA driver, and one state of the Cycles preferences and their devices. When any of them changes, looks render on the CPU until a second Blender has rendered again. With the kernels still on disk that takes seconds.
+- **A warm-up that failed or was cut off** is started again by the first look that comes 15 minutes later. Until one succeeds, looks stay on the CPU.
+
+Not covered: kernels that only some scenes need. Cycles compiles more of them, inside the look, the first time a scene on that machine has an ambient occlusion or bevel node, or caustics. With OptiX, and with Metal on a GPU that traces rays in hardware, it compiles a whole new set the first time a scene has motion blur, hair or point clouds.
 
 ### How it reaches Blender
 
