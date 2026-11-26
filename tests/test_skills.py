@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -332,12 +333,18 @@ def test_file_that_was_copied_by_hand_is_taken_over_when_it_is_the_shipped_one(
     assert lines("Updated", render_flow) in out
 
 
-def test_zip_file_is_the_same_whenever_it_is_made() -> None:
+def test_zip_file_is_the_same_whenever_and_wherever_it_is_made(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     contents = {"SKILL.md": b"A skill.\n", "scripts/check.py": b"print()\n"}
 
     archive = skills.zipped("a-skill", contents)
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "platform", "win32")
+        on_windows = skills.zipped("a-skill", contents)
 
     assert archive == skills.zipped("a-skill", dict(reversed(contents.items())))
+    assert archive == on_windows
     with zipfile.ZipFile(io.BytesIO(archive)) as unpacked:
         assert unpacked.namelist() == ["a-skill/SKILL.md", "a-skill/scripts/check.py"]
         assert {
