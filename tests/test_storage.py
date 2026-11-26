@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.storage import (
     InvalidKeyError,
     ObjectExistsError,
@@ -25,8 +24,8 @@ CREATE_ROUNDS = 40
 
 
 @pytest.fixture
-def storage(tmp_path: Path) -> Storage:
-    return LocalFolderStorage(tmp_path / "storage")
+def storage(each_storage: Storage) -> Storage:
+    return each_storage
 
 
 @pytest.fixture
