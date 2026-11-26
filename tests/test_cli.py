@@ -391,33 +391,31 @@ def test_status_reads_the_job_from_the_storage_folder_of_the_variable(
     }
 
 
-def test_status_waits_for_the_job_to_move_on_only_when_it_is_asked_to(
+def test_status_waits_for_another_state_only_when_it_is_asked_to(
     storage: Storage, bcloud: Bcloud
 ) -> None:
     store_job(storage, frames=(3, 4))
-    another_frame = threading.Timer(
-        LATER_SECONDS, storage.put, (frame_key(JOB_ID, 5), frame_image())
-    )
+    cancelled = threading.Timer(LATER_SECONDS, storage.put, (cancel_key(JOB_ID), b""))
 
     started = time.monotonic()
     _, at_once, _ = bcloud("status", JOB_ID)
     answered = time.monotonic()
-    another_frame.start()
+    cancelled.start()
     exit_status, waited, error = bcloud("status", JOB_ID, "--wait", 30)
-    moved_on = time.monotonic()
-    another_frame.join()
+    changed = time.monotonic()
+    cancelled.join()
 
-    assert json.loads(at_once)["frames_done"] == 2
+    assert json.loads(at_once)["state"] == "rendering"
     assert answered - started < LATER_SECONDS
     assert (exit_status, error) == (0, "")
     assert json.loads(waited) == {
         "job_id": JOB_ID,
-        "state": "rendering",
-        "frames_done": 3,
+        "state": "cancelled",
+        "frames_done": 2,
         "frames_total": 8,
         "last_error": None,
     }
-    assert moved_on - answered < LATER_SECONDS + SOON_SECONDS
+    assert changed - answered < LATER_SECONDS + SOON_SECONDS
 
 
 @pytest.mark.parametrize("wait", ["31", "soon"])

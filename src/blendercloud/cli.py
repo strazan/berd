@@ -180,9 +180,8 @@ def add_render_commands(commands: Any) -> None:
         default=0,
         metavar="SECONDS",
         help=(
-            "answer as soon as the state or the number of frames done changes, "
-            f"and after this many seconds at the latest, {WAITS[0]} to "
-            f"{MAX_WAIT_SECONDS} (default: 0)"
+            "answer when the state changes, or after this many seconds with the "
+            f"progress as it is then, {WAITS[0]} to {MAX_WAIT_SECONDS} (default: 0)"
         ),
     )
     command = add(
