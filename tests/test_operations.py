@@ -7,7 +7,6 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from fractions import Fraction
-from functools import partial
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -15,7 +14,7 @@ import pytest
 from PIL import Image
 
 from blendercloud import operations
-from blendercloud.backends.local import LocalBackend, closed_key
+from blendercloud.backends.local import LocalBackend, closed_key, open_key
 from blendercloud.core.job import (
     JobError,
     JobSpec,
@@ -98,6 +97,16 @@ NEVER_ANSWERS = f"#!{sys.executable}\nimport time\n\ntime.sleep(60)\n"
 NOT_A_PROGRAM = "Blender 5.2.5\n"
 
 
+class RecordsLinks(LocalFolderStorage):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.asked: list[tuple[str, timedelta]] = []
+
+    def link(self, key: str, expires_in: timedelta) -> str:
+        self.asked.append((key, expires_in))
+        return super().link(key, expires_in)
+
+
 def wait_until(condition: Callable[[], bool], what: str) -> None:
     deadline = time.monotonic() + WAIT_SECONDS
     while not condition():
@@ -114,9 +123,8 @@ def is_running(process_id: int) -> bool:
     return True
 
 
-def has_ended(storage: Storage, job_id: str) -> bool:
-    keys = {stored.key for stored in storage.list(f"jobs/{job_id}/")}
-    return closed_key(job_id) in keys or cancel_key(job_id) not in keys
+def keys(storage: Storage) -> set[str]:
+    return {stored.key for stored in storage.list("jobs/")}
 
 
 def png(
@@ -149,8 +157,16 @@ def store_job(storage: Storage, frames: range | tuple[int, ...] = ()) -> None:
 
 
 @pytest.fixture
-def storage(tmp_path: Path) -> Storage:
-    return LocalFolderStorage(tmp_path / "storage")
+def storage(tmp_path: Path) -> Iterator[Storage]:
+    storage = LocalFolderStorage(tmp_path / "storage")
+    yield storage
+    for job_id in {key.split("/")[1] for key in keys(storage)}:
+        if open_key(job_id) in keys(storage):
+            LocalBackend(storage).cancel(job_id)
+            wait_until(
+                lambda job_id=job_id: closed_key(job_id) in keys(storage),
+                "the job has ended",
+            )
 
 
 @pytest.fixture
@@ -184,12 +200,8 @@ def record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.fixture
 def backend(
     storage: Storage, stand_in_blender: Path, stand_in_ffmpeg: Path, record: Path
-) -> Iterator[LocalBackend]:
-    backend = LocalBackend(storage, blender=stand_in_blender, ffmpeg=stand_in_ffmpeg)
-    yield backend
-    for job_id in {stored.key.split("/")[1] for stored in storage.list("jobs/")}:
-        backend.cancel(job_id)
-        wait_until(partial(has_ended, storage, job_id), "the job has ended")
+) -> LocalBackend:
+    return LocalBackend(storage, blender=stand_in_blender, ffmpeg=stand_in_ffmpeg)
 
 
 def test_storage_is_the_named_folder_then_the_variable_then_a_folder_at_home(
@@ -469,9 +481,8 @@ def test_cancel_stops_a_running_job_and_returns_its_state(
         "frames_total": 8,
         "last_error": None,
     }
-    wait_until(
-        lambda: not is_running(int(record.read_text())), "the render has stopped"
-    )
+    wait_until(lambda: closed_key(job_id) in keys(storage), "the job has ended")
+    assert not is_running(int(record.read_text()))
     assert operations.status(storage, job_id) == cancelled
     assert operations.cancel(backend, job_id) == cancelled
 
@@ -481,7 +492,7 @@ def test_cancel_of_a_finished_job_returns_it_as_done(storage: Storage) -> None:
     storage.put(video_key(JOB_ID), b"video")
 
     assert operations.cancel(LocalBackend(storage), JOB_ID)["state"] == "done"
-    assert cancel_key(JOB_ID) not in {stored.key for stored in storage.list("jobs/")}
+    assert cancel_key(JOB_ID) not in keys(storage)
 
 
 def test_preview_without_a_frame_shows_the_last_frame_rendered(
@@ -604,6 +615,20 @@ def test_video_of_a_finished_job_is_a_link_with_its_size_and_duration(
     expires_at = datetime.fromisoformat(video["expires_at"])
     assert timedelta(minutes=5) <= expires_at - before <= timedelta(minutes=6)
     assert json.loads(json.dumps(video)) == video
+
+
+def test_video_link_is_asked_of_storage_for_the_lifetime_given(tmp_path: Path) -> None:
+    storage = RecordsLinks(tmp_path / "storage")
+    store_job(storage)
+    storage.put(video_key(JOB_ID), b"the video")
+
+    operations.fetch_video(storage, JOB_ID, timedelta(minutes=5))
+    operations.fetch_video(storage, JOB_ID)
+
+    assert storage.asked == [
+        (video_key(JOB_ID), timedelta(minutes=5)),
+        (video_key(JOB_ID), timedelta(hours=1)),
+    ]
 
 
 def test_video_link_lasts_an_hour_unless_told_otherwise(storage: Storage) -> None:
