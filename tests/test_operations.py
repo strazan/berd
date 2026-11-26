@@ -17,7 +17,8 @@ import pytest
 from PIL import Image
 
 from blendercloud import operations
-from blendercloud.backends.local import LocalBackend, closed_key, open_key
+from blendercloud.backends.job_process import closed_key, open_key
+from blendercloud.backends.local import LocalBackend
 from blendercloud.core.job import (
     JobError,
     JobSpec,

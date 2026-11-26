@@ -15,7 +15,7 @@ from urllib.parse import unquote, urlparse
 import pytest
 from PIL import Image
 
-from blendercloud.backends.local import closed_key, open_key
+from blendercloud.backends.job_process import closed_key, open_key
 from blendercloud.cli import main
 from blendercloud.core.job import (
     JobSpec,
