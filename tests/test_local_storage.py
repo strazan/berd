@@ -77,6 +77,59 @@ def test_a_write_that_fails_midway_leaves_only_the_previous_object(
     assert files_under(root) == ["frames/0001.png"]
 
 
+@pytest.mark.parametrize("write", ["put", "put_file"])
+def test_caller_can_act_when_the_data_is_on_disk_and_the_object_has_not_appeared(
+    write: str, storage: LocalFolderStorage, root: Path, tmp_path: Path
+) -> None:
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"new")
+    storage.put("jobs/a/job.json", b"old")
+    seen = []
+
+    def look() -> None:
+        (staged,) = (root / ".staging").iterdir()
+        seen.append((storage.get("jobs/a/job.json"), staged.read_bytes()))
+        seen.append([stored.key for stored in storage.list()])
+
+    if write == "put":
+        storage.put("jobs/a/job.json", b"new", before_it_appears=look)
+        storage.put("jobs/b/job.json", b"new", before_it_appears=look)
+    else:
+        storage.put_file("jobs/a/job.json", source, before_it_appears=look)
+        storage.put_file("jobs/b/job.json", source, before_it_appears=look)
+
+    assert seen == [
+        (b"old", b"new"),
+        ["jobs/a/job.json"],
+        (b"new", b"new"),
+        ["jobs/a/job.json"],
+    ]
+    assert storage.get("jobs/a/job.json") == storage.get("jobs/b/job.json") == b"new"
+    assert files_under(root) == ["jobs/a/job.json", "jobs/b/job.json"]
+
+
+@pytest.mark.parametrize("write", ["put", "put_file"])
+def test_object_does_not_appear_when_the_caller_fails_before_it_does(
+    write: str, storage: LocalFolderStorage, root: Path, tmp_path: Path
+) -> None:
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"new")
+    storage.put("jobs/a/job.json", b"old")
+
+    def fail() -> None:
+        raise OSError("The connection was lost")
+
+    for key in ("jobs/a/job.json", "jobs/b/job.json"):
+        with pytest.raises(OSError, match="The connection was lost"):
+            if write == "put":
+                storage.put(key, b"new", before_it_appears=fail)
+            else:
+                storage.put_file(key, source, before_it_appears=fail)
+
+    assert storage.get("jobs/a/job.json") == b"old"
+    assert files_under(root) == ["jobs/a/job.json"]
+
+
 def test_create_leaves_no_second_file_behind(
     storage: LocalFolderStorage, root: Path
 ) -> None:

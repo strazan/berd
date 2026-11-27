@@ -22,6 +22,10 @@ from blendercloud.core.storage import (
 STAGING_DIRECTORY = ".staging"
 
 
+def nothing() -> None:
+    pass
+
+
 class LocalFolderStorage:
     def __init__(self, root: Path) -> None:
         self._root = root.resolve()
@@ -31,8 +35,10 @@ class LocalFolderStorage:
     def root(self) -> Path:
         return self._root
 
-    def put(self, key: str, data: bytes) -> None:
-        with self._staged_write(key) as staged:
+    def put(
+        self, key: str, data: bytes, before_it_appears: Callable[[], object] = nothing
+    ) -> None:
+        with self._staged_write(key, before_it_appears=before_it_appears) as staged:
             staged.write(data)
 
     def create(self, key: str, data: bytes) -> None:
@@ -49,8 +55,13 @@ class LocalFolderStorage:
         with self._staged_write(key, link) as staged:
             staged.write(data)
 
-    def put_file(self, key: str, source: Path) -> None:
-        with self._staged_write(key) as staged, source.open("rb") as file:
+    def put_file(
+        self, key: str, source: Path, before_it_appears: Callable[[], object] = nothing
+    ) -> None:
+        with (
+            self._staged_write(key, before_it_appears=before_it_appears) as staged,
+            source.open("rb") as file,
+        ):
             shutil.copyfileobj(file, staged)
 
     def get(self, key: str) -> bytes:
@@ -105,7 +116,10 @@ class LocalFolderStorage:
 
     @contextmanager
     def _staged_write(
-        self, key: str, publish: Callable[[Path, Path], object] = Path.replace
+        self,
+        key: str,
+        publish: Callable[[Path, Path], object] = Path.replace,
+        before_it_appears: Callable[[], object] = nothing,
     ) -> Iterator[BinaryIO]:
         path = self._path(key)
         self._staging.mkdir(parents=True, exist_ok=True)
@@ -115,6 +129,7 @@ class LocalFolderStorage:
                 yield staged
                 staged.flush()
                 os.fsync(staged.fileno())
+            before_it_appears()
             path.parent.mkdir(parents=True, exist_ok=True)
             publish(staged_path, path)
         finally:
