@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tarfile
+import time
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -23,9 +24,12 @@ from modal.exception import ImageBuildError, InputCancellation
 from blendercloud.backends import chunk_calls, job_process, modal_app
 from blendercloud.backends.base import job_status
 from blendercloud.backends.job_process import (
+    CANCEL,
+    RESULT,
     JobCancelledError,
     JobFailedError,
     cancel_job,
+    claim,
     closed_key,
     open_job,
     run_job,
@@ -49,16 +53,21 @@ from blendercloud.backends.modal_app import (
     render_on_workers,
     rendered_chunk,
     run_job_on_workers,
+    with_its_volume,
     worker_second,
 )
+from blendercloud.backends.modal_call import WATCH_SECONDS, EndWatch, call_key
 from blendercloud.cli import main
-from blendercloud.core import storage_setting
+from blendercloud.core import modal_storage, storage_setting
 from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
 from blendercloud.core.job import (
     Chunk,
+    JobError,
     JobSpec,
     JobState,
     JobStatus,
+    cancel_key,
+    frame_key,
     frames_prefix,
     job_prefix,
     spec_key,
@@ -185,6 +194,12 @@ class StoresTheFirstVideoThenFails(CountsListings):
 
 class CancelledWorker(WorkerStandIn):
     def spawn(self, *arguments: Any) -> CallStandIn:
+        raise InputCancellation
+
+
+class CancelledWhileItRenders(WorkerStandIn):
+    def spawn(self, storage: Storage, job_id: str, start: int, end: int) -> CallStandIn:
+        cancel_job(storage, job_id)
         raise InputCancellation
 
 
@@ -405,12 +420,17 @@ def test_worker_of_a_job_in_a_modal_volume_is_asked_to_mount_the_volume() -> Non
 
 
 def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
-    spec: JobSpec, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    spec: JobSpec,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    decides_here: ModalVolumeStorage,
 ) -> None:
     monkeypatch.setattr(
         storage_setting, "mount_folder", lambda volume: str(tmp_path / volume)
     )
-    renders = ModalVolumeStorage("renders")
+    monkeypatch.setattr(modal_storage, "commit", lambda volume: None)
+    monkeypatch.setattr(modal_storage, "reload", lambda volume: None)
+    renders = decides_here
     LocalFolderStorage(tmp_path / "renders").put(
         spec_key("job-a"), spec.to_json().encode()
     )
@@ -615,12 +635,109 @@ def test_job_process_that_modal_cancels_publishes_nothing_and_closes_the_job(
     storage: CountsListings, spec: JobSpec
 ) -> None:
     job_id = open_job(storage, spec)
-    cancel_job(storage, job_id)
+    tasks = {spec.blender_version: CancelledWhileItRenders()}
 
-    run_job_on_workers(storage, job_id, tasks={spec.blender_version: CancelledWorker()})
+    run_job_on_workers(storage, job_id, tasks=tasks)
 
     assert job_status(storage, job_id) == JobStatus(JobState.CANCELLED, 0, 4)
     assert closed_key(job_id) in [stored.key for stored in storage.list()]
+
+
+def test_job_process_writes_the_id_of_its_own_call_before_it_hands_out_a_chunk(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    job_id = open_job(storage, spec)
+    recorded: list[bytes | None] = []
+
+    class LooksForTheCall(WorkerStandIn):
+        def spawn(self, *arguments: Any) -> CallStandIn:
+            recorded.append(storage.get(call_key(job_id)))
+            return super().spawn(*arguments)
+
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={spec.blender_version: LooksForTheCall([[], []])},
+        own_call=lambda: "fc-01KJOBPROCESS",
+    )
+
+    assert recorded == [b"fc-01KJOBPROCESS"] * 2
+
+
+def test_job_process_outside_a_call_of_modal_writes_no_call(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    job_id = open_job(storage, spec)
+
+    run_job_on_workers(
+        storage, job_id, tasks={spec.blender_version: WorkerStandIn([[], []])}
+    )
+
+    assert call_key(job_id) not in [stored.key for stored in storage.list()]
+
+
+@pytest.mark.parametrize("ending", [CANCEL, RESULT])
+def test_job_that_has_ended_before_its_process_starts_is_handed_to_no_worker(
+    storage: CountsListings, spec: JobSpec, ending: bytes
+) -> None:
+    worker = WorkerStandIn([[], []])
+    job_id = open_job(storage, spec)
+    assert claim(storage, job_id, ending)
+
+    run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+
+    assert worker.calls == []
+    stored = [found.key for found in storage.list()]
+    assert closed_key(job_id) in stored
+    assert (cancel_key(job_id) in stored) == (ending == CANCEL)
+    assert video_key(job_id) not in stored
+
+
+class CancelledInStorageWhileItRenders(SlowWorker):
+    def __init__(self, clock: JumpingClock, at_the_get: int) -> None:
+        super().__init__(rounds=1_000)
+        self.clock = clock
+        self.gets_until_the_cancel = at_the_get
+        self.cancelled_at: float | None = None
+
+    def spawn(self, storage: Storage, job_id: str, start: int, end: int) -> SlowCall:
+        call = super().spawn(storage, job_id, start, end)
+        still_running = call.get
+
+        def get(timeout: float) -> object:
+            self.gets_until_the_cancel -= 1
+            if not self.gets_until_the_cancel:
+                cancel_job(storage, job_id)
+                self.cancelled_at = self.clock.now
+            return still_running(timeout)
+
+        call.get = get
+        return call
+
+
+def test_job_cancelled_in_storage_alone_stops_its_chunks_within_the_watch(
+    storage: CountsListings, spec: JobSpec, no_pause: None
+) -> None:
+    spec = replace(spec, max_workers=2)
+    job_id = open_job(storage, spec)
+    half_a_second_each_look = JumpingClock(0.5)
+    worker = CancelledInStorageWhileItRenders(half_a_second_each_look, at_the_get=7)
+
+    with pytest.raises(JobCancelledError):
+        render_on_workers(
+            storage,
+            job_id,
+            None,
+            spec,
+            spec.chunks(),
+            tasks={spec.blender_version: worker},
+            clock=half_a_second_each_look,
+            look_for_the_end=EndWatch(storage, job_id, half_a_second_each_look).look,
+        )
+
+    assert worker.calls == [(storage, job_id, 1, 2), (storage, job_id, 3, 4)]
+    assert worker.stopped == worker.calls
+    assert 0 < half_a_second_each_look.now - worker.cancelled_at <= WATCH_SECONDS + 1
 
 
 def test_cancelled_call_ends_the_work_as_a_cancelled_job() -> None:
@@ -1142,3 +1259,75 @@ def test_job_given_to_the_deployed_app_renders_on_its_workers_and_ends_with_a_vi
     assert closed_key(job_id) in stored
     modal_volume_storage.get_file(video_key(job_id), tmp_path / "render.mp4")
     assert probe_video(tmp_path / "render.mp4")["nb_read_frames"] == "4"
+
+
+def wait_for(done: Callable[[], bool], seconds: float, what: str) -> None:
+    deadline = time.monotonic() + seconds
+    while not done():
+        assert time.monotonic() < deadline, f"Waited {seconds} seconds for {what}"
+        time.sleep(1)
+
+
+@pytest.mark.modal
+def test_job_on_modal_whose_submitter_kept_no_call_stops_on_a_cancel_in_storage(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    scene_file: Path,
+) -> None:
+    storage = modal_volume_storage
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    ends_by_itself = replace(spec, frame_end=400, chunk_size=400, max_cost=0.008)
+    run_job = modal.Function.from_name(deployed_app, JOB_PROCESS)
+
+    def rendered(job_id: str) -> int:
+        return job_status(storage, job_id).frames_done
+
+    def keys_of(job_id: str) -> list[str]:
+        return [stored.key for stored in storage.list(job_prefix(job_id))]
+
+    before_a_frame = open_job(storage, ends_by_itself)
+    first = run_job.spawn(storage, before_a_frame)
+    wait_for(lambda: call_key(before_a_frame) in keys_of(before_a_frame), 60, "a call")
+    cancel_job(storage, before_a_frame)
+    while_it_renders = open_job(storage, ends_by_itself)
+    second = with_its_volume(run_job, storage).spawn(storage, while_it_renders)
+    wait_for(lambda: rendered(while_it_renders) > 0, 90, "a frame")
+    cancel_job(storage, while_it_renders)
+
+    assert first.get(timeout=60) is None
+    assert second.get(timeout=60) is None
+    assert storage.get(call_key(while_it_renders)) == second.object_id.encode()
+    for job_id in (before_a_frame, while_it_renders):
+        assert job_status(storage, job_id).state is JobState.CANCELLED
+        assert closed_key(job_id) in keys_of(job_id)
+    frames = rendered(while_it_renders)
+    time.sleep(8)
+    assert rendered(while_it_renders) == frames < 400
+    assert rendered(before_a_frame) < 400
+
+
+@pytest.mark.modal
+def test_worker_on_modal_refuses_a_chunk_of_a_job_that_was_cancelled_after_it_mounted(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    scene_file: Path,
+) -> None:
+    storage = modal_volume_storage
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    job_id = open_job(storage, spec)
+    worker = with_its_volume(
+        modal.Function.from_name(deployed_app, chunk_task_name(spec.blender_version)),
+        storage,
+    )
+
+    worker.remote(storage, job_id, 1, 2)
+    cancel_job(storage, job_id)
+    with pytest.raises(JobError, match="is cancelled"):
+        worker.remote(storage, job_id, 3, 4)
+
+    assert sorted(stored.key for stored in storage.list(frames_prefix(job_id))) == [
+        frame_key(job_id, 1),
+        frame_key(job_id, 2),
+    ]

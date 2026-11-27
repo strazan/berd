@@ -21,6 +21,7 @@ WARM_UP_SCRIPT = PREVIEW_SOURCE.with_name("warm_gpu.py")
 BLENDER_SCRIPTS = Path(__file__).resolve().parent / "blender_scripts"
 RECORDING_WARM_UP = BLENDER_SCRIPTS / "recording_warm_up.py"
 GPU_IN_EVERY_BLENDER = BLENDER_SCRIPTS / "gpu_in_every_blender"
+LISTED_GPU_BACKEND = "LISTED_GPU_BACKEND"
 JPEG_MAGIC = b"\xff\xd8\xff"
 PREVIOUS_PREVIEW = b"previous preview"
 FAST = {"samples": 1, "percent": 10}
@@ -103,6 +104,7 @@ def start_blender(
     tmp_path: Path,
     cache: Path | None = None,
     system_scripts: Path | None = None,
+    backend: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     case_file = tmp_path / "case.json"
     report_file = tmp_path / "report.json"
@@ -115,6 +117,8 @@ def start_blender(
         environment["XDG_CACHE_HOME"] = str(cache)
     if system_scripts:
         environment["BLENDER_SYSTEM_SCRIPTS"] = str(system_scripts)
+    if backend:
+        environment[LISTED_GPU_BACKEND] = backend
     return subprocess.run(
         [
             blender,
@@ -139,8 +143,11 @@ def run_in_blender(
     tmp_path: Path,
     cache: Path | None = None,
     system_scripts: Path | None = None,
+    backend: str | None = None,
 ) -> Any:
-    completed = start_blender(blender, script, case, tmp_path, cache, system_scripts)
+    completed = start_blender(
+        blender, script, case, tmp_path, cache, system_scripts, backend
+    )
     report_file = tmp_path / "report.json"
     assert report_file.is_file(), completed.stdout + completed.stderr
     return json.loads(report_file.read_text())
@@ -365,9 +372,9 @@ def warm_up_functions(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return runpy.run_path(str(WARM_UP_SCRIPT))["warm_device"].__globals__
 
 
-def gpu_settings_on(
+def warm_up_functions_on(
     machine: Machine, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> tuple[dict[str, Any], Path]:
+) -> dict[str, Any]:
     names = warm_up_functions(monkeypatch)
     names["bpy"].app.version_string = machine.blender
     names["bpy"].app.build_hash = machine.build
@@ -381,11 +388,44 @@ def gpu_settings_on(
     names["NVIDIA_DRIVER"].unlink(missing_ok=True)
     if machine.driver:
         names["NVIDIA_DRIVER"].write_text(machine.driver)
-    preferences = FakeCyclesPreferences(
+    return names
+
+
+def preferences_on(machine: Machine) -> FakeCyclesPreferences:
+    return FakeCyclesPreferences(
         machine.backend, list(machine.devices), machine.metalrt
     )
-    settings = names["gpu_settings"](preferences, machine.backend)
+
+
+def gpu_settings_on(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> tuple[dict[str, Any], Path]:
+    names = warm_up_functions_on(machine, monkeypatch, tmp_path)
+    settings = names["gpu_settings"](preferences_on(machine), machine.backend)
     return settings, names["state_file_of"](settings)
+
+
+def look_on(
+    machine: Machine,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    warm: list[dict[str, Any]],
+) -> tuple[str, FakeCyclesPreferences, list[dict[str, Any]]]:
+    names = warm_up_functions_on(machine, monkeypatch, tmp_path)
+    preferences, asked_for = preferences_on(machine), []
+    settings = names["gpu_settings"](preferences, machine.backend)
+    names["STATE_FOLDER"] = tmp_path / "states"
+    names["features_of"] = lambda scene, backend: []
+    names["start_second_blender"] = lambda state_file, kernels: asked_for.append(
+        kernels
+    )
+    for changed in warm:
+        kernels = {**settings, "preferences": {**settings["preferences"], **changed}}
+        names["write_state"](
+            names["state_file_of"](kernels), {**kernels, "state": "ready"}
+        )
+    device = names["warm_device"](None, preferences, machine.backend)
+    return device, preferences, [kernels["preferences"] for kernels in asked_for]
 
 
 def test_settings_of_a_gpu_name_the_blender_the_system_and_what_the_preferences_select(
@@ -486,6 +526,43 @@ def test_state_of_a_warm_up_is_kept_next_to_the_kernels_cycles_compiles(
     assert state_file.suffix == ".json"
 
 
+def test_look_on_metal_takes_the_gpu_for_kernels_cycles_keeps_as_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with_files = [{"metalrt": "OFF"}]
+
+    device, preferences, asked_for = look_on(
+        Machine(), monkeypatch, tmp_path, with_files
+    )
+
+    assert device == "METAL"
+    assert preferences.metalrt == "OFF"
+    assert asked_for == []
+
+
+@pytest.mark.parametrize("warm", [[], [{"metalrt": "AUTO"}], [{"metalrt": "ON"}]])
+def test_look_on_metal_does_not_count_kernels_that_only_one_blender_can_use(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, warm: list[dict[str, Any]]
+) -> None:
+    device, preferences, asked_for = look_on(Machine(), monkeypatch, tmp_path, warm)
+
+    assert device == "CPU"
+    assert preferences.metalrt == "AUTO"
+    assert asked_for == [{"metalrt": "OFF"}]
+
+
+def test_look_on_another_gpu_leaves_the_preferences_as_they_are(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    optix = Machine(backend="OPTIX", devices=(FakeDevice("OPTIX"),))
+
+    cold = look_on(optix, monkeypatch, tmp_path / "cold", [])
+    warm = look_on(optix, monkeypatch, tmp_path / "warm", [{"metalrt": "AUTO"}])
+
+    assert (cold[0], cold[1].metalrt, cold[2]) == ("CPU", "AUTO", [{"metalrt": "AUTO"}])
+    assert (warm[0], warm[1].metalrt, warm[2]) == ("OPTIX", "AUTO", [])
+
+
 def test_gpu_that_was_warm_before_kernel_sets_were_told_apart_stays_warm(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -565,6 +642,7 @@ def preview_with_a_gpu(
     warm_up_script: Path | None = RECORDING_WARM_UP,
     gpu: str = "list_a_gpu",
     change: str = "",
+    backend: str | None = None,
 ) -> dict[str, Any]:
     arguments: dict[str, Any] = dict(FAST)
     if warm_up_script:
@@ -578,7 +656,7 @@ def preview_with_a_gpu(
     }
     at_startup = GPU_IN_EVERY_BLENDER if gpu == "listed_at_startup" else None
     script = "warm_up_scenario.py"
-    return run_in_blender(blender, script, case, tmp_path, cache, at_startup)
+    return run_in_blender(blender, script, case, tmp_path, cache, at_startup, backend)
 
 
 def second_blender(report: dict[str, Any], script: Path, state_file: Path) -> list[str]:
@@ -853,18 +931,25 @@ def test_second_blender_says_when_it_cannot_render_on_the_gpu(
     assert all(state["seconds"] > 0 for state in found)
 
 
+@pytest.mark.parametrize("backend", [None, "METAL"])
 @pytest.mark.parametrize(
     ("change", "combinations"),
     [("", [[]]), (MOTION_BLUR, [[], ["motion_blur"]])],
 )
 def test_look_takes_the_gpu_after_the_second_blender_it_started_has_rendered_on_it(
-    blender: Path, tmp_path: Path, change: str, combinations: list[list[str]]
+    blender: Path,
+    tmp_path: Path,
+    change: str,
+    combinations: list[list[str]],
+    backend: str | None,
 ) -> None:
     cache = tmp_path / "cache"
 
     def look() -> dict[str, Any]:
         gpu = "listed_at_startup"
-        return preview_with_a_gpu(blender, tmp_path, cache, WARM_UP_SCRIPT, gpu, change)
+        return preview_with_a_gpu(
+            blender, tmp_path, cache, WARM_UP_SCRIPT, gpu, change, backend
+        )
 
     def warm() -> list[dict[str, Any]] | None:
         found = states(cache)
@@ -874,12 +959,21 @@ def test_look_takes_the_gpu_after_the_second_blender_it_started_has_rendered_on_
     found = eventually(warm)
     second = look()
 
+    set_before = second["before"]["preferences"]["metalrt"]
+    on_metal = second["backend"] == "METAL"
+    without_metalrt = "OFF" if on_metal else set_before
+    assert backend in (None, second["backend"])
     assert first["result"]["device"] == "CPU"
+    assert first["during"]["preferences"] == first["before"]["preferences"]
     assert len(first["started"]) == 1
     assert [state.get("features", []) for state in found] == combinations
     assert [state["state"] for state in found] == ["ready"] * len(combinations)
+    assert {state["preferences"]["metalrt"] for state in found} == {without_metalrt}
     assert second["result"]["device"] == second["backend"]
     assert second["during"]["cycles"]["device"] == "GPU"
+    assert second["during"]["preferences"]["metalrt"] == without_metalrt
+    assert second["after"]["preferences"] == second["before"]["preferences"]
+    assert set_before == "AUTO"
     assert second["started"] == []
 
 

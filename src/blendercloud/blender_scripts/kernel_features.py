@@ -11,18 +11,15 @@ THICK_HAIR = "thick_hair"
 RIBBON_HAIR = "ribbon_hair"
 POINT_CLOUDS = "point_clouds"
 # What makes Cycles 5.2 compile kernels that a plain scene does not need, from its source.
-# Measured on Metal: hair and point clouds compile nothing new there.
-BY_BACKEND = {
-    "METAL": (MOTION_BLUR, RAY_TRACING, CAUSTICS),
-    "OPTIX": (
-        MOTION_BLUR,
-        RAY_TRACING,
-        CAUSTICS,
-        THICK_HAIR,
-        RIBBON_HAIR,
-        POINT_CLOUDS,
-    ),
-}
+FEATURES = (
+    MOTION_BLUR,
+    RAY_TRACING,
+    CAUSTICS,
+    THICK_HAIR,
+    RIBBON_HAIR,
+    POINT_CLOUDS,
+)
+BACKENDS_THAT_COMPILE = ("METAL", "OPTIX")
 RAY_TRACING_NODES = {
     "ShaderNodeAmbientOcclusion",
     "ShaderNodeBevel",
@@ -95,8 +92,9 @@ IN_THE_FILE: dict[str, Callable[[bpy.types.Scene], bool]] = {
 
 
 def features_of(scene: bpy.types.Scene, backend: str) -> list[str]:
-    features = BY_BACKEND.get(backend, ())
-    return [feature for feature in features if IN_THE_FILE[feature](scene)]
+    if backend not in BACKENDS_THAT_COMPILE:
+        return []
+    return [feature for feature in FEATURES if IN_THE_FILE[feature](scene)]
 
 
 def combinations_of(features: Sequence[str]) -> list[list[str]]:
