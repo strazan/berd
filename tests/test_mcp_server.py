@@ -27,6 +27,7 @@ MAX_CHARACTERS_OF_ALL_DEFINITIONS = 4000
 PING_SECONDS = 5
 REQUIRED_ARGUMENTS = {
     "look": ["mode"],
+    "run_python": ["code"],
     "save_snapshot": [],
     "submit_render": ["snapshot_id"],
     "job_status": ["job_id"],
@@ -36,6 +37,18 @@ REQUIRED_ARGUMENTS = {
 }
 READ_ONLY_TOOLS = {"look", "job_status", "fetch_preview_frame", "fetch_video"}
 OPERATIONS = ["snapshot", "submit", "status", "fetch_preview", "fetch_video", "cancel"]
+ADD_AN_OBJECT = """
+import bpy
+
+bpy.data.objects.new("made by run_python", None)
+result = {"objects": sorted(found.name for found in bpy.data.objects)}
+"""
+REMOVE_THE_OBJECT = """
+import bpy
+
+bpy.data.objects.remove(bpy.data.objects["made by run_python"])
+result = {"objects": sorted(found.name for found in bpy.data.objects)}
+"""
 REFUSE_TO_LISTEN = """
 import socket
 
@@ -82,6 +95,21 @@ def call_look(port: int, mode: str, **options: Any) -> CallToolResult:
     return in_session(
         port, lambda session: session.call_tool("look", {"mode": mode}), **options
     )
+
+
+def call_run_python(port: int, code: str) -> CallToolResult:
+    return in_session(
+        port, lambda session: session.call_tool("run_python", {"code": code})
+    )
+
+
+def result_in(result: CallToolResult) -> dict[str, Any]:
+    assert result.isError is False, result.content
+    [content] = result.content
+    assert isinstance(content, TextContent)
+    answer = json.loads(content.text)
+    assert list(answer) == ["result"]
+    return answer["result"]
 
 
 def image_in(result: CallToolResult) -> bytes:
@@ -210,6 +238,42 @@ def test_server_answers_a_ping_while_blender_is_busy(
         assert in_session(port, ping_during_a_look)
 
 
+@pytest.mark.parametrize("fixture", ["live_blender", "community_blender"])
+def test_run_python_changes_the_scene_and_returns_what_the_code_put_in_result(
+    request: pytest.FixtureRequest, fixture: str
+) -> None:
+    blender: LiveBlender = request.getfixturevalue(fixture)
+
+    added = result_in(call_run_python(blender.port, ADD_AN_OBJECT))
+    removed = result_in(call_run_python(blender.port, REMOVE_THE_OBJECT))
+
+    assert "made by run_python" in added["objects"]
+    assert "made by run_python" not in removed["objects"]
+    assert len(removed["objects"]) == len(added["objects"]) - 1
+
+
+def test_run_python_returns_an_empty_result_for_code_that_tells_nothing(
+    live_blender: LiveBlender,
+) -> None:
+    assert result_in(call_run_python(live_blender.port, "import bpy")) == {}
+
+
+def test_run_python_passes_on_the_error_of_the_code_with_its_traceback(
+    live_blender: LiveBlender,
+) -> None:
+    error = error_in(call_run_python(live_blender.port, "x = 1\nx / 0"))
+
+    assert "Traceback (most recent call last)" in error
+    assert "line 2" in error
+    assert error.endswith("ZeroDivisionError: division by zero")
+
+
+def test_run_python_says_when_no_blender_is_listening(unused_port: int) -> None:
+    error = error_in(call_run_python(unused_port, "result = {}"))
+
+    assert f"No Blender is listening on 127.0.0.1:{unused_port}" in error
+
+
 def test_render_tools_are_listed_after_look_with_definitions_that_stay_small(
     unused_port: int,
 ) -> None:
@@ -272,8 +336,27 @@ def test_only_tools_that_change_nothing_are_marked_read_only(unused_port: int) -
         name: hint.destructiveHint
         for name, hint in hints.items()
         if name not in READ_ONLY_TOOLS
-    } == {"save_snapshot": False, "submit_render": False, "cancel_job": True}
-    assert {hint.openWorldHint for hint in hints.values()} == {False}
+    } == {
+        "run_python": True,
+        "save_snapshot": False,
+        "submit_render": False,
+        "cancel_job": True,
+    }
+    assert {name for name, hint in hints.items() if hint.openWorldHint} == {
+        "run_python"
+    }
+    assert {hint.openWorldHint for hint in hints.values()} == {True, False}
+
+
+def test_run_python_is_a_tool_a_client_asks_the_user_about(unused_port: int) -> None:
+    listing = in_session(unused_port, lambda session: session.list_tools())
+
+    run_python = {tool.name: tool for tool in listing.tools}["run_python"]
+    hint = run_python.annotations
+    assert hint.readOnlyHint is None
+    assert hint.destructiveHint is True
+    assert hint.idempotentHint is None
+    assert hint.openWorldHint is True
 
 
 def test_every_tool_does_its_work_on_a_thread_and_leaves_the_event_loop_free(
@@ -297,10 +380,11 @@ def test_every_tool_does_its_work_on_a_thread_and_leaves_the_event_loop_free(
 
     monkeypatch.setenv(STORAGE_VARIABLE, str(tmp_path))
     monkeypatch.setattr(mcp_server, "look_at_blender", recording("look"))
+    monkeypatch.setattr(LiveBlender, "run", recording("run_python"))
     for name in OPERATIONS:
         monkeypatch.setattr(operations, name, recording(name))
 
     event_loop = asyncio.run(call_every_tool())
 
-    assert sorted(worked_on) == sorted(["look", *OPERATIONS])
+    assert sorted(worked_on) == sorted(["look", "run_python", *OPERATIONS])
     assert event_loop not in worked_on.values()
