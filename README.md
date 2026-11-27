@@ -353,6 +353,7 @@ The first deploy builds the images on Modal, which took 45 s when it was tried. 
   - A job that was submitted and has not started yet runs the new code.
   - For a while a worker of the old app takes inputs of new jobs too: until it has had nothing to do for 10 to 15 seconds.
   - **A deploy that no longer has the worker function of a running job fails that job.** Every input of it that is running or waiting fails at once, and trying again does not help. That is the case when the new `bcloud` no longer pins the Blender version the job renders with.
+  - The first point was tried with the app itself as well: a job of 16 frames, and a deploy of changed code when 3 frames were done. The job ended with its 16 frames and its video.
 
 | Function of the app | Arguments | Does |
 | --- | --- | --- |
