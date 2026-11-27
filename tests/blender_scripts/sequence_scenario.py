@@ -116,6 +116,9 @@ def build_users() -> None:
     still = image_node(material.node_tree, "ShaderNodeTexImage", "still_0001.png")
     still.image.source = "FILE"
     sequence("loose_0001.png").use_fake_user = True
+    nameless = image_node(material.node_tree, "ShaderNodeTexImage", "nameless_1.png")
+    nameless.image.filepath = ""
+    image_node(group, "ShaderNodeTexEnvironment", "wall_0001.png").image = wall.image
     for block in (material, world, group, texture):
         block.use_fake_user = True
 

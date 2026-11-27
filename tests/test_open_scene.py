@@ -58,6 +58,7 @@ def test_files_of_a_sequence_are_the_ones_the_frames_of_the_scene_use(
         "sky.0012.exr",
         "wall_0002.png",
         "wall_0003.png",
+        "wall_0004.png",
     ]
 
 
@@ -81,4 +82,5 @@ def test_scene_names_the_files_of_its_sequences_that_are_not_there(
         "still_0001.png",
         "wall_0001.png",
         "wall_0003.png",
+        "wall_0004.png",
     ]
