@@ -128,16 +128,21 @@ def start_second_blender(state_file: Path, kernels: dict[str, object]) -> None:
     threading.Thread(target=second_blender.wait, daemon=True).start()
 
 
+def kernels_for_a_look(
+    scene: bpy.types.Scene, preferences: bpy.types.AddonPreferences, backend: str
+) -> dict[str, object]:
+    settings = gpu_settings(preferences, backend)
+    settings["preferences"] |= KERNELS_AS_FILES.get(backend, {})
+    return kernel_set(settings, features_of(scene, backend))
+
+
 def warm_device(
     scene: bpy.types.Scene, preferences: bpy.types.AddonPreferences, backend: str
 ) -> str:
-    as_files = KERNELS_AS_FILES.get(backend, {})
-    settings = gpu_settings(preferences, backend)
-    settings["preferences"] |= as_files
-    kernels = kernel_set(settings, features_of(scene, backend))
+    kernels = kernels_for_a_look(scene, preferences, backend)
     state_file = state_file_of(kernels)
     if is_warm(state_file):
-        for name, value in as_files.items():
+        for name, value in KERNELS_AS_FILES.get(backend, {}).items():
             setattr(preferences, name, value)
         return backend
     if not tried_lately(state_file):
