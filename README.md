@@ -62,7 +62,7 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
    bcloud deploy
    ```
 
-   The first deploy builds the images on Modal and takes about a minute. Do it before the first job: a submit deploys the app by itself when it is missing, but through the tool `submit_render` that first deploy can take longer than an AI client waits for a tool, and the call may then still start a job whose id the agent never sees. See [the Modal app](DEVELOPMENT.md#the-modal-app).
+   The first deploy to a workspace builds the images on Modal and takes about a minute. Where the workspace has the images already, a first deploy is short: into a new environment of such a workspace it took 2.3 seconds on 27 November 2026, and the deploy after it 1.9. The app belongs to one environment of the workspace, so a workspace with several needs the deploy in each one that renders. Do it before the first job: a submit deploys the app by itself when it is missing, but through the tool `submit_render` a first deploy that builds the images can take longer than an AI client waits for a tool, and the call may then still start a job whose id the agent never sees. [The render-flow skill](agent/README.md#render-flow) tells an agent that has a shell the same, in its step that submits. See [the Modal app](DEVELOPMENT.md#the-modal-app).
 
 4. **Have the tools, or use the commands.** An AI client starts its MCP servers when it starts itself.
    - **A client that starts after step 2** has the server `blendercloud` and its ten tools. So for an agent that is to have the tools, steps 1 to 3 belong in what builds its machine, before its client starts. `bcloud setup` registers the server with Cursor, Claude Desktop and Claude Code. Any other client takes it as a server on stdio: the command is the full path of `bcloud`, and its one argument is `mcp`.
@@ -114,6 +114,7 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
    - A workstation costs about $0.38 an hour while it runs. It ends by itself when nothing has used it for 10 minutes, and 8 hours after its start at the latest.
    - A job is stopped when it has cost $1, unless [its limit](DEVELOPMENT.md#limits-of-a-job) is set to another amount.
    - The deployed app costs about a cent a day when nothing renders.
+   - **Measured on Modal, on 27 November 2026,** from a shell on a new machine, with a small scene file that renders with Cycles: the commands of step 5 took 63 seconds from `bcloud up` to the link of the video. The job was the short one, 24 frames at 160 by 90. It was done 28 seconds after its submit, and its `estimated_cost` was $0.01.
 
 ## Setting up a machine
 
