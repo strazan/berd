@@ -50,7 +50,7 @@ from blendercloud.blender_executable import (
     why_it_cannot_draw,
 )
 from blendercloud.core.blender_lock import pinned_version
-from blendercloud.core.modal_sign_in import only_one_is_set
+from blendercloud.core.modal_sign_in import variables_in_the_way
 from blendercloud.core.storage_setting import MODAL_VOLUME, STORAGE_VARIABLE
 from blendercloud.modal_token import KEPT, NOT_KEPT, SAME, STORE, VARIABLES
 
@@ -237,9 +237,9 @@ def token_of_the_environment(detail: str, store: bool) -> Part:
 
 def modal_part(store: bool) -> Part:
     token = token_state()
-    one_of_the_two = only_one_is_set()
-    if token.where is None and one_of_the_two:
-        return Part("Modal", MISSING, one_of_the_two)
+    in_the_way = variables_in_the_way()
+    if token.where is None and in_the_way:
+        return Part("Modal", MISSING, in_the_way)
     refused = token.accepted is False and not token.from_environment
     if (token.where is None or refused) and at_a_terminal():
         say("Signing in to Modal in the browser")
