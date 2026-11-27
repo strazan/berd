@@ -1,6 +1,6 @@
 # blendercloud
 
-Render Blender scenes into videos on [Modal](https://modal.com), driven from an AI client. A job on Modal renders on CPUs today: rendering on a GPU there is not built yet.
+Render Blender scenes into videos on [Modal](https://modal.com), driven from an AI client. A job on Modal renders on CPU workers, or on workers with a GPU when it is submitted with [`--gpu`](#a-job-on-a-gpu), which is for a scene that renders with Cycles or EEVEE.
 
 | Who | Reads |
 | --- | --- |
@@ -75,7 +75,7 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
    | Start a Blender on Modal, here with a scene file | `start_workstation`, with `scene` | `bcloud up --scene FILE` |
    | See the scene, change it | `look`, `run_python` | `bcloud look`, `bcloud python -c CODE` |
    | Save a snapshot of the scene | `save_snapshot` | `bcloud snapshot` |
-   | Start the job, of the whole scene | `submit_render` | `bcloud submit <snapshot id>` |
+   | Start the job, of the whole scene: with a GPU when the scene renders with Cycles or EEVEE | `submit_render`, with `gpu` for Cycles and EEVEE | `bcloud submit <snapshot id>`, with `--gpu` for Cycles and EEVEE |
    | Follow it until it has its estimate, `estimated_cost`, or has ended | `job_status`, with `wait_seconds` 30 | `bcloud status <job id> --wait 30` |
    | Only for a job that was stopped at its estimate: save a snapshot of a short job, and start that | `run_python`, `save_snapshot`, `run_python`, with the two codes below, then `submit_render` | `bcloud python FILE`, `bcloud snapshot`, `bcloud python FILE`, with a code in each file, then `bcloud submit <snapshot id>` |
    | Stop the workstation, which the job no longer needs | `stop_workstation` | `bcloud down` |
@@ -83,7 +83,13 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
    | Look at a frame | `fetch_preview_frame` | `bcloud preview <job id>` |
    | Get the link to the video | `fetch_video` | `bcloud video <job id>` |
 
-   - **A long scene is submitted whole.** A job on Modal renders on CPUs, and it is stopped when it has cost $1, unless its limit is set to another amount. It need not be made short beforehand: from its first three frames the job works out what the whole scene costs, `estimated_cost` in its status, and when that is above the limit it stops itself there, for the cost of those frames. The scene Blender starts with has 250 frames at 1920 by 1080 and renders with EEVEE. Measured on Modal on 27 November 2026, on one CPU worker: it rendered at 6.3 seconds a frame, and the estimate of its job for the whole scene was 40 minutes of a worker and $0.72, which on the four workers a job has is about 10 minutes and $0.68. So for a scene as simple as a new one, at 1920 by 1080 with EEVEE, each frame is about 10 seconds of a worker and $0.003, the starts of Blender counted in, and four workers take a quarter of the time. A scene with more in it takes longer for each frame.
+   - **A scene that renders with Cycles or EEVEE gets a GPU.** `engine` in the answer of the snapshot says which engine renders the scene. For `CYCLES` and `BLENDER_EEVEE`, submit with `gpu`, `bcloud submit <snapshot id> --gpu`: the job then renders on workers with an RTX PRO 6000. Measured on Modal on 27 November 2026, a frame at 1920 by 1080:
+     - **Cycles,** 256 samples: 2.7 seconds on a GPU worker, 124 seconds on a CPU worker of 8 cores. A job of 48 such frames on four GPU workers took 100 seconds from the submit to the link of the video and cost $0.21.
+     - **EEVEE,** the scene Blender starts with, 64 samples: 0.2 to 0.3 seconds on a GPU worker, 6.3 seconds on a CPU worker. That is the frames of one GPU worker: a whole EEVEE job on GPU workers is not measured yet, and neither is a scene with more in it.
+     - **Workbench** is submitted without it and renders on CPU workers: it is not measured on a GPU, and the submit refuses it one.
+
+     See [a job on a GPU](#a-job-on-a-gpu).
+   - **A long scene is submitted whole.** A job on Modal is stopped when it has cost $1, unless its limit is set to another amount. It need not be made short beforehand: from its first three frames the job works out what the whole scene costs, `estimated_cost` in its status, and when that is above the limit it stops itself there, for the cost of those frames. The scene Blender starts with has 250 frames at 1920 by 1080 and renders with EEVEE. Measured on Modal on 27 November 2026, on one CPU worker: it rendered at 6.3 seconds a frame, and the estimate of its job for the whole scene was 40 minutes of a worker and $0.72, which on the four workers a job has is about 10 minutes and $0.68. So for a scene as simple as a new one, at 1920 by 1080 with EEVEE, each frame is about 10 seconds of a worker and $0.003, the starts of Blender counted in, and four workers take a quarter of the time. A scene with more in it takes longer for each frame. Those are CPU workers: with a GPU a frame of that scene drew in 0.2 to 0.3 seconds, and what its whole job then takes and costs is not measured yet.
    - **A job that was stopped at its estimate** is `failed`, and its `last_error` says what the whole job costs and that this is above its cost limit. [The render-flow skill](agent/README.md#render-flow) has an agent do this then, and only then:
      - **Offer the two ways on:** a higher limit, which is the user's decision, or a short job first, 24 frames at half the size. An agent with nobody to ask renders the short job, and says so.
      - **The workstation stays until then.** A short job needs the scene once more, so the workstation is stopped once the job has its estimate or has ended, not before.
@@ -113,9 +119,10 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
 
 6. **What it costs.**
    - A workstation costs about $0.38 an hour while it runs. It ends by itself when nothing has used it for 10 minutes, and 8 hours after its start at the latest.
-   - A job is stopped when it has cost $1, unless [its limit](DEVELOPMENT.md#limits-of-a-job) is set to another amount.
+   - A job is stopped when it has cost $1, unless [its limit](DEVELOPMENT.md#limits-of-a-job) is set to another amount. A worker with a GPU counts at about four times a worker without one for each second, $0.0011 against $0.0003, and renders a frame of Cycles or EEVEE far faster.
    - The deployed app costs about a cent a day when nothing renders.
-   - **Measured on Modal, on 27 November 2026,** from a shell on a new machine, with a small scene file that renders with Cycles: the commands of step 5 took 63 seconds from `bcloud up` to the link of the video. The job was the short one, 24 frames at 160 by 90. It was done 28 seconds after its submit, and its `estimated_cost` was $0.01.
+   - **Measured on Modal, on 27 November 2026,** from a shell on a new machine, with a small scene file that renders with Cycles: the commands of step 5 took 63 seconds from `bcloud up` to the link of the video. The job was the short one, 24 frames at 160 by 90, on CPU workers. It was done 28 seconds after its submit, and its `estimated_cost` was $0.01.
+   - **Measured the same day with a GPU:** 48 frames at 1920 by 1080 with Cycles, 256 samples, on four GPU workers. 100 seconds from the submit to the link of the video; `estimated_cost` $0.21, and Modal billed $0.21. That job was started before `--gpu` existed, through the setting the option now sets.
 
 ## Setting up a machine
 
@@ -269,8 +276,8 @@ bcloud video <job id>
 | Command | Does | Prints |
 | --- | --- | --- |
 | `bcloud snapshot` | Saves a packed copy of the open scene to storage, unsaved changes included. See [Snapshot](DEVELOPMENT.md#snapshot) | The manifest without its list of files: `snapshot_id`, `size`, `sha256`, frame range, `frame_rate`, `engine`, `resolution`, `findings` |
-| `bcloud submit <snapshot id>` | Starts a job that renders every frame of the snapshot and encodes the video. Returns at once; the job keeps running in the background | `job_id`, `snapshot_id`, `frame_start`, `frame_end`, `frame_rate`, and the [limits of the job](DEVELOPMENT.md#limits-of-a-job): `max_workers`, `max_cost` |
-| `bcloud status <job id>` | Shows how far the job is | `state` (`rendering`, `stitching`, `done`, `failed` or `cancelled`), `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left`, `rendered_on`, `estimated_seconds`, `estimated_cost` |
+| `bcloud submit <snapshot id>` | Starts a job that renders every frame of the snapshot and encodes the video. Returns at once; the job keeps running in the background | `job_id`, `snapshot_id`, `frame_start`, `frame_end`, `frame_rate`, the [limits of the job](DEVELOPMENT.md#limits-of-a-job), `max_workers` and `max_cost`, and `gpu`: the GPU of [a job on a GPU](#a-job-on-a-gpu), else `null` |
+| `bcloud status <job id>` | Shows how far the job is | `state` (`rendering`, `stitching`, `done`, `failed` or `cancelled`), `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left`, `rendered_on`, `estimated_seconds`, `estimated_cost`, `gpu` |
 | `bcloud preview <job id>` | Writes one rendered frame as a JPEG, scaled down to at most 1024 pixels on its longer side | `frame`, `image` (the path of the JPEG), `width`, `height` |
 | `bcloud video <job id>` | Gives a link to the video of a job that is `done` | `link`, `size` in bytes, `duration` in seconds, `expires_at` |
 | `bcloud cancel <job id>` | Stops a job. A job that has ended stays as it is | The same as `status` |
@@ -286,6 +293,7 @@ Every command prints one JSON object and exits 0. When it cannot do its work it 
 | `--ffmpeg PATH` | `submit` | `BLENDERCLOUD_FFMPEG`, then `ffmpeg` on `PATH` | ffmpeg that encodes the video of a job on this machine. Not used for a job on Modal |
 | `--max-workers N` | `submit` | `BLENDERCLOUD_MAX_WORKERS`, then 4 | Most workers that render a job on Modal at once, 10 at most. See [limits of a job](DEVELOPMENT.md#limits-of-a-job) |
 | `--max-cost DOLLARS` | `submit` | `BLENDERCLOUD_MAX_COST`, then 1 | Most a job on Modal may cost, in US dollars, before it is stopped |
+| `--gpu` | `submit` | off | Renders a job on Modal on workers with a GPU, for a scene that renders with Cycles or EEVEE. See [a job on a GPU](#a-job-on-a-gpu) |
 | `--keep-days DAYS` | `submit` | `BLENDERCLOUD_KEEP_DAYS`, then 30 | Days after which Modal [removes the old jobs](DEVELOPMENT.md#expiry-of-old-jobs) of this storage |
 | `--start-minutes MINUTES` | `submit` | `BLENDERCLOUD_START_MINUTES`, then 10 | Minutes a chunk of a job on Modal may wait for a worker to start on it before [the job is stopped](DEVELOPMENT.md#a-chunk-that-no-worker-starts-on) |
 | `--wait SECONDS` | `status` | 0 | Answers when the state of the job changes, and otherwise after this many seconds, with the frames done as they are then. 0 to 30. A job that has ended is answered at once |
@@ -302,6 +310,7 @@ Every command prints one JSON object and exits 0. When it cannot do its work it 
 - The scene must render every frame of its range. A frame step other than 1 is refused.
 - For a job on this machine: the Blender executable must exist and be the version that saved the snapshot, and ffmpeg must exist and have the `libx264` encoder. On Linux, for a scene that renders with EEVEE or Workbench, that Blender must also get something to draw with when it runs in the background: `bcloud submit` starts it once to ask, which takes about a second. The refusal says what Blender said, names the libraries to install, and says that a scene set to Cycles needs none of them.
 - For a job on Modal: Modal must have a worker with the Blender version that saved the snapshot. `bcloud submit` deploys the app that renders when it is missing or older than this `bcloud`. See [the Modal backend](DEVELOPMENT.md#the-modal-backend).
+- With `--gpu`: the job must render on Modal, and its scene with Cycles or EEVEE. See [a job on a GPU](#a-job-on-a-gpu).
 
 The frame rate of the video is the one of the scene. Blender keeps the base of its frame rate as a 32-bit number, so 24 over 1.001 arrives as 24 over 1.0010000467; the snapshot rounds the base to six decimals, and the video plays at exactly 24000/1001.
 
@@ -337,6 +346,34 @@ Both are worked out from the times storage keeps for the objects of the job, so 
 
 The same operations are plain functions in `blendercloud.operations`: `snapshot`, `submit`, `status`, `cancel`, `fetch_preview` and `fetch_video`. `bcloud` only parses the command line, calls them and prints what they return.
 
+### A job on a GPU
+
+`bcloud submit <snapshot id> --gpu`, or `gpu` of the tool `submit_render`, gives a job on Modal workers with a GPU, an NVIDIA RTX PRO 6000. Without it a job renders on workers without a GPU: no job gets a GPU unless its submit says so.
+
+```console
+$ bcloud submit 81576b65a29b --gpu
+{
+  "job_id": "bf19bae50247",
+  "snapshot_id": "81576b65a29b",
+  "frame_start": 1,
+  "frame_end": 48,
+  "frame_rate": 24,
+  "max_workers": 4,
+  "max_cost": 1.0,
+  "gpu": "RTX-PRO-6000"
+}
+```
+
+- **When to use it: for a scene that renders with Cycles or EEVEE.** Measured on Modal on 27 November 2026, a frame at 1920 by 1080:
+  - **Cycles,** 256 samples, denoised: 2.7 seconds on a GPU worker, 124 seconds on a CPU worker of 8 cores. A job of 48 such frames on four GPU workers took 100 seconds from the submit to the link of the video, and Modal billed $0.21 for it.
+  - **EEVEE,** the scene Blender starts with, 64 samples: 0.20 to 0.31 seconds on a GPU worker, 6.3 seconds on a CPU worker. Blender draws there with the OpenGL of the card, not in software. The first frame of a new worker was there 8.8 seconds after Blender started.
+  - **Not measured for EEVEE:** a whole job on GPU workers, and a scene with more in it than the one Blender starts with. Storing a frame took up to 0.7 seconds in the Cycles job, more than such a frame takes to draw, so in an EEVEE job the storing may set the pace.
+- **Not for Workbench.** It is not measured on a GPU worker, so the submit refuses it a GPU: `bcloud submit: The snapshot renders with Workbench, and a job is given a GPU on Modal for Cycles and EEVEE only: those two were measured there on a GPU, and no other engine was run on one yet. Submit the snapshot without a GPU, and it renders on CPU workers.` `engine` in the answer of `bcloud snapshot` says which engine a scene renders with.
+- **Not for a job on this machine.** There the submit refuses it: `bcloud submit: A job is given a GPU where it renders on Modal, and this job would render on this machine, because its storage is a folder. Submit it without a GPU: on this machine a scene that is set to GPU compute renders on the GPU of the machine by itself. Or name a Modal Volume as the storage.` Nothing is written or started by either refusal.
+- **The scene need not be set to GPU compute.** A job with a GPU renders a Cycles scene with OptiX on the GPU whatever the scene says, and denoises there. EEVEE has no such setting: it draws on the GPU of the worker. A scene that was set to the CPU gets a `note` in `rendered_on` that says so.
+- **The status says it.** `gpu` in the answer of the submit and in `bcloud status` is the GPU the workers of the job have, `"RTX-PRO-6000"`, and `null` for a job without one and for a job on this machine. `rendered_on` then names the device Cycles used for each range of frames, `OPTIX` with the name of the card. It has entries for Cycles frames only: for a scene that renders with EEVEE it is empty, and `gpu` alone says what the workers had.
+- **What it costs.** The cost limit of the job and its `estimated_cost` count a GPU worker at $0.0011 a second, the most Modal bills for one, against $0.0003 for a worker without a GPU. So a job with a GPU reaches its limit about four times sooner in seconds, and far later in frames, by the frame times above. A job that is stopped at its estimate says in `last_error` that its frames rendered on workers with the GPU.
+
 ### Where a job renders
 
 The storage decides it, and nothing else does.
@@ -362,7 +399,7 @@ The storage decides it, and nothing else does.
 | Tool | Command | Arguments | Returns |
 | --- | --- | --- | --- |
 | `save_snapshot` | `bcloud snapshot` | `project` and `force`, both optional | The JSON object the command prints |
-| `submit_render` | `bcloud submit` | `snapshot_id` | The JSON object the command prints, at once |
+| `submit_render` | `bcloud submit` | `snapshot_id`; `gpu`, optional: [a job on a GPU](#a-job-on-a-gpu) | The JSON object the command prints, at once |
 | `job_status` | `bcloud status` | `job_id`; `wait_seconds`, optional | The JSON object the command prints |
 | `fetch_preview_frame` | `bcloud preview` | `job_id`; `frame` and `size`, both optional | A JSON object with `job_id`, `frame`, `width` and `height`, then the JPEG as an image the model sees. No file is written |
 | `fetch_video` | `bcloud video` | `job_id`; `expires_in_minutes`, optional | The JSON object the command prints |
@@ -377,7 +414,7 @@ The storage decides it, and nothing else does.
 - **Version.** The server tells a client the version of the `blendercloud` package it runs from, as the version of the server `blendercloud`. A client that shows the versions of its servers shows which `bcloud` answers. In a shell, [`bcloud --version`](#updating-and-which-bcloud-is-installed) prints it.
 - **Where the files are.** The tools run on the machine `bcloud mcp` runs on. With a storage folder, the link of `fetch_video` is a `file://` address on that machine. With a Modal Volume it is an `https://` address that opens anywhere.
 - **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job`, `run_python`, `start_workstation` and `stop_workstation` as destructive: a start with a `scene` replaces what is open in the workstation, and a stop loses it.
-- **Size.** The definitions of all ten tools together stay under 4,800 characters, so they cost a client little context. A test fails when they grow past that. They are at 4,791. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
+- **Size.** The definitions of all ten tools together stay under 4,900 characters, so they cost a client little context. A test fails when they grow past that. They are at 4,898. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800, and 4,800 before `gpu`, which takes 100. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
 - **Order.** [The render-flow skill](agent/README.md#render-flow) teaches an agent which tool to call when, from the open scene to the video. [`bcloud skills`](agent/README.md#installing-the-rule-and-the-skills) installs it for Cursor, Claude Code and Claude Desktop.
 
 ### `run_python`
