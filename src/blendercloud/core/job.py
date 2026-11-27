@@ -259,8 +259,8 @@ def rendered_on(
 def joined(chunks: Iterable[Chunk]) -> list[Chunk]:
     ranges: list[Chunk] = []
     for chunk in sorted(chunks, key=attrgetter("start", "end")):
-        if ranges and chunk.start == ranges[-1].end + 1:
-            ranges[-1] = Chunk(ranges[-1].start, chunk.end)
+        if ranges and chunk.start <= ranges[-1].end + 1:
+            ranges[-1] = Chunk(ranges[-1].start, max(ranges[-1].end, chunk.end))
         else:
             ranges.append(chunk)
     return ranges

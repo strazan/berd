@@ -635,6 +635,7 @@ A job on Modal with more than three frames renders its first three frames alone,
 - **The three frames are frames of the job.** They are the first three, not a sample across the range, so a job whose later frames are heavier costs more than the estimate says. The cost limit holds all the same.
 - **The price is on the high side**, as in the count for the limit: a worker is priced as if it used all 20 cores.
 - **No estimate** for a job of three frames or fewer, and when fewer than two of the three frames were rendered now because they were already in storage.
+- **What the three frames add to the time of a job.** The other workers start only when the three frames are done. In a job of 12 small frames on CPU workers, measured from the submit: the job process started after 4 seconds, the three frames were stored after 14, 15 and 16 seconds, and the estimate after 17. So the call for the three frames took 13 seconds, of which under 3 were the frames; the rest was the start of the worker and of Blender. The chunk that holds the three frames then starts Blender once more, 3 to 4 seconds here. Without the test render that job would have had all its frames after about 21 seconds; with it, after 27.
 - **The first frame on a GPU that has never rendered** includes the compiling of its kernels. That time counts as the start of Blender, which the estimate adds once for each chunk, so the estimate of such a job is too high.
 
 #### Limits of a job

@@ -624,6 +624,16 @@ def test_ranges_rendered_on_different_devices_are_told_apart_in_frame_order(
     ]
 
 
+def test_first_frames_and_the_chunk_they_lie_in_are_told_as_one_range(
+    files: dict[str, bytes],
+) -> None:
+    add_device_record(files, Chunk(1, 3), "CPU", CPU)
+    add_device_record(files, Chunk(1, 8), "CPU", CPU)
+    add_device_record(files, Chunk(9, 16), "CPU", CPU)
+
+    assert rendered_on_in(files) == [RenderedOn(1, 16, "CPU", [CPU], None)]
+
+
 def test_chunk_without_a_record_yet_splits_the_range(files: dict[str, bytes]) -> None:
     add_device_record(files, Chunk(1, 8), "CPU", CPU)
     add_device_record(files, Chunk(17, 24), "CPU", CPU)
