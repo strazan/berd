@@ -179,7 +179,7 @@ There `submit_render` starts Blender and ffmpeg on that machine. It finds the Bl
 
 ## Render flow
 
-`src/blendercloud/agent/render-flow/` is a skill. It teaches an agent the way from the open scene to a video: look at the scene, save a snapshot, submit the render, follow the job, look at a frame of it, fetch the video, cancel. It also says what to ask the user and what to do when a step fails, to render a short job first when a long scene renders on Modal and the user named no frames and no size, and when and how to start a workstation on Modal for a machine that has no Blender to open: what it costs, how a scene file gets into it, and when to stop it.
+`src/blendercloud/agent/render-flow/` is a skill. It teaches an agent the way from the open scene to a video: look at the scene, save a snapshot, submit the render, follow the job, look at a frame of it, fetch the video, cancel. It also says what to ask the user and what to do when a step fails, what to do when a job on Modal is stopped at its estimate, a higher limit or a short job first, and when and how to start a workstation on Modal for a machine that has no Blender to open: what it costs, how a scene file gets into it, and when to stop it.
 
 The fast-preview rule is always in the context of the agent. The skill is not: a client shows the agent its name and description, and the agent reads the rest when the user asks for final frames or a video.
 
