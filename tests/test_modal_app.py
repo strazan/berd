@@ -81,6 +81,7 @@ from blendercloud.backends.modal_app import (
     rendered_chunk,
     run_job_on_workers,
     with_its_volume,
+    with_the_folder_of_its_job,
     worker_of_a_job,
     worker_second,
 )
@@ -2498,12 +2499,14 @@ def test_job_whose_cut_off_worker_on_modal_cannot_start_fails_at_the_start_limit
 
 
 @pytest.mark.modal
-def test_worker_on_modal_reaches_its_mounted_volume_and_nothing_else_of_the_workspace(
+def test_worker_on_modal_reaches_the_folder_of_its_job_and_nothing_else_of_the_workspace(
     deployed_app: str, modal_volume_storage: ModalVolumeStorage, spec: JobSpec
 ) -> None:
     storage = modal_volume_storage
     storage.put("jobs/a/job.json", b"{}")
     storage.create("jobs/a/claim", b"cancel")
+    storage.put("jobs/b/job.json", b"of another job")
+    storage.put("snapshots/s/scene.blend", b"a scene")
     other = ModalVolumeStorage(f"{storage.volume}-other")
     made = f"{storage.volume}-made"
 
@@ -2524,6 +2527,16 @@ def test_worker_on_modal_reaches_its_mounted_volume_and_nothing_else_of_the_work
                     file.relative_to(folder).as_posix()
                     for file in folder.rglob("*")
                     if file.is_file()
+                ),
+                "another job of its Volume": lambda: (
+                    (folder / "jobs/b/job.json").read_bytes().decode()
+                ),
+                "a snapshot of its Volume": lambda: (
+                    (folder / "snapshots/s/scene.blend").read_bytes().decode()
+                ),
+                "a file beside its folder": lambda: (
+                    (folder / "beside-its-folder").write_bytes(b"from the worker")
+                    and None
                 ),
                 "commit": lambda: self.handed.commit(),
                 "reload": lambda: self.handed.reload(),
@@ -2562,9 +2575,15 @@ def test_worker_on_modal_reaches_its_mounted_volume_and_nothing_else_of_the_work
                     reached[what] = f"{type(error).__name__}: {error}"
             raise JobError(json.dumps(reached))
 
-    worker = with_its_volume(
+    worker = with_the_folder_of_its_job(
         modal.Function.from_name(deployed_app, chunk_task_name(spec.blender_version)),
         storage,
+        None,
+        "a",
+    )
+    not_there = (
+        "FileNotFoundError: [Errno 2] No such file or directory: "
+        f"'/mnt/modal-volume-{storage.volume}/{{}}'"
     )
     try:
         other.put("jobs/b/job.json", b"of another Volume")
@@ -2578,6 +2597,9 @@ def test_worker_on_modal_reaches_its_mounted_volume_and_nothing_else_of_the_work
                 "jobs/a/job.json",
                 "jobs/a/written-by-the-worker",
             ],
+            "another job of its Volume": not_there.format("jobs/b/job.json"),
+            "a snapshot of its Volume": not_there.format("snapshots/s/scene.blend"),
+            "a file beside its folder": None,
             "commit": None,
             "reload": None,
             "its Volume by name": refused,
@@ -2594,6 +2616,14 @@ def test_worker_on_modal_reaches_its_mounted_volume_and_nothing_else_of_the_work
             "an address on the network": "OSError: [Errno 101] Network is unreachable",
         }
         assert storage.get("jobs/a/written-by-the-worker") == b"from the worker"
+        assert [stored.key for stored in storage.list()] == [
+            "jobs/a/claim",
+            "jobs/a/job.json",
+            "jobs/a/written-by-the-worker",
+            "jobs/b/job.json",
+            "snapshots/s/scene.blend",
+        ]
+        assert storage.get("jobs/b/job.json") == b"of another job"
     finally:
         for name in (other.volume, made):
             modal.Volume.objects.delete(name, allow_missing=True)
