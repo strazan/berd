@@ -1,20 +1,28 @@
 import os
 import time
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import modal
 import pytest
 
 from blendercloud.backends.expiry import expire
-from blendercloud.backends.modal_app import EXPIRY
-from blendercloud.backends.modal_expiry import expire_storages, storages_named
+from blendercloud.backends.modal_app import EXPIRY, SWEEP
+from blendercloud.backends.modal_expiry import (
+    EXPIRY_STARTED,
+    expire_storages,
+    start_expiry_if_due,
+    storages_named,
+)
+from blendercloud.backends.modal_schedule import sweep_then_expiry
 from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.modal_storage import ModalVolumeStorage
 from blendercloud.core.storage import ObjectNotFoundError, StoredObject
 
 KEEP = timedelta(days=30)
 DAY = 24 * 60 * 60
+EXPIRY_SECONDS = 60
 JOB = [
     "job.json",
     "open",
@@ -170,6 +178,124 @@ def test_storage_that_cannot_be_read_does_not_keep_the_others_from_expiring(
     expired = expire_storages({broken: 30, storage: 30})
 
     assert expired == {str(storage): ["old"]}
+
+
+NOON = datetime(2026, 11, 27, 12, tzinfo=UTC)
+
+
+def test_expiry_is_started_when_none_was_and_then_once_a_day() -> None:
+    storages: dict = {}
+    started = []
+
+    def start_at(now: datetime) -> bool:
+        return start_expiry_if_due(storages, lambda: started.append(now), now)
+
+    assert start_at(NOON)
+    assert not start_at(NOON + timedelta(minutes=5))
+    assert not start_at(NOON + timedelta(hours=23, minutes=55))
+    assert start_at(NOON + timedelta(days=1))
+    assert not start_at(NOON + timedelta(days=1, minutes=5))
+
+    assert started == [NOON, NOON + timedelta(days=1)]
+    assert storages == {EXPIRY_STARTED: NOON + timedelta(days=1)}
+
+
+def test_expiry_that_was_missed_for_days_is_started_once_at_the_next_look() -> None:
+    storages = {EXPIRY_STARTED: NOON}
+    started = []
+    back = NOON + timedelta(days=3, hours=7)
+
+    for minutes in (0, 5, 10):
+        now = back + timedelta(minutes=minutes)
+        start_expiry_if_due(storages, partial(started.append, now), now)
+
+    assert started == [back]
+
+
+def test_expiry_that_could_not_be_started_is_tried_again_at_the_next_look() -> None:
+    storages: dict = {}
+
+    def modal_refuses() -> None:
+        raise OSError("Modal did not start the call")
+
+    with pytest.raises(OSError, match="did not start the call"):
+        start_expiry_if_due(storages, modal_refuses, NOON)
+
+    assert storages == {}
+    assert start_expiry_if_due(storages, lambda: None, NOON + timedelta(minutes=5))
+
+
+def test_time_of_the_last_expiry_in_the_register_is_not_taken_for_a_storage(
+    tmp_path: Path,
+) -> None:
+    storage = RecordsDeletes(tmp_path / "storage")
+    write_job(storage, "old", days_ago=31)
+    storages = {storage: 30}
+    start_expiry_if_due(storages, lambda: None, NOON)
+
+    assert expire_storages(storages) == {str(storage): ["old"]}
+    assert list(storages) == [storage, EXPIRY_STARTED]
+
+
+def test_sweep_that_fails_does_not_keep_the_expiry_from_being_started() -> None:
+    done = []
+
+    def sweep() -> None:
+        done.append("sweep")
+        raise OSError("The register cannot be read")
+
+    with pytest.raises(OSError, match="The register cannot be read"):
+        sweep_then_expiry(sweep, lambda: done.append("expiry"))
+
+    assert done == ["sweep", "expiry"]
+
+
+def test_expiry_that_cannot_be_started_comes_after_the_sweep_has_run() -> None:
+    done = []
+
+    def start_expiry() -> None:
+        raise OSError("The register of the storages cannot be read")
+
+    with pytest.raises(OSError, match="register of the storages"):
+        sweep_then_expiry(lambda: done.append("sweep"), start_expiry)
+
+    assert done == ["sweep"]
+
+
+def test_scheduled_run_gives_back_what_the_sweep_did() -> None:
+    swept = {"ended": ["job-a"]}
+
+    assert sweep_then_expiry(lambda: swept, lambda: True) is swept
+
+
+@pytest.mark.modal
+def test_sweep_on_modal_starts_the_expiry_once_and_not_again_at_the_next_sweep(
+    deployed_app: str, modal_volume_storage: ModalVolumeStorage
+) -> None:
+    storage = modal_volume_storage
+    storage.put("jobs/old/job.json", b"{}")
+    storage.put("jobs/old/frames/frame_0001.png", b"a frame")
+    jobs, storages = f"{deployed_app}-jobs", f"{deployed_app}-storages"
+    sweep = modal.Function.from_name(deployed_app, SWEEP)
+    try:
+        storages_named(storages)[storage] = 0
+
+        sweep.remote(jobs, storages)
+        first = storages_named(storages).get(EXPIRY_STARTED)
+        deadline = time.monotonic() + EXPIRY_SECONDS
+        while storage.list("jobs/"):
+            assert time.monotonic() < deadline, "The expiry removed nothing"
+            time.sleep(1)
+        storage.put("jobs/older/job.json", b"{}")
+        sweep.remote(jobs, storages)
+        time.sleep(EXPIRY_SECONDS / 4)
+
+        assert storages_named(storages).get(EXPIRY_STARTED) == first
+    finally:
+        for register in (jobs, storages):
+            modal.Dict.objects.delete(register, allow_missing=True)
+    assert abs(datetime.now(UTC) - first) < timedelta(minutes=5)
+    assert [stored.key for stored in storage.list()] == ["jobs/older/job.json"]
 
 
 @pytest.mark.modal
