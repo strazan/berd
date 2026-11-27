@@ -275,6 +275,7 @@ The storage decides it, and nothing else does.
 | A folder | Either | That folder | On this machine |
 
 - **A Modal token is the two variables `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, or the token that `modal token new` wrote** to `~/.modal.toml`. Both variables must be set and not empty. It is the token the Modal client itself would use.
+- **Without a token, every command and tool that needs Modal says the same line**, and asks Modal nothing: ``No Modal token was found: MODAL_TOKEN_ID and MODAL_TOKEN_SECRET are not both set in the environment bcloud was started with, and Modal's config holds none. `bcloud setup` in a terminal signs in to Modal with the browser. An agent sets MODAL_TOKEN_ID and MODAL_TOKEN_SECRET and runs `bcloud setup --store-token`, which stores the token in Modal's config; an AI client that is running then has to start its server again.`` That is `bcloud up`, `bcloud down`, `bcloud deploy`, every command and tool whose storage is a Modal Volume, `start_workstation` and `stop_workstation`, and `look`, `run_python` and `save_snapshot`, as tools and as the commands `bcloud look`, `bcloud python` and `bcloud snapshot`, when a workstation is named. A token that Modal refuses reads `Modal refuses the Modal token bcloud found.`, then the same two ways to give one, then what Modal said.
 - **A machine with a Modal token and a Blender of its own renders on Modal.** `BLENDERCLOUD_BLENDER`, `BLENDERCLOUD_FFMPEG`, `--blender`, `--ffmpeg` and the Blender of `bcloud blender install` are for a job on this machine, and a job on Modal does not use them. The Blender that is open is still the one `bcloud snapshot` and `look` talk to.
 - **To render on this machine although it has a token, name a folder:** `BLENDERCLOUD_STORAGE=~/blendercloud`, or `--storage ~/blendercloud` on every command of the job.
 - **A job stays where it was submitted.** `status`, `preview`, `video` and `cancel` find it only with the storage it was submitted with. A machine that gets a token later no longer sees the jobs in `~/blendercloud` unless the folder is named.
@@ -387,7 +388,7 @@ bcloud up
 bcloud down
 ```
 
-`bcloud up` starts the workstation in the Modal workspace of the token in `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, waits until Blender has opened its window, and prints:
+`bcloud up` starts the workstation in the Modal workspace of [the Modal token of the machine](#where-a-job-renders), waits until Blender has opened its window, and prints:
 
 ```json
 {
@@ -506,7 +507,7 @@ A machine with no display has no Blender to open: a cloud machine an agent works
 - **Which workstation.** The one `--workstation` or `BLENDERCLOUD_WORKSTATION` names, else the one of this machine, as for `bcloud up`. A server that was started with `--workstation` keeps that workstation after a stop.
 - **On a machine with a Blender nothing changes.** Until `start_workstation` is called, the tools use the Blender that listens on the machine, as before.
 - **It ends by itself** as every workstation: 10 minutes after the last tool call that used it, 8 hours after its start at the latest. When it has ended, `look` and `run_python` say so, and that `start_workstation` starts a new one with Blender's default scene.
-- **Errors** of a start are one line. Without a Modal token for the server: `No Modal token reaches the tools on this machine, so they cannot use a workstation.` and how `bcloud setup --store-token` gives them one.
+- **Errors** of a start are one line. Without a Modal token for the server it is [the line every command and tool says there](#where-a-job-renders), which names `bcloud setup --store-token`.
 - **`bcloud setup` on a machine with no display** (Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY`) ends with a line that says so and names the tool, where it otherwise says to open Blender. Without a Modal token it does so too, after the line that names Modal as not set up, and says that the tool needs the token: "Once Modal has a token, start Cursor or Claude again."
 - **In code.** `blendercloud.workstation_tools` has `start` and `stop`. They call `workstation.started` and `workstation.down`, the functions of the two commands.
 

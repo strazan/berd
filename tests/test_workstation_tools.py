@@ -17,6 +17,7 @@ from blendercloud import (
     workstation_tools,
 )
 from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
+from blendercloud.core.modal_sign_in import NO_TOKEN
 from blendercloud.core.storage_setting import STORAGE_VARIABLE
 from blendercloud.operations import OperationError
 from blendercloud.workstation import (
@@ -309,13 +310,7 @@ def test_start_without_a_modal_token_says_how_the_tools_get_one(
     with pytest.raises(OperationError) as failure:
         workstation_tools.start()
 
-    assert str(failure.value) == (
-        "No Modal token reaches the tools on this machine, so they cannot use a "
-        "workstation. With a token in MODAL_TOKEN_ID and MODAL_TOKEN_SECRET of a "
-        "shell, `bcloud setup --store-token` stores it where the tools find it; the "
-        "AI client then has to start the server again. Modal said: Token missing. "
-        "Could not authenticate client."
-    )
+    assert str(failure.value) == NO_TOKEN
 
 
 def test_stop_stops_the_workstation_and_the_tools_use_the_blender_of_the_machine_again(

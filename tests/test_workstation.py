@@ -42,6 +42,7 @@ from blendercloud.backends.modal_prices import (
 from blendercloud.cli import main
 from blendercloud.core.blender_lock import pinned_blenders
 from blendercloud.core.live_blender import LiveBlender
+from blendercloud.core.modal_sign_in import NO_TOKEN
 from blendercloud.core.storage_setting import STORAGE_VARIABLE
 from blendercloud.workstation import (
     APP_NAME,
@@ -1457,12 +1458,7 @@ def test_command_without_a_modal_token_exits_1_and_names_the_variables_to_set(
 
     assert completed.returncode == 1
     assert completed.stdout == ""
-    assert completed.stderr.startswith(
-        f"bcloud {command}: Modal took no token from this machine. Set "
-        "MODAL_TOKEN_ID and MODAL_TOKEN_SECRET to a token of the workspace the "
-        "workstation is to run in. Modal said: Token missing."
-    )
-    assert completed.stderr.count("\n") == 1
+    assert completed.stderr == f"bcloud {command}: {NO_TOKEN}\n"
 
 
 SMALL = {"cpu": 0.5, "memory": 1024}

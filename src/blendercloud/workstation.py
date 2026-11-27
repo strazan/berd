@@ -28,6 +28,7 @@ from blendercloud.backends.modal_prices import sandbox_hour
 from blendercloud.blender_executable import DATA_HOME_VARIABLE, data_folder
 from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
 from blendercloud.core.live_blender import PORT_VARIABLE
+from blendercloud.core.modal_sign_in import not_signed_in
 from blendercloud.core.modal_storage import ModalVolumeStorage, volume_named
 from blendercloud.core.storage import SEGMENT
 from blendercloud.core.storage_setting import MODAL_VOLUME, chosen_storage
@@ -359,11 +360,7 @@ def report(command: str, work: Callable[[], dict[str, Any]]) -> int:
     try:
         result = work()
     except AuthError as error:
-        reason = (
-            "Modal took no token from this machine. Set MODAL_TOKEN_ID and "
-            "MODAL_TOKEN_SECRET to a token of the workspace the workstation is to "
-            f"run in. Modal said: {one_line(error)}"
-        )
+        reason = not_signed_in(error)
     except (WorkstationError, modal.exception.Error, OSError) as error:
         reason = one_line(error)
     else:
