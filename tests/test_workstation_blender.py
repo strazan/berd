@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path
@@ -38,6 +38,7 @@ from blendercloud.core.look import look
 from blendercloud.core.modal_storage import ModalVolumeStorage
 from blendercloud.core.snapshot import (
     Finding,
+    Manifest,
     PreflightError,
     SnapshotError,
     read_manifest,
@@ -813,13 +814,24 @@ class ShowsNamesBeforeBytes(VolumeOnThisMachine):
 
     reads_until_the_bytes: int = 0
     did: list[str] = field(default_factory=list)
+    not_whole: Callable[[bytes], bytes] = lambda data: bytes(len(data))
+    listed_with_the_bytes: str = "no file"
+
+    def has_the_bytes(self) -> bool:
+        return self.did.count("read manifest.json") > self.reads_until_the_bytes
+
+    def list(self, prefix: str = "") -> Sequence[StoredObject]:
+        return [
+            found
+            for found in super().list(prefix)
+            if self.has_the_bytes()
+            or not found.key.endswith(self.listed_with_the_bytes)
+        ]
 
     def get(self, key: str) -> bytes:
         self.did.append(f"read {key.rpartition('/')[2]}")
         data = super().get(key)
-        if self.did.count(self.did[-1]) <= self.reads_until_the_bytes:
-            return bytes(len(data))
-        return data
+        return data if self.has_the_bytes() else self.not_whole(data)
 
     def rename(self, source: str, destination: str) -> None:
         self.did.append(f"moved {source.rpartition('/')[2]}")
@@ -925,6 +937,52 @@ def test_snapshot_of_a_workstation_is_moved_only_once_the_volume_has_its_bytes(
     ]
     assert keys_of(volume) == [f"{saved}/manifest.json", f"{saved}/scene.blend"]
     assert read_manifest(volume, manifest.snapshot_id) == manifest
+
+
+def test_manifest_that_reads_as_another_than_the_workstation_wrote_is_waited_out(
+    sandbox: SandboxOnThisMachine,
+    volume: VolumeOnThisMachine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(workstation_blender, "LOOK_AGAIN_SECONDS", 0.01)
+
+    def of_another_snapshot(data: bytes) -> bytes:
+        return replace(Manifest.from_json(data), scene="Another").to_json().encode()
+
+    shows_another_first = ShowsNamesBeforeBytes(
+        volume.volume,
+        volume.folder,
+        reads_until_the_bytes=2,
+        not_whole=of_another_snapshot,
+    )
+
+    manifest = WorkstationBlender("bert").save_snapshot(shows_another_first)
+
+    assert shows_another_first.did == [
+        *["read manifest.json"] * 3,
+        "moved scene.blend",
+        "moved manifest.json",
+    ]
+    assert read_manifest(volume, manifest.snapshot_id) == manifest
+
+
+def test_file_that_is_listed_only_once_the_bytes_are_there_is_moved_too(
+    sandbox: SandboxOnThisMachine,
+    volume: VolumeOnThisMachine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(workstation_blender, "LOOK_AGAIN_SECONDS", 0.01)
+    lists_the_scene_late = ShowsNamesBeforeBytes(
+        volume.volume,
+        volume.folder,
+        reads_until_the_bytes=2,
+        listed_with_the_bytes="scene.blend",
+    )
+
+    manifest = WorkstationBlender("bert").save_snapshot(lists_the_scene_late)
+
+    saved = f"snapshots/{manifest.snapshot_id}"
+    assert keys_of(volume) == [f"{saved}/manifest.json", f"{saved}/scene.blend"]
 
 
 def test_snapshot_whose_bytes_never_reach_the_volume_is_not_saved_and_leaves_nothing(
