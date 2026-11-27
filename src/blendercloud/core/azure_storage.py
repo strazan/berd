@@ -147,6 +147,10 @@ class AzureBlobStorage:
             if error.error_code != BLOB_NOT_FOUND:
                 raise
 
+    def delete(self, key: str) -> None:
+        with reading(key):
+            self._blob(key).delete_blob()
+
     def link(self, key: str, expires_in: timedelta) -> str:
         validate_link_lifetime(expires_in)
         if expires_in > timedelta(hours=MAX_LINK_HOURS):
