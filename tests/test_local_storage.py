@@ -130,6 +130,35 @@ def test_object_does_not_appear_when_the_caller_fails_before_it_does(
     assert files_under(root) == ["jobs/a/job.json"]
 
 
+def test_writes_are_staged_in_the_folder_the_storage_was_given_for_it(
+    root: Path, tmp_path: Path
+) -> None:
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"from a file")
+    staging = root / "jobs" / "a" / ".staging"
+    storage = LocalFolderStorage(root, staging)
+    staged = []
+
+    def look() -> None:
+        staged.extend(path.relative_to(root).parent for path in staging.iterdir())
+
+    storage.put("jobs/a/job.json", b"{}", before_it_appears=look)
+    storage.put_file("jobs/a/video/render.mp4", source, before_it_appears=look)
+    storage.create("jobs/a/claim", b"result")
+
+    assert staged == [Path("jobs/a/.staging")] * 2
+    assert [stored.key for stored in storage.list()] == [
+        "jobs/a/claim",
+        "jobs/a/job.json",
+        "jobs/a/video/render.mp4",
+    ]
+    assert files_under(root) == [
+        "jobs/a/claim",
+        "jobs/a/job.json",
+        "jobs/a/video/render.mp4",
+    ]
+
+
 def test_create_leaves_no_second_file_behind(
     storage: LocalFolderStorage, root: Path
 ) -> None:
