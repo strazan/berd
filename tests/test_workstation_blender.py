@@ -1971,6 +1971,15 @@ def volume(
     return VolumeOnThisMachine("scenes", LocalFolderStorage(root))
 
 
+SYNC_THAT_RECORDS = """#!/bin/sh
+find "$1" -type f | sort > "{record}"
+"""
+SYNC_THAT_FAILS = """#!/bin/sh
+echo "sync: error syncing '$1': Input/output error" >&2
+exit 1
+"""
+
+
 def keys_of(storage: VolumeOnThisMachine) -> list[str]:
     return [found.key for found in storage.list()]
 
@@ -2055,6 +2064,46 @@ def test_snapshot_of_a_workstation_is_asked_of_the_side_in_its_sandbox(
         "/mnt/blendercloud",
         "/run/blendercloud/session.json",
     )
+
+
+def sync_is(program: str, folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder.mkdir()
+    sync = folder / "sync"
+    sync.write_text(program)
+    sync.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+
+
+def test_side_in_the_workstation_syncs_the_mounted_folder_after_it_wrote_the_snapshot(
+    sandbox: SandboxOnThisMachine,
+    volume: VolumeOnThisMachine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    record = tmp_path / "there-at-the-sync"
+    sync_is(SYNC_THAT_RECORDS.format(record=record), tmp_path / "programs", monkeypatch)
+
+    manifest = WorkstationBlender("bert").save_snapshot(volume)
+
+    written = f"{workstation_blender.SANDBOX.storage}/snapshots/{manifest.snapshot_id}"
+    assert record.read_text().splitlines() == [
+        f"{written}/manifest.json",
+        f"{written}/scene.blend",
+    ]
+
+
+def test_snapshot_of_a_workstation_whose_sync_fails_is_not_put_where_jobs_look(
+    sandbox: SandboxOnThisMachine,
+    volume: VolumeOnThisMachine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sync_is(SYNC_THAT_FAILS, tmp_path / "programs", monkeypatch)
+
+    with pytest.raises(WorkstationError, match="returned non-zero exit status 1"):
+        WorkstationBlender("bert").save_snapshot(volume)
+
+    assert [key for key in keys_of(volume) if key.startswith("snapshots/")] == []
 
 
 def test_snapshot_holds_the_scene_as_it_is_open_in_the_workstation(
