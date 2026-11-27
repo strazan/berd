@@ -70,6 +70,13 @@ ONLY_IN_THE_ENVIRONMENT = (
     f"It is only in the environment: {NOT_PASSED_ON} has no token then. "
     f"{STORE_STEP} stores it in Modal's config, where every client finds it."
 )
+DISPLAY_VARIABLES = ("DISPLAY", "WAYLAND_DISPLAY")
+NO_DISPLAY = (
+    "This machine has no display, so nobody can open Blender on it. Start Cursor or "
+    "Claude again. The AI client then gets a Blender on Modal with the tool "
+    "start_workstation, which costs money while it runs; the render-flow skill says "
+    "when and how."
+)
 
 
 @dataclass(frozen=True)
@@ -442,6 +449,12 @@ def way_to_open(blender: Path) -> str:
     return shlex.quote(str(blender))
 
 
+def has_a_display() -> bool:
+    return sys.platform != "linux" or any(
+        os.environ.get(name) for name in DISPLAY_VARIABLES
+    )
+
+
 def run(options: argparse.Namespace) -> int:
     home = Path.home()
     parts = [modal_part(options.store_token)]
@@ -467,10 +480,13 @@ def run(options: argparse.Namespace) -> int:
     if any(part.state == MISSING for part in parts):
         return 1
     say("")
-    say(
-        f"Open Blender ({way_to_open(blender)}) and start Cursor or Claude again. "
-        "The AI client then sees and renders the scene that is open."
-    )
+    if has_a_display():
+        say(
+            f"Open Blender ({way_to_open(blender)}) and start Cursor or Claude "
+            "again. The AI client then sees and renders the scene that is open."
+        )
+    else:
+        say(NO_DISPLAY)
     return 0
 
 

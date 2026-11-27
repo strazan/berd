@@ -2,6 +2,7 @@ import hashlib
 import os
 import re
 import shlex
+import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -13,7 +14,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import modal
-from modal.exception import InputCancellation, InvalidError
+from modal.exception import InputCancellation, InvalidError, ResourceExhaustedError
 
 from blendercloud.backends import job_process
 from blendercloud.backends.chunk_calls import ChunkCall, results_of
@@ -45,11 +46,13 @@ from blendercloud.backends.modal_call import EndWatch, call_key, has_ended
 from blendercloud.backends.modal_expiry import (
     STORAGES,
     expire_storages,
+    start_expiry_if_due,
     storages_named,
 )
 from blendercloud.backends.modal_links import WsgiApplication, serve_links
 from blendercloud.backends.modal_log import of_chunk, say
 from blendercloud.backends.modal_prices import container_second
+from blendercloud.backends.modal_schedule import sweep_then_expiry
 from blendercloud.backends.modal_sweep import (
     REGISTER,
     STOPPED_ON_MODAL,
@@ -76,6 +79,8 @@ VERSION_TAG = "blendercloud-version"
 BLENDERS_TAG = "blender-versions"
 SOURCE_TAG = "blendercloud-source"
 DEPLOY_STRATEGY = "recreate"
+RATE_LIMIT = "rate limit"
+WAITS_FOR_THE_RATE_LIMIT = (10.0, 20.0, 30.0)
 SCHEDULE_LIMIT = re.compile(r"reached limit of (\d+) scheduled functions")
 PACKAGE_FOLDER = Path(__file__).resolve().parent.parent
 SOURCE_SUFFIXES = (".py", ".toml")
@@ -500,8 +505,13 @@ def links() -> WsgiApplication:
     max_containers=1,
     schedule=modal.Period(minutes=SWEEP_MINUTES),
 )
-def sweep(register: str = REGISTER) -> dict[str, list[str]]:
-    return sweep_jobs(register_named(register))
+def sweep(register: str = REGISTER, storages: str = STORAGES) -> dict[str, list[str]]:
+    return sweep_then_expiry(
+        lambda: sweep_jobs(register_named(register)),
+        lambda: start_expiry_if_due(
+            storages_named(storages), partial(expire.spawn, storages)
+        ),
+    )
 
 
 @app.function(
@@ -512,7 +522,6 @@ def sweep(register: str = REGISTER) -> dict[str, list[str]]:
     timeout=int(EXPIRY_TIMEOUT.total_seconds()),
     scaledown_window=IDLE_SECONDS,
     max_containers=1,
-    schedule=modal.Period(days=1),
 )
 def expire(storages: str = STORAGES) -> dict[str, list[str]]:
     return expire_storages(storages_named(storages))
@@ -573,16 +582,44 @@ def no_room_for_a_schedule(name: str, refusal: Exception) -> ScheduleLimitError 
     )
 
 
-def deploy(name: str = APP_NAME) -> dict[str, Any]:
+def made_too_fast(error: ResourceExhaustedError) -> bool:
+    return RATE_LIMIT in str(error).lower()
+
+
+def tell_on_stderr(line: str) -> None:
+    print(line, file=sys.stderr, flush=True)
+
+
+def wait_a_while(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def deploy(
+    name: str = APP_NAME,
+    pause: Callable[[float], object] | None = None,
+    tell: Callable[[str], object] | None = None,
+) -> dict[str, Any]:
+    pause, tell = pause or wait_a_while, tell or tell_on_stderr
     stamped = stamp()
     with no_checkout_for_git():
-        try:
-            app.deploy(name=name, strategy=DEPLOY_STRATEGY)
-        except InvalidError as refusal:
-            no_room = no_room_for_a_schedule(name, refusal)
-            if no_room is None:
-                raise
-            raise no_room from refusal
+        for wait in (*WAITS_FOR_THE_RATE_LIMIT, None):
+            try:
+                app.deploy(name=name, strategy=DEPLOY_STRATEGY)
+            except InvalidError as refusal:
+                no_room = no_room_for_a_schedule(name, refusal)
+                if no_room is None:
+                    raise
+                raise no_room from refusal
+            except ResourceExhaustedError as error:
+                if wait is None or not made_too_fast(error):
+                    raise
+                tell(
+                    f"Modal limits how fast a workspace makes apps: {reason_of(error)} "
+                    f"Trying again in {wait:g} seconds."
+                )
+                pause(wait)
+            else:
+                break
     app.set_tags(stamped)
     return {
         "app": name,

@@ -10,9 +10,13 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP, Image
 from mcp.types import Tool, ToolAnnotations
 
-from blendercloud import operations
+from blendercloud import operations, workstation_tools
 from blendercloud.backends.backend_choice import backend_for
-from blendercloud.core.live_blender import BlenderError
+from blendercloud.core.live_blender import (
+    NOTHING_LISTENS,
+    BlenderError,
+    BlenderUnreachableError,
+)
 from blendercloud.core.look import Mode
 from blendercloud.core.look import look as look_at_blender
 from blendercloud.core.snapshot import PreflightError
@@ -24,7 +28,7 @@ from blendercloud.operations import (
     PREVIEW_SIZES,
     OperationError,
 )
-from blendercloud.workstation_blender import chosen_blender
+from blendercloud.workstation_blender import NO_WORKSTATION, chosen_blender
 
 LOOK_DESCRIPTION = (
     "Image of the scene that is open in Blender. Changes nothing in the scene.\n"
@@ -73,6 +77,27 @@ FETCH_VIDEO_DESCRIPTION = (
 CANCEL_JOB_DESCRIPTION = (
     "Stops a job for good and returns its state. A job that has ended stays as it is."
 )
+START_WORKSTATION_DESCRIPTION = (
+    "Starts a Blender on Modal for a machine that has none, or finds the one it "
+    "started. look, run_python and save_snapshot then use it. Costs "
+    f"about ${workstation_tools.dollars_an_hour():.2f} an hour until "
+    f"stop_workstation; ends after {workstation_tools.idle_minutes()} idle "
+    "minutes.\n"
+    "scene: a .blend file on this machine to open in it.\n"
+    'While state is "starting", call again.'
+)
+STOP_WORKSTATION_DESCRIPTION = (
+    "Stops that workstation, so it costs no more. What is open in it is lost: "
+    "save a snapshot first."
+)
+NO_BLENDER_ON_THIS_MACHINE = (
+    " On a machine with no Blender to open, the tool start_workstation starts one "
+    "on Modal, which costs money while it runs."
+)
+NO_WORKSTATION_ANY_MORE = (
+    " The tool start_workstation starts it again, with Blender's default scene: "
+    "what was open in it is gone."
+)
 SAVE_AS_IT_IS = (
     "Fix the scene and save a snapshot again. "
     "Set force to true only if the user wants the scene rendered as it is."
@@ -82,6 +107,7 @@ READS = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 ADDS = ToolAnnotations(destructiveHint=False, openWorldHint=False)
 STOPS = ToolAnnotations(destructiveHint=True, idempotentHint=True, openWorldHint=False)
 RUNS_CODE = ToolAnnotations(destructiveHint=True, openWorldHint=True)
+STARTS = ToolAnnotations(destructiveHint=True, openWorldHint=False)
 
 
 class Server(FastMCP):
@@ -115,8 +141,25 @@ def on_a_thread[**P, T](work: Callable[P, T]) -> Callable[P, Awaitable[T]]:
     return tool
 
 
+def with_a_way_to_a_blender[**P, T](work: Callable[P, T]) -> Callable[P, T]:
+    @functools.wraps(work)
+    def tool(*arguments: P.args, **options: P.kwargs) -> T:
+        try:
+            return work(*arguments, **options)
+        except BlenderUnreachableError as error:
+            told = str(error)
+            if told.startswith(NOTHING_LISTENS):
+                raise OperationError(told + NO_BLENDER_ON_THIS_MACHINE) from error
+            if told.startswith(NO_WORKSTATION):
+                raise OperationError(told + NO_WORKSTATION_ANY_MORE) from error
+            raise
+
+    return tool
+
+
 @server.tool(description=LOOK_DESCRIPTION, annotations=READS)
 @on_a_thread
+@with_a_way_to_a_blender
 def look(mode: Mode) -> Image:
     return Image(data=look_at_blender(mode, chosen_blender()).image, format="jpeg")
 
@@ -125,6 +168,7 @@ def look(mode: Mode) -> Image:
     description=RUN_PYTHON_DESCRIPTION, annotations=RUNS_CODE, structured_output=False
 )
 @on_a_thread
+@with_a_way_to_a_blender
 def run_python(code: str) -> dict[str, Any]:
     try:
         return {"result": chosen_blender().run(code)}
@@ -137,6 +181,7 @@ def run_python(code: str) -> dict[str, Any]:
     description=SAVE_SNAPSHOT_DESCRIPTION, annotations=ADDS, structured_output=False
 )
 @on_a_thread
+@with_a_way_to_a_blender
 def save_snapshot(project: str | None = None, force: bool = False) -> dict[str, Any]:
     try:
         return operations.snapshot(
@@ -198,6 +243,24 @@ def fetch_video(
 def cancel_job(job_id: str) -> dict[str, Any]:
     storage = chosen_storage()
     return operations.cancel(backend_for(storage), job_id)
+
+
+@server.tool(
+    description=START_WORKSTATION_DESCRIPTION,
+    annotations=STARTS,
+    structured_output=False,
+)
+@on_a_thread
+def start_workstation(scene: str = "") -> dict[str, Any]:
+    return workstation_tools.start(Path(scene).expanduser() if scene else None)
+
+
+@server.tool(
+    description=STOP_WORKSTATION_DESCRIPTION, annotations=STOPS, structured_output=False
+)
+@on_a_thread
+def stop_workstation() -> dict[str, Any]:
+    return workstation_tools.stop()
 
 
 def run() -> None:

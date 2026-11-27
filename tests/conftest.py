@@ -49,6 +49,7 @@ from blendercloud.workstation_blender import use_workstation
 BLENDER_OVERRIDE_VARIABLE = "BLENDERCLOUD_BLENDER"
 BLENDER_TIMEOUT_SECONDS = 120
 BLENDER_SCRIPTS = Path(__file__).resolve().parent / "blender_scripts"
+NO_GPU_OF_THIS_MACHINE = BLENDER_SCRIPTS / "no_gpu_of_this_machine"
 PYTHON_SOCKET = Path(blender_scripts.__file__).with_name("python_socket.py")
 XVFB_SCREEN = "-screen 0 1280x800x24"
 HELLO_REQUEST = OFFICIAL.request(HELLO)
@@ -218,6 +219,13 @@ def pytest_runtest_call(item: pytest.Item) -> Iterator[None]:
 def pytest_runtest_teardown(item: pytest.Item) -> Iterator[None]:
     with ending_in_time(item, "teardown"):
         return (yield)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def no_blender_of_the_tests_lists_a_gpu_of_this_machine() -> Iterator[None]:
+    with pytest.MonkeyPatch.context() as environment:
+        environment.setenv("BLENDER_SYSTEM_SCRIPTS", str(NO_GPU_OF_THIS_MACHINE))
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -951,3 +959,57 @@ def windowed_blender_on_its_port(
 ) -> Iterator[LiveBlender]:
     folder = tmp_path_factory.mktemp("python-socket-window")
     yield from serve_python_socket(on_a_display(blender), folder)
+
+
+@pytest.fixture(scope="session")
+def blender_that_opens_scenes(
+    blender: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[LiveBlender]:
+    folder = tmp_path_factory.mktemp("python-socket-scenes")
+    yield from serve_python_socket(on_a_display(blender), folder)
+
+
+@pytest.fixture(scope="session")
+def scene_with_a_monkey(
+    blender: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    folder = tmp_path_factory.mktemp("scene-with-a-monkey")
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+            BLENDER_SCRIPTS / "build_scene_with_a_monkey.py",
+            "--",
+            folder,
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return folder / "monkey.blend"
+
+
+@pytest.fixture(scope="session")
+def scene_with_files(blender: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    folder = tmp_path_factory.mktemp("scene-with-files")
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+            BLENDER_SCRIPTS / "build_scene_with_files.py",
+            "--",
+            folder,
+        ],
+        check=True,
+        capture_output=True,
+    )
+    for backup in folder.rglob("*.blend1"):
+        backup.unlink()
+    return folder / "project" / "launch.blend"
