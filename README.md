@@ -269,7 +269,7 @@ The operations in `blendercloud.operations` take any backend and name none. `ope
 
 `LocalBackend` in `blendercloud.backends.local` runs a job on this machine. `submit` writes the job to storage, starts a separate process for it and returns at once; that process keeps going after the one that submitted the job exits. It renders the chunks one after another, then stitches the video.
 
-Its `check` looks at the two tools of this machine: the Blender executable must exist and be the version that saved the snapshot, and ffmpeg must exist and have the `libx264` encoder. `local_backend(storage, blender, ffmpeg)` gives a `LocalBackend` with the tools it is given, else the ones `BLENDERCLOUD_BLENDER` and `BLENDERCLOUD_FFMPEG` name, else `blender` and `ffmpeg` on `PATH`. `bcloud` and the tools of `bcloud mcp` get their backend from it.
+Its `check` looks at the two tools of this machine: the Blender executable must exist and be the version that saved the snapshot, and ffmpeg must exist and have the `libx264` encoder. `local_backend(storage, blender, ffmpeg)` gives a `LocalBackend` with the tools it is given, else the ones `BLENDERCLOUD_BLENDER` and `BLENDERCLOUD_FFMPEG` name, else `blender` and `ffmpeg` on `PATH`. `backend_for(storage, blender, ffmpeg)` in `blendercloud.backends.backend_choice` gives the backend that renders the jobs of a storage, which today is always that one. `bcloud` and the tools of `bcloud mcp` get their backend from it, and it is the only place that picks one.
 
 ```python
 backend = LocalBackend(storage, blender="/path/to/blender")
