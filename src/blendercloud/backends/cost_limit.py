@@ -35,6 +35,9 @@ class CostMeter:
     spent: float = 0.0
     counted_until: float | None = field(default=None, init=False)
 
+    def add(self, worker_seconds: float) -> None:
+        self.spent += worker_seconds * self.worker_second
+
     def count(self, workers: int) -> None:
         now = self.clock()
         if self.counted_until is not None:
