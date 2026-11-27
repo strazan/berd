@@ -402,6 +402,33 @@ def test_chunk_that_failed_on_every_attempt_fails_the_job_with_its_frames_and_re
     assert frames_prefix(job_id) not in storage.listed
 
 
+@pytest.mark.parametrize(
+    ("said_by_modal", "told"),
+    [
+        ("", ""),
+        (
+            "Task was terminated\ndue to an external shut-down request.",
+            " Modal said: Task was terminated due to an external shut-down request.",
+        ),
+    ],
+)
+def test_chunk_whose_worker_modal_ended_fails_the_job_as_ended_there_not_as_tried(
+    storage: CountsListings, spec: JobSpec, said_by_modal: str, told: str
+) -> None:
+    job_id = open_job(storage, spec)
+    ended = RemoteError(said_by_modal)
+
+    job_process_with(storage, job_id, answering([1, 2], ended), "no-ffmpeg-is-run")
+
+    status = job_status(storage, job_id)
+    assert status.state is JobState.FAILED
+    assert status.last_error == (
+        "Modal ended the worker for frames 3 to 4 before it had rendered them. That "
+        "happens when the app is stopped while a job renders, or the call is "
+        f"cancelled there.{told} Submit the snapshot again."
+    )
+
+
 def test_stitch_that_keeps_failing_is_tried_three_times_then_fails_the_job(
     storage: CountsListings, spec: JobSpec, ffmpeg: Path
 ) -> None:
