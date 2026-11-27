@@ -21,6 +21,7 @@ from mcp.types import ImageContent
 from modal.exception import AuthError
 
 from blendercloud import blender_addon, blender_executable, modal_token, setup
+from blendercloud.ai_clients import claude_desktop_config
 from blendercloud.blender_executable import executable_of, pinned_build
 from blendercloud.cli import main
 from blendercloud.core.blender_lock import PinnedBlender
@@ -164,9 +165,7 @@ class Machine:
 
     def __post_init__(self) -> None:
         self.cursor_config = self.home / ".cursor" / "mcp.json"
-        self.desktop_config = (
-            self.home / ".config" / "Claude" / "claude_desktop_config.json"
-        )
+        self.desktop_config = claude_desktop_config(self.home, sys.platform)
         self.claude_code_config = self.home / ".claude.json"
         self.addon = self.settings / "extensions" / "user_default" / "blendercloud"
 
@@ -218,6 +217,7 @@ def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machine:
     monkeypatch.setattr(setup, "token_state", faked.token_state)
     monkeypatch.setattr(setup, "sign_in", faked.sign_in)
     monkeypatch.setattr(setup, "at_a_terminal", faked.at_a_terminal)
+    monkeypatch.setattr(setup, "MAC_APP_FOLDERS", (Path("~/Applications"),))
     installed = executable_of(pinned_build(), blender_executable.install_root())
     return Machine(home, tools, settings, faked, program(installed, BLENDER))
 
@@ -296,7 +296,8 @@ def test_setup_with_a_token_in_the_environment_sets_everything_up_and_asks_nothi
         ),
     }
     assert output.endswith(
-        f"\n\nOpen Blender ({machine.blender}) and start Cursor or Claude again. "
+        f"\n\nOpen Blender ({setup.way_to_open(machine.blender)}) and start Cursor "
+        "or Claude again. "
         "The AI client then sees and renders the scene that is open.\n"
     )
 

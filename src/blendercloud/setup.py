@@ -51,6 +51,7 @@ SIGN_IN = [sys.executable, "-m", "modal", "token", "new"]
 TOKEN_STATE = [sys.executable, "-m", "blendercloud.modal_token"]
 TOKEN_SECONDS = 60
 MAC_APP = FORMATS[".dmg"].executable
+MAC_APP_FOLDERS = (Path("/Applications"), Path("~/Applications"))
 FFMPEG_ON_PATH = "ffmpeg"
 OK = "ok"
 MISSING = "missing"
@@ -173,7 +174,7 @@ def blenders_of_this_machine() -> list[Path]:
     named = os.environ.get(BLENDER_VARIABLE)
     on_path = shutil.which(BLENDER_ON_PATH)
     apps = (
-        [Path("/Applications") / MAC_APP, Path.home() / "Applications" / MAC_APP]
+        [folder.expanduser() / MAC_APP for folder in MAC_APP_FOLDERS]
         if sys.platform == "darwin"
         else []
     )
