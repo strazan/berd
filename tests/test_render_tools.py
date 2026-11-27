@@ -613,6 +613,47 @@ def test_preview_or_video_that_cannot_be_given_says_how_far_the_job_is(
     ]
 
 
+def test_cancel_of_a_done_job_returns_it_as_done_and_marks_nothing(
+    storage: Storage, settings: Settings, unused_port: int
+) -> None:
+    store_job(storage, frames=tuple(SPEC.frames))
+    for key in (open_key(JOB_ID), video_key(JOB_ID), closed_key(JOB_ID)):
+        storage.put(key, b"")
+    before = keys(storage)
+
+    cancelled = json_in(call_tool(unused_port, settings, "cancel_job", job_id=JOB_ID))
+
+    assert progress(cancelled) == {
+        "job_id": JOB_ID,
+        "state": "done",
+        "frames_done": 8,
+        "frames_total": 8,
+        "last_error": None,
+    }
+    assert keys(storage) == before
+
+
+def test_video_of_a_cancelled_job_is_refused_also_when_a_video_is_in_storage(
+    storage: Storage, settings: Settings, unused_port: int
+) -> None:
+    store_job(storage, frames=tuple(SPEC.frames))
+    storage.put(video_key(JOB_ID), b"video")
+    storage.put(cancel_key(JOB_ID), b"")
+
+    video, status = call_tools(
+        unused_port,
+        settings,
+        ("fetch_video", {"job_id": JOB_ID}),
+        ("job_status", {"job_id": JOB_ID}),
+    )
+
+    assert error_in(video) == (
+        "Error executing tool fetch_video: "
+        f"Job {JOB_ID} has no video: it was cancelled after 8 of 8 frames."
+    )
+    assert json_in(status)["state"] == "cancelled"
+
+
 def test_status_that_waits_is_ended_by_another_state_and_not_by_a_frame(
     storage: Storage, settings: Settings, unused_port: int
 ) -> None:

@@ -286,7 +286,7 @@ def status_from_keys(
 ) -> JobStatus:
     present = set(keys)
     frames_total = len(spec.frames)
-    if video_key(job_id) in present:
+    if video_key(job_id) in present and cancel_key(job_id) not in present:
         return JobStatus(JobState.DONE, frames_total, frames_total)
     frames_done = len(rendered_frames(job_id, spec, present))
     if cancel_key(job_id) in present:
