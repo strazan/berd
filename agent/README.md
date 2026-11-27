@@ -55,7 +55,7 @@ The first time Cycles renders on a GPU, it compiles its kernels, and Blender ans
 - **On Metal a look renders without hardware ray tracing.** It switches MetalRT off for its render and puts the preference back afterwards. The reason is what the open Blender can take over from the second one:
   - Without MetalRT, Cycles keeps every kernel it compiles as a file. The open Blender reads the files the second Blender wrote. On the M5 Max its first look on Metal then took about a second.
   - With MetalRT, Cycles keeps seven kernels out of its files and leaves them to a cache of macOS. What the second Blender compiled of those did not reach the Blender that was already open: its first look on Metal compiled them again and took 19 to 65 seconds, however long it waited before.
-  - The image is the same. A heavy scene may render slower than with MetalRT; how much is not measured. Final renders are not affected: a job renders with the preferences as they are.
+  - Cycles traces the same paths either way; only the search for what a ray hits is its own code in place of Apple's. The two images have not been compared on a Mac. A heavy scene may render slower than with MetalRT; how much is not measured. Final renders are not affected: a job renders with the preferences as they are.
 
 These features of a file count, on Metal and on OptiX:
 
