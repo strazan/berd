@@ -1,0 +1,72 @@
+import ast
+from pathlib import Path
+from typing import get_protocol_members
+
+import pytest
+
+from blendercloud.backends.backend_choice import backend_for
+from blendercloud.backends.base import RenderBackend
+from blendercloud.backends.local import (
+    BLENDER_VARIABLE,
+    FFMPEG_VARIABLE,
+    LocalBackend,
+    local_backend,
+)
+from blendercloud.backends.modal_backend import ModalBackend
+from blendercloud.core.local_storage import LocalFolderStorage
+
+PACKAGE = Path(__file__).resolve().parent.parent / "src" / "blendercloud"
+MAKERS_OF_A_BACKEND = {local_backend.__name__}
+
+
+def called(call: ast.Call) -> str | None:
+    return getattr(call.func, "id", None) or getattr(call.func, "attr", None)
+
+
+def test_storage_folder_gets_the_local_backend_with_the_tools_of_this_machine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage = LocalFolderStorage(tmp_path / "storage")
+    monkeypatch.setenv(BLENDER_VARIABLE, "/from/variable/blender")
+    monkeypatch.delenv(FFMPEG_VARIABLE, raising=False)
+
+    assert backend_for(storage) == LocalBackend(
+        storage, blender="/from/variable/blender", ffmpeg="ffmpeg"
+    )
+    assert backend_for(storage, "/named/blender", "/named/ffmpeg") == LocalBackend(
+        storage, blender="/named/blender", ffmpeg="/named/ffmpeg"
+    )
+
+
+def test_only_one_module_picks_the_backend_of_a_storage() -> None:
+    modules = {
+        path.relative_to(PACKAGE).as_posix(): ast.parse(path.read_text())
+        for path in PACKAGE.rglob("*.py")
+    }
+    backends = {
+        node.name
+        for module in modules.values()
+        for node in ast.walk(module)
+        if isinstance(node, ast.ClassDef)
+        and node.name != RenderBackend.__name__
+        and get_protocol_members(RenderBackend)
+        <= {item.name for item in node.body if isinstance(item, ast.FunctionDef)}
+    }
+
+    makes_one = {
+        name: sorted(
+            {
+                called(node)
+                for node in ast.walk(module)
+                if isinstance(node, ast.Call)
+                and called(node) in backends | MAKERS_OF_A_BACKEND
+            }
+        )
+        for name, module in modules.items()
+    }
+
+    assert {LocalBackend.__name__, ModalBackend.__name__} <= backends
+    assert {name: made for name, made in makes_one.items() if made} == {
+        "backends/backend_choice.py": ["ModalBackend", "local_backend"],
+        "backends/local.py": ["LocalBackend"],
+    }

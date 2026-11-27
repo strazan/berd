@@ -30,9 +30,9 @@ from blendercloud.backends.job_process import (
     stitch_failed,
     stitch_staged,
 )
+from blendercloud.blender_executable import BLENDER_VARIABLE, chosen_blender
 from blendercloud.core.job import JobSpec, JobStatus, spec_key
 from blendercloud.core.storage import Storage
-from blendercloud.worker.cli import BLENDER_VARIABLE
 from blendercloud.worker.render_chunk import render_chunk
 
 RUN_JOB = """
@@ -141,7 +141,9 @@ class LocalBackend:
         if shutil.which(blender) is None:
             raise CannotRunJobError(
                 f"Blender was not found as {blender!r}. "
-                f"Set {BLENDER_VARIABLE} to the Blender executable."
+                f"Set {BLENDER_VARIABLE} to the Blender executable. Without that "
+                "setting, bcloud takes the Blender that `bcloud blender install` "
+                "installs."
             )
         found = BLENDER_VERSION.search(answer_of(blender, "--version"))
         if found is None:
@@ -234,6 +236,6 @@ def local_backend(
 ) -> LocalBackend:
     return LocalBackend(
         storage,
-        blender=blender or os.environ.get(BLENDER_VARIABLE) or "blender",
+        blender=chosen_blender(blender),
         ffmpeg=ffmpeg or os.environ.get(FFMPEG_VARIABLE) or "ffmpeg",
     )
