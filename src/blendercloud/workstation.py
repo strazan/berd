@@ -1,14 +1,16 @@
 import argparse
+import contextlib
 import json
 import os
 import re
+import secrets
 import shlex
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from importlib.metadata import version
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
@@ -21,6 +23,7 @@ from blendercloud.backends.modal_app import (
     blender_image,
     with_the_package,
 )
+from blendercloud.blender_executable import DATA_HOME_VARIABLE, data_folder
 from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
 from blendercloud.core.live_blender import PORT_VARIABLE
 from blendercloud.core.modal_storage import ModalVolumeStorage, volume_named
@@ -30,6 +33,9 @@ from blendercloud.core.storage_setting import MODAL_VOLUME, chosen_storage
 APP_NAME = "blendercloud-workstations"
 DEFAULT_NAME = "workstation"
 WORKSTATION_VARIABLE = "BLENDERCLOUD_WORKSTATION"
+NAME_FILE = "workstation-name"
+NAME_OF_A_MACHINE = "ws-{digits}"
+NAME_HEX_BYTES = 4
 MAX_NAME_LENGTH = 63
 NAME = re.compile(rf"(?=.{{1,{MAX_NAME_LENGTH}}}\Z){SEGMENT}")
 SNAPSHOT_TOOLS = ("blender-asset-tracer",)
@@ -290,17 +296,55 @@ def workstation_name(value: str) -> str:
     return value
 
 
+def name_file() -> Path:
+    return data_folder() / NAME_FILE
+
+
+def name_of_this_machine() -> str:
+    kept = name_file()
+    made = NAME_OF_A_MACHINE.format(digits=secrets.token_hex(NAME_HEX_BYTES))
+    new = kept.with_name(f"{kept.name}.{made}")
+    try:
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        if not kept.exists():
+            new.write_text(made + "\n")
+            with contextlib.suppress(FileExistsError):
+                os.link(new, kept)
+            new.unlink()
+        name = kept.read_text().strip()
+    except OSError as error:
+        raise WorkstationError(
+            f"The name of this machine's workstation is kept in {kept}, and that "
+            f"did not work: {one_line(error)}. Name the workstation with --name or "
+            f"${WORKSTATION_VARIABLE}."
+        ) from error
+    if not NAME.fullmatch(name):
+        raise WorkstationError(
+            f"{kept} holds {name!r}, which is not a name of a workstation. Delete "
+            "the file to have a new name made, or name the workstation with --name "
+            f"or ${WORKSTATION_VARIABLE}."
+        )
+    return name
+
+
+def default_name() -> str:
+    return os.environ.get(WORKSTATION_VARIABLE) or name_of_this_machine()
+
+
 def volume_of_the_storage() -> str | None:
     storage = chosen_storage()
     return storage.volume if isinstance(storage, ModalVolumeStorage) else None
 
 
 def run_up(options: argparse.Namespace) -> int:
-    return report("up", lambda: up(options.name, volume=volume_of_the_storage()))
+    return report(
+        "up",
+        lambda: up(options.name or default_name(), volume=volume_of_the_storage()),
+    )
 
 
 def run_down(options: argparse.Namespace) -> int:
-    return report("down", partial(down, options.name))
+    return report("down", lambda: down(options.name or default_name()))
 
 
 def add_commands(commands: Any) -> None:
@@ -334,9 +378,12 @@ def add_commands(commands: Any) -> None:
         command.add_argument(
             "--name",
             type=workstation_name,
-            default=os.environ.get(WORKSTATION_VARIABLE) or DEFAULT_NAME,
             help=(
-                f"name of the workstation (default: ${WORKSTATION_VARIABLE}, "
-                f"then {DEFAULT_NAME})"
+                f"name of the workstation (default: ${WORKSTATION_VARIABLE}, then "
+                "the name of this machine's workstation: "
+                f"{NAME_OF_A_MACHINE.format(digits='<8 hex digits>')}, made the "
+                f"first time and kept in {NAME_FILE} in bcloud's data folder, "
+                f"${DATA_HOME_VARIABLE}/blendercloud, then "
+                "~/.local/share/blendercloud)"
             ),
         )

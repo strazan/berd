@@ -656,7 +656,7 @@ bcloud down
 
 ```json
 {
-  "workstation": "workstation",
+  "workstation": "ws-3f9a1c0b",
   "state": "running",
   "viewer": "https://<address>.w.modal.host/vnc.html?autoconnect=1&resize=scale&_modal_connect_token=<token>#password=<password>",
   "watch": "https://<address>.w.modal.host/vnc.html?autoconnect=1&resize=scale&view_only=1&_modal_connect_token=<token>#password=<password>",
@@ -675,8 +675,12 @@ bcloud down
 
 | Option | Command | Default | Sets |
 | --- | --- | --- | --- |
-| `--name NAME` | both | `workstation` | Which workstation. Each name is a workstation of its own, so two designers, or two agents with the same token, pick two names. 1 to 63 letters, digits, dots, dashes and underscores, with no dot first or last |
+| `--name NAME` | both | `BLENDERCLOUD_WORKSTATION`, then the name of this machine's workstation | Which workstation. Each name is a workstation of its own. 1 to 63 letters, digits, dots, dashes and underscores, with no dot first or last |
 
+- **Each machine has a workstation of its own.** Without a name, `bcloud up` and `bcloud down` take the name of this machine's workstation: `ws-` and 8 random hex digits, made the first time one of them needs it and kept in the file `workstation-name` in bcloud's data folder (`$XDG_DATA_HOME/blendercloud`, then `~/.local/share/blendercloud`). So two designers, or two agents on two machines with the same token, get two workstations without picking names, and `bcloud down` stops what `bcloud up` started on that machine.
+  - Machines cannot be told apart by their host name: cloud machines made from one image all have the same.
+  - The file holds one line. A name written into it by hand is taken as it is. With something else in it, or when it cannot be written, the commands say so on one line and start nothing.
+  - **When the file is lost,** the next command makes a new name, and the workstation of the old name can no longer be stopped without `--name`. It still ends by itself when nothing has been connected to it for 10 minutes, as every workstation does. `bcloud up` prints the name, and the Modal dashboard lists the sandboxes of the app `blendercloud-workstations` by name.
 - **Starting twice leaves one.** `bcloud up` for a name that is running starts nothing: it prints the links of the running workstation again, with the same passwords and a new token. Modal takes each name once, so of two `bcloud up` at the same moment one starts the sandbox and the other finds it.
 - **It ends on its own.** A workstation ends when nothing has been connected to it for 10 minutes, 8 hours after its start at the latest (`ends_at`), when Blender quits, and with `bcloud down`. Connected means a browser tab that shows it, or a command that runs in it. A tab left open keeps it running until `ends_at`.
 - **It costs while it runs,** at Modal's price for a sandbox of 2 cores and 4 GiB without a GPU, and nothing after it has ended. The app `blendercloud-workstations`, which holds the sandboxes, stays in the workspace and costs nothing.
@@ -692,7 +696,7 @@ bcloud down
 ### The Blender of a workstation as the Blender of `bcloud mcp`
 
 ```bash
-bcloud mcp --workstation workstation
+bcloud mcp --workstation ws-3f9a1c0b
 ```
 
 With `--workstation NAME`, or with `BLENDERCLOUD_WORKSTATION=NAME` in its environment, `bcloud mcp` talks to the Blender of that workstation instead of a Blender on its own machine. [`look`](agent/README.md#look) then shows the scene that is open in the workstation. `bcloud up` and `bcloud down` take the same variable as the default of `--name`, so one setting names the workstation for all three.
@@ -706,7 +710,7 @@ With `--workstation NAME`, or with `BLENDERCLOUD_WORKSTATION=NAME` in its enviro
 
 ```bash
 export BLENDERCLOUD_STORAGE=modal://scenes
-export BLENDERCLOUD_WORKSTATION=workstation
+export BLENDERCLOUD_WORKSTATION=studio
 bcloud up
 bcloud snapshot
 ```

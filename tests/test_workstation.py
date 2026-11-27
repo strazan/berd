@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -45,6 +46,7 @@ from blendercloud.workstation import (
     LIFETIME,
     MEMORY_MIB,
     VIEWER_PACKAGES,
+    WORKSTATION_VARIABLE,
     Machine,
     WorkstationError,
     down,
@@ -845,17 +847,17 @@ def test_help_names_the_commands_of_the_workstation(
 def test_up_prints_what_it_started(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    started = {"workstation": "workstation", "state": "running", "viewer": URL}
+    started = {"workstation": "bert", "state": "running", "viewer": URL}
     names = []
     monkeypatch.delenv(STORAGE_VARIABLE, raising=False)
     monkeypatch.setattr(
         workstation, "up", lambda name, volume: names.append((name, volume)) or started
     )
 
-    status = main(["up"])
+    status = main(["up", "--name", "bert"])
 
     assert status == 0
-    assert names == [("workstation", None)]
+    assert names == [("bert", None)]
     assert json.loads(capsys.readouterr().out) == started
 
 
@@ -892,6 +894,149 @@ def test_up_with_a_storage_that_names_no_volume_exits_1_with_the_reason_on_one_l
         "bcloud up: 'not a volume' is not the name of a Modal Volume"
     )
     assert captured.err.count("\n") == 1
+
+
+@pytest.fixture
+def named(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    names: list[tuple[str, str]] = []
+    for command in ("up", "down"):
+        monkeypatch.setattr(
+            workstation,
+            command,
+            lambda name, command=command, **options: (
+                names.append((command, name)) or {}
+            ),
+        )
+    monkeypatch.delenv(WORKSTATION_VARIABLE, raising=False)
+    return names
+
+
+def test_commands_without_a_name_take_the_one_made_for_this_machine_and_keep_it(
+    named: list[tuple[str, str]], machine_name_file: Path
+) -> None:
+    assert not machine_name_file.exists()
+
+    assert [main(["up"]), main(["down"]), main(["up"])] == [0, 0, 0]
+
+    (name,) = {name for _, name in named}
+    assert [command for command, _ in named] == ["up", "down", "up"]
+    assert re.fullmatch(r"ws-[0-9a-f]{8}", name)
+    assert machine_name_file.read_text() == f"{name}\n"
+    assert [path.name for path in machine_name_file.parent.iterdir()] == [
+        "workstation-name"
+    ]
+
+
+def test_two_machines_get_two_names(
+    machine_name_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    here = workstation.name_of_this_machine()
+    elsewhere = machine_name_file.with_name("of-another-machine")
+    monkeypatch.setattr(workstation, "name_file", lambda: elsewhere)
+
+    there = workstation.name_of_this_machine()
+
+    assert here != there
+    assert workstation.name_of_this_machine() == there
+
+
+def test_name_a_user_wrote_into_the_file_is_the_name_of_the_machine(
+    named: list[tuple[str, str]], machine_name_file: Path
+) -> None:
+    machine_name_file.parent.mkdir(parents=True)
+    machine_name_file.write_text("studio-mac_2\n")
+
+    assert main(["down"]) == 0
+
+    assert named == [("down", "studio-mac_2")]
+    assert machine_name_file.read_text() == "studio-mac_2\n"
+
+
+def test_setting_and_name_on_the_command_line_win_and_make_no_name_for_the_machine(
+    named: list[tuple[str, str]],
+    machine_name_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(WORKSTATION_VARIABLE, "of-the-setting")
+
+    main(["up"])
+    main(["up", "--name", "bert"])
+    monkeypatch.delenv(WORKSTATION_VARIABLE)
+    main(["down", "--name", "bert"])
+
+    assert named == [("up", "of-the-setting"), ("up", "bert"), ("down", "bert")]
+    assert not machine_name_file.exists()
+
+
+def test_help_makes_no_name_for_the_machine(
+    machine_name_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for arguments in (["--help"], ["up", "--help"], ["down", "--help"]):
+        with pytest.raises(SystemExit):
+            main(arguments)
+
+    assert not machine_name_file.exists()
+    assert "kept in workstation-name" in " ".join(capsys.readouterr().out.split())
+
+
+@pytest.mark.parametrize("command", ["up", "down"])
+def test_command_says_on_one_line_when_the_name_of_the_machine_cannot_be_kept(
+    command: str,
+    named: list[tuple[str, str]],
+    machine_name_file: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    machine_name_file.parent.parent.joinpath("blendercloud").write_text("a file")
+
+    status = main([command])
+
+    captured = capsys.readouterr()
+    assert status == 1
+    assert named == []
+    assert captured.out == ""
+    assert captured.err.startswith(
+        f"bcloud {command}: The name of this machine's workstation is kept in "
+        f"{machine_name_file}, and that did not work: "
+    )
+    assert captured.err.endswith(
+        "Name the workstation with --name or $BLENDERCLOUD_WORKSTATION.\n"
+    )
+    assert captured.err.count("\n") == 1
+
+
+@pytest.mark.parametrize("kept", ["", "has space", "../elsewhere", "x" * 64])
+def test_command_refuses_a_file_that_holds_no_name_and_leaves_it(
+    kept: str,
+    named: list[tuple[str, str]],
+    machine_name_file: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    machine_name_file.parent.mkdir(parents=True)
+    machine_name_file.write_text(kept)
+
+    status = main(["up"])
+
+    assert status == 1
+    assert named == []
+    assert capsys.readouterr().err.startswith(
+        f"bcloud up: {machine_name_file} holds {kept!r}, which is not a name of a "
+        "workstation."
+    )
+    assert machine_name_file.read_text() == kept
+
+
+def test_workstation_whose_name_file_is_lost_still_ends_when_idle(
+    workspace: WorkspaceStandIn, machine_name_file: Path
+) -> None:
+    lost = workstation.default_name()
+    up(lost)
+    machine_name_file.unlink()
+
+    assert workstation.default_name() != lost
+    ((_, options),) = workspace.created
+    assert options["name"] == lost
+    assert options["idle_timeout"] == IDLE.total_seconds() == 10 * 60
+    assert options["timeout"] == LIFETIME.total_seconds()
 
 
 def test_down_prints_what_it_stopped(
@@ -1009,7 +1154,11 @@ def test_command_without_a_modal_token_exits_1_and_names_the_variables_to_set(
     completed = subprocess.run(
         [sys.executable, "-c", COMMAND, command],
         cwd=tmp_path,
-        env={**without_a_token, "HOME": str(tmp_path)},
+        env={
+            **without_a_token,
+            "HOME": str(tmp_path),
+            "XDG_DATA_HOME": str(tmp_path / "data"),
+        },
         capture_output=True,
         text=True,
         timeout=PROGRAM_SECONDS,
@@ -1088,16 +1237,19 @@ def test_workstation_on_modal_shows_its_viewer_to_who_has_the_link_until_it_is_s
 
 
 @pytest.mark.modal
-def test_workstation_on_modal_that_nobody_connects_to_ends_on_its_own(
-    test_app: str,
+def test_workstation_on_modal_that_nobody_can_name_any_more_ends_on_its_own(
+    test_app: str, machine_name_file: Path
 ) -> None:
     idle = timedelta(seconds=20)
-    up("bert", test_app, **SMALL, idle=idle)
-    sandbox = modal.Sandbox.from_name(test_app, "bert")
+    name = workstation.default_name()
+    up(name, test_app, **SMALL, idle=idle)
+    sandbox = modal.Sandbox.from_name(test_app, name)
+    machine_name_file.unlink()
+    assert workstation.default_name() != name
 
     deadline = time.monotonic() + 3 * idle.total_seconds()
     while sandbox.poll() is None and time.monotonic() < deadline:
         time.sleep(1)
 
     assert sandbox.poll() is not None
-    assert workstation.running(test_app, "bert") is None
+    assert workstation.running(test_app, name) is None

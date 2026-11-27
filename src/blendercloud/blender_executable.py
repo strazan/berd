@@ -130,9 +130,13 @@ def pinned_build() -> PinnedBlender:
     return pinned[0]
 
 
-def install_root() -> Path:
+def data_folder() -> Path:
     data_home = os.environ.get(DATA_HOME_VARIABLE) or Path.home() / ".local" / "share"
-    return Path(data_home) / INSTALL_FOLDER
+    return Path(data_home) / INSTALL_FOLDER.parent
+
+
+def install_root() -> Path:
+    return data_folder() / INSTALL_FOLDER.name
 
 
 def installed_blender() -> Path | None:
