@@ -155,7 +155,7 @@ Tests that need a running Blender take the `live_blender` fixture, a `LiveBlende
 
 Each of these Blenders starts with Blender's default scene at 640x360 instead of 1920x1080, which keeps the preview renders in the tests short on a slow machine. The `startup_scene_size` fixture is that size, and `preview_size` is half of it, the size of a preview render.
 
-The tests of [the first render on a GPU](agent/README.md#the-first-render-on-a-gpu) need no GPU. In a Blender of their own they add a GPU to the device list of the Cycles preferences and switch every real one off, so Cycles renders on the CPU and compiles nothing. `XDG_CACHE_HOME` points that Blender at a temporary folder for the state of the warm-up.
+The tests of [the first render on a GPU](agent/README.md#the-first-render-on-a-gpu) need no GPU. In a Blender of their own they add a GPU to the device list of the Cycles preferences and switch every real one off, so Cycles renders on the CPU and compiles nothing. `XDG_CACHE_HOME` points that Blender at a temporary folder for the state of the warm-up. Which kernels a scene needs is read from Cycles itself: the tests start Blender with `--log-level info --log "cycles.*"` and compare the features Cycles logs for a render with the features `look` found in the file.
 
 ### Storage emulator
 
