@@ -1,6 +1,7 @@
 import argparse
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, get_protocol_members
@@ -79,6 +80,15 @@ SLOW_FRAMES = 60
 CALL_ENDS_SECONDS = 60
 LAST_FRAME_SECONDS = 10
 POLL_SECONDS = 1
+PATIENCE = 0.3
+HANG_SECONDS = 20
+LATE_SECONDS = 5
+LOOKUP_OF_THE_APP = "lookup of the app"
+LOOKUP_OF_A_FUNCTION = "lookup of a function"
+SPAWN = "spawn"
+DEPLOY = "deploy"
+NO_ANSWER = "Modal did not answer within 0.3 seconds"
+NOTHING_RENDERS = "The job is cancelled, so nothing renders."
 
 
 class CallStandIn:
@@ -98,6 +108,18 @@ class FunctionStandIn:
         self._place = (app, name)
 
     def hydrate(self) -> None:
+        self._modal.answer(LOOKUP_OF_A_FUNCTION)
+        self._look_up()
+
+    def spawn(self, *arguments: object) -> CallStandIn:
+        self._look_up()
+        if self._modal.starts_nothing is not None:
+            raise self._modal.starts_nothing
+        self._modal.spawned.append((*self._place, *arguments))
+        self._modal.answer(SPAWN)
+        return CallStandIn(self._modal, CALL_ID)
+
+    def _look_up(self) -> None:
         if self._modal.refuses is not None:
             raise self._modal.refuses
         if self._place not in self._modal.deployed:
@@ -106,13 +128,6 @@ class FunctionStandIn:
     def with_options(self, **options: object) -> "FunctionStandIn":
         self._modal.options.append(options)
         return self
-
-    def spawn(self, *arguments: object) -> CallStandIn:
-        self.hydrate()
-        if self._modal.starts_nothing is not None:
-            raise self._modal.starts_nothing
-        self._modal.spawned.append((*self._place, *arguments))
-        return CallStandIn(self._modal, CALL_ID)
 
 
 class AppStandIn:
@@ -134,6 +149,12 @@ class ModalStandIn:
         self.spawned: list[tuple[object, ...]] = []
         self.cancelled: list[str] = []
         self.register: dict[str, Storage] = {}
+        self.never_answers: set[str] = set()
+        self.answers_after_all = threading.Event()
+
+    def answer(self, request: str) -> None:
+        if request in self.never_answers:
+            self.answers_after_all.wait(HANG_SECONDS)
 
     @classmethod
     def with_app(
@@ -166,6 +187,7 @@ class ModalStandIn:
         return CallStandIn(self, call_id)
 
     def app(self, name: str) -> AppStandIn:
+        self.answer(LOOKUP_OF_THE_APP)
         if self.refuses is not None:
             raise self.refuses
         if name not in self.stamps:
@@ -173,6 +195,7 @@ class ModalStandIn:
         return AppStandIn(self.stamps[name])
 
     def deploy(self, name: str) -> None:
+        self.answer(DEPLOY)
         if self.refuses is not None:
             raise self.refuses
         self.deploys.append(name)
@@ -187,13 +210,30 @@ class ModalStandIn:
             find_app=self.app,
             deploy=self.deploy,
             open_register=self.open_register,
-            **settings,
+            **{"answer_seconds": PATIENCE, "deploy_seconds": PATIENCE, **settings},
         )
 
     def open_register(self) -> dict[str, Storage]:
         if self.refuses is not None:
             raise self.refuses
         return self.register
+
+
+class NeverStores(LocalFolderStorage):
+    def __init__(self, root: Path, *names: str) -> None:
+        super().__init__(root)
+        self.never_stored = names
+        self.stores_after_all = threading.Event()
+
+    def put(self, key: str, data: bytes) -> None:
+        if key.endswith(self.never_stored):
+            self.stores_after_all.wait(HANG_SECONDS)
+        super().put(key, data)
+
+    def create(self, key: str, data: bytes) -> None:
+        if key.endswith(self.never_stored):
+            self.stores_after_all.wait(HANG_SECONDS)
+        super().create(key, data)
 
 
 class RefusesTheCallId(LocalFolderStorage):
@@ -209,8 +249,23 @@ def storage(tmp_path: Path) -> LocalFolderStorage:
 
 
 @pytest.fixture
-def on_modal() -> ModalStandIn:
-    return ModalStandIn.with_app(*PINNED_FOR_MODAL)
+def on_modal() -> Iterator[ModalStandIn]:
+    on_modal = ModalStandIn.with_app(*PINNED_FOR_MODAL)
+    yield on_modal
+    on_modal.answers_after_all.set()
+
+
+@pytest.fixture
+def never_stores(tmp_path: Path) -> Iterator[Callable[..., NeverStores]]:
+    made = []
+
+    def storage(*names: str) -> NeverStores:
+        made.append(NeverStores(tmp_path / "storage", *names))
+        return made[-1]
+
+    yield storage
+    for storage_made in made:
+        storage_made.stores_after_all.set()
 
 
 @pytest.fixture
@@ -228,6 +283,10 @@ def job(blender_version: str = PINNED_BLENDER_VERSION, **settings: Any) -> JobSp
         chunk_size=2,
         **settings,
     )
+
+
+def keys(storage: Storage) -> list[str]:
+    return [stored.key for stored in storage.list()]
 
 
 def keys_of(storage: Storage, job_id: str) -> set[str]:
@@ -569,6 +628,147 @@ def test_job_that_modal_does_not_start_is_cancelled_and_closed(
     assert call_key(job_id) not in keys_of(storage, job_id)
 
 
+def the_one_job(storage: Storage) -> str:
+    (job_id,) = {stored.key.split("/")[1] for stored in storage.list()}
+    return job_id
+
+
+def eventually(happened: Callable[[], bool]) -> bool:
+    deadline = time.monotonic() + LATE_SECONDS
+    while not happened() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return happened()
+
+
+def test_submit_whose_start_modal_never_answers_fails_in_time_and_cancels_the_job(
+    storage: LocalFolderStorage, on_modal: ModalStandIn, backend: ModalBackend
+) -> None:
+    on_modal.never_answers = {SPAWN}
+    began = time.monotonic()
+
+    with pytest.raises(ModalBackendError) as failed:
+        backend.submit(job())
+
+    assert time.monotonic() - began < HANG_SECONDS / 2
+    job_id = the_one_job(storage)
+    assert str(failed.value) == (
+        f"{NO_ANSWER} when job {job_id} was to be started. {NOTHING_RENDERS} "
+        "Submit the snapshot again."
+    )
+    assert backend.status(job_id).state is JobState.CANCELLED
+    assert closed_key(job_id) in keys_of(storage, job_id)
+    assert on_modal.cancelled == []
+
+    on_modal.answers_after_all.set()
+
+    assert eventually(lambda: on_modal.cancelled == [CALL_ID])
+
+
+def test_submit_whose_call_id_is_never_stored_stops_the_call_and_cancels_the_job(
+    never_stores: Callable[..., NeverStores], on_modal: ModalStandIn
+) -> None:
+    storage = never_stores("/modal-call")
+    backend = on_modal.backend(storage)
+
+    with pytest.raises(ModalBackendError) as failed:
+        backend.submit(job())
+
+    job_id = the_one_job(storage)
+    assert str(failed.value) == (
+        f"{NO_ANSWER} when the id of the call of job {job_id} was to be written. "
+        f"{NOTHING_RENDERS} Submit the snapshot again."
+    )
+    assert on_modal.cancelled == [CALL_ID]
+    assert backend.status(job_id).state is JobState.CANCELLED
+    assert closed_key(job_id) in keys_of(storage, job_id)
+
+
+def test_submit_whose_job_is_never_stored_starts_nothing_and_cancels_a_job_that_comes_late(
+    never_stores: Callable[..., NeverStores], on_modal: ModalStandIn
+) -> None:
+    storage = never_stores("/job.json")
+    backend = on_modal.backend(storage)
+
+    with pytest.raises(ModalBackendError) as failed:
+        backend.submit(job())
+
+    assert str(failed.value) == (
+        f"{NO_ANSWER} when the job was to be written, so nothing was started. "
+        "Submit the snapshot again."
+    )
+    assert on_modal.spawned == []
+    assert storage.list() == []
+
+    storage.stores_after_all.set()
+
+    assert eventually(lambda: any(key.endswith("/closed") for key in keys(storage)))
+    assert backend.status(the_one_job(storage)).state is JobState.CANCELLED
+    assert on_modal.spawned == []
+
+
+def test_job_that_can_be_neither_started_nor_cancelled_is_named_with_the_way_to_cancel_it(
+    never_stores: Callable[..., NeverStores], on_modal: ModalStandIn
+) -> None:
+    storage = never_stores("/claim")
+    on_modal.never_answers = {SPAWN}
+
+    with pytest.raises(ModalBackendError) as failed:
+        on_modal.backend(storage).submit(job())
+
+    job_id = the_one_job(storage)
+    assert str(failed.value) == (
+        f"{NO_ANSWER} when job {job_id} was to be started. The job could not be "
+        f"cancelled either, so it may render: run `bcloud cancel {job_id}`. "
+        "Submit the snapshot again."
+    )
+
+
+@pytest.mark.parametrize("request_to_modal", [LOOKUP_OF_THE_APP, LOOKUP_OF_A_FUNCTION])
+def test_check_that_modal_never_answers_refuses_the_job_in_time(
+    storage: LocalFolderStorage,
+    on_modal: ModalStandIn,
+    backend: ModalBackend,
+    request_to_modal: str,
+) -> None:
+    on_modal.never_answers = {request_to_modal}
+
+    with pytest.raises(CannotRunJobError) as refused:
+        backend.check(job())
+
+    assert str(refused.value) == (
+        f"{NO_ANSWER} when it was asked whether it can render the job. "
+        "Nothing was written or started. Try again."
+    )
+    assert storage.list() == []
+
+
+@pytest.mark.parametrize(
+    ("on_modal", "request_to_modal"),
+    [
+        (ModalStandIn.with_app(*PINNED_FOR_MODAL), LOOKUP_OF_THE_APP),
+        (ModalStandIn(), DEPLOY),
+    ],
+    ids=["lookup of the app", "deploy"],
+)
+def test_submit_that_modal_never_answers_about_the_app_writes_no_job(
+    storage: LocalFolderStorage, on_modal: ModalStandIn, request_to_modal: str
+) -> None:
+    on_modal.never_answers = {request_to_modal}
+
+    try:
+        with pytest.raises(ModalBackendError) as failed:
+            on_modal.backend(storage).submit(job())
+    finally:
+        on_modal.answers_after_all.set()
+
+    assert str(failed.value) == (
+        "Modal did not answer in time about the app blendercloud, so nothing "
+        "renders: no answer within 0.3 seconds. Submit the snapshot again."
+    )
+    assert storage.list() == []
+    assert on_modal.spawned == []
+
+
 def test_call_whose_id_could_not_be_kept_is_stopped(
     tmp_path: Path, on_modal: ModalStandIn
 ) -> None:
@@ -615,6 +815,20 @@ def test_cancel_leaves_a_job_that_already_has_its_result_alone(
     assert on_modal.cancelled == []
     assert cancel_key(job_id) not in keys_of(storage, job_id)
     assert closed_key(job_id) not in keys_of(storage, job_id)
+
+
+def test_cancel_of_a_done_job_returns_it_as_done_and_asks_nothing_of_modal(
+    storage: LocalFolderStorage, on_modal: ModalStandIn, backend: ModalBackend
+) -> None:
+    job_id = backend.submit(job())
+    storage.put(video_key(job_id), b"video")
+    before = keys_of(storage, job_id)
+
+    cancelled = operations.cancel(backend, job_id)
+
+    assert cancelled["state"] == "done"
+    assert on_modal.cancelled == []
+    assert keys_of(storage, job_id) == before
 
 
 def test_cancel_that_modal_refuses_says_so_and_stops_the_call_when_tried_again(

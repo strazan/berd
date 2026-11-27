@@ -365,7 +365,7 @@ bcloud-worker stitch --job <job id>
 
 `render-chunk` also records which devices Cycles rendered the chunk on, before it stores the first frame: `jobs/<job id>/devices/frames_0001_0008.<8 hex digits>.json`, with the `scene_device`, `devices` and `note` that [`bcloud status`](#rendering-a-scene) shows. Blender runs with `--log cycles --log-level info` for this, and the record holds the devices of the line `Path tracing on:` in the report of the first frame. The hex digits are a hash of the record, so chunks that rendered on the same devices have the same digits, and `bcloud status` reads one record for all of them.
 
-`stitch` checks that every frame of the job is a complete PNG of the same size, then encodes them with ffmpeg into `jobs/<job id>/video/render.mp4` (H.264) at the frame rate of the job. If a frame is missing or bad it writes the reason to `jobs/<job id>/error.txt` and writes no video. It refuses a job that is cancelled, as `render-chunk` does: it starts no ffmpeg, writes nothing and exits 1, so a cancelled job gets no video from a stitch that is started after the cancel.
+`stitch` checks that every frame of the job is a complete PNG of the same size, then encodes them with ffmpeg into `jobs/<job id>/video/render.mp4` (H.264) at the frame rate of the job. If a frame is missing or bad it writes the reason to `jobs/<job id>/error.txt` and writes no video. It refuses a job that is cancelled, as `render-chunk` does: it starts no ffmpeg, writes nothing and exits 1, so a cancelled job gets no video from a stitch that is started after the cancel. A stitch started by hand that ends after a cancel still stores its video; the job reads `cancelled` all the same, and `bcloud video` gives no link to it.
 
 Both print one line of JSON and exit 0 when they succeed, exit 1 with the reason on stderr when the job cannot run, and exit 2 for a command line they do not understand.
 
@@ -377,7 +377,7 @@ Both print one line of JSON and exit 0 when they succeed, exit 1 with the reason
 
 ## Backends
 
-A render backend takes a job, runs it somewhere and can be asked how far it is. `RenderBackend` in `blendercloud.backends.base` is the interface: `check(job)`, `submit(job) -> job id`, `status(job id)` and `cancel(job id)`. The status is always computed from what storage holds for the job, the time the job has run included.
+A render backend takes a job, runs it somewhere and can be asked how far it is. `RenderBackend` in `blendercloud.backends.base` is the interface: `check(job)`, `submit(job) -> job id`, `status(job id)` and `cancel(job id)`. The status is always computed from what storage holds for the job, the time the job has run included. A job that has `jobs/<job id>/cancelled` in storage reads `cancelled`, also when a video is in storage.
 
 `check` tells whether the backend can run the job as things are. If it cannot, it raises `CannotRunJobError` with a message that says what is missing and what to do about it; it writes and starts nothing. `submit` does not check.
 
@@ -398,7 +398,7 @@ backend.cancel(job_id)
 ```
 
 - A chunk or a stitch that fails or takes too long is stopped and tried again, `attempts` times in all (default 3). After that the reason is written to `jobs/<job id>/error.txt` and the job is `failed`. The time allowed is `frame_timeout` for each frame of a chunk and `stitch_timeout` for the stitch (default one hour each).
-- `cancel` takes effect at once and for good: a cancelled job never becomes `done`. The work in progress is stopped within about a second, and a chunk that starts after the cancel renders nothing.
+- `cancel` takes effect at once and for good: a cancelled job never becomes `done`. A job that is `done` stays `done`: a cancel of a job that has its video writes nothing, and its answer shows the job as `done`. The work in progress is stopped within about a second, and a chunk that starts after the cancel renders nothing.
 - Jobs do not queue. Two jobs submitted together render at the same time.
 
 ### The Modal app
@@ -491,11 +491,21 @@ The machine that submits needs neither Blender nor ffmpeg: `--blender`, `--ffmpe
 
 - **`check`** reads the stamp of the app, which starts no container, and deploys nothing. Where `submit` will deploy, the job can run if this `bcloud` pins the Blender version of the job. Otherwise `check` asks Modal whether the app has the job process and a worker with that version. What it refuses says what to do: for a snapshot of a Blender that Modal has no worker for, `Modal has no worker with Blender 4.5.0, which saved the snapshot. A snapshot renders with the version that saved it. Save the snapshot from a Blender that Modal renders with: 5.2.5.`
 - **`submit`** deploys the app if the table above says so, writes the job to storage, puts it into the register of [the sweep](#the-sweep), starts `run_job` of the app with the storage and the job id, with the Volume mounted, and returns at once: 2 to 3 seconds when it was tried, without a deploy. If the deploy fails, no job is written. It keeps the id of that call as `jobs/<job id>/modal-call`, and so does the job process when it starts, so a submit that stops between the two leaves a job that can still be cancelled. If Modal does not start the call, the job is cancelled and the command says that nothing renders.
+- **`check` and `submit` wait for Modal a bounded time.** Each request they make gets 60 seconds, a deploy 15 minutes. The Modal client itself sets no limit on a request, so without this a request that Modal never answers kept `bcloud submit` waiting for good: on 27 Nov 2026 a submit started its job and then never returned, the id of the call was never written, and the job could not be stopped. What happens now when a request gets no answer in time:
+
+  | The request | `bcloud submit` |
+  | --- | --- |
+  | A lookup of the app or of a function, or the deploy | Says so in one line and exits 1. Nothing was written or started |
+  | Writing the job | Says that nothing was started. If the job arrives in storage later, it is cancelled there |
+  | Putting the job into the register of the sweep, and starting the call | Cancels the job in storage, so a job process that did start stops on that mark and its chunks refuse to render, and names the job. If Modal answers later with a call, that call is stopped |
+  | Writing the id of the call | Stops the call, cancels the job, and names the job |
+
+  If the job can then not be cancelled in time either, the line says so and gives the command: `bcloud cancel <job id>`. The request that got no answer goes on in a thread of its own, which ends with the command.
 - **`status`** is computed from storage, as for every backend, so `bcloud status` asks nothing of the app.
 - **`cancel`** marks the job cancelled in storage, which is final, then has Modal cancel the call, which stops its workers too, then writes `closed`. Frames that a worker was rendering can still arrive for a few seconds: when it was tried, the last one came 2 seconds later. A job that has its result is left alone. If Modal cannot be reached, the job is cancelled all the same, and the command says that the call may still render and to cancel again; the job process sees the mark in storage within 5 seconds and stops by itself. A job without a recorded call, whose process has not started yet, is marked and nothing more: the process stops at its start.
 - **No GPU.** The backend has a `gpu` setting that it hands to `run_job`, and nothing sets it: `backend_for` gives a backend without one, so every job of `bcloud` renders on CPU containers. A GPU would be counted against the cost limit at its list price. See [the Modal app](#the-modal-app) on what a GPU needs first.
 - **The app has a fixed name**, `blendercloud`. `ModalBackend(storage, app=...)` names another, which the tests use. `MODAL_ENVIRONMENT` picks another environment of the workspace, for the app and for the Volume together.
-- **Errors.** `ModalBackendError` is an `OSError`. Whatever else the Modal client raises in a command is printed as one line as well: `bcloud submit: Could not connect to the Modal server.`
+- **Errors.** `ModalBackendError` is an `OSError`. Whatever else the Modal client raises in a command is printed as one line as well: `bcloud submit: Could not connect to the Modal server.` A request that got no answer reads `bcloud submit: Modal did not answer within 60 seconds when job 5c07d2e9a1b4 was to be started. The job is cancelled, so nothing renders. Submit the snapshot again.`
 - **How long a job takes.** A scene of 48 small frames (480x270, Cycles, 16 samples) on six CPU workers: the first frame was stored 11 to 13 seconds after the submit, the last after 25 to 29, and the video was there after 29 to 31. Before the containers worked on the mounted Volume the same job took 60 seconds: a worker then spent about as long storing a frame as rendering it, and the stitch fetched each frame with a request.
 - **Times in the status.** `seconds_left` leaves out the start of the containers, which takes 11 to 13 seconds without a GPU. When it still counted that as time spent on frames, those 48 frames were said to need 517 seconds after the first frame, when 16 were left.
 
