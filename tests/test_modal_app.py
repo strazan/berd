@@ -1178,6 +1178,32 @@ def test_job_whose_estimate_is_above_its_cost_limit_stops_the_chunks_that_render
     assert status.estimated_cost > 0.01
 
 
+def test_job_with_a_gpu_is_estimated_at_the_price_of_its_gpu_and_its_stop_names_it(
+    storage: CountsListings, spec: JobSpec, no_pause: None
+) -> None:
+    many_frames = replace(
+        spec, frame_end=100_000, chunk_size=8, max_workers=2, max_cost=0.01
+    )
+    estimated = {}
+    for gpu in (None, GPU):
+        worker = WritesFrameTimes(rounds=1_000, stored_after=[4.0, 4.5, 5.0])
+        worker.with_options = lambda worker=worker, **options: worker
+        job_id = open_job(storage, replace(many_frames, gpu=gpu))
+        run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+        estimated[gpu] = job_status(storage, job_id)
+
+    assert estimated[GPU].last_error.startswith(
+        "The first 3 frames took 0.5 seconds each on workers with the GPU "
+        "RTX-PRO-6000. At that rate the whole job costs about "
+    )
+    assert estimated[None].last_error.startswith(
+        "The first 3 frames took 0.5 seconds each. At that rate"
+    )
+    dearer = estimated[GPU].estimated_cost / estimated[None].estimated_cost
+    assert 3.8 < dearer < worker_second(GPU) / worker_second(None) < 4.1
+    assert (estimated[GPU].gpu, estimated[None].gpu) == (GPU, None)
+
+
 def test_job_whose_chunks_write_no_frame_times_renders_without_an_estimate(
     storage: CountsListings, spec: JobSpec
 ) -> None:

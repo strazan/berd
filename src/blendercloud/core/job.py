@@ -153,6 +153,7 @@ class JobStatus:
     rendered_on: list[RenderedOn] = field(default_factory=list, compare=False)
     estimated_seconds: int | None = field(default=None, compare=False)
     estimated_cost: float | None = field(default=None, compare=False)
+    gpu: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
