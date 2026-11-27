@@ -77,12 +77,13 @@ NO_DISPLAY = (
     "This machine has no display, so nobody can open Blender on it. {start} Cursor "
     "or Claude again. The AI client then gets a Blender on Modal with the tool "
     "start_workstation, which costs money while it runs; the render-flow skill says "
-    "when and how. In a shell the commands do the same without a client: "
-    "`bcloud up`, then `bcloud python`, `bcloud look` and `bcloud snapshot`, and "
-    "`bcloud down` to stop it."
+    "when and how. A shell needs no client for that{then}: `bcloud up`, then "
+    "`bcloud python`, `bcloud look` and `bcloud snapshot`, and `bcloud down` to "
+    "stop it."
 )
 START = "Start"
 START_WITH_A_TOKEN = "Once Modal has a token, start"
+THEN_WITH_A_TOKEN = ", once Modal has a token"
 NOT_FOUND = (
     "No {client} was found on this machine: the entry is for one that is "
     "installed later."
@@ -478,7 +479,8 @@ def not_set_up(names: Sequence[str]) -> str:
 def next_step(blender: Path | None, modal_is_missing: bool) -> str | None:
     if not has_a_display():
         return NO_DISPLAY.format(
-            start=START_WITH_A_TOKEN if modal_is_missing else START
+            start=START_WITH_A_TOKEN if modal_is_missing else START,
+            then=THEN_WITH_A_TOKEN if modal_is_missing else "",
         )
     if blender is None:
         return None
