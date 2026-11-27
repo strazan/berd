@@ -123,7 +123,7 @@ That block is for a Blender on the same machine as the AI client. For a Blender 
 
 `bcloud mcp` also has the tools that take the open scene to a video: `save_snapshot`, `submit_render`, `job_status`, `fetch_preview_frame`, `fetch_video` and `cancel_job`. [As MCP tools](../README.md#as-mcp-tools) describes them. The fast-preview rule names `submit_render` as the way to render final frames.
 
-`submit_render` starts Blender and ffmpeg on the machine the server runs on. An app that is not started from a shell does not search the shell's `PATH` for them either. When `submit_render` reports that one was not found, name both in the entry of the server:
+`submit_render` starts Blender and ffmpeg on the machine the server runs on. It finds the Blender that [`bcloud blender install`](../README.md#installing-blender) installed without a setting. An app that is not started from a shell does not search the shell's `PATH` for any other Blender, or for ffmpeg. When `submit_render` reports that one was not found, or to render with another Blender than the installed one, name them in the entry of the server:
 
 ```json
 {
@@ -257,7 +257,7 @@ The host needs:
 - **An SSH login that asks nothing and needs no SSH agent.** A client app cannot answer a prompt, and a client may start its servers without the environment of the terminal, so without `SSH_AUTH_SOCK`. A key without a passphrase, given with `--identity`, works in every client, and so does a login that needs no key, such as Tailscale SSH.
 - **Blender open with the MCP add-on enabled**, as for a local Blender. `BLENDER_MCP_PORT` is read on the host: SSH does not carry the variable over from this machine.
 - **`bcloud` and the Blender MCP server** at the two paths. Both paths are absolute paths on the host.
-- **For the render tools, Blender and ffmpeg where the server finds them**: on the `PATH` of the SSH login, or named on the host by `BLENDERCLOUD_BLENDER` and `BLENDERCLOUD_FFMPEG`. Snapshots, frames and videos are stored on the host.
+- **For the render tools, Blender and ffmpeg where the server finds them**: on the `PATH` of the SSH login, or named on the host by `BLENDERCLOUD_BLENDER` and `BLENDERCLOUD_FFMPEG`. A Blender that `bcloud blender install` installed on the host for the user of the SSH login is found without either. Snapshots, frames and videos are stored on the host.
 
 ### What it writes
 

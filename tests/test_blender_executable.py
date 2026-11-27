@@ -12,7 +12,13 @@ import certifi
 import pytest
 
 from blendercloud import blender_executable
-from blendercloud.blender_executable import Format, InstallError, executable_of
+from blendercloud.blender_executable import (
+    BLENDER_VARIABLE,
+    Format,
+    InstallError,
+    chosen_blender,
+    executable_of,
+)
 from blendercloud.cli import main
 from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
 
@@ -139,6 +145,7 @@ def root(tmp_path: Path) -> Path:
 def data_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "data"
     monkeypatch.setenv("XDG_DATA_HOME", str(path))
+    monkeypatch.delenv(BLENDER_VARIABLE, raising=False)
     return path
 
 
@@ -513,6 +520,64 @@ def test_no_blender_is_installed_on_a_platform_without_a_pinned_build(
     monkeypatch.setattr(blender_executable, "this_platform", lambda: "sunos5-sparc")
 
     assert blender_executable.installed_blender() is None
+
+
+def test_blender_is_the_named_one_then_the_variable_then_the_installed_then_on_path(
+    archive: Path, data_home: Path, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pin(monkeypatch, build_of(archive))
+    monkeypatch.delenv(BLENDER_VARIABLE, raising=False)
+    on_path = chosen_blender()
+    blender_executable.install(build_of(archive), root)
+    installed = chosen_blender()
+    monkeypatch.setenv(BLENDER_VARIABLE, "")
+    with_an_empty_variable = chosen_blender()
+    monkeypatch.setenv(BLENDER_VARIABLE, "/opt/blender/blender")
+    by_variable = chosen_blender()
+    named = chosen_blender("/named/blender")
+
+    assert on_path == "blender"
+    assert installed == with_an_empty_variable == root / FOLDER / "blender"
+    assert by_variable == "/opt/blender/blender"
+    assert named == "/named/blender"
+
+
+@pytest.mark.parametrize("run", ["first", "second"])
+def test_command_says_when_the_variable_names_another_blender(
+    archive: Path,
+    data_home: Path,
+    root: Path,
+    bcloud: Bcloud,
+    monkeypatch: pytest.MonkeyPatch,
+    run: str,
+) -> None:
+    pin(monkeypatch, build_of(archive))
+    monkeypatch.setenv(BLENDER_VARIABLE, "/opt/blender/blender")
+    if run == "second":
+        bcloud("blender", "install")
+
+    exit_status, out, said = bcloud("blender", "install")
+
+    assert exit_status == 0
+    assert json.loads(out)["blender"] == str(root / FOLDER / "blender")
+    assert said.splitlines()[-1] == (
+        "BLENDERCLOUD_BLENDER is set to /opt/blender/blender, so bcloud renders "
+        "with that one and not with the one installed here."
+    )
+
+
+def test_command_says_nothing_when_the_variable_names_the_installed_blender(
+    archive: Path,
+    data_home: Path,
+    root: Path,
+    bcloud: Bcloud,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pin(monkeypatch, build_of(archive))
+    monkeypatch.setenv(BLENDER_VARIABLE, str(root / FOLDER / "blender"))
+    bcloud("blender", "install")
+
+    assert bcloud("blender", "install")[2] == ""
 
 
 def test_command_installs_the_pinned_blender_and_prints_where_it_is(

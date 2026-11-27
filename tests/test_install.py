@@ -195,6 +195,11 @@ def test_plain_install_finds_its_pins_and_the_blender_they_installed(
     completed = subprocess.run(
         [plain_install / "bcloud", "blender", "install"],
         cwd=tmp_path,
+        env={
+            name: value
+            for name, value in os.environ.items()
+            if name != blender_executable.BLENDER_VARIABLE
+        },
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,

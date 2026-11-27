@@ -174,7 +174,8 @@ def add_render_commands(commands: Any) -> None:
         metavar="PATH",
         help=(
             "Blender executable of this machine, for a job that renders here "
-            f"(default: ${BLENDER_VARIABLE}, then blender)"
+            f"(default: ${BLENDER_VARIABLE}, then the one bcloud blender install "
+            "installed, then blender)"
         ),
     )
     command.add_argument(

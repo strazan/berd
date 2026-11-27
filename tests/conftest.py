@@ -196,6 +196,24 @@ def blender() -> Path:
     return executable
 
 
+@pytest.fixture
+def installed_stand_in(tmp_path: Path) -> tuple[Path, Path]:
+    """A data folder of the user with a program in the place of the installed Blender.
+
+    The program reports Blender 4.2.1, so a job that names another version is
+    refused with the path of the program.
+    """
+    data_home = tmp_path / "data-home"
+    build = blender_executable.pinned_build()
+    executable = blender_executable.executable_of(
+        build, data_home / blender_executable.INSTALL_FOLDER
+    )
+    executable.parent.mkdir(parents=True)
+    executable.write_text(f"#!{sys.executable}\nprint('Blender 4.2.1 LTS')\n")
+    executable.chmod(0o755)
+    return data_home, executable
+
+
 @pytest.fixture(scope="session")
 def scene_size() -> tuple[int, int]:
     return SCENE_SIZE
