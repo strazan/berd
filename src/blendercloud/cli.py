@@ -23,6 +23,7 @@ from blendercloud import (
 )
 from blendercloud.backends import modal_deploy
 from blendercloud.backends.backend_choice import backend_for
+from blendercloud.backends.chunk_start import DEFAULT_START_MINUTES
 from blendercloud.backends.local import BLENDER_VARIABLE, FFMPEG_VARIABLE
 from blendercloud.backends.modal_backend import (
     DEFAULT_MAX_COST,
@@ -30,6 +31,7 @@ from blendercloud.backends.modal_backend import (
     KEEP_DAYS_VARIABLE,
     MAX_COST_VARIABLE,
     MAX_WORKERS_VARIABLE,
+    START_MINUTES_VARIABLE,
 )
 from blendercloud.backends.modal_expiry import DEFAULT_KEEP_DAYS
 from blendercloud.core.job import JobError, frame_name
@@ -98,6 +100,7 @@ def submit(options: argparse.Namespace) -> dict[str, Any]:
         options.max_workers,
         options.max_cost,
         options.keep_days,
+        options.start_minutes,
     )
     return operations.submit(storage, backend, options.snapshot)
 
@@ -200,6 +203,16 @@ def days(value: str) -> int:
     return int(value)
 
 
+def minutes_to_wait(value: str) -> float:
+    try:
+        amount = float(value)
+    except ValueError:
+        amount = 0
+    if not 0 < amount < math.inf:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a number of minutes")
+    return amount
+
+
 def add_render_commands(commands: Any) -> None:
     def add(
         name: str, verb: Verb, help: str, more: str = ""
@@ -282,6 +295,16 @@ def add_render_commands(commands: Any) -> None:
             "days after which Modal removes the jobs of this storage that nothing "
             f"was written for since (default: ${KEEP_DAYS_VARIABLE}, then "
             f"{DEFAULT_KEEP_DAYS})"
+        ),
+    )
+    command.add_argument(
+        "--start-minutes",
+        type=minutes_to_wait,
+        metavar="MINUTES",
+        help=(
+            "minutes a chunk of a job on Modal may wait for a worker to start on "
+            f"it before the job is stopped (default: ${START_MINUTES_VARIABLE}, "
+            f"then {DEFAULT_START_MINUTES:g})"
         ),
     )
     command = add("status", status, "show how far a job is")

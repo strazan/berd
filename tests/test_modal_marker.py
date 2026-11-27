@@ -8,6 +8,9 @@ from pathlib import Path
 import modal
 import pytest
 
+from blendercloud.backends.modal_expiry import STORAGES, storages_named
+from blendercloud.backends.modal_sweep import REGISTER, register_named
+
 REPOSITORY = Path(__file__).resolve().parent.parent
 THIS_FILE = Path(__file__).relative_to(REPOSITORY).as_posix()
 SIGNS_IN = f"{THIS_FILE}::test_modal_token_of_the_environment_signs_in"
@@ -20,6 +23,11 @@ PYTEST_SECONDS = 120
 SECONDS_TO_TAKE_VARIABLE = "BLENDERCLOUD_TEST_SECONDS_TO_TAKE"
 LEFT_BEHIND_VARIABLE = "BLENDERCLOUD_TEST_LEFT_BEHIND"
 ANY_TOKEN = {"MODAL_TOKEN_ID": "ak-any", "MODAL_TOKEN_SECRET": "as-any"}
+WRITES_INTO_THE_REGISTERS = (
+    f"{THIS_FILE}::test_modal_test_writes_into_the_registers_it_opens_by_their_names"
+)
+OPENED_VARIABLE = "BLENDERCLOUD_TEST_OPENED_REGISTERS"
+TEST_NAME = "blendercloud-test-"
 
 
 def run_pytest(test: str, *options: str, **variables: str) -> tuple[int, str]:
@@ -204,3 +212,54 @@ def test_modal_test_that_ends_in_time_passes_under_its_limit(tmp_path: Path) -> 
     assert status == 0
     assert counts_of(output).startswith("2 passed")
     assert not left_behind.exists()
+
+
+@pytest.mark.modal
+def test_modal_test_writes_into_the_registers_it_opens_by_their_names() -> None:
+    jobs, storages = register_named(), storages_named()
+    jobs["job-of-a-test"] = "the storage of the job"
+    storages["storage-of-a-test"] = 30
+    tell = os.environ.get(OPENED_VARIABLE)
+    if tell:
+        Path(tell).write_text(f"{jobs.name}\n{storages.name}")
+        raise AssertionError("The test fails after it wrote into the registers")
+
+
+def dicts_on_modal() -> set[str]:
+    return {found.name for found in modal.Dict.objects.list()}
+
+
+@pytest.mark.modal
+def test_registers_of_a_modal_test_are_its_own_and_are_gone_after_it_although_it_failed(
+    tmp_path: Path,
+) -> None:
+    before = dicts_on_modal()
+    token = {name: os.environ[name] for name in TOKEN_VARIABLES}
+
+    status, output = run_pytest(
+        WRITES_INTO_THE_REGISTERS, **token, **{OPENED_VARIABLE: str(tmp_path / "told")}
+    )
+
+    assert status == 1
+    assert counts_of(output) == "1 failed"
+    jobs, storages = (tmp_path / "told").read_text().splitlines()
+    assert jobs != storages
+    assert jobs.startswith(TEST_NAME) and jobs.endswith("-jobs")
+    assert storages.startswith(TEST_NAME) and storages.endswith("-storages")
+    after = dicts_on_modal()
+    assert not after & {jobs, storages}
+    assert after & {REGISTER, STORAGES} == before & {REGISTER, STORAGES}
+
+
+def test_registers_a_test_without_the_marker_would_open_keep_their_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opened = []
+    monkeypatch.setattr(
+        modal.Dict, "from_name", lambda name, **settings: opened.append(name)
+    )
+
+    register_named()
+    storages_named()
+
+    assert opened == ["blendercloud-jobs", "blendercloud-storages"]
