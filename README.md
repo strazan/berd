@@ -186,7 +186,7 @@ skipped    Blender         not installed: this machine has no display and render
 - **A Blender that is there is used.** One of the pinned version that `BLENDERCLOUD_BLENDER` names, that `bcloud blender install` installed or that is on `PATH` is found, gets the add-on and is named in the check, as on every machine.
 - **The token has to be on the machine first.** A `bcloud setup` without a token downloads Blender, because a machine without a token renders by itself. An agent that was given a token therefore runs [`bcloud setup --store-token`](#an-agent-with-a-modal-token) as its first setup, with the two variables set.
 - **To get a Blender after all:** `bcloud blender install`, then `bcloud setup` for its add-on.
-- **Without a Blender there is no add-on line** in the check, and the entry of the server names no Blender.
+- **Without a Blender there is no line for the add-on and none for EEVEE** in the check, and the entry of the server names no Blender.
 
 ### An agent with a Modal token
 
