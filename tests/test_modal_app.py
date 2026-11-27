@@ -448,8 +448,11 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
         lambda storage, job_id, ffmpeg, staged_video_key: given.append(storage),
     )
 
-    def render(storage: Storage, job_id: str, chunk: Chunk, blender: str) -> None:
+    def render(
+        storage: Storage, job_id: str, chunk: Chunk, blender: str, tell: object
+    ) -> list[int]:
         given.append((storage, job_id, chunk))
+        return []
 
     run_job_on_workers(renders, "job-a", tasks={spec.blender_version: worker})
     rendered_chunk(renders, "job-a", Chunk(1, 2), render)
@@ -663,6 +666,82 @@ def test_job_process_writes_the_id_of_its_own_call_before_it_hands_out_a_chunk(
     )
 
     assert recorded == [b"fc-01KJOBPROCESS"] * 2
+
+
+def lines_of(written: str, job_id: str) -> list[str]:
+    start = re.compile(rf"\S+ bcloud job {job_id}: ")
+    return [start.sub("", line) for line in written.splitlines() if start.match(line)]
+
+
+def test_job_process_writes_a_line_to_the_log_around_its_call_id_and_each_chunk_call(
+    storage: CountsListings, spec: JobSpec, capsys: pytest.CaptureFixture[str]
+) -> None:
+    job_id = open_job(storage, spec)
+
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={spec.blender_version: WorkerStandIn([[], []])},
+        own_call=lambda: "fc-01KJOBPROCESS",
+    )
+
+    assert lines_of(capsys.readouterr().out, job_id)[:6] == [
+        "the job process runs, its call is fc-01KJOBPROCESS",
+        "the id of the call is written to storage",
+        "frames 1 to 2: the job process starts the call of the chunk",
+        "frames 1 to 2: the call of the chunk is started, without an id",
+        "frames 3 to 4: the job process starts the call of the chunk",
+        "frames 3 to 4: the call of the chunk is started, without an id",
+    ]
+
+
+def test_line_about_a_started_chunk_call_names_the_id_modal_gave_it() -> None:
+    class CallOfModal:
+        object_id = "fc-01KCHUNK"
+
+    assert modal_app.id_of(CallOfModal()) == "fc-01KCHUNK"
+
+
+@pytest.mark.parametrize(
+    ("mounted", "about_the_volume"),
+    [
+        (True, "the Volume is mounted"),
+        (False, "no Volume is mounted, storage goes through requests"),
+    ],
+    ids=["mounted", "not mounted"],
+)
+def test_worker_writes_a_line_to_the_log_at_each_step_of_a_chunk(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mounted: bool,
+    about_the_volume: str,
+) -> None:
+    storage = LocalFolderStorage(tmp_path / "storage")
+    on_the_mount = LocalFolderStorage(tmp_path / "mount")
+    monkeypatch.setattr(
+        modal_app, "on_its_mount", lambda given: on_the_mount if mounted else given
+    )
+    rendered_with = []
+
+    def render(
+        storage: Storage, job_id: str, chunk: Chunk, blender: str, tell: Any
+    ) -> list[int]:
+        rendered_with.append(storage)
+        tell("the job is read from storage")
+        tell("the first frame is stored")
+        return [9, 10]
+
+    assert rendered_chunk(storage, "job-a", Chunk(9, 10), render) == [9, 10]
+
+    assert rendered_with == [on_the_mount if mounted else storage]
+    assert lines_of(capsys.readouterr().out, "job-a") == [
+        "frames 9 to 10: the chunk is received",
+        f"frames 9 to 10: {about_the_volume}",
+        "frames 9 to 10: the job is read from storage",
+        "frames 9 to 10: the first frame is stored",
+        "frames 9 to 10: 2 frames are stored, the chunk is done",
+    ]
 
 
 def test_job_process_outside_a_call_of_modal_writes_no_call(

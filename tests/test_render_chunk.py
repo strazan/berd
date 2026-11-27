@@ -30,6 +30,10 @@ from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.storage import Storage, StoredObject
 from blendercloud.worker.png import png_size
 from blendercloud.worker.render_chunk import (
+    BLENDER_STARTS,
+    FIRST_FRAME_STORED,
+    JOB_READ,
+    SCENE_FETCHED,
     RenderError,
     render_chunk,
     run_blender,
@@ -228,6 +232,33 @@ def keys(objects: Sequence[StoredObject]) -> list[str]:
 def device_records(storage: Storage) -> list[RenderedOn]:
     records = keys(storage.list(devices_prefix(JOB_ID)))
     return rendered_on(JOB_ID, records, storage.get)
+
+
+def test_chunk_tells_when_it_has_the_job_the_scene_blender_and_its_first_frame(
+    storage: Storage, blender: Path
+) -> None:
+    told: list[str] = []
+
+    render_chunk(storage, JOB_ID, Chunk(2, 3), blender=blender, tell=told.append)
+
+    assert told == [JOB_READ, SCENE_FETCHED, BLENDER_STARTS, FIRST_FRAME_STORED]
+    assert told == [
+        "the job is read from storage",
+        "the scene is fetched",
+        "Blender starts",
+        "the first frame is stored",
+    ]
+
+
+def test_chunk_with_nothing_left_to_render_tells_only_that_it_read_the_job(
+    storage: Storage, blender: Path
+) -> None:
+    render_chunk(storage, JOB_ID, Chunk(2, 3), blender=blender)
+    told: list[str] = []
+
+    render_chunk(storage, JOB_ID, Chunk(2, 3), blender=NO_BLENDER, tell=told.append)
+
+    assert told == [JOB_READ]
 
 
 def test_chunk_adds_only_its_frames_and_their_device_record_to_the_job(
