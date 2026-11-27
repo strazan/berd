@@ -46,7 +46,14 @@ from blendercloud.core.snapshot import (
     read_manifest,
 )
 from blendercloud.core.storage import InvalidKeyError, StoredObject
-from blendercloud.scene_files import Sent, Where, not_sent, on_this_machine, to_send
+from blendercloud.scene_files import (
+    Folder,
+    Sent,
+    Where,
+    not_sent,
+    on_this_machine,
+    to_send,
+)
 from blendercloud.workstation import (
     APP_NAME,
     SANDBOX,
@@ -915,9 +922,9 @@ def folder_of_a_scene(tmp_path: Path) -> Path:
 def test_file_the_scene_names_is_looked_for_in_the_folder_of_the_scene_and_nowhere_else(
     folder_of_a_scene: Path, there: str, where: Where, here: str
 ) -> None:
-    scene = folder_of_a_scene / "launch.blend"
+    folder = Folder(folder_of_a_scene, "/root/scenes/ab")
 
-    found = on_this_machine(scene, "/root/scenes/ab", there)
+    found = on_this_machine(folder, there)
 
     assert found == (where, folder_of_a_scene / here)
 
@@ -925,7 +932,7 @@ def test_file_the_scene_names_is_looked_for_in_the_folder_of_the_scene_and_nowhe
 def test_link_that_leads_out_of_the_folder_of_the_scene_is_not_followed(
     folder_of_a_scene: Path,
 ) -> None:
-    scene = folder_of_a_scene / "launch.blend"
+    folder = Folder(folder_of_a_scene, "/root/scenes/ab")
     (folder_of_a_scene / "textures" / "out.png").symlink_to(
         folder_of_a_scene.parent / "secret.txt"
     )
@@ -937,12 +944,12 @@ def test_link_that_leads_out_of_the_folder_of_the_scene_is_not_followed(
         "/root/scenes/ab/textures/within.png",
     ]
 
-    sending = to_send(scene, "/root/scenes/ab", missing, Sent())
+    sending = to_send(folder, missing, Sent())
 
     assert sending == [
         (folder_of_a_scene / "textures" / "within.png", missing[1]),
     ]
-    assert not_sent(scene, "/root/scenes/ab", missing[:1], Sent()) == [
+    assert not_sent(folder, missing[:1], Sent()) == [
         "Outside the folder of the scene, and so not sent: /root/scenes/ab/textures/"
         "out.png. Only files in the folder the scene is in, and in folders below "
         "it, are sent."
@@ -952,14 +959,14 @@ def test_link_that_leads_out_of_the_folder_of_the_scene_is_not_followed(
 def test_files_are_counted_and_taken_in_the_order_of_their_paths_while_they_fit(
     folder_of_a_scene: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    scene = folder_of_a_scene / "launch.blend"
+    folder = Folder(folder_of_a_scene, "/root/scenes/ab")
     for name, size in (("a.png", 6), ("b.png", 6), ("c.png", 3)):
         (folder_of_a_scene / name).write_bytes(b"x" * size)
     monkeypatch.setattr(scene_files, "MAX_BYTES", 10)
     sent = Sent()
     missing = [f"/root/scenes/ab/{name}" for name in ("c.png", "b.png", "a.png")]
 
-    sending = to_send(scene, "/root/scenes/ab", missing, sent)
+    sending = to_send(folder, missing, sent)
 
     assert [there for _, there in sending] == [
         "/root/scenes/ab/a.png",

@@ -15,11 +15,9 @@ from blendercloud import operations, workstation_tools
 from blendercloud.backends.backend_choice import backend_for
 from blendercloud.core.live_blender import (
     NOTHING_LISTENS,
-    BlenderError,
     BlenderUnreachableError,
 )
 from blendercloud.core.look import Mode
-from blendercloud.core.look import look as look_at_blender
 from blendercloud.core.modal_sign_in import not_signed_in
 from blendercloud.core.snapshot import PreflightError
 from blendercloud.core.storage_setting import chosen_storage
@@ -30,7 +28,7 @@ from blendercloud.operations import (
     PREVIEW_SIZES,
     OperationError,
 )
-from blendercloud.workstation_blender import NO_WORKSTATION, chosen_blender
+from blendercloud.workstation_blender import NO_WORKSTATION
 
 LOOK_DESCRIPTION = (
     "Image of the scene that is open in Blender. Changes nothing in the scene.\n"
@@ -165,7 +163,7 @@ def with_a_way_to_a_blender[**P, T](work: Callable[P, T]) -> Callable[P, T]:
 @on_a_thread
 @with_a_way_to_a_blender
 def look(mode: Mode) -> Image:
-    return Image(data=look_at_blender(mode, chosen_blender()).image, format="jpeg")
+    return Image(data=operations.look(mode).image, format="jpeg")
 
 
 @server.tool(
@@ -174,11 +172,7 @@ def look(mode: Mode) -> Image:
 @on_a_thread
 @with_a_way_to_a_blender
 def run_python(code: str) -> dict[str, Any]:
-    try:
-        return {"result": chosen_blender().run(code)}
-    except BlenderError as error:
-        traceback = "\n".join(getattr(error, "__notes__", [])).strip()
-        raise OperationError(traceback or str(error)) from error
+    return operations.run_python(code)
 
 
 @server.tool(
