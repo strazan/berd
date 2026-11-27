@@ -10,6 +10,7 @@ from modal.exception import InvalidError, NotFoundError
 from modal.volume import _VolumeMountOptions
 
 from blendercloud.backends.job_process import open_job
+from blendercloud.backends.modal_app import take_over_the_kernels_of_the_job
 from blendercloud.core import modal_storage, storage_setting
 from blendercloud.core.job import JobSpec, frame_key, video_key
 from blendercloud.core.local_storage import STAGING_DIRECTORY, LocalFolderStorage
@@ -843,6 +844,38 @@ def test_container_with_the_folder_of_a_job_that_has_no_kernel_caches_compiles(
 
     assert told == [NONE_IN_STORAGE]
     assert not of_the_driver["optix"].exists()
+
+
+def test_job_process_takes_over_on_its_mount_the_last_kernel_caches_a_worker_kept(
+    containers: tuple[Container, Container],
+) -> None:
+    worker, job_process = containers
+    worker.put("jobs/a/kernels-kept/OPTIX.tar", b"kept first")
+    seen_while_the_job_ran = job_process.get("jobs/a/kernels-kept/OPTIX.tar")
+    worker.put("jobs/a/kernels-kept/OPTIX.tar", b"kept last")
+    job_process.did.clear()
+
+    take_over_the_kernels_of_the_job(job_process, "a", "OPTIX")
+
+    assert seen_while_the_job_ran == b"kept first"
+    assert job_process.did == [RELOAD, COMMIT]
+    assert files_in(job_process.volume) == {"kernels/OPTIX.tar"}
+    assert (job_process.volume / "kernels/OPTIX.tar").read_bytes() == b"kept last"
+
+
+def test_job_process_whose_workers_kept_no_kernel_caches_only_looks(
+    containers: tuple[Container, Container],
+) -> None:
+    worker, job_process = containers
+    worker.put("kernels/OPTIX.tar", b"of an earlier job")
+    job_process.did.clear()
+
+    take_over_the_kernels_of_the_job(job_process, "a", "OPTIX")
+
+    assert job_process.did == [RELOAD]
+    assert (job_process.volume / "kernels/OPTIX.tar").read_bytes() == (
+        b"of an earlier job"
+    )
 
 
 def test_folder_to_mount_is_one_folder_of_the_volume_where_its_keys_lie(
