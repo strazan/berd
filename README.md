@@ -46,7 +46,7 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
    bcloud deploy
    ```
 
-   The first deploy builds the images on Modal and takes about a minute. Do it before the first job: a submit deploys the app by itself when it is missing, but through the tool `submit_render` that first deploy can take longer than an AI client waits for a tool, and the job it then starts has an id nobody has seen. See [the Modal app](DEVELOPMENT.md#the-modal-app).
+   The first deploy builds the images on Modal and takes about a minute. Do it before the first job: a submit deploys the app by itself when it is missing, but through the tool `submit_render` that first deploy can take longer than an AI client waits for a tool, and the call may then still start a job whose id the agent never sees. See [the Modal app](DEVELOPMENT.md#the-modal-app).
 
 4. **Have the tools, or use the commands.** An AI client starts its MCP servers when it starts itself.
    - **A client that starts after step 2** has the server `blendercloud` and its ten tools. So for an agent that is to have the tools, steps 1 to 3 belong in what builds its machine, before its client starts. `bcloud setup` registers the server with Cursor, Claude Desktop and Claude Code. Any other client takes it as a server on stdio: the command is the full path of `bcloud`, and its one argument is `mcp`.
@@ -61,7 +61,7 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
    | Save a snapshot of the scene | `save_snapshot` | `BLENDERCLOUD_WORKSTATION=<name> bcloud snapshot`, with that name |
    | Stop the workstation, which a job does not need | `stop_workstation` | `bcloud down` |
    | Start the job | `submit_render` | `bcloud submit <snapshot id>` |
-   | Follow it until `state` is `done` | `job_status`, with `wait_seconds` 30 | `bcloud status <job id> --wait 30` |
+   | Follow it until it has ended, which is `state` `done` when it went well | `job_status`, with `wait_seconds` 30 | `bcloud status <job id> --wait 30` |
    | Look at a frame | `fetch_preview_frame` | `bcloud preview <job id>` |
    | Get the link to the video | `fetch_video` | `bcloud video <job id>` |
 
@@ -71,7 +71,7 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
 
 6. **What it costs.**
    - A workstation costs about $0.38 an hour while it runs. It ends by itself when nothing has used it for 10 minutes, and 8 hours after its start at the latest.
-   - A job is stopped when it has cost $1, unless [its limit](DEVELOPMENT.md#limits-of-a-job) is set higher.
+   - A job is stopped when it has cost $1, unless [its limit](DEVELOPMENT.md#limits-of-a-job) is set to another amount.
    - The deployed app costs about a cent a day when nothing renders.
 
 ## Setting up a machine
