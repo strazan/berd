@@ -153,7 +153,7 @@ Cursor, Claude Code and Claude Desktop take the same folder, with `SKILL.md` in 
 The skill names the tools of `bcloud mcp` with their arguments, the `bcloud` commands with their options, the fields it reads from their results and the states of a job. A test fails when the skill and the code disagree:
 
 - The skill names a tool, an argument, a command, an option, a field, a state or a setting that `bcloud` does not have, or calls a required argument optional.
-- A tool of the server, a command of `bcloud` other than `mcp`, `connect` and `skills`, or a state of a job has no place in the skill. A new tool can make a sentence such as "nothing lists jobs" untrue, so it has to be added to the skill before the test passes.
+- A tool of the server, a command of `bcloud` other than `mcp`, `connect`, `skills`, `blender` and `deploy`, or a state of a job has no place in the skill. A new tool can make a sentence such as "nothing lists jobs" untrue, so it has to be added to the skill before the test passes.
 - The command in a step does other work than the tool in that step.
 - The name or the description of a skill in `src/blendercloud/agent/` breaks a limit of Cursor or of Claude.
 

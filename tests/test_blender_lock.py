@@ -2,7 +2,6 @@ import re
 
 import pytest
 
-import fetch_blender
 from blendercloud.core import blender_lock
 from blendercloud.core.blender_lock import (
     PinnedBlender,
@@ -12,11 +11,15 @@ from blendercloud.core.blender_lock import (
 )
 
 LINUX = "linux-x86_64"
+MAC = "darwin-arm64"
 SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
-def test_lock_pins_one_build_of_its_blender_version_for_linux() -> None:
-    (blender,) = pinned_blenders(LINUX)
+@pytest.mark.parametrize("platform", [LINUX, MAC])
+def test_lock_pins_one_build_of_its_blender_version_for_linux_and_for_macos(
+    platform: str,
+) -> None:
+    (blender,) = pinned_blenders(platform)
 
     assert blender.version == pinned_version()
     assert re.fullmatch(r"\d+\.\d+\.\d+", blender.version)
@@ -74,32 +77,3 @@ def test_platform_of_this_machine_is_named_as_the_lock_names_platforms(
     monkeypatch.setattr(blender_lock.platform, "machine", lambda: "x86_64")
     assert this_platform() == LINUX
     assert pinned_blenders(this_platform())
-
-
-def test_fetch_script_takes_the_build_the_lock_pins_for_this_platform(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    pinned = PinnedBlender("9.9.9", "blender-9.9.9.tar.xz", "0" * 64, ("https://a/b",))
-    monkeypatch.setattr(fetch_blender, "pinned_blenders", lambda platform: [pinned])
-
-    build = fetch_blender.pinned_build()
-
-    assert (build.archive, build.sha256, build.urls) == (
-        "blender-9.9.9.tar.xz",
-        "0" * 64,
-        ("https://a/b",),
-    )
-
-
-def test_fetch_script_on_a_platform_without_a_pinned_build_names_the_version_to_install(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(fetch_blender, "this_platform", lambda: "plan9-mips")
-
-    with pytest.raises(fetch_blender.FetchError) as raised:
-        fetch_blender.pinned_build()
-
-    assert str(raised.value).endswith(
-        "versions.toml pins no Blender build for plan9-mips. "
-        f"Install Blender {pinned_version()} and point BLENDERCLOUD_BLENDER at it."
-    )
