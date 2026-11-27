@@ -24,6 +24,7 @@ from modal.exception import ImageBuildError, InputCancellation
 from blendercloud.backends import chunk_calls, job_process, modal_app
 from blendercloud.backends.base import job_status
 from blendercloud.backends.cost_limit import about
+from blendercloud.backends.job_estimate import first_frame_times, keep_frame_times
 from blendercloud.backends.job_process import (
     CANCEL,
     RESULT,
@@ -40,6 +41,7 @@ from blendercloud.backends.modal_app import (
     ATTEMPTS,
     CHUNK_CPU_LIMIT,
     CHUNK_TASKS,
+    FRAME_TIMES_LOOK_SECONDS,
     JOB_PROCESS,
     JOB_SECOND,
     KERNEL_CACHE,
@@ -101,8 +103,6 @@ WIDE_SPEC = JobSpec(
     chunk_size=2,
     max_workers=2,
 )
-FIRST_FRAMES = (1, 3)
-FIRST_FRAMES_STORED_AFTER = [4.0, 4.5, 5.0]
 PROGRAM_SECONDS = 120
 REMOTE_WITH_A_TOKEN = "https://token-in-the-address@example.com/studio/film.git"
 BRANCH = "branch-of-the-checkout"
@@ -152,18 +152,16 @@ class WorkerStandIn:
         self.asked_for: list[dict[str, Any]] = []
         self.with_those_options: WorkerStandIn | None = None
         self.calls: list[tuple[Any, ...]] = []
-        self.first_frames: list[tuple[Any, ...]] = []
+        self.asked_for_frame_times: list[bool] = []
 
     def with_options(self, **options: Any) -> "WorkerStandIn":
         self.asked_for.append(options)
         self.with_those_options = WorkerStandIn(self.results, options)
         return self.with_those_options
 
-    def spawn(self, *arguments: Any) -> "CallStandIn":
-        if arguments[2:4] == FIRST_FRAMES:
-            self.first_frames.append(arguments)
-            return CallStandIn(FIRST_FRAMES_STORED_AFTER)
+    def spawn(self, *arguments: Any, frame_times: bool = False) -> "CallStandIn":
         self.calls.append(arguments)
+        self.asked_for_frame_times.append(frame_times)
         return CallStandIn(self.results[len(self.calls) - 1])
 
 
@@ -186,7 +184,13 @@ class RendersHere(WorkerStandIn):
         self.blender = blender
 
     def spawn(
-        self, storage: Storage, job_id: str, start: int, end: int, volume: None
+        self,
+        storage: Storage,
+        job_id: str,
+        start: int,
+        end: int,
+        volume: None,
+        frame_times: bool = False,
     ) -> CallStandIn:
         return CallStandIn(
             render_chunk(storage, job_id, Chunk(start, end), blender=self.blender)
@@ -207,12 +211,14 @@ class StoresTheFirstVideoThenFails(CountsListings):
 
 
 class CancelledWorker(WorkerStandIn):
-    def spawn(self, *arguments: Any) -> CallStandIn:
+    def spawn(self, *arguments: Any, **settings: Any) -> CallStandIn:
         raise InputCancellation
 
 
 class CancelledWhileItRenders(WorkerStandIn):
-    def spawn(self, storage: Storage, job_id: str, *chunk: Any) -> CallStandIn:
+    def spawn(
+        self, storage: Storage, job_id: str, *chunk: Any, **settings: Any
+    ) -> CallStandIn:
         cancel_job(storage, job_id)
         raise InputCancellation
 
@@ -543,10 +549,9 @@ class SlowWorker(WorkerStandIn):
         self.most_at_once = 0
         self.stopped: list[tuple[Any, ...]] = []
 
-    def spawn(self, *arguments: Any) -> "SlowCall | CallStandIn":
-        if arguments[2:4] == FIRST_FRAMES:
-            return super().spawn(*arguments)
+    def spawn(self, *arguments: Any, frame_times: bool = False) -> "SlowCall":
         self.calls.append(arguments)
+        self.asked_for_frame_times.append(frame_times)
         call = SlowCall(self, arguments)
         self.running.append(call)
         self.most_at_once = max(self.most_at_once, len(self.running))
@@ -624,7 +629,6 @@ def test_job_that_reaches_its_cost_limit_fails_and_its_chunks_are_stopped(
 
     two_workers_a_minute = 60 * (JOB_SECOND + 2 * worker_second(None))
     assert two_workers_a_minute < 0.05 < 2 * two_workers_a_minute
-    assert a_minute_each_round.now == 180
     assert worker.calls == [
         (storage, "job-a", 1, 1, None),
         (storage, "job-a", 2, 2, None),
@@ -660,19 +664,32 @@ def test_worker_second_is_counted_at_the_most_a_worker_can_use_and_with_its_gpu(
     assert pytest.approx(0.00001754) == JOB_SECOND
 
 
-def test_first_frames_of_a_job_render_alone_and_the_job_keeps_what_they_tell(
-    storage: CountsListings, spec: JobSpec
+class WritesFrameTimes(SlowWorker):
+    def __init__(self, rounds: int, stored_after: Sequence[float]) -> None:
+        super().__init__(rounds)
+        self.stored_after = stored_after
+
+    def spawn(self, *arguments: Any, frame_times: bool = False) -> SlowCall:
+        storage, job_id, start, end = arguments[:4]
+        if frame_times and not self.calls:
+            keep_frame_times(storage, job_id, Chunk(start, end), self.stored_after)
+        return super().spawn(*arguments, frame_times=frame_times)
+
+
+def test_job_is_estimated_from_the_frame_times_of_a_chunk_while_all_chunks_render(
+    storage: CountsListings, spec: JobSpec, no_pause: None
 ) -> None:
-    worker = WorkerStandIn([[], []])
-    job_id = open_job(storage, replace(spec, max_workers=2, max_cost=1.0))
+    worker = WritesFrameTimes(rounds=2, stored_after=[4.0, 4.5, 5.0])
+    job = replace(spec, frame_end=32, chunk_size=8, max_workers=2, max_cost=1.0)
+    job_id = open_job(storage, job)
 
     run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
 
-    assert worker.first_frames == [(storage, job_id, 1, 3, None)]
     assert worker.calls == [
-        (storage, job_id, 1, 2, None),
-        (storage, job_id, 3, 4, None),
+        (storage, job_id, start, start + 7, None) for start in (1, 9, 17, 25)
     ]
+    assert worker.most_at_once == 2
+    assert worker.asked_for_frame_times == [True, True, False, False]
     kept = Estimate.from_json(storage.get(estimate_key(job_id)))
     assert (kept.frames, kept.seconds_per_frame) == (3, 0.5)
     status = job_status(storage, job_id)
@@ -681,77 +698,99 @@ def test_first_frames_of_a_job_render_alone_and_the_job_keeps_what_they_tell(
         kept.cost,
     )
     assert 0 < kept.cost < 0.01
+    assert worker.stopped == []
 
 
-def test_job_whose_estimate_is_above_its_cost_limit_stops_after_its_first_frames(
-    storage: CountsListings, spec: JobSpec
+def test_job_whose_estimate_is_above_its_cost_limit_stops_the_chunks_that_render(
+    storage: CountsListings, spec: JobSpec, no_pause: None
 ) -> None:
-    worker = WorkerStandIn([[], []])
-    many_frames = replace(spec, frame_end=100_000, max_cost=0.01)
+    worker = WritesFrameTimes(rounds=1_000, stored_after=[4.0, 4.5, 5.0])
+    many_frames = replace(
+        spec, frame_end=100_000, chunk_size=8, max_workers=2, max_cost=0.01
+    )
     job_id = open_job(storage, many_frames)
 
     run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
 
-    assert worker.first_frames == [(storage, job_id, 1, 3, None)]
-    assert worker.calls == []
+    assert worker.calls == [
+        (storage, job_id, 1, 8, None),
+        (storage, job_id, 9, 16, None),
+    ]
+    assert worker.stopped == worker.calls
     status = job_status(storage, job_id)
     assert status.state is JobState.FAILED
     assert status.last_error.startswith(
         "The first 3 frames took 0.5 seconds each. At that rate the whole job "
         f"costs about {about(status.estimated_cost)}, which is above its cost limit "
-        "of $0.01, so no more frames were rendered."
+        "of $0.01, so the job was stopped."
     )
     assert status.estimated_cost > 0.01
 
 
-def test_first_frames_that_fail_fail_the_job_with_their_frames(
-    storage: CountsListings, spec: JobSpec, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(
-        sys.modules[__name__], "FIRST_FRAMES_STORED_AFTER", RenderError("no scene")
-    )
-    worker = WorkerStandIn([[], []])
-    job_id = open_job(storage, spec)
-
-    run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
-
-    assert job_status(storage, job_id) == JobStatus(
-        JobState.FAILED,
-        0,
-        4,
-        "Rendering frames 1 to 3 failed, attempt 3 of 3: no scene",
-    )
-    assert worker.calls == []
-
-
-def test_job_of_three_frames_renders_without_a_test_and_has_no_estimate(
+def test_job_whose_chunks_write_no_frame_times_renders_without_an_estimate(
     storage: CountsListings, spec: JobSpec
 ) -> None:
     worker = WorkerStandIn([[], []])
-    job_id = open_job(storage, replace(spec, frame_end=3))
+    job_id = open_job(storage, replace(spec, max_cost=1.0))
 
     run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
 
-    assert worker.first_frames == []
     assert worker.calls == [
         (storage, job_id, 1, 2, None),
-        (storage, job_id, 3, 3, None),
+        (storage, job_id, 3, 4, None),
     ]
     assert estimate_key(job_id) not in [stored.key for stored in storage.list()]
+    assert job_status(storage, job_id).estimated_cost is None
 
 
-def test_worker_answers_with_the_seconds_after_which_it_stored_each_frame(
-    storage: CountsListings,
+def test_frame_times_are_looked_for_every_two_seconds_until_they_are_there(
+    storage: CountsListings, no_pause: None
 ) -> None:
-    def render(storage: Storage, job_id: str, chunk: Chunk, **settings: Any) -> None:
+    spec = replace(WIDE_SPEC, frame_end=16, chunk_size=8)
+    looked_at: list[float] = []
+    half_a_second_each_look = JumpingClock(0.5)
+
+    def frame_times() -> list[float] | None:
+        looked_at.append(half_a_second_each_look.now)
+        return [4.0, 4.5, 5.0] if len(looked_at) == 3 else None
+
+    render_on_workers(
+        storage,
+        "job-a",
+        None,
+        spec,
+        spec.chunks(),
+        tasks={"5.2.5": SlowWorker(rounds=40)},
+        clock=half_a_second_each_look,
+        frame_times=frame_times,
+    )
+
+    assert len(looked_at) == 3
+    first, second, third = looked_at
+    assert second - first >= FRAME_TIMES_LOOK_SECONDS <= third - second
+
+
+@pytest.mark.parametrize(
+    ("asked", "frames", "written"), [(True, 4, 3), (True, 2, 0), (False, 4, 0)]
+)
+def test_worker_that_is_asked_writes_when_it_stored_its_first_three_frames(
+    storage: CountsListings, asked: bool, frames: int, written: int
+) -> None:
+    def render(storage: Storage, job_id: str, chunk: Chunk, **settings: Any) -> list:
         for frame in chunk.frames:
             settings["on_frame"](frame)
+        return list(chunk.frames)
 
-    stored_after = rendered_chunk(storage, "job-a", Chunk(1, 3), render)
+    chunk = Chunk(1, frames)
 
-    assert len(stored_after) == 3
+    assert rendered_chunk(storage, "job-a", chunk, render, frame_times=asked) == list(
+        chunk.frames
+    )
+
+    stored_after = first_frame_times(storage, "job-a") or []
+    assert len(stored_after) == written
     assert stored_after == sorted(stored_after)
-    assert 0 <= stored_after[0] <= stored_after[-1] < 1
+    assert all(0 <= seconds < 1 for seconds in stored_after)
 
 
 def test_job_for_a_blender_version_without_a_worker_fails_and_names_the_versions(
@@ -791,9 +830,9 @@ def test_job_process_writes_the_id_of_its_own_call_before_it_hands_out_a_chunk(
     recorded: list[bytes | None] = []
 
     class LooksForTheCall(WorkerStandIn):
-        def spawn(self, *arguments: Any) -> CallStandIn:
+        def spawn(self, *arguments: Any, **settings: Any) -> CallStandIn:
             recorded.append(storage.get(call_key(job_id)))
-            return super().spawn(*arguments)
+            return super().spawn(*arguments, **settings)
 
     run_job_on_workers(
         storage,
@@ -841,8 +880,10 @@ class CancelledInStorageWhileItRenders(SlowWorker):
         self.gets_until_the_cancel = at_the_get
         self.cancelled_at: float | None = None
 
-    def spawn(self, storage: Storage, job_id: str, *chunk: Any) -> SlowCall:
-        call = super().spawn(storage, job_id, *chunk)
+    def spawn(
+        self, storage: Storage, job_id: str, *chunk: Any, **settings: Any
+    ) -> SlowCall:
+        call = super().spawn(storage, job_id, *chunk, **settings)
         still_running = call.get
 
         def get(timeout: float) -> object:
@@ -926,7 +967,10 @@ def test_chunk_that_ends_with_a_timeout_of_its_own_is_not_taken_for_one_still_ru
         rendered_chunk(storage, "job-a", Chunk(1, 2), times_out)
 
     assert not isinstance(ended.value, TimeoutError)
-    assert rendered_chunk(storage, "job-a", Chunk(1, 2), lambda *a, **b: [1, 2]) == []
+    assert rendered_chunk(storage, "job-a", Chunk(1, 2), lambda *a, **b: [1, 2]) == [
+        1,
+        2,
+    ]
 
 
 def test_missing_worker_is_a_failure_of_the_job_not_an_unexpected_error() -> None:
@@ -1495,7 +1539,7 @@ def test_worker_on_modal_refuses_a_chunk_of_a_job_that_was_cancelled_after_it_mo
 
 
 @pytest.mark.modal
-def test_job_on_modal_renders_three_frames_first_and_goes_on_only_within_its_limit(
+def test_job_on_modal_is_estimated_while_it_renders_and_stops_above_its_limit(
     deployed_app: str,
     modal_volume_storage: ModalVolumeStorage,
     spec: JobSpec,
@@ -1506,8 +1550,10 @@ def test_job_on_modal_renders_three_frames_first_and_goes_on_only_within_its_lim
     run_job = with_its_volume(
         modal.Function.from_name(deployed_app, JOB_PROCESS), storage
     )
-    too_long = open_job(storage, replace(spec, frame_end=2000, max_cost=0.02))
-    short = open_job(storage, replace(spec, frame_end=8, chunk_size=4, max_cost=0.05))
+    two_chunks = replace(spec, frame_end=8, chunk_size=4, max_workers=2)
+    many_chunks = replace(spec, frame_end=2000, chunk_size=8, max_workers=2)
+    too_long = open_job(storage, replace(many_chunks, max_cost=0.02))
+    short = open_job(storage, replace(two_chunks, max_cost=0.05))
 
     calls = [run_job.spawn(storage, too_long), run_job.spawn(storage, short)]
     for call in calls:
@@ -1517,7 +1563,10 @@ def test_job_on_modal_renders_three_frames_first_and_goes_on_only_within_its_lim
     assert stopped.state is JobState.FAILED
     assert stopped.last_error.startswith("The first 3 frames took ")
     assert f"about {about(stopped.estimated_cost)}" in stopped.last_error
-    assert (stopped.frames_done, stopped.estimated_cost > 0.02) == (3, True)
+    assert stopped.estimated_cost > 0.02
+    assert 3 <= stopped.frames_done < 2000
     assert done == JobStatus(JobState.DONE, 8, 8)
     assert 0 < done.estimated_cost < 0.05
     assert 0 < done.estimated_seconds < 120
+    time.sleep(8)
+    assert job_status(storage, too_long).frames_done == stopped.frames_done
