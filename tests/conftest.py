@@ -990,3 +990,26 @@ def scene_with_a_monkey(
         capture_output=True,
     )
     return folder / "monkey.blend"
+
+
+@pytest.fixture(scope="session")
+def scene_with_files(blender: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    folder = tmp_path_factory.mktemp("scene-with-files")
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+            BLENDER_SCRIPTS / "build_scene_with_files.py",
+            "--",
+            folder,
+        ],
+        check=True,
+        capture_output=True,
+    )
+    for backup in folder.rglob("*.blend1"):
+        backup.unlink()
+    return folder / "project" / "launch.blend"
