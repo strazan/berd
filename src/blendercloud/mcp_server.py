@@ -140,7 +140,7 @@ def save_snapshot(project: str | None = None, force: bool = False) -> dict[str, 
     try:
         return operations.snapshot(
             chosen_storage(),
-            project=Path(project).expanduser() if project else None,
+            project=Path(project) if project else None,
             force=force,
         )
     except PreflightError as error:

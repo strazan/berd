@@ -473,7 +473,8 @@ bcloud down
   "viewer": "https://<address>.w.modal.host/vnc.html?autoconnect=1&resize=scale&_modal_connect_token=<token>#password=<password>",
   "watch": "https://<address>.w.modal.host/vnc.html?autoconnect=1&resize=scale&view_only=1&_modal_connect_token=<token>#password=<password>",
   "ends_at": "2026-11-27T20:25:06+00:00",
-  "idle_minutes": 10
+  "idle_minutes": 10,
+  "storage": "modal://scenes"
 }
 ```
 
@@ -486,7 +487,7 @@ bcloud down
 
 | Option | Command | Default | Sets |
 | --- | --- | --- | --- |
-| `--name NAME` | both | `workstation` | Which workstation. Each name is a workstation of its own, so two designers, or two agents with the same token, pick two names. 1 to 63 letters, digits, dots, dashes and underscores |
+| `--name NAME` | both | `workstation` | Which workstation. Each name is a workstation of its own, so two designers, or two agents with the same token, pick two names. 1 to 63 letters, digits, dots, dashes and underscores, with no dot first or last |
 
 - **Starting twice leaves one.** `bcloud up` for a name that is running starts nothing: it prints the links of the running workstation again, with the same passwords and a new token. Modal takes each name once, so of two `bcloud up` at the same moment one starts the sandbox and the other finds it.
 - **It ends on its own.** A workstation ends when nothing has been connected to it for 10 minutes, 8 hours after its start at the latest (`ends_at`), when Blender quits, and with `bcloud down`. Connected means a browser tab that shows it, or a command that runs in it. A tab left open keeps it running until `ends_at`.
@@ -497,8 +498,8 @@ bcloud down
   - Whoever holds the Modal token can run `bcloud up` and get both links.
   - A link cannot be withdrawn while the workstation runs. `bcloud down` ends every link; the next workstation has a new address and new passwords.
 - **Errors.** Without a token, or when Modal refuses, the commands print `bcloud up: <reason>` on one line and exit 1. When Blender does not open its window within 120 seconds, `bcloud up` stops the workstation and says where Modal keeps its output.
-- **What runs in it.** The pinned Blender of the [worker image](#the-modal-app) on a virtual display of 1920x1080 (Xvfb), `x11vnc` showing that display to the machine itself, and `websockify` serving the noVNC page and the screen on port 6080. Blender draws with the CPU. It runs `python_socket.py` of the package, which takes Python on port 9876 of the machine itself and runs it in Blender, in the wire format of the Blender Lab add-on, so `LiveBlender` talks to it inside the workstation. `bcloud up` returns once the window is laid out and both ports answer. The package is in the image as on a worker. The first `bcloud up` builds the image on Modal; with the worker image already built that took 34 s, and a start after that 9 s.
-- **Not there yet:** a way to move a scene in or out, a GPU. The sandbox mounts no storage, so a scene made in it ends with it.
+- **What runs in it.** The pinned Blender of the [worker image](#the-modal-app) on a virtual display of 1920x1080 (Xvfb), `x11vnc` showing that display to the machine itself, and `websockify` serving the noVNC page and the screen on port 6080. Blender draws with the CPU. It runs `python_socket.py` of the package, which takes Python on port 9876 of the machine itself and runs it in Blender, in the wire format of the Blender Lab add-on, so `LiveBlender` talks to it inside the workstation. `bcloud up` returns once the window is laid out and both ports answer. The package is in the image as on a worker, and `blender-asset-tracer` next to it, which packs a snapshot. The first `bcloud up` builds the image on Modal; with the worker image already built that took 34 s, and a start after that 9 s.
+- **Not there yet:** a way to open a scene file in it, a GPU. A scene made in it ends with it, unless [a snapshot](#a-snapshot-of-the-scene-in-a-workstation) was saved.
 
 ### The Blender of a workstation as the Blender of `bcloud mcp`
 
@@ -511,9 +512,34 @@ With `--workstation NAME`, or with `BLENDERCLOUD_WORKSTATION=NAME` in its enviro
 - **How it gets there.** `bcloud mcp` stays on the user's machine, with the Modal token. For each call it runs a command in the sandbox through Modal (`Sandbox.exec`): `python -m blendercloud.in_workstation`, which hands the Python to Blender on port 9876 of the sandbox and prints the answer as one line of JSON. The image of a look is read back with `cat`. The sandbox opens no port for this and never gets the token.
 - **It counts as use.** A command that runs in the workstation keeps it from ending as idle. The 10 minutes start again after the last call.
 - **Errors.** When no workstation of that name runs, a tool returns `No workstation named <name> is running. Start it with `bcloud up --name <name>`.` An error of the Python in Blender comes back as on a local Blender, with Blender's traceback.
-- **In code.** `chosen_blender()` in `blendercloud.workstation_blender` is the one place that picks between a `WorkstationBlender` and a `LiveBlender`. Both have `run`, `script` and `read_file`, which is all `look` uses.
+- **In code.** `chosen_blender()` in `blendercloud.workstation_blender` is the one place that picks between a `WorkstationBlender` and a `LiveBlender`. Both have `run`, `script` and `read_file`, which is all `look` uses. `operations.snapshot` asks a `WorkstationBlender` to save the snapshot itself.
 
-`tests/test_workstation_blender.py` runs `WorkstationBlender` against the pinned Blender with a window on the machine of the tests, with a stand-in for the sandbox that runs each command on that machine. One test with the marker `modal` does the same against a sandbox of half a core.
+### A snapshot of the scene in a workstation
+
+```bash
+export BLENDERCLOUD_STORAGE=modal://scenes
+export BLENDERCLOUD_WORKSTATION=workstation
+bcloud up
+bcloud snapshot
+```
+
+With the workstation named, `bcloud snapshot` and the tool `save_snapshot` save the scene that is open in the workstation, into the storage, where `bcloud submit` finds it like any other snapshot. The storage must be a [Modal Volume](#modal-volume), and the one the workstation was started with.
+
+- **`bcloud up` mounts one folder of the Volume.** When `BLENDERCLOUD_STORAGE` names a Modal Volume, the sandbox gets the folder `workstations/<name>/` of that Volume at `/mnt/blendercloud`, and `storage` in what `bcloud up` prints says which Volume. The Volume is made when it does not exist. With another storage, or none, nothing is mounted and `storage` is `null`.
+- **The snapshot is made inside the workstation.** The side in the sandbox copies the open scene, packs it with the files it uses, checks it as [the pre-flight](#pre-flight) does and writes scene, files and manifest into the mounted folder. It writes them as plain files: it builds no storage, since the storage of the command is the Volume as the user's machine sees it. `bcloud` on the user's machine then moves them to `snapshots/<snapshot id>/` inside the Volume, the manifest last, so a snapshot that can be listed is whole.
+- **Why a mount, and not a copy through the user's machine.** A scene with its files can be gigabytes. Through the mount they go from the workstation to the Volume inside Modal. The other way, the files would come down to the machine of the user or the agent and go up again, at the speed of that connection, and need that much free disk there.
+- **What the sandbox can reach.** The folder `workstations/<name>/` of the one Volume, to read and to write. It does not get the Modal token, the other snapshots, the jobs, the frames or the videos. Code that runs in Blender there (a script of a scene file, or what `run_python` was given) can therefore spoil a snapshot of that workstation before it is moved, and nothing else in the storage.
+- **`project`** names a folder in the workstation.
+- **Errors**, each on one line:
+
+  | When | The command says |
+  | --- | --- |
+  | The workstation was started without a Modal Volume as storage | That it has nowhere to save, and to stop it and start it again with `BLENDERCLOUD_STORAGE=modal://<volume>` |
+  | The workstation was started with another Volume | Both Volumes, and which one to set |
+  | The storage of the command is not a Modal Volume | To set `BLENDERCLOUD_STORAGE` to `modal://<volume>` for `bcloud up` and for the command |
+  | The pre-flight check finds an error | Every finding, as for a local Blender. `--force` and `force` save anyway |
+
+`tests/test_workstation_blender.py` runs `WorkstationBlender` against the pinned Blender with a window on the machine of the tests, with a stand-in for the sandbox that runs each command on that machine, and a folder in the place of the Volume. One test with the marker `modal` does the same against a sandbox of half a core and a Volume, which it removes afterwards.
 
 The start command of the sandbox is tested on the machine of the tests: `tests/test_workstation.py` runs it with a real Xvfb and the pinned Blender, with stand-ins for `x11vnc` and `websockify`, so it needs `Xvfb` on `PATH` (`sudo apt-get install xvfb`) and runs on Linux only. `bcloud up` and `bcloud down` are tested with stand-ins for Modal. Two tests carry the marker `modal`: each starts a sandbox of half a core in an app named `blendercloud-test-` and 12 hex digits, for under half a minute, and stops the app afterwards.
 
