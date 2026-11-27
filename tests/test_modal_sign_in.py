@@ -9,7 +9,12 @@ from modal.exception import AuthError
 
 from blendercloud import mcp_server, setup, workstation_blender
 from blendercloud.cli import main
-from blendercloud.core.modal_sign_in import NO_TOKEN, TOKEN_REFUSED, not_signed_in
+from blendercloud.core.modal_sign_in import (
+    NO_TOKEN,
+    TOKEN_REFUSED,
+    no_token,
+    not_signed_in,
+)
 from blendercloud.core.snapshot import SnapshotError
 from blendercloud.core.storage_setting import STORAGE_VARIABLE
 from blendercloud.operations import OperationError
@@ -60,12 +65,74 @@ def test_without_a_token_one_line_says_what_to_provide_and_how() -> None:
     assert "modal token new" not in line
 
 
-def test_with_one_of_the_two_variables_there_is_no_token(
+@pytest.mark.parametrize(
+    ("there", "value", "missing"),
+    [
+        ("MODAL_TOKEN_ID", "ak-of-this-machine", "MODAL_TOKEN_SECRET"),
+        ("MODAL_TOKEN_SECRET", "as-of-this-machine", "MODAL_TOKEN_ID"),
+    ],
+)
+def test_with_one_of_the_two_variables_the_line_names_the_one_that_is_missing(
+    there: str, value: str, missing: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(there, value)
+
+    line = not_signed_in(AuthError(WHAT_MODAL_SAYS_WITHOUT_A_TOKEN))
+
+    assert line == (
+        f"No Modal token was found: {there} is set in the environment bcloud was "
+        f"started with and {missing} is not, and Modal's config holds none. "
+        f"{HOW_TO_GIVE_ONE}"
+    )
+    assert value not in line
+
+
+def test_variable_that_is_set_and_empty_counts_as_not_set(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("MODAL_TOKEN_ID", "ak-of-this-machine")
+    monkeypatch.setenv("MODAL_TOKEN_SECRET", "")
 
-    assert not_signed_in(AuthError(WHAT_MODAL_SAYS_WITHOUT_A_TOKEN)) == NO_TOKEN
+    line = not_signed_in(AuthError(WHAT_MODAL_SAYS_WITHOUT_A_TOKEN))
+
+    assert line.startswith(
+        "No Modal token was found: MODAL_TOKEN_ID is set in the environment bcloud "
+        "was started with and MODAL_TOKEN_SECRET is not, "
+    )
+
+
+def test_setup_names_the_variable_that_is_missing_with_the_same_sentence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MODAL_TOKEN_ID", "ak-of-this-machine")
+    monkeypatch.setattr(setup, "token_state", lambda: setup.Token(where=None))
+    monkeypatch.setattr(setup, "at_a_terminal", lambda: False)
+
+    for store in (False, True):
+        part = setup.modal_part(store)
+
+        assert (part.name, part.state) == ("Modal", "missing")
+        assert part.detail == (
+            "No Modal token was found: MODAL_TOKEN_ID is set in the environment "
+            "bcloud was started with and MODAL_TOKEN_SECRET is not, and Modal's "
+            f"config holds none. {setup.IN_A_TERMINAL}. An agent sets "
+            f"MODAL_TOKEN_ID and MODAL_TOKEN_SECRET and runs {setup.STORE_STEP}."
+        )
+        assert no_token().startswith(part.detail.removesuffix("."))
+
+
+def test_snapshot_of_a_workstation_names_the_variable_that_is_missing(
+    workstation_named: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(STORAGE_VARIABLE, str(tmp_path))
+    monkeypatch.setenv("MODAL_TOKEN_SECRET", "as-of-this-machine")
+
+    with pytest.raises(SnapshotError) as refused:
+        asyncio.run(mcp_server.save_snapshot())
+
+    assert str(refused.value) == no_token()
+    assert "MODAL_TOKEN_SECRET is set" in str(refused.value)
+    assert workstation_named == []
 
 
 def test_token_that_modal_refuses_is_told_with_what_modal_said_in_one_line(
