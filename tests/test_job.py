@@ -10,6 +10,7 @@ import pytest
 from blendercloud.core.job import (
     MAX_FRAME,
     NO_GPU,
+    SET_TO_THE_GPU,
     Chunk,
     Device,
     JobError,
@@ -567,6 +568,13 @@ def test_device_record_has_no_note_when_the_scene_got_the_device_it_is_set_to(
     scene_device: str, devices: list[Device]
 ) -> None:
     assert json.loads(device_record(scene_device, devices))["note"] is None
+
+
+@pytest.mark.parametrize("devices", [[OPTIX], [OPTIX, CPU]])
+def test_device_record_says_so_when_a_cpu_scene_rendered_on_a_gpu(
+    devices: list[Device],
+) -> None:
+    assert json.loads(device_record("CPU", devices))["note"] == SET_TO_THE_GPU
 
 
 def test_device_record_is_stored_under_the_frames_of_its_chunk() -> None:
