@@ -78,6 +78,14 @@ cube.location.x = 2
 cube.keyframe_insert("location", frame=4)
 bpy.ops.wm.save_as_mainfile(filepath=path)
 """
+SET_GPU_COMPUTE = """
+import sys
+
+import bpy
+
+bpy.context.scene.cycles.device = "GPU"
+bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
+"""
 VIDEO_STREAM_ENTRIES = (
     "stream=codec_name,pix_fmt,width,height,r_frame_rate,nb_read_frames,color_space"
 )
@@ -252,6 +260,31 @@ def scene_file(blender: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
             "--",
             path,
             *map(str, SCENE_SIZE),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=BLENDER_TIMEOUT_SECONDS,
+    )
+    return path
+
+
+@pytest.fixture(scope="session")
+def gpu_scene_file(
+    blender: Path, scene_file: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    path = tmp_path_factory.mktemp("gpu-scene") / "scene.blend"
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            "--factory-startup",
+            scene_file,
+            "--python-exit-code",
+            "1",
+            "--python-expr",
+            SET_GPU_COMPUTE,
+            "--",
+            path,
         ],
         check=True,
         capture_output=True,
