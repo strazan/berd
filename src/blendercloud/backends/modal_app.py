@@ -44,11 +44,13 @@ from blendercloud.backends.modal_call import EndWatch, call_key, has_ended
 from blendercloud.backends.modal_expiry import (
     STORAGES,
     expire_storages,
+    start_expiry_if_due,
     storages_named,
 )
 from blendercloud.backends.modal_links import WsgiApplication, serve_links
 from blendercloud.backends.modal_log import of_chunk, say
 from blendercloud.backends.modal_prices import container_second
+from blendercloud.backends.modal_schedule import sweep_then_expiry
 from blendercloud.backends.modal_sweep import (
     REGISTER,
     STOPPED_ON_MODAL,
@@ -497,8 +499,13 @@ def links() -> WsgiApplication:
     max_containers=1,
     schedule=modal.Period(minutes=SWEEP_MINUTES),
 )
-def sweep(register: str = REGISTER) -> dict[str, list[str]]:
-    return sweep_jobs(register_named(register))
+def sweep(register: str = REGISTER, storages: str = STORAGES) -> dict[str, list[str]]:
+    return sweep_then_expiry(
+        lambda: sweep_jobs(register_named(register)),
+        lambda: start_expiry_if_due(
+            storages_named(storages), partial(expire.spawn, storages)
+        ),
+    )
 
 
 @app.function(
@@ -509,7 +516,6 @@ def sweep(register: str = REGISTER) -> dict[str, list[str]]:
     timeout=int(EXPIRY_TIMEOUT.total_seconds()),
     scaledown_window=IDLE_SECONDS,
     max_containers=1,
-    schedule=modal.Period(days=1),
 )
 def expire(storages: str = STORAGES) -> dict[str, list[str]]:
     return expire_storages(storages_named(storages))

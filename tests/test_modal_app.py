@@ -146,7 +146,7 @@ declare = modal.App.function
 
 
 def recorded(app, *arguments, **settings):
-    cut_off[settings["name"]] = settings.get("restrict_modal_access", False)
+    cut_off[settings["name"]] = settings.get("{setting}", False)
     return declare(app, *arguments, **settings)
 
 
@@ -154,7 +154,7 @@ modal.App.function = recorded
 
 from blendercloud.backends import modal_app
 
-print(json.dumps(cut_off))
+print(json.dumps(cut_off, default=lambda schedule: str(schedule.proto_message)))
 """
 DEPLOY = """
 import sys
@@ -1537,25 +1537,41 @@ def modules_after(program: str, folder: Path) -> set[str]:
     return set(json.loads(listed.stdout))
 
 
-def test_workers_are_declared_cut_off_from_modal_and_the_job_process_is_not(
-    tmp_path: Path,
-) -> None:
+def declared_with(setting: str, folder: Path) -> dict[str, Any]:
     declared = subprocess.run(
-        [sys.executable, "-I", "-c", DECLARED],
-        cwd=tmp_path,
+        [sys.executable, "-I", "-c", DECLARED.replace("{setting}", setting)],
+        cwd=folder,
         capture_output=True,
         text=True,
         timeout=PROGRAM_SECONDS,
         check=True,
     )
+    return json.loads(declared.stdout)
 
-    assert json.loads(declared.stdout) == {
+
+def test_workers_are_declared_cut_off_from_modal_and_the_job_process_is_not(
+    tmp_path: Path,
+) -> None:
+    assert declared_with("restrict_modal_access", tmp_path) == {
         **{chunk_task_name(version): True for version in CHUNK_TASKS},
         JOB_PROCESS: False,
         LINKS_FUNCTION: False,
         SWEEP: False,
         EXPIRY: False,
     }
+
+
+def test_app_has_one_scheduled_function_and_it_is_the_sweep(tmp_path: Path) -> None:
+    scheduled = {
+        function: schedule
+        for function, schedule in declared_with("schedule", tmp_path).items()
+        if schedule
+    }
+
+    assert list(scheduled) == [SWEEP]
+    assert scheduled[SWEEP].split() == ["period", "{", "minutes:", "5", "}"]
+    time_limits = declared_with("timeout", tmp_path)
+    assert (time_limits[SWEEP], time_limits[EXPIRY]) == (4 * 60, 6 * 60 * 60)
 
 
 def test_worker_and_job_process_import_only_what_their_images_have(
