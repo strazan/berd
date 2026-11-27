@@ -297,7 +297,7 @@ bcloud deploy
 {
   "app": "blendercloud",
   "job_process": "run_job",
-  "links": "https://<workspace>--blendercloud-links.modal.run",
+  "links": "https://<workspace>--blendercloud-links.us-east.modal.run",
   "workers": {
     "5.2.5": "render_chunk_blender_5_2_5"
   }
@@ -390,7 +390,7 @@ Only the storage is on Modal. `bcloud submit` still renders on the machine it ru
 #### Links to objects in a Modal Volume
 
 ```
-https://<workspace>--blendercloud-links.modal.run/<volume>/<key>?expires=<time>&signature=<signature>
+https://<workspace>--blendercloud-links.us-east.modal.run/<volume>/<key>?expires=<time>&signature=<signature>
 ```
 
 | What a link does | How |
@@ -406,8 +406,8 @@ https://<workspace>--blendercloud-links.modal.run/<volume>/<key>?expires=<time>&
 - **The function finds everything from the address**: the Volume and its Dict by the name in the path. It serves any Volume of the workspace that has a signing key, and it holds no state.
 - **A part is read from the start.** Modal's client reads a file from its beginning only, so for a `Range` the function reads up to the first byte asked for and throws that away. Seeking far into a large video is slow.
 - **An object that only the Dict holds**, because its creator stopped before the file was written, is served like any other.
-- **Time.** The first request after a minute without one starts a container: about 5 s when it was tried. A request right after takes 1 to 2 s for a small file, most of it Modal's own calls. The container costs nothing once it has left.
-- **Modal's log of the app shows the address of each request**, signature included, to whoever has the workspace. A logged link is good until it expires, like the link itself.
+- **Time.** The first request after a minute without one starts a container: 3 to 6 s until the first byte when it was tried. A request right after takes 0.5 to 2 s for a small file, most of it the function asking Modal for the signing key and the file. Making a link takes 0.2 to 0.4 s. The container costs nothing once it has left.
+- **Modal's log of the app** has one line for each request: the method, the path, which names the Volume and the key, and the status. It leaves out the query, so no signature is logged, and the function writes nothing of its own.
 
 ### Which storage a command uses
 

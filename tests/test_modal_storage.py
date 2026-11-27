@@ -244,6 +244,20 @@ def test_signature_of_a_link_differs_for_another_volume_key_expiry_or_signing_ke
     )
 
 
+def test_key_that_signs_links_is_kept_where_no_object_can_be() -> None:
+    storage = ModalVolumeStorage("renders")
+
+    for operation in (
+        lambda: storage.get(SIGNING_KEY),
+        lambda: storage.create(SIGNING_KEY, b"mine"),
+        lambda: storage.put(SIGNING_KEY, b"mine"),
+        lambda: storage.rename(SIGNING_KEY, "jobs/a/copy"),
+        lambda: storage.link(SIGNING_KEY, LINK_LIFETIME),
+    ):
+        with pytest.raises(InvalidKeyError):
+            operation()
+
+
 def test_link_that_would_last_more_than_a_day_is_refused_before_modal_is_asked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -707,10 +721,14 @@ def test_link_of_one_volume_does_not_open_another(
         link_of_the_other = other.link("jobs/a/video/render.mp4", LINK_LIFETIME)
 
         moved = link.replace(f"/{storage.volume}/", f"/{other.volume}/")
+        nowhere = link.replace(f"/{storage.volume}/", f"/{storage.volume}-none/")
 
         assert fetched(link)[::2] == (200, storage.volume.encode())
         assert fetched(link_of_the_other)[::2] == (200, other.volume.encode())
         assert status_of(moved) == 403
+        assert fetched(nowhere)[::2] == (403, b"This link is not valid.\n")
+        assert not exists(modal.Volume.from_name(f"{storage.volume}-none"))
+        assert not exists(modal.Dict.from_name(f"{storage.volume}-none"))
         assert modal.Dict.from_name(storage.volume).get(
             SIGNING_KEY
         ) != modal.Dict.from_name(other.volume).get(SIGNING_KEY)
