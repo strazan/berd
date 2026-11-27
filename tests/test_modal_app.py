@@ -21,7 +21,12 @@ import modal
 import pytest
 from modal._utils.git_utils import get_git_commit_info
 from modal.client import _Client
-from modal.exception import ImageBuildError, InputCancellation, RemoteError
+from modal.exception import (
+    ImageBuildError,
+    InputCancellation,
+    InvalidError,
+    RemoteError,
+)
 
 from blendercloud.backends import (
     chunk_calls,
@@ -61,6 +66,7 @@ from blendercloud.backends.modal_app import (
     SWEEP,
     WORKER_PLATFORM,
     ChunkTimedOutError,
+    ScheduleLimitError,
     chunk_task_name,
     fetch_blender,
     no_checkout_for_git,
@@ -124,6 +130,12 @@ BRANCH = "branch-of-the-checkout"
 AUTHOR = "Author Of The Commit"
 AUTHOR_EMAIL = "author-of-the-commit@example.com"
 DEPLOY_SECONDS = 600
+SCHEDULE_LIMIT_OF_MODAL = (
+    "Deployment failed: reached limit of 5 scheduled functions "
+    "(# already deployed => 4, # in this app => 2).\n"
+    "Please upgrade your workspace plan and re-deploy: "
+    "https://modal.com/settings/studio/plans"
+)
 NEVER_STARTS = "never_starts"
 CANNOT_START_SECONDS = 120
 HALF_A_MINUTE = 0.5
@@ -557,7 +569,7 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
         assert storage.files.root == tmp_path / "renders"
     assert in_job_process[1] == "job-a"
     assert in_worker[1:] == ("job-a", Chunk(1, 2))
-    assert started_chunks(in_worker[0], "job-a") == {Chunk(1, 2)}
+    assert set(started_chunks(in_worker[0], "job-a")) == {Chunk(1, 2)}
     assert worker.with_those_options.calls == [
         (renders, "job-a", 1, 2, handed),
         (renders, "job-a", 3, 4, handed),
@@ -726,7 +738,7 @@ def test_job_whose_chunk_no_worker_takes_fails_at_the_start_limit_and_names_the_
             WIDE_SPEC.chunks(),
             tasks={"5.2.5": worker},
             clock=clock,
-            started=lambda: {Chunk(1, 2)},
+            started=lambda: {Chunk(1, 2): 0.0},
             start_minutes=2,
         )
 
@@ -756,7 +768,7 @@ def test_job_whose_workers_all_started_renders_past_the_start_limit(
         WIDE_SPEC.chunks(),
         tasks={"5.2.5": worker},
         clock=clock,
-        started=lambda: set(WIDE_SPEC.chunks()),
+        started=lambda: dict.fromkeys(WIDE_SPEC.chunks(), 0.0),
         start_minutes=2,
     )
 
@@ -769,15 +781,15 @@ def test_job_whose_workers_all_started_renders_past_the_start_limit(
     ("started", "reaches_the_limit"),
     [
         (None, True),
-        (lambda: {Chunk(1, 1), Chunk(2, 2), Chunk(3, 3)}, True),
-        (set, False),
+        (lambda: {Chunk(1, 1): 0.0, Chunk(2, 2): 0.0, Chunk(3, 3): 0.0}, True),
+        (dict, False),
     ],
     ids=["nobody tells", "all started", "none started"],
 )
 def test_worker_that_has_not_started_on_its_chunk_is_not_counted_as_cost(
     storage: CountsListings,
     no_pause: None,
-    started: Callable[[], set[Chunk]] | None,
+    started: Callable[[], dict[Chunk, float]] | None,
     reaches_the_limit: bool,
 ) -> None:
     spec = replace(WIDE_SPEC, frame_end=3, chunk_size=1, max_cost=0.1)
@@ -805,6 +817,40 @@ def test_worker_that_has_not_started_on_its_chunk_is_not_counted_as_cost(
     else:
         assert render() == [[], [], []]
         assert 3000 < clock.now < 4000
+
+
+def test_chunks_that_end_before_the_job_process_sees_their_start_are_counted_as_cost(
+    storage: CountsListings, no_pause: None
+) -> None:
+    spec = replace(WIDE_SPEC, frame_end=400, chunk_size=1, max_workers=1, max_cost=0.01)
+    clock = SetClock()
+    a_second_each = TakesTime(rounds=1, clock=clock, seconds_a_round=1)
+
+    def seen_only_once_they_have_ended() -> dict[Chunk, float]:
+        still_running = [call.arguments for call in a_second_each.running]
+        return {
+            Chunk(*call[2:4]): 0.9
+            for call in a_second_each.calls
+            if call not in still_running
+        }
+
+    with pytest.raises(
+        JobFailedError, match=re.escape("reached its cost limit of $0.01")
+    ):
+        render_on_workers(
+            storage,
+            "job-a",
+            None,
+            spec,
+            spec.chunks(),
+            tasks={"5.2.5": a_second_each},
+            clock=clock,
+            started=seen_only_once_they_have_ended,
+        )
+
+    assert chunk_start.LOOK_SECONDS > 1
+    assert 400 * JOB_SECOND < 0.01 < 400 * (JOB_SECOND + 0.9 * worker_second(None))
+    assert 30 < len(a_second_each.calls) < 60
 
 
 def test_job_process_fails_a_job_whose_chunks_no_worker_marks_as_started(
@@ -1297,7 +1343,7 @@ def test_worker_writes_that_it_started_on_its_chunk_before_it_renders(
     started_when_it_renders = []
 
     def render(storage: Storage, job_id: str, chunk: Chunk, **settings: Any) -> list:
-        started_when_it_renders.append(started_chunks(storage, job_id))
+        started_when_it_renders.append(set(started_chunks(storage, job_id)))
         return []
 
     rendered_chunk(storage, "job-a", Chunk(3, 4), render)
@@ -1874,6 +1920,54 @@ def test_deploy_that_modal_refuses_exits_1_with_what_modal_said(
     assert captured.err == "bcloud deploy: Image build for im-1 failed.\n"
 
 
+def test_deploy_over_the_limit_of_scheduled_functions_says_so_and_what_to_do_in_one_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def no_room(*, name: str, strategy: str) -> None:
+        raise InvalidError(SCHEDULE_LIMIT_OF_MODAL)
+
+    monkeypatch.setattr(modal_app.app, "deploy", no_room)
+    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", dict)
+
+    with pytest.raises(ScheduleLimitError) as refused:
+        modal_app.deploy("render-farm")
+    status = main(["deploy"])
+
+    assert str(refused.value) == (
+        "The Modal workspace may have 5 functions with a schedule over all its "
+        "apps, and with the app render-farm it would have more, so the app was not "
+        "deployed. Stop an app that is not needed (`modal app list`, then `modal "
+        "app stop <app>`), or move the workspace to a plan that allows more. Modal "
+        "said: Deployment failed: reached limit of 5 scheduled functions "
+        "(# already deployed => 4, # in this app => 2)."
+    )
+    captured = capsys.readouterr()
+    assert status == 1
+    assert captured.out == ""
+    assert (
+        captured.err
+        == "bcloud deploy: "
+        + str(refused.value).replace("render-farm", APP_NAME)
+        + "\n"
+    )
+
+
+def test_deploy_that_modal_refuses_for_another_reason_fails_with_what_modal_said(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    refusal = InvalidError("Cannot use `recreate` with a staged deployment")
+
+    def refuse(*, name: str, strategy: str) -> None:
+        raise refusal
+
+    monkeypatch.setattr(modal_app.app, "deploy", refuse)
+
+    with pytest.raises(InvalidError) as refused:
+        modal_app.deploy("render-farm")
+
+    assert refused.value is refusal
+
+
 def test_deploy_that_modal_never_answers_exits_1_in_time_and_says_to_deploy_again(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2004,7 +2098,7 @@ def test_job_given_to_the_deployed_app_renders_on_its_workers_and_ends_with_a_vi
     assert job_status(modal_volume_storage, job_id) == JobStatus(JobState.DONE, 4, 4)
     stored = [found.key for found in modal_volume_storage.list(job_prefix(job_id))]
     assert closed_key(job_id) in stored
-    assert started_chunks(modal_volume_storage, job_id) == set(spec.chunks())
+    assert set(started_chunks(modal_volume_storage, job_id)) == set(spec.chunks())
     modal_volume_storage.get_file(video_key(job_id), tmp_path / "render.mp4")
     assert probe_video(tmp_path / "render.mp4")["nb_read_frames"] == "4"
 
@@ -2155,7 +2249,7 @@ def test_job_whose_cut_off_worker_on_modal_cannot_start_fails_at_the_start_limit
         "within 0.5 minutes of its call, so the job was stopped."
     )
     assert 30 <= time.monotonic() - began < 60
-    assert started_chunks(storage, job_id) == set()
+    assert started_chunks(storage, job_id) == {}
 
 
 @pytest.mark.modal

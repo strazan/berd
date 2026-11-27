@@ -516,7 +516,9 @@ bcloud deploy
 
 The first deploy builds the images on Modal, which took 45 s when it was tried. After that a deploy takes about 2 s and replaces the app. A deployed app runs nothing until a job is submitted, except [the sweep](#the-sweep), a few seconds every five minutes, which costs about a cent a day, and [the expiry](#expiry-of-old-jobs) once a day. It works the same from a checkout and from an installed `bcloud`.
 
-- **The app takes one of the scheduled functions a workspace may have.** Modal limits how many functions with a schedule a workspace has deployed, over all its apps and environments: 5 on Modal's free plan, the plan this was built on, as Modal's refusal said on 27 November 2026. The app has one, the sweep, so five apps are the most there, and fewer when the workspace has other scheduled functions. A deploy over the limit fails, and Modal says: `Deployment failed: reached limit of 5 scheduled functions (# already deployed => 4, # in this app => 2). Please upgrade your workspace plan and re-deploy: https://modal.com/settings/<workspace>/plans`. Stop an app that is not needed (`modal app list`, `modal app stop <app>`), or move the workspace to a plan that allows more. The line above was seen when the app still had two scheduled functions, the sweep and the expiry.
+- **The app takes one of the scheduled functions a workspace may have.** Modal limits how many functions with a schedule a workspace has deployed, over all its apps and environments: 5 on Modal's free plan, the plan this was built on, as Modal's refusal said on 27 November 2026. The app has one, the sweep, so five apps are the most there, and fewer when the workspace has other scheduled functions. Modal refuses a deploy over the limit with `Deployment failed: reached limit of 5 scheduled functions (# already deployed => 4, # in this app => 2). Please upgrade your workspace plan and re-deploy: https://modal.com/settings/<workspace>/plans`. That refusal was seen when the app still had two scheduled functions, the sweep and the expiry.
+
+A deploy that Modal refuses because the workspace has no room for another function with a schedule ends in one line that says so and what to do, from `bcloud deploy` and from a submit that deploys: `bcloud deploy: The Modal workspace may have 5 functions with a schedule over all its apps, and with the app blendercloud it would have more, so the app was not deployed. Stop an app that is not needed (`modal app list`, then `modal app stop <app>`), or move the workspace to a plan that allows more. Modal said: Deployment failed: reached limit of 5 scheduled functions (# already deployed => 4, # in this app => 2).` The number is the one Modal names.
 
 `bcloud deploy` waits for Modal a bounded time: 60 seconds for the question which jobs have not ended, 60 seconds for the stop of each job with `--stop-jobs`, and 15 minutes for the deploy, as a deploy by `submit` does. After that it exits 1 with one line. For the deploy: `bcloud deploy: Modal did not answer within 900 seconds when the app blendercloud was deployed. Until a deploy has ended, the app on Modal may be the one from before. Run `bcloud deploy` again.` For the stop of a job: `bcloud deploy: Modal did not answer within 60 seconds when job 5f4e3d2c1b0a was to be stopped, so it may still render. Nothing was deployed. These jobs were stopped and stay cancelled: 0a1b2c3d4e5f. Run `bcloud deploy --stop-jobs` again.` With `--stop-jobs` both lines name the jobs that were stopped before Modal fell silent, and say to run the command with `--stop-jobs` again; a job that is stopped already is left as it is by that.
 
@@ -664,7 +666,7 @@ bcloud down
 
 ```json
 {
-  "workstation": "workstation",
+  "workstation": "ws-3f9a1c0b",
   "state": "running",
   "viewer": "https://<address>.w.modal.host/vnc.html?autoconnect=1&resize=scale&_modal_connect_token=<token>#password=<password>",
   "watch": "https://<address>.w.modal.host/vnc.html?autoconnect=1&resize=scale&view_only=1&_modal_connect_token=<token>#password=<password>",
@@ -683,8 +685,12 @@ bcloud down
 
 | Option | Command | Default | Sets |
 | --- | --- | --- | --- |
-| `--name NAME` | both | `workstation` | Which workstation. Each name is a workstation of its own, so two designers, or two agents with the same token, pick two names. 1 to 63 letters, digits, dots, dashes and underscores, with no dot first or last |
+| `--name NAME` | both | `BLENDERCLOUD_WORKSTATION`, then the name of this machine's workstation | Which workstation. Each name is a workstation of its own. 1 to 63 letters, digits, dots, dashes and underscores, with no dot first or last |
 
+- **Each machine has a workstation of its own.** Without a name, `bcloud up` and `bcloud down` take the name of this machine's workstation: `ws-` and 8 random hex digits, made the first time one of them needs it and kept in the file `workstation-name` in bcloud's data folder (`$XDG_DATA_HOME/blendercloud`, then `~/.local/share/blendercloud`). So two designers, or two agents on two machines with the same token, get two workstations without picking names, and `bcloud down` stops what `bcloud up` started on that machine.
+  - Machines cannot be told apart by their host name: cloud machines made from one image all have the same.
+  - The file holds one line. A name written into it by hand is taken as it is. With something else in it, or when it cannot be written, the commands say so on one line and start nothing.
+  - **When the file is lost,** the next command makes a new name, and the workstation of the old name can no longer be stopped without `--name`. It still ends by itself when nothing has been connected to it for 10 minutes, as every workstation does. `bcloud up` prints the name, and the Modal dashboard lists the sandboxes of the app `blendercloud-workstations` by name.
 - **Starting twice leaves one.** `bcloud up` for a name that is running starts nothing: it prints the links of the running workstation again, with the same passwords and a new token. Modal takes each name once, so of two `bcloud up` at the same moment one starts the sandbox and the other finds it.
 - **It ends on its own.** A workstation ends when nothing has been connected to it for 10 minutes, 8 hours after its start at the latest (`ends_at`), when Blender quits, and with `bcloud down`. Connected means a browser tab that shows it, or a command that runs in it. A tab left open keeps it running until `ends_at`.
 - **It costs while it runs,** at Modal's price for a sandbox of 2 cores and 4 GiB without a GPU, and nothing after it has ended. The app `blendercloud-workstations`, which holds the sandboxes, stays in the workspace and costs nothing.
@@ -701,7 +707,7 @@ bcloud down
 ### The Blender of a workstation as the Blender of `bcloud mcp`
 
 ```bash
-bcloud mcp --workstation workstation
+bcloud mcp --workstation ws-3f9a1c0b
 ```
 
 With `--workstation NAME`, or with `BLENDERCLOUD_WORKSTATION=NAME` in its environment, `bcloud mcp` talks to the Blender of that workstation instead of a Blender on its own machine. [`look`](agent/README.md#look) then shows the scene that is open in the workstation. `bcloud up` and `bcloud down` take the same variable as the default of `--name`, so one setting names the workstation for all three.
@@ -716,7 +722,7 @@ With `--workstation NAME`, or with `BLENDERCLOUD_WORKSTATION=NAME` in its enviro
 
 ```bash
 export BLENDERCLOUD_STORAGE=modal://scenes
-export BLENDERCLOUD_WORKSTATION=workstation
+export BLENDERCLOUD_WORKSTATION=studio
 bcloud up
 bcloud snapshot
 ```
@@ -811,7 +817,7 @@ The option wins over the variable. The tools of `bcloud mcp` have no argument fo
 - **How the cost is counted.** Modal tells no price while a job runs, so the job process counts it: every half second, the time since the last count, times the price of its own container plus the price of a worker for each chunk that is out and that a worker has started on. A worker is priced at the most it can use, 20 cores and its 8 GiB of memory, plus its GPU if the job has one: $0.00028 a second without a GPU, about $1 an hour. The prices are Modal's list prices in `blendercloud.backends.modal_prices`, read on 27 November 2026.
 - **When the limit is reached** the job process stops the chunks that render, starts no more, and the job is `failed` with `The job reached its cost limit of $1.00, and its workers were stopped.` and how to raise the limit. The frames it rendered stay. A new job starts at the first frame.
 - **The count is on the high side.** A worker that uses fewer than 20 cores is counted as if it used all, so a job can be stopped before Modal has billed its limit.
-- **A chunk that waits for a worker costs nothing in the count.** A worker is counted from the moment the job process sees that it [started on its chunk](#a-chunk-that-no-worker-starts-on), which is within 2 seconds of the worker writing so. A job whose chunks wait in line behind other jobs so keeps its whole limit for rendering. The seconds a container takes to start are not counted either.
+- **A chunk that waits for a worker costs nothing in the count.** A worker is counted from the moment it wrote that it [started on its chunk](#a-chunk-that-no-worker-starts-on). The job process sees that up to 2 seconds later, and then adds the seconds since the worker wrote it, also for a chunk that has ended by then, so a job of many short chunks is counted in full. A job whose chunks wait in line behind other jobs so keeps its whole limit for rendering. The seconds a container takes to start are not counted either.
 - **What the count leaves out.** Memory a worker uses above 8 GiB, the cores ffmpeg uses for the stitch, storage and network. The frame a worker is on when it is stopped is not finished, and the last half second is not counted.
 - **A GPU without a price is refused.** `check` refuses a GPU that `modal_prices` does not list, because a job on it could not be limited.
 - **The local backend has no limits.** Its jobs are written with `max_workers` 1 and `max_cost` null: it renders one chunk at a time, on this machine.
