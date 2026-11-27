@@ -1,12 +1,13 @@
 import json
 import os
 from dataclasses import dataclass
+from importlib.resources import files
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 import modal
 
-from blendercloud import in_workstation
+from blendercloud import blender_scripts, in_workstation
 from blendercloud.core.live_blender import (
     PORT_VARIABLE,
     BlenderError,
@@ -35,6 +36,7 @@ from blendercloud.workstation import (
 )
 
 PYTHON = "python"
+OPEN_SCENE = files(blender_scripts).joinpath("open_scene.py")
 PACKAGE_PARENT = str(PurePosixPath(SANDBOX.package).parent)
 
 
@@ -58,6 +60,11 @@ class WorkstationBlender:
 
     def run(self, code: str) -> dict[str, Any]:
         return self._checked(self._ask("run", code))["result"]
+
+    def open_scene(self, scene: Path) -> dict[str, Any]:
+        there = f"{SANDBOX.scenes}/{scene.name}"
+        self._sandbox().filesystem.copy_from_local(scene, there)
+        return self.run(f"{OPEN_SCENE.read_text()}\n\nresult = open_scene({there!r})\n")
 
     def save_snapshot(
         self, storage: Storage, *, project: Path | None = None, force: bool = False
@@ -163,6 +170,10 @@ OF_THIS_PROCESS = Choice()
 
 def use_workstation(name: str | None) -> None:
     OF_THIS_PROCESS.workstation = name
+
+
+def open_scene(name: str, scene: Path) -> dict[str, Any]:
+    return WorkstationBlender(name).open_scene(scene)
 
 
 def chosen_blender(workstation: str | None = None) -> LiveBlender | WorkstationBlender:

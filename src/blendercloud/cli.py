@@ -55,7 +55,7 @@ from blendercloud.workstation import (
     WorkstationError,
     workstation_name,
 )
-from blendercloud.workstation_blender import use_workstation
+from blendercloud.workstation_blender import open_scene, use_workstation
 
 PREVIEW_FOLDER = "blendercloud-previews"
 WHERE_A_JOB_RENDERS = (
@@ -359,7 +359,7 @@ def command_line() -> argparse.ArgumentParser:
     blender_addon.add_command(blender_executable.add_command(commands))
     add_render_commands(commands)
     modal_deploy.add_command(commands)
-    workstation.add_commands(commands)
+    workstation.add_commands(commands, open_scene)
     return parser
 
 

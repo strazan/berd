@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 import uuid
@@ -60,6 +61,19 @@ import bpy
 
 bpy.data.objects["Cube"].location.z = 2.5
 result = {"z": bpy.data.objects["Cube"].location.z}
+"""
+OBJECTS_AND_FILE = """
+import bpy
+
+result = {
+    "objects": sorted(found.name for found in bpy.data.objects),
+    "file": bpy.data.filepath,
+}
+"""
+DROP_THE_IMAGE_FROM_BESIDE_THE_SCENE = """
+import bpy
+
+bpy.data.images.remove(bpy.data.images["beside"])
 """
 SET_THE_RANGE = """
 import bpy
@@ -185,9 +199,20 @@ class ProcessOnThisMachine:
         return self.run().returncode
 
 
+class FilesOnThisMachine:
+    def __init__(self) -> None:
+        self.copied: list[tuple[Path, str]] = []
+
+    def copy_from_local(self, local_path: Path, remote_path: str) -> None:
+        self.copied.append((local_path, remote_path))
+        Path(remote_path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(local_path, remote_path)
+
+
 class SandboxOnThisMachine:
     def __init__(self, port: int) -> None:
         self.port = port
+        self.filesystem = FilesOnThisMachine()
         self.asked: list[tuple[tuple[str, ...], dict[str, Any]]] = []
         self.processes: list[ProcessOnThisMachine] = []
 
@@ -450,6 +475,140 @@ def test_workstation_commands_take_their_name_from_the_setting_of_the_workstatio
     main([command, "--name", "bert"])
 
     assert names == ["agent-1", "bert"]
+
+
+@pytest.fixture
+def sandbox_for_scenes(
+    blender_that_opens_scenes: LiveBlender,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> SandboxOnThisMachine:
+    here = SandboxOnThisMachine(blender_that_opens_scenes.port)
+    found = {(APP_NAME, "bert"): here}
+    monkeypatch.setattr(
+        workstation_blender, "running", lambda app, name: found.get((app, name))
+    )
+    machine = replace(SANDBOX, scenes=str(tmp_path / "scenes of the workstation"))
+    monkeypatch.setattr(workstation_blender, "SANDBOX", machine)
+    return here
+
+
+def test_scene_file_is_copied_into_the_workstation_and_opened_there(
+    sandbox_for_scenes: SandboxOnThisMachine, scene_with_a_monkey: Path
+) -> None:
+    there = f"{workstation_blender.SANDBOX.scenes}/monkey.blend"
+
+    opened = WorkstationBlender("bert").open_scene(scene_with_a_monkey)
+
+    assert sandbox_for_scenes.filesystem.copied == [(scene_with_a_monkey, there)]
+    assert Path(there).read_bytes() == scene_with_a_monkey.read_bytes()
+    assert {key: opened[key] for key in opened if key != "missing_files"} == {
+        "file": there,
+        "engine": "CYCLES",
+        "frame_start": 3,
+        "frame_end": 8,
+        "resolution": [320, 180],
+    }
+    assert WorkstationBlender("bert").run(OBJECTS_AND_FILE) == {
+        "objects": ["Camera", "Cube", "Light", "Suzanne"],
+        "file": there,
+    }
+    assert SANDBOX.scenes == "/root/scenes"
+
+
+def test_files_the_scene_takes_from_beside_it_are_named_and_packed_ones_are_not(
+    sandbox_for_scenes: SandboxOnThisMachine, scene_with_a_monkey: Path
+) -> None:
+    assert scene_with_a_monkey.with_name("wood.png").is_file()
+
+    opened = WorkstationBlender("bert").open_scene(scene_with_a_monkey)
+
+    assert opened["missing_files"] == [f"{workstation_blender.SANDBOX.scenes}/wood.png"]
+
+
+def test_file_that_is_no_scene_leaves_open_what_was_open_and_says_what_blender_said(
+    sandbox_for_scenes: SandboxOnThisMachine,
+    scene_with_a_monkey: Path,
+    tmp_path: Path,
+) -> None:
+    WorkstationBlender("bert").open_scene(scene_with_a_monkey)
+    before = WorkstationBlender("bert").run(OBJECTS_AND_FILE)
+    no_scene = tmp_path / "notes.blend"
+    no_scene.write_text("not a scene")
+
+    with pytest.raises(BlenderError) as failure:
+        WorkstationBlender("bert").open_scene(no_scene)
+
+    assert "notes.blend" in str(failure.value)
+    assert WorkstationBlender("bert").run(OBJECTS_AND_FILE) == before
+
+
+def test_scene_is_opened_in_no_workstation_that_does_not_run(
+    sandbox_for_scenes: SandboxOnThisMachine, scene_with_a_monkey: Path
+) -> None:
+    with pytest.raises(BlenderUnreachableError, match="No workstation named ernie"):
+        WorkstationBlender("ernie").open_scene(scene_with_a_monkey)
+
+    assert sandbox_for_scenes.filesystem.copied == []
+
+
+def test_up_command_with_a_scene_opens_it_in_the_workstation_it_started(
+    sandbox_for_scenes: SandboxOnThisMachine,
+    scene_with_a_monkey: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    started = {"workstation": "bert", "state": "running"}
+    monkeypatch.setattr(workstation, "up", lambda name, volume: dict(started))
+
+    status = main(["up", "--name", "bert", "--scene", str(scene_with_a_monkey)])
+
+    assert status == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["scene"]["file"] == (
+        f"{workstation_blender.SANDBOX.scenes}/monkey.blend"
+    )
+    assert {key: printed[key] for key in started} == started
+    assert list(printed) == [*started, "scene"]
+
+
+def test_up_command_without_a_scene_opens_none(
+    sandbox_for_scenes: SandboxOnThisMachine,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    started = {"workstation": "bert", "state": "running"}
+    monkeypatch.setattr(workstation, "up", lambda name, volume: dict(started))
+
+    assert main(["up", "--name", "bert"]) == 0
+
+    assert json.loads(capsys.readouterr().out) == started
+    assert sandbox_for_scenes.asked == []
+    assert sandbox_for_scenes.filesystem.copied == []
+
+
+@pytest.mark.parametrize("what", ["nothing", "a folder"])
+def test_up_command_starts_no_workstation_for_a_scene_that_is_no_file(
+    what: str,
+    sandbox_for_scenes: SandboxOnThisMachine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    scene = tmp_path / "scene.blend"
+    if what == "a folder":
+        scene.mkdir()
+    monkeypatch.setattr(workstation, "up", lambda name, volume: pytest.fail("It ran."))
+
+    status = main(["up", "--name", "bert", "--scene", str(scene)])
+
+    captured = capsys.readouterr()
+    assert status == 1
+    assert captured.out == ""
+    assert captured.err == (
+        f"bcloud up: {scene} is not a file on this machine, so there is no scene "
+        "to open. No workstation was started.\n"
+    )
 
 
 @dataclass(frozen=True)
@@ -775,8 +934,8 @@ def test_app() -> Iterator[str]:
 
 
 @pytest.mark.modal
-def test_blender_of_a_workstation_on_modal_takes_python_shows_and_saves_what_it_did(
-    test_app: str, modal_volume_storage: ModalVolumeStorage
+def test_blender_of_a_workstation_on_modal_opens_a_scene_takes_python_shows_and_saves(
+    test_app: str, modal_volume_storage: ModalVolumeStorage, scene_with_a_monkey: Path
 ) -> None:
     storage = modal_volume_storage
     started = workstation.up(
@@ -784,11 +943,27 @@ def test_blender_of_a_workstation_on_modal_takes_python_shows_and_saves_what_it_
     )
     blender = WorkstationBlender("bert", test_app)
 
+    opened = blender.open_scene(scene_with_a_monkey)
+    objects = blender.run(OBJECTS_AND_FILE)
+    blender.run(DROP_THE_IMAGE_FROM_BESIDE_THE_SCENE)
     moved = blender.run(MOVE_THE_CUBE)
     seen = look("viewport", blender)
     manifest = blender.save_snapshot(storage)
 
     assert started["storage"] == f"modal://{storage.volume}"
+    assert opened == {
+        "file": "/root/scenes/monkey.blend",
+        "engine": "CYCLES",
+        "frame_start": 3,
+        "frame_end": 8,
+        "resolution": [320, 180],
+        "missing_files": ["/root/scenes/wood.png"],
+    }
+    assert objects == {
+        "objects": ["Camera", "Cube", "Light", "Suzanne"],
+        "file": "/root/scenes/monkey.blend",
+    }
+    assert (manifest.frame_start, manifest.frame_end) == (3, 8)
     assert moved == {"z": 2.5}
     assert seen.image.startswith(JPEG_MAGIC)
     saved = f"snapshots/{manifest.snapshot_id}"

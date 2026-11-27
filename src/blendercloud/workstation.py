@@ -9,6 +9,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any
@@ -58,6 +59,9 @@ class WorkstationError(Exception):
     pass
 
 
+OpenScene = Callable[[str, Path], dict[str, Any]]
+
+
 def workstation_image(blender: PinnedBlender) -> modal.Image:
     pinned = [f"{name}=={version(name)}" for name in SNAPSHOT_TOOLS]
     return with_the_package(
@@ -78,6 +82,7 @@ class Machine:
     viewer_port: int = 6080
     blender_port: int = 9876
     storage: str = "/mnt/blendercloud"
+    scenes: str = "/root/scenes"
 
     @property
     def passwords_file(self) -> str:
@@ -348,10 +353,22 @@ def volume_of_the_storage() -> str | None:
     return storage.volume if isinstance(storage, ModalVolumeStorage) else None
 
 
-def run_up(options: argparse.Namespace) -> int:
+def started(name: str, scene: Path | None, open_scene: OpenScene) -> dict[str, Any]:
+    if scene is not None and not scene.is_file():
+        raise WorkstationError(
+            f"{scene} is not a file on this machine, so there is no scene to open. "
+            "No workstation was started."
+        )
+    result = up(name, volume=volume_of_the_storage())
+    if scene is not None:
+        result["scene"] = open_scene(name, scene)
+    return result
+
+
+def run_up(open_scene: OpenScene, options: argparse.Namespace) -> int:
     return report(
         "up",
-        lambda: up(options.name or default_name(), volume=volume_of_the_storage()),
+        lambda: started(options.name or default_name(), options.scene, open_scene),
     )
 
 
@@ -359,10 +376,10 @@ def run_down(options: argparse.Namespace) -> int:
     return report("down", lambda: down(options.name or default_name()))
 
 
-def add_commands(commands: Any) -> None:
+def add_commands(commands: Any, open_scene: OpenScene) -> None:
     idle_minutes = IDLE // timedelta(minutes=1)
     lifetime_hours = LIFETIME // timedelta(hours=1)
-    started = commands.add_parser(
+    up_command = commands.add_parser(
         "up",
         help="start a workstation on Modal: Blender with a window, seen in a browser",
         description=(
@@ -376,8 +393,19 @@ def add_commands(commands: Any) -> None:
             "Blender quits, and with bcloud down. It costs while it runs."
         ),
     )
-    started.set_defaults(run=run_up)
-    stopped = commands.add_parser(
+    up_command.set_defaults(run=partial(run_up, open_scene))
+    up_command.add_argument(
+        "--scene",
+        type=Path,
+        metavar="FILE",
+        help=(
+            "a .blend file on this machine to open in the workstation, in place of "
+            "what is open there. Only this file is sent: files it takes from "
+            "beside it, such as textures and linked libraries, are missing there "
+            "unless they are packed into it"
+        ),
+    )
+    down_command = commands.add_parser(
         "down",
         help="stop a workstation on Modal",
         description=(
@@ -385,8 +413,8 @@ def add_commands(commands: Any) -> None:
             "outside it is lost."
         ),
     )
-    stopped.set_defaults(run=run_down)
-    for command in (started, stopped):
+    down_command.set_defaults(run=run_down)
+    for command in (up_command, down_command):
         command.add_argument(
             "--name",
             type=workstation_name,
