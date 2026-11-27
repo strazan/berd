@@ -9,6 +9,7 @@ from blendercloud.core.job import (
     JobSpec,
     cancel_key,
     error_key,
+    frames_prefix,
     job_prefix,
     new_job_id,
     spec_key,
@@ -19,7 +20,7 @@ from blendercloud.core.storage import (
     ObjectNotFoundError,
     Storage,
 )
-from blendercloud.worker.stitch import stitch, tell_nobody
+from blendercloud.worker.stitch import FetchedFrames, stitch, tell_nobody
 
 CANCEL = b"cancel"
 RESULT = b"result"
@@ -94,11 +95,24 @@ def mark_if_cancelled(storage: Storage, job_id: str) -> None:
 
 
 class StagingStorage:
-    def __init__(self, storage: Storage, job_id: str, staged_video_key: str) -> None:
+    def __init__(
+        self,
+        storage: Storage,
+        job_id: str,
+        staged_video_key: str,
+        frames_from: Storage | None = None,
+    ) -> None:
         self._storage = storage
         self._video_key = video_key(job_id)
         self._error_key = error_key(job_id)
         self._staged_video_key = staged_video_key
+        self._frames = frames_prefix(job_id)
+        self._frames_from = frames_from or storage
+
+    def get(self, key: str) -> bytes:
+        if key.startswith(self._frames):
+            return self._frames_from.get(key)
+        return self._storage.get(key)
 
     def put(self, key: str, data: bytes) -> None:
         if key != self._error_key:
@@ -119,12 +133,15 @@ def stitch_staged(
     ffmpeg: Path | str,
     staged_video_key: str,
     tell: Callable[[str], object] = tell_nobody,
+    frames_from: Storage | None = None,
+    fetched: FetchedFrames | None = None,
 ) -> None:
     stitch(
-        StagingStorage(storage, job_id, staged_video_key),
+        StagingStorage(storage, job_id, staged_video_key, frames_from),
         job_id,
         ffmpeg=ffmpeg,
         tell=tell,
+        fetched=fetched,
     )
 
 

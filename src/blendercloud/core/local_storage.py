@@ -67,11 +67,6 @@ class LocalFolderStorage:
     def get(self, key: str) -> bytes:
         return self._existing_path(key).read_bytes()
 
-    def local_file(self, key: str) -> Path | None:
-        """The file that holds the object, for a reader on this machine."""
-        path = self._path(key)
-        return path if path.is_file() else None
-
     def get_file(self, key: str, destination: Path) -> None:
         shutil.copyfile(self._existing_path(key), destination)
 

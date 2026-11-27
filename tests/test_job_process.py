@@ -26,10 +26,13 @@ from blendercloud.core.job import (
     JobState,
     JobStatus,
     cancel_key,
+    frame_key,
+    spec_key,
     video_key,
 )
 from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.storage import ObjectNotFoundError, StoredObject
+from blendercloud.worker.stitch import StitchError
 
 NO_FFMPEG = "ffmpeg-must-not-start"
 SPEC = JobSpec(
@@ -49,6 +52,16 @@ class RecordsWrites(LocalFolderStorage):
     def put(self, key: str, data: bytes) -> None:
         self.written.append(key)
         super().put(key, data)
+
+
+class RecordsReads(LocalFolderStorage):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.read: list[str] = []
+
+    def get(self, key: str) -> bytes:
+        self.read.append(key)
+        return super().get(key)
 
 
 class RecordsRequests(LocalFolderStorage):
@@ -156,6 +169,30 @@ def test_stitch_a_backend_starts_for_a_cancelled_job_is_refused_and_writes_nothi
 
     assert [stored.key for stored in storage.list()] == before
     assert job_status(storage, job_id) == JobStatus(JobState.CANCELLED, 0, 2)
+
+
+def test_stitch_a_backend_starts_can_read_the_frames_from_another_storage(
+    tmp_path: Path,
+) -> None:
+    storage = RecordsReads(tmp_path / "storage")
+    frames_from = RecordsReads(tmp_path / "storage")
+    job_id = open_job(storage, SPEC)
+    for frame in SPEC.frames:
+        storage.put(frame_key(job_id, frame), b"not an image")
+
+    with pytest.raises(StitchError, match="2 of 2 frames cannot be used"):
+        stitch_staged(
+            storage,
+            job_id,
+            NO_FFMPEG,
+            new_staged_video_key(job_id),
+            frames_from=frames_from,
+        )
+
+    frames = [frame_key(job_id, frame) for frame in SPEC.frames]
+    assert sorted(frames_from.read) == frames
+    assert [key for key in storage.read if key in frames] == []
+    assert spec_key(job_id) in storage.read
 
 
 def test_cancel_of_a_job_that_has_its_video_claims_and_marks_nothing(

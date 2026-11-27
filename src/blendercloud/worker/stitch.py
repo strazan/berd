@@ -1,6 +1,6 @@
 import subprocess
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
@@ -47,7 +47,7 @@ MAX_FRAME_RATE_DENOMINATOR = 1001
 MAX_LISTED = 10
 LOG_TAIL_LINES = 20
 PROGRESS_FRAME_PREFIX = "frame="
-FETCHED_AT_ONCE = 16
+FETCHED_AT_ONCE = 8
 VIDEO_STARTS = "the video starts"
 FRAMES_FETCHED = "the frames are fetched"
 VIDEO_ENCODED = "the video is encoded"
@@ -62,12 +62,41 @@ def tell_nobody(what: str) -> None:
     pass
 
 
+class FetchedFrames:
+    """Frames of a job in a folder on this machine, fetched a few at a time."""
+
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+        self.sizes: dict[int, tuple[int, int]] = {}
+        self.unusable: dict[int, PngError] = {}
+
+    def fetch(self, storage: Storage, job_id: str, frames: Iterable[int]) -> None:
+        def fetch(frame: int) -> tuple[int, tuple[int, int] | PngError]:
+            data = storage.get(frame_key(job_id, frame))
+            try:
+                size = png_size(data)
+            except PngError as error:
+                return frame, error
+            (self.directory / frame_name(frame)).write_bytes(data)
+            return frame, size
+
+        wanted = [frame for frame in frames if frame not in self.sizes]
+        with ThreadPoolExecutor(FETCHED_AT_ONCE) as pool:
+            for frame, fetched in pool.map(fetch, wanted):
+                if isinstance(fetched, PngError):
+                    self.unusable[frame] = fetched
+                else:
+                    self.sizes[frame] = fetched
+                    self.unusable.pop(frame, None)
+
+
 def stitch(
     storage: Storage,
     job_id: str,
     *,
     ffmpeg: Path | str = "ffmpeg",
     tell: Callable[[str], object] = tell_nobody,
+    fetched: FetchedFrames | None = None,
 ) -> str:
     spec = JobSpec.from_json(storage.get(spec_key(job_id)))
     if is_cancelled(storage, job_id):
@@ -75,10 +104,11 @@ def stitch(
     tell(VIDEO_STARTS)
     try:
         with tempfile.TemporaryDirectory() as directory:
-            fetch_frames(storage, job_id, spec, Path(directory))
+            fetched = fetched or FetchedFrames(Path(directory))
+            fetch_frames(storage, job_id, spec, fetched)
             tell(FRAMES_FETCHED)
             video = Path(directory) / VIDEO_NAME
-            encode(ffmpeg, spec, Path(directory), video)
+            encode(ffmpeg, spec, fetched.directory, video)
             tell(VIDEO_ENCODED)
             storage.put_file(video_key(job_id), video)
             tell(VIDEO_STORED)
@@ -96,7 +126,9 @@ def is_cancelled(storage: Storage, job_id: str) -> bool:
     return True
 
 
-def fetch_frames(storage: Storage, job_id: str, spec: JobSpec, directory: Path) -> None:
+def fetch_frames(
+    storage: Storage, job_id: str, spec: JobSpec, fetched: FetchedFrames
+) -> None:
     keys = [stored.key for stored in storage.list(frames_prefix(job_id))]
     present = rendered_frames(job_id, spec, keys)
     missing = [str(frame) for frame in spec.frames if frame not in present]
@@ -105,30 +137,14 @@ def fetch_frames(storage: Storage, job_id: str, spec: JobSpec, directory: Path) 
             f"{len(missing)} of {len(spec.frames)} frames are missing: "
             + listed(missing)
         )
-    on_this_machine = getattr(storage, "local_file", lambda key: None)
-
-    def fetch(frame: int) -> tuple[int, int] | PngError:
-        key = frame_key(job_id, frame)
-        stored = on_this_machine(key)
-        data = stored.read_bytes() if stored else storage.get(key)
-        try:
-            size = png_size(data)
-        except PngError as error:
-            return error
-        if stored:
-            (directory / frame_name(frame)).symlink_to(stored)
-        else:
-            (directory / frame_name(frame)).write_bytes(data)
-        return size
-
-    with ThreadPoolExecutor(FETCHED_AT_ONCE) as pool:
-        fetched = list(pool.map(fetch, spec.frames))
+    fetched.fetch(storage, job_id, spec.frames)
     problems = []
     video_size = None
-    for frame, size in zip(spec.frames, fetched, strict=True):
-        if isinstance(size, PngError):
-            problems.append(f"frame {frame} {size}")
+    for frame in spec.frames:
+        if frame in fetched.unusable:
+            problems.append(f"frame {frame} {fetched.unusable[frame]}")
             continue
+        size = fetched.sizes[frame]
         video_size = video_size or size
         if size != video_size:
             problems.append(
