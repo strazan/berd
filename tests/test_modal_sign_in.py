@@ -14,9 +14,11 @@ from blendercloud.core.modal_sign_in import (
     TOKEN_REFUSED,
     no_token,
     not_signed_in,
+    token_found,
 )
+from blendercloud.core.modal_storage import ModalStorageError
 from blendercloud.core.snapshot import SnapshotError
-from blendercloud.core.storage_setting import STORAGE_VARIABLE
+from blendercloud.core.storage_setting import STORAGE_VARIABLE, storage_named
 from blendercloud.operations import OperationError
 from blendercloud.workstation import WORKSTATION_VARIABLE
 
@@ -89,7 +91,30 @@ def test_with_one_of_the_two_variables_the_line_names_the_one_that_is_missing(
     assert value not in line
 
 
-def test_variable_that_is_set_and_empty_counts_as_not_set(
+def token_in_modals_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    profile = {"token_id": "ak-in-the-file", "token_secret": "as-in-the-file"}
+    monkeypatch.setattr(modal.config, "_user_config", {"studio": profile})
+    monkeypatch.setattr(modal.config, "_profile", "studio")
+
+
+@pytest.mark.parametrize("name", ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"])
+def test_variable_that_is_set_and_empty_is_named_as_set_and_empty_with_the_way_out(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(name, "")
+
+    line = not_signed_in(AuthError(WHAT_MODAL_SAYS_WITHOUT_A_TOKEN))
+
+    assert line == (
+        f"No Modal token was found: {name} is set in the environment bcloud was "
+        f"started with and is empty. Give {name} a value, or unset it; "
+        "`bcloud setup` then says whether Modal is set up. An AI client that is "
+        "running then has to start its server again."
+    )
+    assert "not set" not in line
+
+
+def test_empty_variable_beside_one_with_a_value_is_the_one_that_is_named(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("MODAL_TOKEN_ID", "ak-of-this-machine")
@@ -98,8 +123,88 @@ def test_variable_that_is_set_and_empty_counts_as_not_set(
     line = not_signed_in(AuthError(WHAT_MODAL_SAYS_WITHOUT_A_TOKEN))
 
     assert line.startswith(
+        "No Modal token was found: MODAL_TOKEN_SECRET is set in the environment "
+        "bcloud was started with and is empty. Give MODAL_TOKEN_SECRET a value, or "
+        "unset it; "
+    )
+    assert "ak-of-this-machine" not in line
+
+
+def test_both_variables_set_and_empty_are_named_in_one_line_and_not_as_not_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MODAL_TOKEN_ID", "")
+    monkeypatch.setenv("MODAL_TOKEN_SECRET", "")
+
+    line = not_signed_in(AuthError(WHAT_MODAL_SAYS_WITHOUT_A_TOKEN))
+
+    assert line == (
+        "No Modal token was found: MODAL_TOKEN_ID and MODAL_TOKEN_SECRET are set in "
+        "the environment bcloud was started with and are empty. Give them values, "
+        "or unset them; `bcloud setup` then says whether Modal is set up. An AI "
+        "client that is running then has to start its server again."
+    )
+    assert "\n" not in line
+    assert "not set" not in line and "not both set" not in line
+
+
+@pytest.mark.parametrize(
+    ("empty", "named"),
+    [
+        (["MODAL_TOKEN_ID"], "MODAL_TOKEN_ID is"),
+        (["MODAL_TOKEN_SECRET"], "MODAL_TOKEN_SECRET is"),
+        (
+            ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"],
+            "MODAL_TOKEN_ID and MODAL_TOKEN_SECRET are",
+        ),
+    ],
+)
+def test_empty_variable_is_said_to_hide_the_token_that_modals_config_holds(
+    empty: list[str], named: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token_in_modals_config(monkeypatch)
+    for name in empty:
+        monkeypatch.setenv(name, "")
+
+    assert not token_found()
+    line = not_signed_in(AuthError(WHAT_MODAL_SAYS_WITHOUT_A_TOKEN))
+
+    assert line.startswith(
+        f"No Modal token was found: {named} set in the environment bcloud was "
+        f"started with and {named.split()[-1]} empty, which hides the token in "
+        "Modal's config. Give "
+    )
+    assert "in-the-file" not in line
+
+
+def test_storage_in_a_modal_volume_names_the_empty_variable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MODAL_TOKEN_SECRET", "")
+
+    with pytest.raises(ModalStorageError) as refused:
+        storage_named("modal://renders").get("jobs/a/job.json")
+
+    assert str(refused.value) == no_token()
+    assert "MODAL_TOKEN_SECRET is set" in str(refused.value)
+    assert "and is empty" in str(refused.value)
+
+
+@pytest.mark.parametrize("tool", TOOLS_THAT_REACH_THE_WORKSTATION)
+def test_tool_that_uses_a_named_workstation_names_the_empty_variable(
+    tool: Callable[[], Awaitable[Any]],
+    workstation_named: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(STORAGE_VARIABLE, "modal://scenes")
+    monkeypatch.setenv("MODAL_TOKEN_ID", "")
+
+    with pytest.raises(OperationError) as refused:
+        asyncio.run(tool())
+
+    assert str(refused.value).startswith(
         "No Modal token was found: MODAL_TOKEN_ID is set in the environment bcloud "
-        "was started with and MODAL_TOKEN_SECRET is not, "
+        "was started with and is empty. "
     )
 
 
