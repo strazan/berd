@@ -82,7 +82,7 @@ def is_cancelled(storage: Storage, job_id: str) -> bool:
 
 
 def mark_if_cancelled(storage: Storage, job_id: str) -> None:
-    if is_cancelled(storage, job_id):
+    if is_cancelled(storage, job_id) and content(storage, cancel_key(job_id)) is None:
         storage.put(cancel_key(job_id), b"")
 
 
