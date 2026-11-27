@@ -89,5 +89,10 @@ def test_only_one_module_of_the_package_builds_a_storage() -> None:
         )
     )
 
-    assert {"LocalFolderStorage", "AzureBlobStorage", "ModalVolumeStorage"} <= storages
+    assert {
+        "LocalFolderStorage",
+        "AzureBlobStorage",
+        "ModalVolumeStorage",
+        "MountedVolumeStorage",
+    } <= storages
     assert builds_one == ["core/storage_setting.py"]
