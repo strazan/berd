@@ -17,7 +17,7 @@ from blendercloud import (
     workstation_tools,
 )
 from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
-from blendercloud.core.modal_sign_in import NO_TOKEN
+from blendercloud.core.modal_sign_in import NO_TOKEN, token_found
 from blendercloud.core.storage_setting import STORAGE_VARIABLE
 from blendercloud.operations import OperationError
 from blendercloud.workstation import (
@@ -321,7 +321,7 @@ def test_tool_without_a_modal_token_makes_no_name_and_says_the_one_line_of_the_t
     monkeypatch: pytest.MonkeyPatch,
     tool: str,
 ) -> None:
-    monkeypatch.setattr(workstation, "token_found", lambda: False)
+    monkeypatch.setattr(workstation, "token_found", token_found)
 
     with pytest.raises(ToolError) as failure:
         asyncio.run(mcp_server.server.call_tool(tool, {}))

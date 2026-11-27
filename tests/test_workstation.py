@@ -42,7 +42,7 @@ from blendercloud.backends.modal_prices import (
 from blendercloud.cli import main
 from blendercloud.core.blender_lock import pinned_blenders
 from blendercloud.core.live_blender import LiveBlender
-from blendercloud.core.modal_sign_in import NO_TOKEN, VARIABLES
+from blendercloud.core.modal_sign_in import NO_TOKEN, token_found
 from blendercloud.core.storage_setting import STORAGE_VARIABLE
 from blendercloud.workstation import (
     APP_NAME,
@@ -1333,10 +1333,10 @@ def test_workstation_whose_name_file_is_lost_still_ends_when_idle(
 
 
 @pytest.fixture
-def machine_without_a_modal_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(workstation, "token_found", lambda: False)
-    for name in VARIABLES:
-        monkeypatch.delenv(name, raising=False)
+def machine_without_a_modal_token(
+    machine_has_a_modal_token: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(workstation, "token_found", token_found)
 
 
 @pytest.mark.usefixtures("machine_without_a_modal_token")
