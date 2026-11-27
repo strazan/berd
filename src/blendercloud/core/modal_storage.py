@@ -591,6 +591,9 @@ class MountedVolumeStorage:
             return self.files.get(key)
         return self.through_modal._created(key)
 
+    def local_file(self, key: str) -> Path | None:
+        return self.files.local_file(key) if self._is_on_the_mount(key) else None
+
     def get_file(self, key: str, destination: Path) -> None:
         if self._is_on_the_mount(key):
             self.files.get_file(key, destination)

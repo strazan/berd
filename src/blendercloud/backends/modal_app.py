@@ -368,7 +368,9 @@ def render_and_stitch(
     staged_video_key = new_staged_video_key(job_id)
     for _ in range(ATTEMPTS):
         try:
-            stitch_staged(storage, job_id, ffmpeg, staged_video_key)
+            stitch_staged(
+                storage, job_id, ffmpeg, staged_video_key, partial(say, job_id)
+            )
         except Exception as error:
             failure = reason_of(error)
         else:

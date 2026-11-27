@@ -1,6 +1,7 @@
 import subprocess
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
 
@@ -46,22 +47,41 @@ MAX_FRAME_RATE_DENOMINATOR = 1001
 MAX_LISTED = 10
 LOG_TAIL_LINES = 20
 PROGRESS_FRAME_PREFIX = "frame="
+FETCHED_AT_ONCE = 16
+VIDEO_STARTS = "the video starts"
+FRAMES_FETCHED = "the frames are fetched"
+VIDEO_ENCODED = "the video is encoded"
+VIDEO_STORED = "the video is stored"
 
 
 class StitchError(Exception):
     pass
 
 
-def stitch(storage: Storage, job_id: str, *, ffmpeg: Path | str = "ffmpeg") -> str:
+def tell_nobody(what: str) -> None:
+    pass
+
+
+def stitch(
+    storage: Storage,
+    job_id: str,
+    *,
+    ffmpeg: Path | str = "ffmpeg",
+    tell: Callable[[str], object] = tell_nobody,
+) -> str:
     spec = JobSpec.from_json(storage.get(spec_key(job_id)))
     if is_cancelled(storage, job_id):
         raise JobError(f"Job {job_id} is cancelled, and a cancelled job gets no video")
+    tell(VIDEO_STARTS)
     try:
         with tempfile.TemporaryDirectory() as directory:
             fetch_frames(storage, job_id, spec, Path(directory))
+            tell(FRAMES_FETCHED)
             video = Path(directory) / VIDEO_NAME
             encode(ffmpeg, spec, Path(directory), video)
+            tell(VIDEO_ENCODED)
             storage.put_file(video_key(job_id), video)
+            tell(VIDEO_STORED)
     except StitchError as error:
         storage.put(error_key(job_id), str(error).encode())
         raise
@@ -85,14 +105,29 @@ def fetch_frames(storage: Storage, job_id: str, spec: JobSpec, directory: Path) 
             f"{len(missing)} of {len(spec.frames)} frames are missing: "
             + listed(missing)
         )
-    problems = []
-    video_size = None
-    for frame in spec.frames:
-        data = storage.get(frame_key(job_id, frame))
+    on_this_machine = getattr(storage, "local_file", lambda key: None)
+
+    def fetch(frame: int) -> tuple[int, int] | PngError:
+        key = frame_key(job_id, frame)
+        stored = on_this_machine(key)
+        data = stored.read_bytes() if stored else storage.get(key)
         try:
             size = png_size(data)
         except PngError as error:
-            problems.append(f"frame {frame} {error}")
+            return error
+        if stored:
+            (directory / frame_name(frame)).symlink_to(stored)
+        else:
+            (directory / frame_name(frame)).write_bytes(data)
+        return size
+
+    with ThreadPoolExecutor(FETCHED_AT_ONCE) as pool:
+        fetched = list(pool.map(fetch, spec.frames))
+    problems = []
+    video_size = None
+    for frame, size in zip(spec.frames, fetched, strict=True):
+        if isinstance(size, PngError):
+            problems.append(f"frame {frame} {size}")
             continue
         video_size = video_size or size
         if size != video_size:
@@ -100,7 +135,6 @@ def fetch_frames(storage: Storage, job_id: str, spec: JobSpec, directory: Path) 
                 f"frame {frame} is {size[0]}x{size[1]} "
                 f"where earlier frames are {video_size[0]}x{video_size[1]}"
             )
-        (directory / frame_name(frame)).write_bytes(data)
     if problems:
         raise StitchError(
             f"{len(problems)} of {len(spec.frames)} frames cannot be used: "

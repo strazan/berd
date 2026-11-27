@@ -19,7 +19,7 @@ from blendercloud.core.storage import (
     ObjectNotFoundError,
     Storage,
 )
-from blendercloud.worker.stitch import stitch
+from blendercloud.worker.stitch import stitch, tell_nobody
 
 CANCEL = b"cancel"
 RESULT = b"result"
@@ -114,9 +114,18 @@ class StagingStorage:
 
 
 def stitch_staged(
-    storage: Storage, job_id: str, ffmpeg: Path | str, staged_video_key: str
+    storage: Storage,
+    job_id: str,
+    ffmpeg: Path | str,
+    staged_video_key: str,
+    tell: Callable[[str], object] = tell_nobody,
 ) -> None:
-    stitch(StagingStorage(storage, job_id, staged_video_key), job_id, ffmpeg=ffmpeg)
+    stitch(
+        StagingStorage(storage, job_id, staged_video_key),
+        job_id,
+        ffmpeg=ffmpeg,
+        tell=tell,
+    )
 
 
 def open_job(storage: Storage, job: JobSpec) -> str:
