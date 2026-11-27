@@ -1,7 +1,7 @@
 import json
 import os
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import modal
@@ -13,12 +13,24 @@ from blendercloud.core.live_blender import (
     BlenderUnreachableError,
     LiveBlender,
 )
+from blendercloud.core.modal_storage import ModalVolumeStorage
+from blendercloud.core.snapshot import (
+    MANIFEST_NAME,
+    Finding,
+    Manifest,
+    PreflightError,
+    SnapshotError,
+    snapshot_prefix,
+)
+from blendercloud.core.storage import Storage
+from blendercloud.core.storage_setting import MODAL_VOLUME
 from blendercloud.workstation import (
     APP_NAME,
     SANDBOX,
     WORKSTATION_VARIABLE,
     WorkstationError,
     running,
+    staging_prefix,
 )
 
 PYTHON = "python"
@@ -44,7 +56,57 @@ class WorkstationBlender:
         return data
 
     def run(self, code: str) -> dict[str, Any]:
-        answer = self._ask("run", code)
+        return self._checked(self._ask("run", code))["result"]
+
+    def save_snapshot(
+        self, storage: Storage, *, project: Path | None = None, force: bool = False
+    ) -> Manifest:
+        if not isinstance(storage, ModalVolumeStorage):
+            raise SnapshotError(
+                f"A snapshot of workstation {self.name} is saved in a Modal Volume, "
+                "which the workstation mounts. Set BLENDERCLOUD_STORAGE to "
+                f"{MODAL_VOLUME}<volume> for `bcloud up` and for this command."
+            )
+        asked = {
+            "volume": storage.volume,
+            "session_file": SANDBOX.session_file,
+            "folder": SANDBOX.storage,
+            "project": project and project.as_posix(),
+            "force": force,
+        }
+        answer = self._checked(self._ask("snapshot", json.dumps(asked)))
+        if answer["status"] == in_workstation.OTHER_VOLUME:
+            raise SnapshotError(self._saves_elsewhere(answer["volume"], storage.volume))
+        if answer["status"] == in_workstation.NOT_READY:
+            raise PreflightError([Finding(**found) for found in answer["findings"]])
+        if answer["status"] == in_workstation.SNAPSHOT_FAILED:
+            raise SnapshotError(f"In workstation {self.name}: {answer['message']}")
+        manifest = Manifest.from_json(answer["manifest"])
+        staged = staging_prefix(self.name)
+        saved = snapshot_prefix(manifest.snapshot_id)
+        keys = [
+            found.key.removeprefix(staged) for found in storage.list(staged + saved)
+        ]
+        for key in sorted(keys, key=lambda key: key.endswith("/" + MANIFEST_NAME)):
+            storage.rename(staged + key, key)
+        return manifest
+
+    def _saves_elsewhere(self, mounted: str | None, asked: str) -> str:
+        if mounted is None:
+            return (
+                f"Workstation {self.name} was started without a storage in a Modal "
+                "Volume, so it has nowhere to save a snapshot. Stop it with "
+                f"`bcloud down --name {self.name}` and start it again with "
+                f"BLENDERCLOUD_STORAGE={MODAL_VOLUME}{asked}. What is open in it is "
+                "lost by that."
+            )
+        return (
+            f"Workstation {self.name} saves its snapshots in {MODAL_VOLUME}{mounted}, "
+            f"and this command stores in {MODAL_VOLUME}{asked}. Set "
+            f"BLENDERCLOUD_STORAGE to {MODAL_VOLUME}{mounted}."
+        )
+
+    def _checked(self, answer: dict[str, Any]) -> dict[str, Any]:
         if answer["status"] == in_workstation.BLENDER_FAILED:
             error = BlenderError(answer["message"])
             for note in answer["notes"]:
@@ -54,7 +116,7 @@ class WorkstationBlender:
             raise BlenderUnreachableError(
                 f"In workstation {self.name}: {answer['message']}"
             )
-        return answer["result"]
+        return answer
 
     def _sandbox(self) -> modal.Sandbox:
         sandbox = running(self.app_name, self.name)

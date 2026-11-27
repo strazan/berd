@@ -4,16 +4,25 @@ import os
 import subprocess
 import sys
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import modal
 import pytest
+from mcp.server.fastmcp.exceptions import ToolError
 from modal.exception import NotFoundError
 
-from blendercloud import in_workstation, mcp_server, workstation, workstation_blender
+from blendercloud import (
+    cli,
+    in_workstation,
+    mcp_server,
+    operations,
+    workstation,
+    workstation_blender,
+)
 from blendercloud.cli import main
 from blendercloud.core.live_blender import (
     PORT_VARIABLE,
@@ -21,8 +30,22 @@ from blendercloud.core.live_blender import (
     BlenderUnreachableError,
     LiveBlender,
 )
+from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.look import look
-from blendercloud.workstation import APP_NAME, WORKSTATION_VARIABLE, WorkstationError
+from blendercloud.core.modal_storage import ModalVolumeStorage
+from blendercloud.core.snapshot import (
+    Finding,
+    PreflightError,
+    SnapshotError,
+    read_manifest,
+)
+from blendercloud.core.storage import StoredObject
+from blendercloud.workstation import (
+    APP_NAME,
+    SANDBOX,
+    WORKSTATION_VARIABLE,
+    WorkstationError,
+)
 from blendercloud.workstation_blender import WorkstationBlender, chosen_blender
 
 PROGRAM_SECONDS = 120
@@ -34,7 +57,26 @@ import bpy
 bpy.data.objects["Cube"].location.z = 2.5
 result = {"z": bpy.data.objects["Cube"].location.z}
 """
-SMALL = {"cpu": 0.5, "memory": 1024}
+SET_THE_RANGE = """
+import bpy
+
+bpy.context.scene.frame_start = {start}
+bpy.context.scene.frame_end = {end}
+"""
+USE_AN_IMAGE = """
+import bpy
+
+image = bpy.data.images.new("gone", 4, 4)
+image.source = "FILE"
+image.filepath = {path!r}
+image.use_fake_user = True
+"""
+DROP_THE_IMAGE = """
+import bpy
+
+bpy.data.images.remove(bpy.data.images["gone"])
+"""
+SMALL = {"cpu": 0.5, "memory": 2048}
 
 
 def asked_in_the_workstation(port: int, code: str) -> dict[str, Any]:
@@ -356,13 +398,270 @@ def test_workstation_commands_take_their_name_from_the_setting_of_the_workstatio
     command: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     names = []
-    monkeypatch.setattr(workstation, command, lambda name: names.append(name) or {})
+    monkeypatch.setattr(
+        workstation, command, lambda name, **options: names.append(name) or {}
+    )
     monkeypatch.setenv(WORKSTATION_VARIABLE, "agent-1")
 
     main([command])
     main([command, "--name", "bert"])
 
     assert names == ["agent-1", "bert"]
+
+
+@dataclass(frozen=True)
+class VolumeOnThisMachine(ModalVolumeStorage):
+    folder: LocalFolderStorage
+    renamed: list[tuple[str, str]] = field(default_factory=list)
+
+    def list(self, prefix: str = "") -> Sequence[StoredObject]:
+        return self.folder.list(prefix)
+
+    def get(self, key: str) -> bytes:
+        return self.folder.get(key)
+
+    def rename(self, source: str, destination: str) -> None:
+        self.renamed.append((source, destination))
+        self.folder.rename(source, destination)
+
+
+def session_of_the_sandbox(folder: Path, volume: str | None) -> None:
+    Path(workstation_blender.SANDBOX.session_file).write_text(
+        json.dumps({"volume": volume})
+    )
+
+
+@pytest.fixture
+def volume(
+    sandbox: SandboxOnThisMachine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> VolumeOnThisMachine:
+    root = tmp_path / "volume"
+    mounted = root / "workstations" / "bert"
+    mounted.mkdir(parents=True)
+    session = tmp_path / "session"
+    session.mkdir()
+    machine = replace(SANDBOX, session=str(session), storage=str(mounted))
+    monkeypatch.setattr(workstation_blender, "SANDBOX", machine)
+    session_of_the_sandbox(session, "scenes")
+    return VolumeOnThisMachine("scenes", LocalFolderStorage(root))
+
+
+def keys_of(storage: VolumeOnThisMachine) -> list[str]:
+    return [found.key for found in storage.list()]
+
+
+def test_snapshot_of_a_workstation_is_saved_in_its_sandbox_and_then_put_where_jobs_look(
+    sandbox: SandboxOnThisMachine, volume: VolumeOnThisMachine
+) -> None:
+    manifest = WorkstationBlender("bert").save_snapshot(volume)
+
+    saved = f"snapshots/{manifest.snapshot_id}"
+    assert keys_of(volume) == [f"{saved}/manifest.json", f"{saved}/scene.blend"]
+    assert read_manifest(volume, manifest.snapshot_id) == manifest
+    assert [file.path for file in manifest.files] == ["scene.blend"]
+    assert len(volume.get(f"{saved}/scene.blend")) == manifest.files[0].size
+    assert volume.renamed == [
+        (f"workstations/bert/{saved}/scene.blend", f"{saved}/scene.blend"),
+        (f"workstations/bert/{saved}/manifest.json", f"{saved}/manifest.json"),
+    ]
+
+
+def test_snapshot_of_a_workstation_is_asked_of_the_side_in_its_sandbox(
+    sandbox: SandboxOnThisMachine, volume: VolumeOnThisMachine
+) -> None:
+    WorkstationBlender("bert").save_snapshot(
+        volume, project=Path("/work/launch film"), force=True
+    )
+
+    [(command, options)] = sandbox.asked
+    assert command == ("python", "-m", "blendercloud.in_workstation", "snapshot")
+    assert options == {"workdir": "/root", "env": {PORT_VARIABLE: "9876"}}
+    machine = workstation_blender.SANDBOX
+    assert json.loads(sandbox.processes[0].stdin.written) == {
+        "volume": "scenes",
+        "session_file": machine.session_file,
+        "folder": machine.storage,
+        "project": "/work/launch film",
+        "force": True,
+    }
+    assert (SANDBOX.storage, SANDBOX.session_file) == (
+        "/mnt/blendercloud",
+        "/run/blendercloud/session.json",
+    )
+
+
+def test_snapshot_holds_the_scene_as_it_is_open_in_the_workstation(
+    sandbox: SandboxOnThisMachine,
+    volume: VolumeOnThisMachine,
+    windowed_blender_on_its_port: LiveBlender,
+) -> None:
+    windowed_blender_on_its_port.run(SET_THE_RANGE.format(start=3, end=14))
+
+    manifest = WorkstationBlender("bert").save_snapshot(volume)
+
+    assert (manifest.frame_start, manifest.frame_end) == (3, 14)
+    assert manifest.source is None
+
+
+def test_workstation_that_mounts_another_volume_saves_nothing_and_names_both(
+    sandbox: SandboxOnThisMachine, volume: VolumeOnThisMachine
+) -> None:
+    other = VolumeOnThisMachine("other", volume.folder)
+
+    with pytest.raises(SnapshotError) as failure:
+        WorkstationBlender("bert").save_snapshot(other)
+
+    assert str(failure.value) == (
+        "Workstation bert saves its snapshots in modal://scenes, and this command "
+        "stores in modal://other. Set BLENDERCLOUD_STORAGE to modal://scenes."
+    )
+    assert keys_of(volume) == []
+    assert not list(Path(workstation_blender.SANDBOX.storage).iterdir())
+
+
+def test_workstation_that_was_started_without_a_volume_says_how_to_get_one(
+    sandbox: SandboxOnThisMachine, volume: VolumeOnThisMachine, tmp_path: Path
+) -> None:
+    session_of_the_sandbox(tmp_path / "session", None)
+
+    with pytest.raises(SnapshotError) as failure:
+        WorkstationBlender("bert").save_snapshot(volume)
+
+    assert str(failure.value) == (
+        "Workstation bert was started without a storage in a Modal Volume, so it "
+        "has nowhere to save a snapshot. Stop it with `bcloud down --name bert` "
+        "and start it again with BLENDERCLOUD_STORAGE=modal://scenes. What is "
+        "open in it is lost by that."
+    )
+    assert keys_of(volume) == []
+
+
+def test_snapshot_of_a_workstation_goes_into_no_storage_but_a_modal_volume(
+    sandbox: SandboxOnThisMachine, tmp_path: Path
+) -> None:
+    with pytest.raises(SnapshotError) as failure:
+        WorkstationBlender("bert").save_snapshot(LocalFolderStorage(tmp_path))
+
+    assert str(failure.value) == (
+        "A snapshot of workstation bert is saved in a Modal Volume, which the "
+        "workstation mounts. Set BLENDERCLOUD_STORAGE to modal://<volume> for "
+        "`bcloud up` and for this command."
+    )
+    assert sandbox.asked == []
+
+
+def test_scene_of_a_workstation_that_is_not_ready_saves_nothing_unless_forced(
+    sandbox: SandboxOnThisMachine,
+    volume: VolumeOnThisMachine,
+    windowed_blender_on_its_port: LiveBlender,
+    tmp_path: Path,
+) -> None:
+    gone = tmp_path / "gone.png"
+    windowed_blender_on_its_port.run(USE_AN_IMAGE.format(path=str(gone)))
+    finding = Finding(
+        severity="error",
+        check="missing_file",
+        message=f"Files the scene uses are missing: {gone}.",
+    )
+    try:
+        with pytest.raises(PreflightError) as refused:
+            WorkstationBlender("bert").save_snapshot(volume)
+        kept = keys_of(volume)
+        manifest = WorkstationBlender("bert").save_snapshot(volume, force=True)
+    finally:
+        windowed_blender_on_its_port.run(DROP_THE_IMAGE)
+
+    assert refused.value.findings == (finding,)
+    assert kept == []
+    assert manifest.findings == (finding,)
+    assert read_manifest(volume, manifest.snapshot_id) == manifest
+
+
+def test_snapshot_says_when_the_blender_of_the_workstation_does_not_listen(
+    sandbox: SandboxOnThisMachine, volume: VolumeOnThisMachine, unused_port: int
+) -> None:
+    sandbox.port = unused_port
+
+    with pytest.raises(BlenderUnreachableError) as failure:
+        WorkstationBlender("bert").save_snapshot(volume)
+
+    assert str(failure.value).startswith(
+        f"In workstation bert: No Blender is listening on 127.0.0.1:{unused_port}"
+    )
+    assert keys_of(volume) == []
+
+
+def test_snapshot_operation_takes_the_scene_of_the_named_workstation(
+    sandbox: SandboxOnThisMachine,
+    volume: VolumeOnThisMachine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(WORKSTATION_VARIABLE, "bert")
+
+    saved = operations.snapshot(volume)
+
+    assert keys_of(volume) == [
+        f"snapshots/{saved['snapshot_id']}/manifest.json",
+        f"snapshots/{saved['snapshot_id']}/scene.blend",
+    ]
+    assert [command[3] for command, _ in sandbox.asked] == ["snapshot"]
+
+
+def test_snapshot_command_prints_the_snapshot_of_the_workstation(
+    sandbox: SandboxOnThisMachine,
+    volume: VolumeOnThisMachine,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv(WORKSTATION_VARIABLE, "bert")
+    monkeypatch.setattr(cli, "chosen_storage", lambda setting: volume)
+
+    status = main(["snapshot"])
+
+    assert status == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert read_manifest(volume, printed["snapshot_id"]).engine == printed["engine"]
+
+
+def test_snapshot_command_says_on_one_line_what_went_wrong_in_the_workstation(
+    sandbox: SandboxOnThisMachine,
+    volume: VolumeOnThisMachine,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv(WORKSTATION_VARIABLE, "bert")
+    monkeypatch.setattr(cli, "chosen_storage", lambda setting: volume)
+    monkeypatch.setattr(workstation_blender, "PYTHON", "false")
+
+    status = main(["snapshot"])
+
+    captured = capsys.readouterr()
+    assert status == 1
+    assert captured.out == ""
+    assert captured.err == "bcloud snapshot: Workstation bert could not snapshot: \n"
+
+
+def test_save_snapshot_of_the_server_tells_what_the_check_in_the_workstation_found(
+    sandbox: SandboxOnThisMachine,
+    volume: VolumeOnThisMachine,
+    windowed_blender_on_its_port: LiveBlender,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(WORKSTATION_VARIABLE, "bert")
+    monkeypatch.setattr(mcp_server, "chosen_storage", lambda: volume)
+    windowed_blender_on_its_port.run(USE_AN_IMAGE.format(path=str(tmp_path / "x.png")))
+
+    try:
+        with pytest.raises(ToolError) as failure:
+            asyncio.run(mcp_server.server.call_tool("save_snapshot", {}))
+    finally:
+        windowed_blender_on_its_port.run(DROP_THE_IMAGE)
+
+    assert f"Files the scene uses are missing: {tmp_path / 'x.png'}." in str(
+        failure.value
+    )
+    assert keys_of(volume) == []
 
 
 @pytest.fixture
@@ -381,17 +680,30 @@ def test_app() -> Iterator[str]:
 
 
 @pytest.mark.modal
-def test_blender_of_a_workstation_on_modal_takes_python_and_shows_what_it_did(
-    test_app: str,
+def test_blender_of_a_workstation_on_modal_takes_python_shows_and_saves_what_it_did(
+    test_app: str, modal_volume_storage: ModalVolumeStorage
 ) -> None:
-    workstation.up("bert", test_app, **SMALL, idle=timedelta(minutes=2))
+    storage = modal_volume_storage
+    started = workstation.up(
+        "bert", test_app, **SMALL, idle=timedelta(minutes=2), volume=storage.volume
+    )
     blender = WorkstationBlender("bert", test_app)
 
     moved = blender.run(MOVE_THE_CUBE)
     seen = look("viewport", blender)
+    manifest = blender.save_snapshot(storage)
 
+    assert started["storage"] == f"modal://{storage.volume}"
     assert moved == {"z": 2.5}
     assert seen.image.startswith(JPEG_MAGIC)
+    saved = f"snapshots/{manifest.snapshot_id}"
+    assert [found.key for found in storage.list()] == [
+        f"{saved}/manifest.json",
+        f"{saved}/scene.blend",
+    ]
+    assert read_manifest(storage, manifest.snapshot_id) == manifest
+    with pytest.raises(SnapshotError, match="saves its snapshots in modal://"):
+        blender.save_snapshot(ModalVolumeStorage("another-volume"))
     with pytest.raises(BlenderError, match="ZeroDivisionError"):
         blender.run("1 / 0")
     assert workstation.down("bert", test_app)["state"] == "stopped"
