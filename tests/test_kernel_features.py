@@ -22,8 +22,7 @@ LOGGED_AS = {
     "ribbon_hair": "Hair",
     "point_clouds": "Pointclouds",
 }
-ON_METAL = ["motion_blur", "ray_tracing", "caustics"]
-# What features_of must find in each file the scenario builds, on OptiX.
+# What features_of must find in each file the scenario builds, on Metal and on OptiX.
 FILES = {
     "plain": [],
     "motion_blur": ["motion_blur"],
@@ -118,13 +117,11 @@ def renders(blender: Path, tmp_path_factory: pytest.TempPathFactory) -> Renders:
     return Renders(report["files"], asked, report["strands"], report["points"])
 
 
-@pytest.mark.parametrize(("file", "on_optix"), FILES.items())
+@pytest.mark.parametrize(("file", "features"), FILES.items())
 def test_features_of_a_file_are_those_its_backend_compiles_kernels_for(
-    renders: Renders, file: str, on_optix: list[str]
+    renders: Renders, file: str, features: list[str]
 ) -> None:
-    on_metal = [feature for feature in on_optix if feature in ON_METAL]
-
-    assert renders.found[file] == {"OPTIX": on_optix, "METAL": on_metal, "CUDA": []}
+    assert renders.found[file] == {"OPTIX": features, "METAL": features, "CUDA": []}
 
 
 @pytest.mark.parametrize("file", FILES)

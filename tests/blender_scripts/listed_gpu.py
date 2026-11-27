@@ -1,12 +1,32 @@
+import os
+
+import _cycles
 import bpy
 
 GPU_BACKENDS = ("OPTIX", "METAL")
 GPU_ID = "GPU of the tests"
+BACKEND_VARIABLE = "LISTED_GPU_BACKEND"
+METAL = 3
+
+
+def offer_metal() -> None:
+    backends_of_this_build = _cycles.get_device_types
+
+    def with_metal() -> tuple[bool, ...]:
+        backends = list(backends_of_this_build())
+        backends[METAL] = True
+        return tuple(backends)
+
+    if not backends_of_this_build()[METAL]:
+        _cycles.get_device_types = with_metal
 
 
 def backend_of_this_blender(preferences: bpy.types.AddonPreferences) -> str:
+    asked_for = os.environ.get(BACKEND_VARIABLE)
+    if asked_for == "METAL":
+        offer_metal()
     configured = preferences.compute_device_type
-    for backend in GPU_BACKENDS:
+    for backend in [asked_for] if asked_for else GPU_BACKENDS:
         try:
             preferences.compute_device_type = backend
         except TypeError:
