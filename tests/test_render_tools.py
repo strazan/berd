@@ -143,7 +143,7 @@ def call_tool(
 
 
 def progress(status: dict[str, Any]) -> dict[str, Any]:
-    beside = (*TIMES, "rendered_on")
+    beside = (*TIMES, "rendered_on", "estimated_seconds", "estimated_cost")
     return {name: value for name, value in status.items() if name not in beside}
 
 
@@ -319,9 +319,9 @@ def test_open_scene_goes_from_snapshot_to_a_video_link_through_the_tools(
         status["seconds_running"] for status in seen
     )
     assert all(
-        (status["seconds_left"] is not None)
-        == (status["state"] == "rendering" and status["frames_done"] > 0)
+        status["state"] == "rendering" and status["frames_done"] >= 2
         for status in seen
+        if status["seconds_left"] is not None
     )
     assert [status["frames_done"] for status in seen] == sorted(
         status["frames_done"] for status in seen

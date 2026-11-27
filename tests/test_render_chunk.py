@@ -295,6 +295,20 @@ def test_only_frames_missing_from_storage_are_rendered(
     assert storage.get(frame_key(JOB_ID, 2)) == b"rendered earlier"
 
 
+def test_caller_is_told_of_each_frame_once_it_is_stored(
+    storage: Storage, blender: Path
+) -> None:
+    stored_when_told: list[tuple[int, bool]] = []
+
+    def on_frame(frame: int) -> None:
+        keys = [found.key for found in storage.list(frames_prefix(JOB_ID))]
+        stored_when_told.append((frame, frame_key(JOB_ID, frame) in keys))
+
+    render_chunk(storage, JOB_ID, Chunk(2, 3), blender=blender, on_frame=on_frame)
+
+    assert stored_when_told == [(2, True), (3, True)]
+
+
 def test_two_attempts_at_one_chunk_at_the_same_time_both_succeed(
     storage: Storage, storage_root: Path, blender: Path
 ) -> None:

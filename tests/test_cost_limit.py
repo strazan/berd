@@ -1,6 +1,6 @@
 import pytest
 
-from blendercloud.backends.cost_limit import CostMeter, dollars
+from blendercloud.backends.cost_limit import CostMeter, about, dollars
 from blendercloud.backends.job_process import JobFailedError
 from blendercloud.backends.modal_prices import (
     CPU_CORE_SECOND,
@@ -44,6 +44,15 @@ def test_amount_reads_as_dollars_and_cents_with_the_smaller_digits_it_has(
     amount: float, text: str
 ) -> None:
     assert dollars(amount) == text
+
+
+@pytest.mark.parametrize(
+    ("amount", "text"), [(3.1743, "$3.17"), (0.1, "$0.10"), (0.0123, "$0.0123")]
+)
+def test_estimated_amount_is_told_to_the_cent_and_closer_below_ten_cents(
+    amount: float, text: str
+) -> None:
+    assert about(amount) == text
 
 
 def test_meter_counts_the_job_process_and_each_worker_for_the_time_between_counts(
