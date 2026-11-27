@@ -10,7 +10,7 @@ import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from functools import partial
-from importlib.metadata import packages_distributions
+from importlib.metadata import packages_distributions, version
 from pathlib import Path
 from typing import Any
 
@@ -85,6 +85,7 @@ BRANCH = "branch-of-the-checkout"
 AUTHOR = "Author Of The Commit"
 AUTHOR_EMAIL = "author-of-the-commit@example.com"
 DEPLOY_SECONDS = 600
+TAG_MODAL_TAKES = re.compile(r"[A-Za-z0-9._-]{1,63}")
 IMPORTED = """
 import json
 import sys
@@ -700,19 +701,23 @@ def test_help_names_the_deploy_command(capsys: pytest.CaptureFixture[str]) -> No
 def test_deploy_puts_the_app_under_the_given_name_and_tells_what_is_in_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    deployed_as = []
+    done = []
     monkeypatch.setattr(
-        modal_app.app, "deploy", lambda *, name: deployed_as.append(name)
+        modal_app.app, "deploy", lambda *, name: done.append(("deploy", name))
     )
     monkeypatch.setattr(
-        modal_app.links, "get_web_url", lambda: f"https://{deployed_as[0]}.example"
+        modal_app.app, "set_tags", lambda tags: done.append(("stamp", tags))
+    )
+    monkeypatch.setattr(
+        modal_app.links, "get_web_url", lambda: f"https://{done[0][1]}.example"
     )
 
     deployed = modal_app.deploy("render-farm")
 
-    assert deployed_as == ["render-farm"]
+    assert done == [("deploy", "render-farm"), ("stamp", modal_app.stamp())]
     assert deployed == {
         "app": "render-farm",
+        "version": version("blendercloud"),
         "job_process": "run_job",
         "links": "https://render-farm.example",
         "workers": {
@@ -722,6 +727,30 @@ def test_deploy_puts_the_app_under_the_given_name_and_tells_what_is_in_it(
     }
     assert JOB_PROCESS == "run_job"
     assert APP_NAME == "blendercloud"
+
+
+def test_stamp_of_the_app_is_the_version_of_the_package_and_the_blenders_it_renders_with(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert modal_app.stamp() == {
+        "blendercloud-version": version("blendercloud"),
+        "blender-versions": "_".join(
+            sorted(blender.version for blender in pinned_blenders(WORKER_PLATFORM))
+        ),
+    }
+
+    monkeypatch.setattr(modal_app, "version", lambda package: "0.2.0rc1+checkout.7")
+    monkeypatch.setattr(modal_app, "CHUNK_TASKS", {"5.3.0": None, "5.2.5": None})
+
+    stamped = modal_app.stamp()
+
+    assert stamped == {
+        "blendercloud-version": "0.2.0rc1",
+        "blender-versions": "5.2.5_5.3.0",
+    }
+    assert all(
+        TAG_MODAL_TAKES.fullmatch(text) for tag in stamped.items() for text in tag
+    )
 
 
 def git(*arguments: str, folder: Path | None = None) -> subprocess.CompletedProcess:
@@ -774,6 +803,7 @@ def test_deploy_from_a_checkout_lets_modal_learn_nothing_from_git(
         told_during_the_deploy.append(git("remote", "get-url", "origin").stdout)
 
     monkeypatch.setattr(modal_app.app, "deploy", modal_deploys)
+    monkeypatch.setattr(modal_app.app, "set_tags", lambda tags: None)
     monkeypatch.setattr(modal_app.links, "get_web_url", lambda: "")
     told_outside = what_git_tells()
 
@@ -802,6 +832,7 @@ def test_deploy_hides_a_checkout_that_git_is_pointed_at_from_elsewhere(
         "deploy",
         lambda *, name: told_during_the_deploy.append(what_git_tells()),
     )
+    monkeypatch.setattr(modal_app.app, "set_tags", lambda tags: None)
     monkeypatch.setattr(modal_app.links, "get_web_url", lambda: "")
     assert what_git_tells()["remote"] == REMOTE_WITH_A_TOKEN
 
@@ -895,9 +926,11 @@ def test_deploy_leaves_the_job_process_and_a_worker_for_each_pinned_blender(
 ) -> None:
     deployed = modal_app.deploy(deployed_app)
 
+    assert modal.App.lookup(deployed_app).get_tags() == modal_app.stamp()
     links = modal.Function.from_name(deployed_app, LINKS_FUNCTION).get_web_url()
     assert deployed == {
         "app": deployed_app,
+        "version": version("blendercloud"),
         "job_process": JOB_PROCESS,
         "links": links,
         "workers": {
