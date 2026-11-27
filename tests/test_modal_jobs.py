@@ -2,7 +2,7 @@ from pathlib import Path
 
 import modal
 import pytest
-from modal.exception import NotFoundError, PermissionDeniedError
+from modal.exception import InvalidError, NotFoundError, PermissionDeniedError
 
 from blendercloud.backends.job_process import cancel_job, closed_key, open_job
 from blendercloud.backends.modal_jobs import (
@@ -146,6 +146,30 @@ def test_error_without_words_is_told_by_its_name(tmp_path: Path) -> None:
     not_ended = jobs_not_ended({"0a1b2c3d4e5f": silent}, no_volume_is_gone)
 
     assert not_ended.unreadable == {"0a1b2c3d4e5f": Unreadable(silent, "TimeoutError")}
+
+
+INVALID_NAME = (
+    "Invalid Volume name: 'not a volume'.\n\nNames may contain only alphanumeric "
+    "characters, dashes, periods, and underscores, must be shorter than 64 "
+    "characters, and cannot conflict with App ID strings."
+)
+
+
+def test_error_that_modal_wrote_on_several_lines_is_told_on_one(tmp_path: Path) -> None:
+    class RefusedOnSeveralLines(LocalFolderStorage):
+        def get(self, key: str) -> bytes:
+            raise InvalidError(INVALID_NAME)
+
+    refused = RefusedOnSeveralLines(tmp_path / "renders")
+
+    not_ended = jobs_not_ended({"0a1b2c3d4e5f": refused}, no_volume_is_gone)
+
+    assert not_ended.unreadable["0a1b2c3d4e5f"].reason == (
+        "Invalid Volume name: 'not a volume'. Names may contain only alphanumeric "
+        "characters, dashes, periods, and underscores, must be shorter than 64 "
+        "characters, and cannot conflict with App ID strings."
+    )
+    assert "\n" not in not_ended_on("blendercloud", not_ended)
 
 
 def test_storage_is_named_as_its_setting_where_it_has_one(tmp_path: Path) -> None:
