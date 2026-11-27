@@ -1043,11 +1043,14 @@ def test_bcloud_setup_as_a_program_registers_the_path_it_was_started_by(
 class ModalStandIn:
     def __init__(self) -> None:
         self.asked: list[str] = []
+        self.fails: set[str] = set()
 
     def answer(self, name: str, reply: Any) -> Handler:
         async def handle(stream: Stream) -> None:
             await stream.recv_message()
             self.asked.append(name)
+            if name in self.fails:
+                raise GRPCError(Status.FAILED_PRECONDITION, "The workspace is closed")
             sent = stream.metadata
             token = (sent.get("x-modal-token-id"), sent.get("x-modal-token-secret"))
             if token != (TOKEN_ID, TOKEN_SECRET):
@@ -1317,6 +1320,23 @@ def test_config_that_cannot_be_written_leaves_nothing_behind(
     assert stored["changed"] is False
     assert "Permission denied" in stored["problem"]
     assert list(folder.iterdir()) == []
+
+
+def test_storing_that_modal_ends_half_way_leaves_no_empty_config(
+    machine: Machine, modal_itself: ModalStandIn
+) -> None:
+    modal_itself.fails.add("WorkspaceNameLookup")
+
+    stored = modal_token_program("store")
+
+    assert stored == {
+        "path": str(machine.home / ".modal.toml"),
+        "changed": False,
+        "backup": None,
+        "problem": "The workspace is closed",
+    }
+    assert modal_itself.asked[-1] == "WorkspaceNameLookup"
+    assert list(machine.home.glob(".modal*")) == []
 
 
 def test_config_only_this_shell_knows_of_is_no_place_a_client_finds_the_token_in(
