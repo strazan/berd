@@ -345,6 +345,8 @@ def test_status_serializes_to_plain_json() -> None:
         "seconds_running": None,
         "seconds_left": None,
         "rendered_on": [],
+        "estimated_seconds": None,
+        "estimated_cost": None,
     }
 
 

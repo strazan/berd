@@ -144,6 +144,26 @@ class JobStatus:
     seconds_running: int | None = field(default=None, compare=False)
     seconds_left: int | None = field(default=None, compare=False)
     rendered_on: list[RenderedOn] = field(default_factory=list, compare=False)
+    estimated_seconds: int | None = field(default=None, compare=False)
+    estimated_cost: float | None = field(default=None, compare=False)
+
+
+@dataclass(frozen=True)
+class Estimate:
+    seconds: int
+    cost: float
+    frames: int
+    seconds_per_frame: float
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), indent=2) + "\n"
+
+    @classmethod
+    def from_json(cls, text: str | bytes) -> Self | None:
+        try:
+            return cls(**json.loads(text))
+        except (ValueError, TypeError):
+            return None
 
 
 def new_job_id() -> str:
@@ -187,6 +207,10 @@ def cancel_key(job_id: str) -> str:
 
 def error_key(job_id: str) -> str:
     return job_prefix(job_id) + "error.txt"
+
+
+def estimate_key(job_id: str) -> str:
+    return job_prefix(job_id) + "estimate.json"
 
 
 def devices_prefix(job_id: str) -> str:
