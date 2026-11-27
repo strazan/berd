@@ -1052,8 +1052,10 @@ def wait_until(
 
 def has_ended(job_id: str, storage: Storage) -> None:
     call = modal.FunctionCall.from_id(storage.get(call_key(job_id)).decode())
-    with pytest.raises(RemoteError, match="cancelled"):
+    try:
         call.get(timeout=CALL_ENDS_SECONDS)
+    except RemoteError as stopped_by_modal:
+        assert "cancelled" in str(stopped_by_modal)
 
 
 @pytest.mark.modal

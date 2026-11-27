@@ -38,10 +38,10 @@ from blendercloud.backends.modal_call import call_key
 from blendercloud.backends.modal_jobs import STOP_JOBS, jobs_not_ended, not_ended_on
 from blendercloud.backends.modal_prices import NoPriceError, gpu_second
 from blendercloud.backends.modal_sweep import Register, register_named
-from blendercloud.backends.time_limit import TookTooLongError, within
 from blendercloud.core.blender_lock import pinned_blenders
 from blendercloud.core.job import JobError, JobSpec, JobStatus
 from blendercloud.core.storage import Storage
+from blendercloud.core.time_limit import TookTooLongError, within
 
 DEPLOY = "Run `bcloud deploy`, then submit again."
 SUBMIT_AGAIN = "Submit the snapshot again."
