@@ -1265,6 +1265,30 @@ def test_link_that_leads_out_of_the_folder_of_the_project_is_not_followed(
     ]
 
 
+def test_file_the_scene_names_in_two_ways_is_sent_once_to_the_path_without_its_dots(
+    folder_of_a_scene: Path,
+) -> None:
+    project = folder_of_a_scene.parent
+    folder = Folder(project, "/root/scenes/ab", of_a_project=True)
+    sent = Sent()
+    missing = [
+        "/root/scenes/ab/secret.txt",
+        "/root/scenes/ab/shots/../secret.txt",
+        "/root/scenes/ab/shots/../shots/textures/wood.png",
+    ]
+
+    sending = to_send(folder, missing, sent)
+
+    assert sending == [
+        (project / "secret.txt", "/root/scenes/ab/secret.txt"),
+        (
+            project / "shots" / "textures" / "wood.png",
+            "/root/scenes/ab/shots/textures/wood.png",
+        ),
+    ]
+    assert (sent.files, sent.bytes) == (2, len("not of the scene") + len("wood"))
+
+
 @pytest.mark.parametrize(
     ("folder", "file", "path"),
     [
