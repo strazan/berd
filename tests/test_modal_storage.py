@@ -360,19 +360,27 @@ def test_key_that_is_the_start_of_other_keys_or_below_an_object_cannot_be_writte
     source = tmp_path / "source.bin"
     source.write_bytes(b"from a file")
     storage.put("jobs/a/job.json", b"{}")
+    storage.put("frame.png", b"frame")
 
     for key in ("jobs/a", "jobs", "jobs/a/job.json/below"):
-        with pytest.raises(ModalStorageError, match="beside the other keys"):
-            storage.put(key, b"data")
-        with pytest.raises(ModalStorageError, match="beside the other keys"):
-            storage.put_file(key, source)
-    for key in ("jobs/a", "jobs"):
-        with pytest.raises(ModalStorageError, match="beside the other keys"):
-            storage.create(key, b"data")
+        for write in (
+            lambda key=key: storage.put(key, b"data"),
+            lambda key=key: storage.put_file(key, source),
+            lambda key=key: storage.create(key, b"data"),
+            lambda key=key: storage.rename("frame.png", key),
+        ):
+            with pytest.raises(ModalStorageError, match="beside the other keys"):
+                write()
         with pytest.raises(ObjectNotFoundError):
             storage.get(key)
+        with pytest.raises(ObjectNotFoundError):
+            storage.rename(key, "moved.bin")
 
-    assert list(storage.list()) == [StoredObject("jobs/a/job.json", 2)]
+    assert list(storage.list()) == [
+        StoredObject("frame.png", 5),
+        StoredObject("jobs/a/job.json", 2),
+    ]
+    assert list(storage.list("jobs/a/job.json/below/")) == []
     assert not exists(modal.Dict.from_name(storage.volume))
 
 

@@ -27,6 +27,7 @@ from blendercloud.core.storage import (
 VOLUME_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
 VOLUME_VERSION = 2
 NOTHING_THERE = (FileNotFoundError, NotFoundError)
+BESIDE_THE_OTHER_KEYS = "{key!r} cannot be an object beside the other keys: {reason}"
 
 
 class ModalStorageError(OSError):
@@ -73,6 +74,17 @@ def reading(key: str) -> Iterator[None]:
         raise ObjectNotFoundError(f"No object at {key!r}") from error
 
 
+@contextmanager
+def writing(key: str) -> Iterator[None]:
+    try:
+        with asking_modal():
+            yield
+    except ConflictError as error:
+        raise ModalStorageError(
+            BESIDE_THE_OTHER_KEYS.format(key=key, reason=error)
+        ) from error
+
+
 @dataclass(frozen=True)
 class ModalVolumeStorage:
     volume: str
@@ -91,13 +103,7 @@ class ModalVolumeStorage:
     def create(self, key: str, data: bytes) -> None:
         validate_key(key)
         self._volume_to_write()
-        found = self._found(key)
-        if found is FileEntryType.DIRECTORY:
-            raise ModalStorageError(
-                f"{key!r} cannot be an object beside the other keys: "
-                "it is the start of some of them"
-            )
-        if found is FileEntryType.FILE or not self._decide(key, data):
+        if self._has_file_where_one_can_be(key) or not self._decide(key, data):
             raise ObjectExistsError(f"There is already an object at {key!r}")
         self._upload(key, io.BytesIO(data))
 
@@ -132,9 +138,10 @@ class ModalVolumeStorage:
         validate_key(source)
         validate_key(destination)
         if source == destination:
-            if self._found(source) is not FileEntryType.FILE:
-                self._created(source)
+            self._require(source)
             return
+        # Modal copies into a folder, as cp does, so the destination must not be one.
+        self._has_file_where_one_can_be(destination)
         try:
             with reading(source):
                 self._volume.copy_files([source], destination)
@@ -149,8 +156,7 @@ class ModalVolumeStorage:
     def link(self, key: str, expires_in: timedelta) -> str:
         validate_key(key)
         validate_link_lifetime(expires_in)
-        if self._found(key) is not FileEntryType.FILE:
-            self._created(key)
+        self._require(key)
         raise NoLinkError(
             "A storage in a Modal Volume gives no links yet. To fetch the object: "
             f"modal volume get {self.volume} {key}"
@@ -160,9 +166,9 @@ class ModalVolumeStorage:
         validate_prefix(prefix)
         folder = prefix.rpartition("/")[0]
         try:
-            with asking_modal():
+            with reading(folder):
                 entries = self._volume.listdir(f"/{folder}", recursive=True)
-        except NOTHING_THERE:
+        except ObjectNotFoundError:
             return []
         objects = [
             StoredObject(
@@ -193,26 +199,35 @@ class ModalVolumeStorage:
             ) from error
 
     def _upload(self, key: str, source: IO[bytes] | Path) -> None:
-        try:
-            with (
-                asking_modal(),
-                self._volume_to_write().batch_upload(force=True) as batch,
-            ):
-                batch.put_file(source, f"/{key}")
-        except ConflictError as error:
-            raise ModalStorageError(
-                f"{key!r} cannot be an object beside the other keys: {error}"
-            ) from error
+        volume = self._volume_to_write()
+        with writing(key), volume.batch_upload(force=True) as batch:
+            batch.put_file(source, f"/{key}")
 
     def _found(self, key: str) -> FileEntryType | None:
         try:
-            with asking_modal():
-                entries = self._volume.listdir(f"/{key}")
+            entries = self._volume.listdir(f"/{key}")
         except NOTHING_THERE:
             return None
         if any(entry.path == key for entry in entries):
             return FileEntryType.FILE
         return FileEntryType.DIRECTORY
+
+    def _has_file_where_one_can_be(self, key: str) -> bool:
+        with writing(key):
+            found = self._found(key)
+        if found is FileEntryType.DIRECTORY:
+            raise ModalStorageError(
+                BESIDE_THE_OTHER_KEYS.format(
+                    key=key, reason="it is the start of some of them"
+                )
+            )
+        return found is FileEntryType.FILE
+
+    def _require(self, key: str) -> None:
+        with reading(key):
+            found = self._found(key)
+        if found is not FileEntryType.FILE:
+            self._created(key)
 
     def _decide(self, key: str, data: bytes) -> bool:
         with asking_modal():
