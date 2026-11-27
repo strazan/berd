@@ -306,11 +306,26 @@ def test_job_that_cannot_be_swept_does_not_keep_the_others_from_being_swept(
     cancel_job(storage, cancelled)
     register = {"5c07d2e9a1b4": Unreadable(tmp_path / "other"), cancelled: storage}
 
-    found = sweep(register, calls.find)
+    found = sweep(register, calls.find, gone=lambda storage: False)
 
     assert found["left"] == ["5c07d2e9a1b4"]
     assert found["stopped"] == [cancelled]
     assert list(register) == ["5c07d2e9a1b4"]
+
+
+def test_job_that_cannot_be_swept_is_forgotten_when_modal_no_longer_has_its_volume(
+    calls: Calls, tmp_path: Path
+) -> None:
+    deleted = Unreadable(tmp_path / "deleted")
+    kept = Unreadable(tmp_path / "kept")
+    register = {"5c07d2e9a1b4": deleted, "0a1b2c3d4e5f": kept}
+
+    found = sweep(register, calls.find, gone=lambda storage: storage is deleted)
+
+    assert found["forgotten"] == ["5c07d2e9a1b4"]
+    assert found["left"] == ["0a1b2c3d4e5f"]
+    assert register == {"0a1b2c3d4e5f": kept}
+    assert calls.asked == []
 
 
 @pytest.mark.parametrize(

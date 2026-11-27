@@ -78,6 +78,7 @@ from blendercloud.backends.modal_app import (
     worker_second,
 )
 from blendercloud.backends.modal_call import WATCH_SECONDS, EndWatch, call_key
+from blendercloud.backends.modal_jobs import NotEnded
 from blendercloud.backends.modal_registers import APP_TAG
 from blendercloud.backends.modal_sweep import STOPPED_ON_MODAL
 from blendercloud.backends.modal_sweep import sweep as sweep_jobs
@@ -1896,7 +1897,7 @@ def test_deploy_prints_what_it_deployed(
 ) -> None:
     deployed = {"app": APP_NAME, "job_process": JOB_PROCESS, "workers": {}}
     monkeypatch.setattr(modal_app, "deploy", lambda: deployed)
-    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", dict)
+    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", NotEnded)
 
     status = main(["deploy"])
 
@@ -1911,7 +1912,7 @@ def test_deploy_that_modal_refuses_exits_1_with_what_modal_said(
         raise ImageBuildError("Image build for im-1 failed.", "im-1")
 
     monkeypatch.setattr(modal_app, "deploy", image_does_not_build)
-    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", dict)
+    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", NotEnded)
 
     status = main(["deploy"])
 
@@ -1928,7 +1929,7 @@ def test_deploy_over_the_limit_of_scheduled_functions_says_so_and_what_to_do_in_
         raise InvalidError(SCHEDULE_LIMIT_OF_MODAL)
 
     monkeypatch.setattr(modal_app.app, "deploy", no_room)
-    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", dict)
+    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", NotEnded)
 
     with pytest.raises(ScheduleLimitError) as refused:
         modal_app.deploy("render-farm")
@@ -1974,7 +1975,7 @@ def test_deploy_that_modal_never_answers_exits_1_in_time_and_says_to_deploy_agai
 ) -> None:
     answers_after_all = threading.Event()
     monkeypatch.setattr(modal_app, "deploy", lambda: answers_after_all.wait(20))
-    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", dict)
+    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", NotEnded)
     monkeypatch.setattr(modal_deploy, "DEPLOY_SECONDS", 0.3)
     began = time.monotonic()
 

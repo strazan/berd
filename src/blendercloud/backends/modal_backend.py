@@ -42,7 +42,12 @@ from blendercloud.backends.modal_expiry import (
     Storages,
     storages_named,
 )
-from blendercloud.backends.modal_jobs import STOP_JOBS, jobs_not_ended, not_ended_on
+from blendercloud.backends.modal_jobs import (
+    STOP_JOBS,
+    jobs_not_ended,
+    not_ended_on,
+    stops_them,
+)
 from blendercloud.backends.modal_prices import NoPriceError, gpu_second
 from blendercloud.backends.modal_registers import registers_of
 from blendercloud.backends.modal_sweep import Register, register_named
@@ -332,11 +337,12 @@ class ModalBackend:
             return
         not_ended = self._ask(lambda: jobs_not_ended(self._register()))
         if not_ended:
+            replace_it = f"replace the app with `bcloud deploy {STOP_JOBS}`"
             raise CannotRunJobError(
-                f"{not_ended_on(self.app, list(not_ended))} The app was built from "
+                f"{not_ended_on(self.app, not_ended)} The app was built from "
                 "other source than this bcloud, and a deploy over it stops every "
-                "job on it. Wait until they have ended, or stop them and replace "
-                f"the app with `bcloud deploy {STOP_JOBS}`. Then submit again."
+                "job on it. Wait until they have ended, or stop them and "
+                f"{stops_them(not_ended, replace_it)} Then submit again."
             )
 
     def _deploy_if_behind(self) -> None:
