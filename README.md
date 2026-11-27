@@ -900,6 +900,7 @@ A job whose storage is a Modal Volume renders on Modal as well: see [the Modal b
 
 - **A container works on its own view of the Volume.** What it writes reaches the others when it commits, and what the others wrote reaches it when it reloads. A reload took 0.2 s.
 - **Every write commits before it returns.** So an object is there for every other reader, also one outside Modal, as soon as the write has returned.
+- **An object appears whole or not at all.** Modal shows the name and the size of a file that a container wrote to readers outside by itself, one to three seconds after the write, and the bytes only once a commit has taken them. In between, a reader outside gets zeros of the full length. That is how `bcloud status` once read the device record of a job as 146 zero bytes and failed, when a worker's commit was slow. So `put`, `put_file` and `create` write the bytes aside in `.staging`, commit, move the file to its key, and commit again: the object is not under its key before Modal has its bytes, and a file whose bytes Modal has is whole outside from the moment it is moved. An object without bytes is committed once. The second commit took about 0.1 s when it was tried. A frame, which a worker puts aside and then renames, takes three commits where it took two.
 - **`list` reloads first.** So does a `get`, a `get_file` or a `rename` of an object the container does not have, and every `create`.
 - **An object the container has is read as it was at its last reload.** One that another container replaced or renamed away since then reads as the old one until the next `list`. A worker and the process of a job list the frames before they read them, and nothing replaces the snapshot or the job.
 - **`create` is decided by the same Dict**, so one caller wins, on a mount or outside Modal. An object that only the Dict holds yet is read from there, as by `ModalVolumeStorage`.
@@ -910,10 +911,10 @@ A job whose storage is a Modal Volume renders on Modal as well: see [the Modal b
 
 **A container that reaches only its mount** uses `MountOnlyStorage`: the folder, and the Volume it was handed as an argument, of which it asks two things, to commit and to reload. A worker that renders a chunk needs no more. Its `delete` removes the file and cannot take the key out of the Dict, so a key that was created stays taken there.
 
-- **Same as above:** every write commits, `list` reloads first, and so does a `get`, a `get_file` or a `rename` of an object the container does not have.
+- **Same as above:** every write commits, an object appears whole or not at all, `list` reloads first, and so does a `get`, a `get_file` or a `rename` of an object the container does not have.
 - **No Dict.** `create` raises `ModalStorageError` and `link` raises `NoLinkError`: both are decided with the Dict of the Volume. An object that only the Dict holds yet is not found.
 - **Which Volume.** `volume_to_hand_on(storage)` looks the Volume of a `ModalVolumeStorage` up, so that it can be an argument of a call to a Modal function. `on_its_mount_alone(storage, volume)` in `blendercloud.core.storage_setting` gives the `MountOnlyStorage` where the folder is there and a Volume was handed over, and raises `ModalStorageError` when either is missing. A storage that is not a Modal Volume comes back as it is.
-- **An empty folder `.staging`** appears at the top of the Volume: files are written there first and then moved to their keys.
+- **An empty folder `.staging`** appears at the top of the Volume: files are written there first and then moved to their keys. A container that is stopped between the two commits of a write leaves its file there. Nothing lists or reads it, and nothing removes it.
 
 #### Links to objects in a Modal Volume
 
