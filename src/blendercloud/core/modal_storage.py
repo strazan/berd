@@ -18,6 +18,7 @@ import modal
 from modal.exception import AuthError, ConflictError, InvalidError, NotFoundError
 from modal.volume import FileEntryType
 
+from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.storage import (
     ObjectExistsError,
     ObjectNotFoundError,
@@ -189,8 +190,7 @@ class ModalVolumeStorage:
         else:
             with asking_modal(), suppress(*NOTHING_THERE):
                 self._volume.remove_file(source)
-        with asking_modal(), suppress(NotFoundError):
-            created_in(self.volume, create=False).pop(source, None)
+        self._forget(source)
 
     def link(self, key: str, expires_in: timedelta) -> str:
         validate_key(key)
@@ -326,3 +326,107 @@ class ModalVolumeStorage:
         if data is None:
             raise ObjectNotFoundError(f"No object at {key!r}")
         return data
+
+    def _forget(self, key: str) -> None:
+        with asking_modal(), suppress(NotFoundError):
+            created_in(self.volume, create=False).pop(key, None)
+
+
+def mount_folder(volume: str) -> str:
+    return f"/mnt/modal-volume-{volume}"
+
+
+def volumes_to_mount(storage: object) -> dict[str, modal.Volume]:
+    if isinstance(storage, ModalVolumeStorage):
+        return {
+            mount_folder(storage.volume): volume_named(storage.volume, create=False)
+        }
+    return {}
+
+
+def commit(volume: str) -> None:
+    volume_named(volume, create=False).commit()
+
+
+def reload(volume: str) -> None:
+    volume_named(volume, create=False).reload()
+
+
+@dataclass(frozen=True)
+class MountedVolumeStorage:
+    through_modal: ModalVolumeStorage
+    files: LocalFolderStorage
+
+    def put(self, key: str, data: bytes) -> None:
+        self._has_file_where_one_can_be(key)
+        self.files.put(key, data)
+        self._commit()
+
+    def create(self, key: str, data: bytes) -> None:
+        validate_key(key)
+        self._reload()
+        if self._has_file_where_one_can_be(key) or not self.through_modal._decide(
+            key, data
+        ):
+            raise ObjectExistsError(f"There is already an object at {key!r}")
+        self.files.put(key, data)
+        self._commit()
+
+    def put_file(self, key: str, source: Path) -> None:
+        self._has_file_where_one_can_be(key)
+        self.files.put_file(key, source)
+        self._commit()
+
+    def get(self, key: str) -> bytes:
+        if self._is_on_the_mount(key):
+            return self.files.get(key)
+        return self.through_modal._created(key)
+
+    def get_file(self, key: str, destination: Path) -> None:
+        if self._is_on_the_mount(key):
+            self.files.get_file(key, destination)
+        else:
+            destination.write_bytes(self.through_modal._created(key))
+
+    def rename(self, source: str, destination: str) -> None:
+        validate_key(source)
+        self._has_file_where_one_can_be(destination)
+        if self._is_on_the_mount(source):
+            self.files.rename(source, destination)
+        else:
+            self.files.put(destination, self.through_modal._created(source))
+        if source != destination:
+            self._commit()
+            self.through_modal._forget(source)
+
+    def link(self, key: str, expires_in: timedelta) -> str:
+        return self.through_modal.link(key, expires_in)
+
+    def list(self, prefix: str = "") -> Sequence[StoredObject]:
+        validate_prefix(prefix)
+        self._reload()
+        return self.files.list(prefix)
+
+    def _is_on_the_mount(self, key: str) -> bool:
+        validate_key(key)
+        path = self.files.root / key
+        if not path.is_file():
+            self._reload()
+        return path.is_file()
+
+    def _has_file_where_one_can_be(self, key: str) -> bool:
+        validate_key(key)
+        path = self.files.root / key
+        if path.is_dir():
+            reason = "it is the start of some of them"
+        elif any(parent.is_file() for parent in path.parents):
+            reason = "it lies below one of them"
+        else:
+            return path.is_file()
+        raise ModalStorageError(BESIDE_THE_OTHER_KEYS.format(key=key, reason=reason))
+
+    def _commit(self) -> None:
+        commit(self.through_modal.volume)
+
+    def _reload(self) -> None:
+        reload(self.through_modal.volume)
