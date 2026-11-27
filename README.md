@@ -54,7 +54,7 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
    bcloud setup --store-token
    ```
 
-   It stores the token in Modal's config in the home folder, where `bcloud` in every shell and `bcloud mcp` in every AI client find it, registers the MCP server with the AI clients, and installs the skills. It ends with a line for each part and exits 0 when nothing is missing. Make this the first setup call on the machine, with the token in the two variables, and not a `bcloud setup` without it first: one run then sets up every part. [An agent with a Modal token](#an-agent-with-a-modal-token) has the details.
+   It stores the token in Modal's config in the home folder, where `bcloud` in every shell and `bcloud mcp` in every AI client find it, registers the MCP server with the AI clients, and installs the skills. On a machine with no display it downloads no Blender, because nothing there starts one: see [A machine that only uses Modal](#a-machine-that-only-uses-modal). It ends with a line for each part and exits 0 when nothing is missing. Make this the first setup call on the machine, with the token in the two variables, and not a `bcloud setup` without it first: one run then sets up every part. [An agent with a Modal token](#an-agent-with-a-modal-token) has the details.
 
 3. **Deploy the app that renders, once for a Modal workspace.**
 
