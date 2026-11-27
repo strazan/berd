@@ -1,0 +1,564 @@
+import asyncio
+import io
+import re
+import threading
+import time
+from collections.abc import Callable, Iterator
+from datetime import timedelta
+from functools import partial
+from pathlib import Path
+
+import pytest
+from mcp.server.fastmcp.exceptions import ToolError
+from modal.volume import FileEntry, FileEntryType
+
+from blendercloud import mcp_server
+from blendercloud.cli import main
+from blendercloud.core import modal_storage, snapshot
+from blendercloud.core.job import JobSpec, frame_key, spec_key, video_key
+from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
+from blendercloud.core.modal_storage import (
+    ModalVolumeStorage,
+    NoAnswerError,
+    StillReadByAnUpload,
+)
+from blendercloud.core.storage import ObjectExistsError
+from blendercloud.core.storage_setting import STORAGE_VARIABLE
+from blendercloud.core.time_limit import TookTooLongError, within
+
+PATIENCE = 0.3
+HANG_SECONDS = 20
+LATE_SECONDS = 5
+PIECE = 4
+LOOKUP_OF_THE_VOLUME = "lookup of the volume"
+LIST = "list"
+READ = "read"
+UPLOAD = "upload"
+COPY = "copy"
+REMOVE = "remove"
+DICT_PUT = "put into the dict"
+DICT_GET = "get from the dict"
+DICT_POP = "pop from the dict"
+ADDRESS_OF_THE_LINKS = "address of the links"
+VOLUME = "renders"
+STORAGE = f"modal://{VOLUME}"
+KEY = "jobs/a/job.json"
+OTHER_KEY = "jobs/a/moved.json"
+CREATED_KEY = "jobs/a/claim"
+CONTENT = b"twelve bytes" * 2
+OTHER_CONTENT = b"other bytes!" * 2
+JOB_ID = "5c07d2e9a1b4"
+SPEC = JobSpec(
+    snapshot_id="3f9a1c0b77e2",
+    blender_version="5.2.5",
+    frame_start=1,
+    frame_end=2,
+    frame_rate=24,
+)
+NO_ANSWER = "Modal did not answer within 0.3 seconds when"
+TRY_AGAIN = f"the Volume {VOLUME}. Try again."
+SAVE_AGAIN = "No snapshot was saved, and saving again is safe: it makes a new snapshot."
+OF_A_SNAPSHOT = "snapshots/[0-9a-f]{12}/"
+
+
+class ModalStandIn:
+    def __init__(self) -> None:
+        self.files: dict[str, bytes] = {}
+        self.created: dict[str, bytes] = {}
+        self.never_answers: set[str] = set()
+        self.answers_after_all = threading.Event()
+        self.seconds_before_a_byte = 0.0
+        self.seconds_between_pieces = 0.0
+        self.stops_after_pieces: int | None = None
+        self.never_takes: str | None = None
+
+    def answer(self, request: str) -> None:
+        if request in self.never_answers:
+            self.answers_after_all.wait(HANG_SECONDS)
+
+    def moved_in_pieces(
+        self, data: bytes, moved: Callable[..., object]
+    ) -> Iterator[bytes]:
+        time.sleep(self.seconds_before_a_byte)
+        for sent, start in enumerate(range(0, len(data), PIECE)):
+            if sent == self.stops_after_pieces:
+                self.answers_after_all.wait(HANG_SECONDS)
+            yield data[start : start + PIECE]
+            moved(advance=PIECE)
+            time.sleep(self.seconds_between_pieces)
+
+    def hydrate(self) -> "ModalStandIn":
+        self.answer(LOOKUP_OF_THE_VOLUME)
+        return self
+
+    def listdir(self, path: str, recursive: bool = False) -> list[FileEntry]:
+        self.answer(LIST)
+        key = path.strip("/")
+        below = [name for name in self.files if name.startswith(f"{key}/") or not key]
+        if not below and key not in self.files:
+            raise FileNotFoundError(key)
+        return [
+            FileEntry(name, FileEntryType.FILE, 0, len(self.files[name]))
+            for name in sorted(below or [key])
+        ]
+
+    def read_file_into_fileobj(
+        self, path: str, fileobj: io.BufferedIOBase, progress_cb: Callable[..., object]
+    ) -> None:
+        self.answer(READ)
+        if path not in self.files:
+            raise FileNotFoundError(path)
+        for piece in self.moved_in_pieces(self.files[path], progress_cb):
+            fileobj.write(piece)
+
+    def copy_files(self, sources: list[str], destination: str) -> None:
+        self.answer(COPY)
+        (source,) = sources
+        if source not in self.files:
+            raise FileNotFoundError(source)
+        self.files[destination] = self.files[source]
+
+    def remove_file(self, path: str) -> None:
+        self.answer(REMOVE)
+        if path not in self.files:
+            raise FileNotFoundError(path)
+        del self.files[path]
+
+    def upload(
+        self,
+        volume: "ModalStandIn",
+        source: io.BytesIO | Path,
+        path: str,
+        moved: Callable[..., object],
+    ) -> None:
+        self.answer(UPLOAD)
+        if self.never_takes is not None and path.endswith(self.never_takes):
+            self.answers_after_all.wait(HANG_SECONDS)
+        data = source.read_bytes() if isinstance(source, Path) else source.getvalue()
+        self.files[path.lstrip("/")] = b"".join(self.moved_in_pieces(data, moved))
+
+    def put(self, key: str, value: bytes, *, skip_if_exists: bool = False) -> bool:
+        self.answer(DICT_PUT)
+        if skip_if_exists and key in self.created:
+            return False
+        self.created[key] = value
+        return True
+
+    def get(self, key: str) -> bytes | None:
+        self.answer(DICT_GET)
+        return self.created.get(key)
+
+    def pop(self, key: str, default: None = None) -> bytes | None:
+        self.answer(DICT_POP)
+        return self.created.pop(key, default)
+
+    def links_address(self, app: str) -> str:
+        self.answer(ADDRESS_OF_THE_LINKS)
+        return "https://links.example"
+
+
+@pytest.fixture
+def on_modal(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModalStandIn]:
+    on_modal = ModalStandIn()
+    monkeypatch.setattr(modal_storage, "volume_named", lambda name, create: on_modal)
+    monkeypatch.setattr(modal_storage, "created_in", lambda name, create: on_modal)
+    monkeypatch.setattr(modal_storage, "upload", on_modal.upload)
+    monkeypatch.setattr(modal_storage, "links_address", on_modal.links_address)
+    monkeypatch.setattr(modal_storage, "ANSWER_SECONDS", PATIENCE)
+    yield on_modal
+    on_modal.answers_after_all.set()
+
+
+@pytest.fixture
+def storage(on_modal: ModalStandIn) -> ModalVolumeStorage:
+    storage = ModalVolumeStorage(VOLUME)
+    storage.put(KEY, CONTENT)
+    storage.create(CREATED_KEY, b"result")
+    del on_modal.files[CREATED_KEY]
+    return storage
+
+
+def eventually(happened: Callable[[], bool]) -> bool:
+    deadline = time.monotonic() + LATE_SECONDS
+    while not happened() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return happened()
+
+
+def get_file(storage: ModalVolumeStorage, folder: Path) -> None:
+    storage.get_file(KEY, folder / "destination")
+
+
+def put_file(storage: ModalVolumeStorage, folder: Path) -> None:
+    source = folder / "source"
+    source.write_bytes(OTHER_CONTENT)
+    storage.put_file(KEY, source)
+
+
+OPERATIONS: dict[str, Callable[[ModalVolumeStorage, Path], object]] = {
+    "get": lambda storage, folder: storage.get(KEY),
+    "get of a created object": lambda storage, folder: storage.get(CREATED_KEY),
+    "get_file": get_file,
+    "list": lambda storage, folder: storage.list("jobs/a/"),
+    "put": lambda storage, folder: storage.put(KEY, OTHER_CONTENT),
+    "put_file": put_file,
+    "create": lambda storage, folder: storage.create("jobs/a/open", b""),
+    "rename": lambda storage, folder: storage.rename(KEY, OTHER_KEY),
+    "rename of a created object": lambda storage, folder: storage.rename(
+        CREATED_KEY, OTHER_KEY
+    ),
+    "delete": lambda storage, folder: storage.delete(KEY),
+    "link": lambda storage, folder: storage.link(KEY, timedelta(minutes=5)),
+}
+READ_OF_THE_KEY = f"{KEY!r} was read from"
+WRITE_OF_THE_KEY = f"{KEY!r} was written to"
+LOOKUP_FOR_A_WRITE = "a write looked up"
+
+
+@pytest.mark.parametrize(
+    ("operation", "request_to_modal", "what"),
+    [
+        ("get", READ, READ_OF_THE_KEY),
+        ("get of a created object", DICT_GET, f"{CREATED_KEY!r} was read from"),
+        ("get_file", READ, READ_OF_THE_KEY),
+        ("list", LIST, "the objects under 'jobs/a/' were listed in"),
+        ("put", LOOKUP_OF_THE_VOLUME, LOOKUP_FOR_A_WRITE),
+        ("put", UPLOAD, WRITE_OF_THE_KEY),
+        ("put_file", LOOKUP_OF_THE_VOLUME, LOOKUP_FOR_A_WRITE),
+        ("put_file", UPLOAD, WRITE_OF_THE_KEY),
+        ("create", LOOKUP_OF_THE_VOLUME, LOOKUP_FOR_A_WRITE),
+        ("create", LIST, "'jobs/a/open' was looked for in"),
+        ("create", DICT_PUT, "'jobs/a/open' was created in"),
+        ("create", UPLOAD, "'jobs/a/open' was written to"),
+        ("rename", LIST, f"{OTHER_KEY!r} was looked for in"),
+        ("rename", COPY, f"{KEY!r} was copied to {OTHER_KEY!r} in"),
+        ("rename", REMOVE, f"{KEY!r} was removed from"),
+        ("rename", DICT_POP, f"{KEY!r} was removed from"),
+        ("rename of a created object", DICT_GET, f"{CREATED_KEY!r} was read from"),
+        ("rename of a created object", UPLOAD, f"{OTHER_KEY!r} was written to"),
+        ("delete", LIST, f"{KEY!r} was looked for in"),
+        ("delete", REMOVE, f"{KEY!r} was removed from"),
+        ("delete", DICT_POP, f"{KEY!r} was removed from"),
+        ("link", LIST, f"{KEY!r} was looked for in"),
+        ("link", ADDRESS_OF_THE_LINKS, "the address of a link was looked up for"),
+        ("link", DICT_PUT, "a link was signed for"),
+        ("link", DICT_GET, "a link was signed for"),
+    ],
+)
+def test_operation_whose_request_modal_never_answers_fails_in_time_with_one_line(
+    storage: ModalVolumeStorage,
+    on_modal: ModalStandIn,
+    tmp_path: Path,
+    operation: str,
+    request_to_modal: str,
+    what: str,
+) -> None:
+    on_modal.never_answers = {request_to_modal}
+    began = time.monotonic()
+
+    with pytest.raises(NoAnswerError) as failed:
+        OPERATIONS[operation](storage, tmp_path)
+
+    assert time.monotonic() - began < HANG_SECONDS / 2
+    assert str(failed.value) == f"{NO_ANSWER} {what} {TRY_AGAIN}"
+
+
+@pytest.mark.parametrize("operation", OPERATIONS)
+def test_every_operation_does_its_work_when_modal_answers(
+    storage: ModalVolumeStorage, tmp_path: Path, operation: str
+) -> None:
+    OPERATIONS[operation](storage, tmp_path)
+
+
+def test_write_that_modal_never_answers_stores_nothing(
+    storage: ModalVolumeStorage, on_modal: ModalStandIn
+) -> None:
+    on_modal.never_answers = {UPLOAD}
+
+    with pytest.raises(NoAnswerError):
+        storage.put("jobs/b/job.json", b"{}")
+
+    assert storage.list("jobs/b/") == []
+
+
+def test_create_whose_upload_modal_never_answers_has_still_created_the_object(
+    storage: ModalVolumeStorage, on_modal: ModalStandIn
+) -> None:
+    on_modal.never_answers = {UPLOAD}
+
+    with pytest.raises(NoAnswerError):
+        storage.create("jobs/b/claim", b"cancel")
+
+    assert storage.get("jobs/b/claim") == b"cancel"
+    with pytest.raises(ObjectExistsError):
+        storage.create("jobs/b/claim", b"result")
+
+
+def test_get_file_that_modal_never_answers_keeps_the_file_that_was_there_and_adds_none(
+    storage: ModalVolumeStorage, on_modal: ModalStandIn, tmp_path: Path
+) -> None:
+    destination = tmp_path / "destination"
+    destination.write_bytes(b"what was there")
+    on_modal.never_answers = {READ}
+
+    with pytest.raises(NoAnswerError):
+        storage.get_file(KEY, destination)
+
+    assert destination.read_bytes() == b"what was there"
+    assert [path.name for path in tmp_path.iterdir()] == ["destination"]
+
+
+def test_rename_whose_removal_modal_never_answers_is_completed_by_the_same_rename(
+    storage: ModalVolumeStorage, on_modal: ModalStandIn
+) -> None:
+    on_modal.never_answers = {REMOVE}
+    with pytest.raises(NoAnswerError):
+        storage.rename(KEY, OTHER_KEY)
+    on_modal.never_answers = set()
+
+    storage.rename(KEY, OTHER_KEY)
+
+    assert [stored.key for stored in storage.list("jobs/a/")] == [OTHER_KEY]
+    assert storage.get(OTHER_KEY) == CONTENT
+
+
+@pytest.mark.parametrize("operation", ["put", "put_file", "get", "get_file"])
+def test_bytes_that_keep_moving_may_take_longer_than_modal_has_for_an_answer(
+    storage: ModalVolumeStorage, on_modal: ModalStandIn, tmp_path: Path, operation: str
+) -> None:
+    on_modal.seconds_between_pieces = PATIENCE / 2
+    began = time.monotonic()
+
+    OPERATIONS[operation](storage, tmp_path)
+
+    assert time.monotonic() - began > 2 * PATIENCE
+
+
+@pytest.mark.parametrize(
+    ("operation", "what"),
+    [
+        ("put", WRITE_OF_THE_KEY),
+        ("put_file", WRITE_OF_THE_KEY),
+        ("get", READ_OF_THE_KEY),
+        ("get_file", READ_OF_THE_KEY),
+    ],
+)
+def test_bytes_that_stop_moving_fail_the_operation_in_time(
+    storage: ModalVolumeStorage,
+    on_modal: ModalStandIn,
+    tmp_path: Path,
+    operation: str,
+    what: str,
+) -> None:
+    on_modal.stops_after_pieces = 1
+    began = time.monotonic()
+
+    with pytest.raises(NoAnswerError) as failed:
+        OPERATIONS[operation](storage, tmp_path)
+
+    assert time.monotonic() - began < HANG_SECONDS / 2
+    assert str(failed.value) == f"{NO_ANSWER} {what} {TRY_AGAIN}"
+    on_modal.stops_after_pieces = None
+    assert storage.get(KEY) == CONTENT
+
+
+def test_upload_may_stand_still_a_second_longer_for_each_whole_mebibyte_it_sends(
+    storage: ModalVolumeStorage,
+    on_modal: ModalStandIn,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(modal_storage, "BYTES_FOR_A_SECOND_MORE", 10)
+    on_modal.seconds_before_a_byte = 2 * PATIENCE
+
+    storage.put(KEY, bytes(10))
+
+    with pytest.raises(NoAnswerError, match=r"within 0\.3 seconds when"):
+        storage.put(KEY, bytes(1))
+
+
+def test_operation_under_a_limit_of_its_caller_is_left_to_that_limit(
+    storage: ModalVolumeStorage, on_modal: ModalStandIn
+) -> None:
+    on_modal.never_answers = {UPLOAD}
+    late = threading.Event()
+
+    with pytest.raises(TookTooLongError):
+        within(
+            2 * PATIENCE,
+            partial(storage.put, "jobs/b/job.json", b"{}"),
+            lambda stored: late.set(),
+        )
+
+    assert not late.is_set()
+    on_modal.answers_after_all.set()
+    assert late.wait(LATE_SECONDS)
+    assert storage.get("jobs/b/job.json") == b"{}"
+
+
+def test_bytes_an_upload_that_was_left_still_reads_can_be_let_go() -> None:
+    data = StillReadByAnUpload(b"read by an upload")
+    read_by_an_upload = data.getbuffer()
+
+    data.close()
+
+    assert bytes(read_by_an_upload) == b"read by an upload"
+
+
+def a_job_that_is_done(storage: ModalVolumeStorage) -> None:
+    storage.put(spec_key(JOB_ID), SPEC.to_json().encode())
+    for frame in SPEC.frames:
+        storage.put(frame_key(JOB_ID, frame), b"not looked at")
+    storage.put(video_key(JOB_ID), b"video")
+
+
+@pytest.mark.parametrize(
+    ("command", "request_to_modal", "what"),
+    [
+        (["status"], READ, f"{spec_key(JOB_ID)!r} was read from"),
+        (["status"], LIST, f"the objects under 'jobs/{JOB_ID}/' were listed in"),
+        (["video"], READ, f"{spec_key(JOB_ID)!r} was read from"),
+        (["video"], ADDRESS_OF_THE_LINKS, "the address of a link was looked up for"),
+        (["video"], DICT_GET, "a link was signed for"),
+        (["preview"], READ, f"{spec_key(JOB_ID)!r} was read from"),
+        (
+            ["preview"],
+            LIST,
+            f"the objects under 'jobs/{JOB_ID}/frames/' were listed in",
+        ),
+        (["cancel"], READ, f"{spec_key(JOB_ID)!r} was read from"),
+    ],
+)
+def test_command_whose_storage_modal_never_answers_fails_with_one_line(
+    storage: ModalVolumeStorage,
+    on_modal: ModalStandIn,
+    capsys: pytest.CaptureFixture[str],
+    command: list[str],
+    request_to_modal: str,
+    what: str,
+) -> None:
+    a_job_that_is_done(storage)
+    on_modal.never_answers = {request_to_modal}
+    began = time.monotonic()
+
+    status = main([*command, JOB_ID, "--storage", STORAGE])
+
+    assert time.monotonic() - began < HANG_SECONDS / 2
+    assert status == 1
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    assert printed.err == f"bcloud {command[0]}: {NO_ANSWER} {what} {TRY_AGAIN}\n"
+
+
+@pytest.mark.parametrize(
+    ("tool", "request_to_modal", "what"),
+    [
+        ("job_status", READ, f"{spec_key(JOB_ID)!r} was read from"),
+        (
+            "fetch_video",
+            ADDRESS_OF_THE_LINKS,
+            "the address of a link was looked up for",
+        ),
+        ("fetch_preview_frame", READ, f"{spec_key(JOB_ID)!r} was read from"),
+        ("cancel_job", READ, f"{spec_key(JOB_ID)!r} was read from"),
+    ],
+)
+def test_tool_whose_storage_modal_never_answers_fails_with_one_line(
+    storage: ModalVolumeStorage,
+    on_modal: ModalStandIn,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    request_to_modal: str,
+    what: str,
+) -> None:
+    a_job_that_is_done(storage)
+    monkeypatch.setenv(STORAGE_VARIABLE, STORAGE)
+    on_modal.never_answers = {request_to_modal}
+    began = time.monotonic()
+
+    with pytest.raises(ToolError) as failed:
+        asyncio.run(mcp_server.server.call_tool(tool, {"job_id": JOB_ID}))
+
+    assert time.monotonic() - began < HANG_SECONDS / 2
+    assert str(failed.value) == (
+        f"Error executing tool {tool}: {NO_ANSWER} {what} {TRY_AGAIN}"
+    )
+
+
+def snapshots(on_modal: ModalStandIn) -> list[str]:
+    return [key for key in on_modal.files if key.startswith("snapshots/")]
+
+
+@pytest.mark.parametrize(
+    ("request_to_modal", "what"),
+    [
+        (LOOKUP_OF_THE_VOLUME, LOOKUP_FOR_A_WRITE),
+        (UPLOAD, f"'{OF_A_SNAPSHOT}scene.blend' was written to"),
+    ],
+)
+def test_snapshot_whose_storage_modal_never_answers_stores_nothing_and_can_be_saved_again(
+    storage: ModalVolumeStorage,
+    on_modal: ModalStandIn,
+    live_blender: LiveBlender,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    request_to_modal: str,
+    what: str,
+) -> None:
+    monkeypatch.setenv(PORT_VARIABLE, str(live_blender.port))
+    on_modal.never_answers = {request_to_modal}
+
+    status = main(["snapshot", "--storage", STORAGE])
+
+    assert status == 1
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    assert re.fullmatch(
+        f"bcloud snapshot: {NO_ANSWER} {what} {re.escape(TRY_AGAIN)} "
+        f"{re.escape(SAVE_AGAIN)}\n",
+        printed.err,
+    )
+    assert snapshots(on_modal) == []
+
+    on_modal.never_answers = set()
+    assert main(["snapshot", "--storage", STORAGE]) == 0
+    assert len(snapshots(on_modal)) == 2
+
+
+def test_snapshot_whose_manifest_modal_never_takes_removes_the_scene_it_had_stored(
+    storage: ModalVolumeStorage,
+    on_modal: ModalStandIn,
+    live_blender: LiveBlender,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv(PORT_VARIABLE, str(live_blender.port))
+    on_modal.never_takes = "manifest.json"
+
+    status = main(["snapshot", "--storage", STORAGE])
+
+    assert status == 1
+    assert re.fullmatch(
+        f"bcloud snapshot: {NO_ANSWER} '{OF_A_SNAPSHOT}manifest.json' was written to "
+        f"{re.escape(TRY_AGAIN)} {re.escape(SAVE_AGAIN)}\n",
+        capsys.readouterr().err,
+    )
+    assert snapshots(on_modal) == []
+
+
+def test_snapshot_gives_up_removing_what_it_stored_from_a_modal_that_answers_nothing(
+    storage: ModalVolumeStorage,
+    on_modal: ModalStandIn,
+    live_blender: LiveBlender,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(PORT_VARIABLE, str(live_blender.port))
+    monkeypatch.setattr(snapshot, "REMOVE_SECONDS", PATIENCE)
+    on_modal.never_takes = "manifest.json"
+    on_modal.never_answers = {LIST}
+    began = time.monotonic()
+
+    status = main(["snapshot", "--storage", STORAGE])
+
+    assert status == 1
+    assert time.monotonic() - began < HANG_SECONDS / 2
+    assert len(snapshots(on_modal)) == 1

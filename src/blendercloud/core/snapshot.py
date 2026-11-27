@@ -6,6 +6,7 @@ import subprocess
 import tarfile
 import tempfile
 from collections.abc import Iterable, Sequence
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from importlib.resources import files
@@ -19,6 +20,7 @@ import zstandard
 from blendercloud import blender_scripts
 from blendercloud.core.live_blender import LiveBlender
 from blendercloud.core.storage import Storage
+from blendercloud.core.time_limit import within
 
 Severity = Literal["error", "warning"]
 
@@ -29,6 +31,7 @@ BUILT_IN_ENGINES = frozenset({"BLENDER_EEVEE", "BLENDER_WORKBENCH", "CYCLES"})
 FRAME_RATE_BASE_DIGITS = 6
 MAX_LISTED = 10
 LOG_TAIL_LINES = 20
+REMOVE_SECONDS = 60.0
 SAVE_COPY = files(blender_scripts).joinpath("save_copy.py")
 PACK_SCRIPT = Path(blender_scripts.__file__).with_name("pack_scene.py")
 
@@ -128,6 +131,33 @@ class TakesFiles(Protocol):
 
     def put_file(self, key: str, source: Path) -> None: ...
 
+    def delete(self, key: str) -> None: ...
+
+
+def remove_each(storage: TakesFiles, keys: Iterable[str]) -> None:
+    for key in keys:
+        with suppress(Exception):
+            storage.delete(key)
+
+
+def remove_what_is_there(storage: TakesFiles, keys: Sequence[str]) -> None:
+    with suppress(Exception):
+        within(REMOVE_SECONDS, lambda: remove_each(storage, keys))
+
+
+class Written:
+    def __init__(self, storage: TakesFiles) -> None:
+        self.storage = storage
+        self.keys: list[str] = []
+
+    def put(self, key: str, data: bytes) -> None:
+        self.keys.append(key)
+        self.storage.put(key, data)
+
+    def put_file(self, key: str, source: Path) -> None:
+        self.keys.append(key)
+        self.storage.put_file(key, source)
+
 
 def save_snapshot(
     storage: TakesFiles,
@@ -135,6 +165,20 @@ def save_snapshot(
     *,
     project: Path | None = None,
     force: bool = False,
+) -> Manifest:
+    written = Written(storage)
+    try:
+        return write_snapshot(written, blender, project, force)
+    except Exception:
+        remove_what_is_there(storage, written.keys)
+        raise
+
+
+def write_snapshot(
+    storage: Written,
+    blender: LiveBlender | None,
+    project: Path | None,
+    force: bool,
 ) -> Manifest:
     blender = blender or LiveBlender.from_environment()
     snapshot_id = new_snapshot_id()
