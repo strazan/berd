@@ -13,6 +13,7 @@ from packaging.version import InvalidVersion, Version
 
 from blendercloud.backends import modal_app
 from blendercloud.backends.base import CannotRunJobError, job_status
+from blendercloud.backends.chunk_start import DEFAULT_START_MINUTES
 from blendercloud.backends.job_process import (
     cancel_job,
     closed_key,
@@ -57,6 +58,7 @@ DEFAULT_MAX_COST = 1.0
 KEEP_DAYS_VARIABLE = "BLENDERCLOUD_KEEP_DAYS"
 MAX_WORKERS_VARIABLE = "BLENDERCLOUD_MAX_WORKERS"
 MAX_COST_VARIABLE = "BLENDERCLOUD_MAX_COST"
+START_MINUTES_VARIABLE = "BLENDERCLOUD_START_MINUTES"
 
 
 class ModalBackendError(OSError):
@@ -126,6 +128,7 @@ class ModalBackend:
     keep_days: float = DEFAULT_KEEP_DAYS
     open_register: Callable[[], Register] = register_named
     open_storages: Callable[[], Storages] = storages_named
+    start_minutes: float = DEFAULT_START_MINUTES
 
     def check(self, job: JobSpec) -> None:
         self._with_limits(job)
@@ -244,7 +247,7 @@ class ModalBackend:
         self.open_storages()[self.storage] = self.keep_days
         job_process = self.find_function(self.app, JOB_PROCESS)
         return with_its_volume(job_process, self.storage).spawn(
-            self.storage, job_id, self.gpu
+            self.storage, job_id, self.gpu, self.start_minutes
         )
 
     def _call_off(self, job_id: str) -> None:
@@ -400,6 +403,7 @@ def modal_backend(
     max_workers: int | None = None,
     max_cost: float | None = None,
     keep_days: float | None = None,
+    start_minutes: float | None = None,
     environment: Mapping[str, str] = os.environ,
 ) -> ModalBackend:
     return ModalBackend(
@@ -412,5 +416,12 @@ def modal_backend(
         ),
         keep_days=limit_setting(
             keep_days, KEEP_DAYS_VARIABLE, float, DEFAULT_KEEP_DAYS, environment
+        ),
+        start_minutes=limit_setting(
+            start_minutes,
+            START_MINUTES_VARIABLE,
+            float,
+            DEFAULT_START_MINUTES,
+            environment,
         ),
     )
