@@ -28,7 +28,7 @@ The tests of `bcloud connect` run MCP sessions through an SSH server they start 
 - **The Azure packages are the extra `azure`.** A plain install leaves out `azure-identity`, `azure-storage-blob` and the packages only they need; see [Azure Blob](#azure-blob). `uv sync` installs them, because the `dev` group names `blendercloud[azure]`, so the tests of the Azure Blob storage run in every checkout and in CI.
 - **`certifi` is required by name.** The download of `bcloud blender install` trusts the certificate authorities of `certifi` on top of those of the system, so it also works on a machine that has none, such as a bare container. The Modal client installs `certifi` anyway, so this adds no package.
 - **`packaging` is required by name.** It compares the version of this `bcloud` with the one that deployed [the Modal app](#the-modal-backend). It is one small package without requirements of its own.
-- **A plain install is tested.** `tests/test_install.py` installs the package from `uv.lock` into a new environment, without the `dev` group and without the extra. There it checks that no Azure package is present, that every module imports, that `bcloud` and `bcloud-worker` start, that `bcloud blender install` finds its pins and the Blender it installed, that `modal` imports, and that making an `AzureBlobStorage` says what to install. `uv` takes the packages from its cache, where `uv sync` put them.
+- **A plain install is tested.** `tests/test_install.py` installs the package from `uv.lock` into a new environment, without the `dev` group and without the extra. There it checks that no Azure package is present, that every module imports, that `bcloud` and `bcloud-worker` start, that `bcloud --version` prints the version and the source of the checkout, that `bcloud blender install` finds its pins and the Blender it installed, that `modal` imports, and that making an `AzureBlobStorage` says what to install. `uv` takes the packages from its cache, where `uv sync` put them.
 
 ### Blender
 
@@ -227,7 +227,7 @@ backend.cancel(job_id)
 bcloud deploy
 ```
 
-`bcloud deploy` puts the app, named `blendercloud`, into the Modal workspace of the token in `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, and prints what it deployed:
+`bcloud deploy` puts the app, named `blendercloud`, into the Modal workspace of [the Modal token of the machine](README.md#where-a-job-renders), and prints what it deployed:
 
 ```json
 {
