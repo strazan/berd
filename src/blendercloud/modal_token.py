@@ -12,10 +12,9 @@ from modal.exception import AuthError
 from modal.token_flow import _set_token
 
 from blendercloud.ai_clients import backed_up
+from blendercloud.core.modal_sign_in import SETTINGS, VARIABLES
 from blendercloud.core.storage_setting import modal_token_found
 
-VARIABLES = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
-SETTINGS = ("token_id", "token_secret")
 ANSWER_SECONDS = 20
 LEFT_OUT = "<left out>"
 KEPT = "kept"

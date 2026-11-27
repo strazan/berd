@@ -21,6 +21,7 @@ from modal.exception import AuthError, ConflictError, InvalidError, NotFoundErro
 from modal.volume import FileEntry, FileEntryType, VolumeUploadContextManager2
 
 from blendercloud.core.local_storage import LocalFolderStorage, nothing
+from blendercloud.core.modal_sign_in import not_signed_in
 from blendercloud.core.storage import (
     ObjectExistsError,
     ObjectNotFoundError,
@@ -95,12 +96,7 @@ def asking_modal() -> Iterator[None]:
     try:
         yield
     except AuthError as error:
-        reason = str(error).rstrip(".")
-        raise ModalStorageError(
-            f"Modal did not accept the request: {reason}. A storage in a Modal Volume "
-            "needs a token of Modal: set MODAL_TOKEN_ID and MODAL_TOKEN_SECRET, "
-            "or run `modal token new`."
-        ) from error
+        raise ModalStorageError(not_signed_in(error)) from error
 
 
 @contextmanager

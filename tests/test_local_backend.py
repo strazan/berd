@@ -44,6 +44,7 @@ from blendercloud.core.job import (
     video_key,
 )
 from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.snapshot import Manifest, PackedFile, manifest_key
 from blendercloud.core.storage import ObjectNotFoundError, Storage
 from blendercloud.worker.render_chunk import scene_key
 
@@ -151,6 +152,29 @@ import sys
 
 if sys.argv[1:] == ["--version"]:
     print("Blender {SPEC.blender_version} LTS")
+    sys.exit()
+sys.exit("This Blender must not render.")
+"""
+NO_EGL = "Couldn't open libEGL.so.1: libEGL.so.1: cannot open shared object file"
+BLENDER_WITH_NOTHING_TO_DRAW_WITH = f"""#!{sys.executable}
+import os
+import sys
+
+if sys.argv[1:] == ["--version"]:
+    print("Blender {SPEC.blender_version} LTS")
+    sys.exit()
+if "--python-expr" in sys.argv:
+    print("{NO_EGL}", flush=True)
+    os.abort()
+sys.exit("This Blender must not render.")
+"""
+BLENDER_THAT_DRAWS = f"""#!{sys.executable}
+import sys
+
+if sys.argv[1:] == ["--version"]:
+    print("Blender {SPEC.blender_version} LTS")
+    sys.exit()
+if "--python-expr" in sys.argv:
     sys.exit()
 sys.exit("This Blender must not render.")
 """
@@ -903,6 +927,102 @@ def test_check_tells_whether_the_tools_can_run_the_job_and_starts_nothing(
         backend.check(replace(SPEC, blender_version="5.3.0"))
 
     assert storage.list("jobs/") == []
+
+
+def snapshot_that_renders_with(storage: Storage, engine: str) -> None:
+    manifest = Manifest(
+        snapshot_id=SNAPSHOT_ID,
+        created_at="2026-11-27T18:00:00+00:00",
+        blender_version=SPEC.blender_version,
+        source=None,
+        scene="Scene",
+        engine=engine,
+        frame_start=SPEC.frame_start,
+        frame_end=SPEC.frame_end,
+        frame_step=1,
+        frame_rate=SPEC.frame_rate,
+        resolution=(16, 16),
+        size=5,
+        sha256="ab" * 32,
+        files=(PackedFile(path="scene.blend", size=5, sha256="cd" * 32),),
+        findings=(),
+    )
+    storage.put(manifest_key(SNAPSHOT_ID), manifest.to_json().encode())
+
+
+@pytest.mark.parametrize(
+    ("engine", "name"),
+    [("BLENDER_EEVEE", "EEVEE"), ("BLENDER_WORKBENCH", "Workbench")],
+)
+def test_check_refuses_a_scene_that_is_drawn_where_blender_has_nothing_to_draw_with(
+    storage: Storage,
+    stand_in: Callable[[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    engine: str,
+    name: str,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    blender = stand_in(BLENDER_WITH_NOTHING_TO_DRAW_WITH)
+    backend = LocalBackend(
+        storage, blender=blender, ffmpeg=stand_in(FFMPEG_WITH_THE_ENCODER)
+    )
+    snapshot_that_renders_with(storage, engine)
+
+    with pytest.raises(CannotRunJobError) as refusal:
+        backend.check(SPEC)
+
+    assert str(refusal.value) == (
+        f"The snapshot renders with {name}, which draws its frames with the "
+        f"graphics libraries of the system, and {blender} in the background got "
+        f"none to draw with on this machine: {NO_EGL}. On Debian and Ubuntu, as "
+        "root: apt-get install --yes --no-install-recommends libegl1 libgl1 libice6 "
+        "libsm6 libx11-6 libxext6 libxfixes3 libxi6 libxkbcommon0 libxrender1. Or "
+        "set the render engine of the scene to Cycles, which needs none of them, "
+        "and save a new snapshot."
+    )
+    assert storage.list("jobs/") == []
+
+
+def test_check_asks_nothing_about_drawing_on_another_system_than_linux(
+    storage: Storage, stand_in: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    backend = LocalBackend(
+        storage,
+        blender=stand_in(BLENDER_WITH_NOTHING_TO_DRAW_WITH),
+        ffmpeg=stand_in(FFMPEG_WITH_THE_ENCODER),
+    )
+    snapshot_that_renders_with(storage, "BLENDER_EEVEE")
+
+    backend.check(SPEC)
+
+
+def test_check_takes_a_scene_that_is_drawn_where_blender_draws_in_the_background(
+    storage: Storage, stand_in: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    backend = LocalBackend(
+        storage,
+        blender=stand_in(BLENDER_THAT_DRAWS),
+        ffmpeg=stand_in(FFMPEG_WITH_THE_ENCODER),
+    )
+    snapshot_that_renders_with(storage, "BLENDER_EEVEE")
+
+    backend.check(SPEC)
+
+
+def test_check_asks_nothing_about_drawing_for_a_scene_that_renders_with_cycles(
+    storage: Storage, stand_in: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    backend = LocalBackend(
+        storage,
+        blender=stand_in(BLENDER_WITH_NOTHING_TO_DRAW_WITH),
+        ffmpeg=stand_in(FFMPEG_WITH_THE_ENCODER),
+    )
+    snapshot_that_renders_with(storage, "CYCLES")
+
+    backend.check(SPEC)
 
 
 def test_status_reads_the_state_and_the_error_from_storage(storage: Storage) -> None:

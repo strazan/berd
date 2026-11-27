@@ -26,6 +26,7 @@ from blendercloud.core.snapshot import (
     frame_rate,
     manifest_key,
     pack_scene,
+    preflight,
     read_manifest,
     save_snapshot,
     scene_key,
@@ -35,7 +36,6 @@ from blendercloud.worker.stitch import MAX_FRAME_RATE_DENOMINATOR
 
 JOB_ID = "5c07d2e9a1b4"
 BLENDER_TIMEOUT_SECONDS = 120
-BLENDER_SCRIPTS = Path(__file__).resolve().parent / "blender_scripts"
 WINDOW = "bpy.context.window_manager.windows[0]"
 OPEN = """
 import bpy
@@ -150,31 +150,6 @@ class RecordsWrites(LocalFolderStorage):
 class TakesNoManifest(LocalFolderStorage):
     def put(self, key: str, data: bytes) -> None:
         raise OSError("The storage is full.")
-
-
-@pytest.fixture(scope="session")
-def project_template(
-    blender: Path, scene_size: tuple[int, int], tmp_path_factory: pytest.TempPathFactory
-) -> Path:
-    project = tmp_path_factory.mktemp("project-template") / "project"
-    subprocess.run(
-        [
-            blender,
-            "--background",
-            "--factory-startup",
-            "--python-exit-code",
-            "1",
-            "--python",
-            BLENDER_SCRIPTS / "build_project.py",
-            "--",
-            project,
-            *map(str, scene_size),
-        ],
-        check=True,
-        capture_output=True,
-        timeout=BLENDER_TIMEOUT_SECONDS,
-    )
-    return project
 
 
 @pytest.fixture
@@ -450,6 +425,115 @@ def test_missing_files_stop_the_snapshot_unless_it_is_forced(
         Path(file.path).name for file in manifest.files
     }
     assert read_manifest(storage, manifest.snapshot_id) == manifest
+
+
+def test_files_of_a_sequence_that_the_frames_use_and_are_missing_stop_the_snapshot(
+    scratch_blender: LiveBlender,
+    storage: RecordsWrites,
+    project: Path,
+    scene_file: Path,
+) -> None:
+    plates = project / "plates"
+    for frame in (2, 3):
+        (plates / f"screen_{frame:04d}.png").unlink()
+    scratch_blender.run(OPEN.format(path=str(scene_file)))
+    finding = Finding(
+        severity="error",
+        check="missing_file",
+        message=(
+            f"Files of the image sequence {plates / 'screen_0001.png'} that the "
+            f"frames of the scene use are missing: {plates / 'screen_0002.png'}, "
+            f"{plates / 'screen_0003.png'}."
+        ),
+    )
+
+    with pytest.raises(PreflightError, match=r"screen_0003\.png") as refused:
+        save_snapshot(storage, scratch_blender)
+
+    assert refused.value.findings == (finding,)
+    assert stored(storage) == {}
+
+    manifest = save_snapshot(storage, scratch_blender, force=True)
+
+    assert manifest.findings == (finding,)
+    assert sorted(
+        Path(file.path).name for file in manifest.files if "plates" in file.path
+    ) == ["screen_0001.png", "screen_0004.png"]
+
+
+def test_hole_in_a_sequence_at_a_frame_the_scene_does_not_render_is_no_finding(
+    scratch_blender: LiveBlender,
+    storage: RecordsWrites,
+    project: Path,
+    scene_file: Path,
+) -> None:
+    (project / "plates" / "screen_0004.png").unlink()
+    scratch_blender.run(OPEN.format(path=str(scene_file)))
+    scratch_blender.run("import bpy\n\nbpy.context.scene.frame_end = 3\n")
+
+    manifest = save_snapshot(storage, scratch_blender)
+
+    assert manifest.findings == ()
+    assert (manifest.frame_start, manifest.frame_end) == (1, 3)
+
+
+def test_first_file_of_a_sequence_that_is_missing_is_named_once(
+    scratch_blender: LiveBlender,
+    storage: RecordsWrites,
+    project: Path,
+    scene_file: Path,
+) -> None:
+    first = project / "plates" / "screen_0001.png"
+    first.unlink()
+    scratch_blender.run(OPEN.format(path=str(scene_file)))
+
+    with pytest.raises(PreflightError) as refused:
+        save_snapshot(storage, scratch_blender)
+
+    assert refused.value.findings == (
+        Finding(
+            severity="error",
+            check="missing_file",
+            message=f"Files the scene uses are missing: {first}.",
+        ),
+    )
+
+
+def test_each_sequence_with_missing_files_gets_one_finding_that_names_ten_of_them() -> (
+    None
+):
+    plate = [f"/film/plates/plate_{frame:04d}.exr" for frame in range(1, 2001)]
+    report = {
+        "missing": [],
+        "sequences": [
+            {"sequence": plate[0], "missing": plate[1:]},
+            {"sequence": "/film/sky/sky_01.exr", "missing": ["/film/sky/sky_02.exr"]},
+        ],
+        "simulations": [],
+        "scripts": None,
+        "files": [],
+    }
+
+    findings = preflight("CYCLES", report, None)
+
+    assert findings == [
+        Finding(
+            severity="error",
+            check="missing_file",
+            message=(
+                f"Files of the image sequence {plate[0]} that the frames of the "
+                f"scene use are missing: {', '.join(plate[1:11])} and 1989 more."
+            ),
+        ),
+        Finding(
+            severity="error",
+            check="missing_file",
+            message=(
+                "Files of the image sequence /film/sky/sky_01.exr that the frames "
+                "of the scene use are missing: /film/sky/sky_02.exr."
+            ),
+        ),
+    ]
 
 
 def test_files_from_outside_a_named_project_folder_are_flagged_and_included(
