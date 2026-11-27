@@ -1263,6 +1263,29 @@ def test_modals_config_with_another_token_is_copied_aside_and_keeps_that_token(
     assert check_of(output)["Modal"] == ("ok", IN_BOTH.format(path=modals_config))
 
 
+def test_earlier_token_of_the_same_workspace_is_replaced_and_not_deleted_at_modal(
+    machine: Machine, modal_itself: ModalStandIn, capsys: pytest.CaptureFixture[str]
+) -> None:
+    modals_config = machine.home / ".modal.toml"
+    earlier = EARLIER_CONFIG.replace("[earlier]", "[studio]")
+    modals_config.write_text(earlier)
+
+    assert bcloud_setup("--store-token") == 0
+
+    [backup] = backups_of(modals_config)
+    assert backup.read_text() == earlier
+    assert tomllib.loads(modals_config.read_text()) == {
+        "studio": {
+            "token_id": TOKEN_ID,
+            "token_secret": TOKEN_SECRET,
+            "server_url": os.environ["MODAL_SERVER_URL"],
+            "active": True,
+        }
+    }
+    assert set(modal_itself.asked) == {"ClientHello", "WorkspaceNameLookup"}
+    assert check_of(capsys.readouterr().out)["Modal"][0] == "ok"
+
+
 def test_token_modal_refuses_is_not_stored(
     machine: Machine,
     modal_itself: ModalStandIn,
