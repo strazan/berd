@@ -624,7 +624,11 @@ def modal_volume_storage(
     request: pytest.FixtureRequest, no_modal_leftovers: None
 ) -> Iterator[ModalVolumeStorage]:
     if request.node.originalname in NO_LINKS_YET:
-        request.applymarker(pytest.mark.xfail(raises=NoLinkError))
+        request.applymarker(
+            pytest.mark.xfail(
+                raises=NoLinkError, reason="A Modal Volume storage gives no links yet"
+            )
+        )
     name = f"{MODAL_TEST_NAME}{uuid.uuid4().hex[:12]}"
     yield storage_named(f"modal://{name}")
     remove_from_modal(name)
