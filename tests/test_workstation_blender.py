@@ -838,6 +838,40 @@ def test_scene_that_still_names_files_after_the_last_round_says_which_were_not_s
     ]
 
 
+def test_files_that_modal_never_takes_fail_in_time_and_the_scene_stays_open_without_them(
+    sandbox_for_scenes: SandboxOnThisMachine,
+    scene_with_a_monkey: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    taken_after_all = threading.Event()
+    copy = sandbox_for_scenes.filesystem.copy_from_local
+
+    def never_takes_a_texture(local_path: Path, remote_path: str) -> None:
+        if local_path.suffix == ".png":
+            taken_after_all.wait(HANG_SECONDS)
+        copy(local_path, remote_path)
+
+    monkeypatch.setattr(
+        sandbox_for_scenes.filesystem, "copy_from_local", never_takes_a_texture
+    )
+    monkeypatch.setattr(workstation_blender, "SCENE_SECONDS", 2.0)
+    began = time.monotonic()
+
+    with pytest.raises(WorkstationError) as failure:
+        WorkstationBlender("bert").open_scene(scene_with_a_monkey)
+
+    taken_after_all.set()
+    assert time.monotonic() - began < HANG_SECONDS / 2
+    assert str(failure.value) == (
+        "Modal did not answer within 2 seconds when the files beside "
+        f"{scene_with_a_monkey} were sent to workstation bert. The scene is open "
+        "there without them. Try again."
+    )
+    assert WorkstationBlender("bert").run(OBJECTS_AND_FILE)["file"] == (
+        f"{folder_there()}/monkey.blend"
+    )
+
+
 def test_limits_of_the_files_sent_with_a_scene() -> None:
     assert (scene_files.MAX_FILES, scene_files.MAX_BYTES, scene_files.MAX_ROUNDS) == (
         1000,
