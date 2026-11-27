@@ -217,6 +217,21 @@ def test_version_is_asked_without_a_command_and_named_in_the_help(
     assert "--version" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("command", ["look", "python", "snapshot"])
+def test_help_of_a_command_that_takes_a_blender_says_which_one(
+    capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    with pytest.raises(SystemExit) as exit_:
+        main([command, "--help"])
+
+    said = " ".join(capsys.readouterr().out.split())
+    assert exit_.value.code == 0
+    assert said.index(f"${WORKSTATION_VARIABLE} names") < said.index(
+        "open on this machine with an MCP add-on"
+    )
+    assert "else the workstation that bcloud up started on this machine" in said
+
+
 def test_help_names_the_mcp_command(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exit_:
         main(["--help"])

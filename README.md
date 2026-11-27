@@ -267,7 +267,7 @@ Every command prints one JSON object and exits 0. When it cannot do its work it 
 | `--output FILE` | `preview` | `blendercloud-previews/<job id>_frame_0001.jpg` in the temporary directory | Where the JPEG is written |
 | `--expires-in MINUTES` | `video` | 60 | How long the link stays valid. A link into a storage folder is a `file://` address and does not expire |
 
-`bcloud snapshot` talks to the Blender that `look` talks to: it must be open with an MCP add-on enabled, on the port in `BLENDER_MCP_PORT` (default 9876). [`bcloud blender addon`](#the-add-on-of-bcloud) puts the add-on of `bcloud` into Blender. When the pre-flight check finds an error, the command prints every finding, saves nothing and exits 1.
+`bcloud snapshot` takes the Blender that `look` takes, by [one rule](#which-blender-a-tool-or-a-command-takes): a workstation that was named, else a Blender that is open on this machine with an MCP add-on enabled, on the port in `BLENDER_MCP_PORT` (default 9876), else the workstation of this machine while it runs. [`bcloud blender addon`](#the-add-on-of-bcloud) puts the add-on of `bcloud` into a Blender on this machine. When the pre-flight check finds an error, the command prints every finding, saves nothing and exits 1.
 
 `bcloud submit` refuses a job that cannot finish, before anything is written or started:
 
@@ -370,7 +370,7 @@ result = {"z": bpy.data.objects["Cube"].location.z}
 
 returns `{"result": {"z": 2.5}}`.
 
-- **Which Blender.** The one on port `BLENDER_MCP_PORT` of the machine `bcloud mcp` runs on, through the MCP add-on that listens there, or the Blender of [the workstation](#the-blender-of-a-workstation-as-the-blender-of-bcloud-mcp) that `--workstation` names.
+- **Which Blender.** The one `look` takes: see [Which Blender a tool or a command takes](#which-blender-a-tool-or-a-command-takes). That is a workstation that was named, else the Blender on port `BLENDER_MCP_PORT` of the machine `bcloud mcp` runs on, through the MCP add-on that listens there, else the workstation of this machine while it runs.
 - **It can do whatever Blender's Python can:** change and delete what is in the scene, read and write files of the machine Blender runs on, and use its network. Nothing checks the code. So the tool is marked as destructive and as reaching outside (`destructiveHint` and `openWorldHint`), and as neither read-only nor idempotent: a client that asks its user before such a tool runs keeps asking for this one. Leave that question on. Code that came out of a file or a web page an agent has read is code a stranger wrote.
 - **Errors.** When the code raises, the tool returns an error with Blender's traceback, whose last lines name the line of `code` and the exception. What the code changed before it raised stays changed.
 - **One at a time.** Blender runs one piece of code at a time, on its main thread, and its window does not react meanwhile. A second call waits for the first.
@@ -419,8 +419,10 @@ bcloud blender addon
 A local page that always shows the newest preview image, so the scene can be watched in a browser tab while the agent works on it.
 
 ```bash
-uv run python -m blendercloud.preview_page <path>
+"$(uv tool dir)/blendercloud/bin/python" -m blendercloud.preview_page <path>
 ```
+
+That is the Python of the installed `bcloud`: [the install](#installing) puts no command for the page on `PATH`. In a checkout of the repository, `uv run python -m blendercloud.preview_page <path>` starts the same page.
 
 `<path>` is the folder preview images are written to, or one image file that is replaced in place. The command prints the address of the page, `http://127.0.0.1:8765/` unless `--port` picks another port.
 
