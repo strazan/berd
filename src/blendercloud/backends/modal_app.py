@@ -83,6 +83,11 @@ MAX_LINK_CONTAINERS = 2
 
 RenderChunks = Callable[[JobSpec, Sequence[Chunk]], Sequence[object]]
 
+
+class ChunkTimedOutError(Exception):
+    pass
+
+
 app = modal.App(APP_NAME, include_source=False)
 
 
@@ -137,7 +142,19 @@ def chunk_task_name(blender_version: str) -> str:
 
 
 def render_chunk_task(storage: Storage, job_id: str, start: int, end: int) -> list[int]:
-    return render_chunk(storage, job_id, Chunk(start, end), blender=BLENDER)
+    return rendered_chunk(storage, job_id, Chunk(start, end))
+
+
+def rendered_chunk(
+    storage: Storage,
+    job_id: str,
+    chunk: Chunk,
+    render: Callable[..., list[int]] = render_chunk,
+) -> list[int]:
+    try:
+        return render(storage, job_id, chunk, blender=BLENDER)
+    except TimeoutError as error:
+        raise ChunkTimedOutError(reason_of(error)) from error
 
 
 CHUNK_TASKS: dict[str, modal.Function] = {
