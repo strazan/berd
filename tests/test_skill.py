@@ -20,6 +20,7 @@ from blendercloud.backends.local import (
     FFMPEG_VARIABLE,
     LocalBackend,
 )
+from blendercloud.backends.modal_backend import MAX_COST_VARIABLE
 from blendercloud.connect import BlenderHost, servers_on
 from blendercloud.core.job import JobSpec, JobState, frame_key, spec_key, video_key
 from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
@@ -71,6 +72,7 @@ SAMPLES = {
     "minutes": "5",
     "seconds": "5",
     "path": "tool",
+    "dollars": "2.5",
 }
 MANIFEST = Manifest(
     snapshot_id=SNAPSHOT_ID,
@@ -317,6 +319,7 @@ def test_skill_names_nothing_that_bcloud_does_not_have(
         STORAGE_VARIABLE,
         BLENDER_VARIABLE,
         FFMPEG_VARIABLE,
+        MAX_COST_VARIABLE,
         PORT_VARIABLE,
         *(state.value for state in JobState),
     }

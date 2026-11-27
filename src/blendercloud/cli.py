@@ -1,5 +1,6 @@
 import argparse
 import json
+import math
 import os
 import sys
 import tempfile
@@ -22,6 +23,12 @@ from blendercloud import (
 from blendercloud.backends import modal_app
 from blendercloud.backends.backend_choice import backend_for
 from blendercloud.backends.local import BLENDER_VARIABLE, FFMPEG_VARIABLE
+from blendercloud.backends.modal_backend import (
+    DEFAULT_MAX_COST,
+    DEFAULT_MAX_WORKERS,
+    MAX_COST_VARIABLE,
+    MAX_WORKERS_VARIABLE,
+)
 from blendercloud.core.job import JobError, frame_name
 from blendercloud.core.live_blender import BlenderError
 from blendercloud.core.snapshot import PreflightError, SnapshotError
@@ -80,7 +87,13 @@ def snapshot(options: argparse.Namespace) -> dict[str, Any]:
 
 def submit(options: argparse.Namespace) -> dict[str, Any]:
     storage = chosen_storage(options.storage)
-    backend = backend_for(storage, options.blender, options.ffmpeg)
+    backend = backend_for(
+        storage,
+        options.blender,
+        options.ffmpeg,
+        options.max_workers,
+        options.max_cost,
+    )
     return operations.submit(storage, backend, options.snapshot)
 
 
@@ -160,6 +173,22 @@ def minutes(value: str) -> timedelta:
     return timedelta(minutes=int(value))
 
 
+def workers(value: str) -> int:
+    if not value.isdecimal() or int(value) < 1:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a number of workers")
+    return int(value)
+
+
+def dollars(value: str) -> float:
+    try:
+        amount = float(value)
+    except ValueError:
+        amount = 0
+    if not 0 < amount < math.inf:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a number of dollars")
+    return amount
+
+
 def add_render_commands(commands: Any) -> None:
     def add(
         name: str, verb: Verb, help: str, more: str = ""
@@ -214,6 +243,24 @@ def add_render_commands(commands: Any) -> None:
         help=(
             "ffmpeg executable, for a job that renders on this machine "
             f"(default: ${FFMPEG_VARIABLE}, then ffmpeg)"
+        ),
+    )
+    command.add_argument(
+        "--max-workers",
+        type=workers,
+        metavar="N",
+        help=(
+            "most workers that render a job on Modal at once "
+            f"(default: ${MAX_WORKERS_VARIABLE}, then {DEFAULT_MAX_WORKERS})"
+        ),
+    )
+    command.add_argument(
+        "--max-cost",
+        type=dollars,
+        metavar="DOLLARS",
+        help=(
+            "most a job on Modal may cost before it is stopped, in US dollars "
+            f"(default: ${MAX_COST_VARIABLE}, then {DEFAULT_MAX_COST:g})"
         ),
     )
     command = add("status", status, "show how far a job is")

@@ -90,11 +90,21 @@ def test_job_json_holds_the_spec_fields() -> None:
         "frame_end": 24,
         "frame_rate": 24,
         "chunk_size": 8,
+        "max_workers": 1,
+        "max_cost": None,
     }
 
 
 def test_spec_survives_a_round_trip_through_job_json() -> None:
-    spec = replace(SPEC, frame_start=10, frame_end=99, frame_rate=29.97, chunk_size=5)
+    spec = replace(
+        SPEC,
+        frame_start=10,
+        frame_end=99,
+        frame_rate=29.97,
+        chunk_size=5,
+        max_workers=4,
+        max_cost=1.5,
+    )
 
     assert JobSpec.from_json(spec.to_json()) == spec
     assert JobSpec.from_json(spec.to_json().encode()) == spec
@@ -105,6 +115,16 @@ def test_job_json_without_a_chunk_size_gets_the_default() -> None:
     del fields["chunk_size"]
 
     assert JobSpec.from_json(json.dumps(fields)) == SPEC
+
+
+def test_job_json_without_limits_is_a_job_on_one_worker_with_no_cost_limit() -> None:
+    fields = asdict(SPEC)
+    del fields["max_workers"]
+    del fields["max_cost"]
+
+    spec = JobSpec.from_json(json.dumps(fields))
+
+    assert (spec.max_workers, spec.max_cost) == (1, None)
 
 
 @pytest.mark.parametrize(
@@ -125,6 +145,14 @@ def test_job_json_without_a_chunk_size_gets_the_default() -> None:
         {"frame_rate": math.inf},
         {"frame_rate": math.nan},
         {"chunk_size": 0},
+        {"max_workers": 0},
+        {"max_workers": 2.0},
+        {"max_cost": 0},
+        {"max_cost": -1.0},
+        {"max_cost": "1"},
+        {"max_cost": True},
+        {"max_cost": math.inf},
+        {"max_cost": math.nan},
     ],
 )
 def test_spec_rejects_values_that_describe_no_render(changes: dict[str, Any]) -> None:

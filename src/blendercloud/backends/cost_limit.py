@@ -1,0 +1,41 @@
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from blendercloud.backends.job_process import JobFailedError
+
+RAISE_THE_LIMIT = (
+    "To render the whole job, submit the snapshot again with a higher limit: "
+    "`bcloud submit --max-cost`, or BLENDERCLOUD_MAX_COST."
+)
+
+
+def dollars(amount: float) -> str:
+    whole, _, cents = f"{amount:.4f}".rstrip("0").partition(".")
+    return f"${whole}.{cents.ljust(2, '0')}"
+
+
+def reached(limit: float) -> JobFailedError:
+    return JobFailedError(
+        f"The job reached its cost limit of {dollars(limit)}, and its workers "
+        f"were stopped. {RAISE_THE_LIMIT}"
+    )
+
+
+@dataclass
+class CostMeter:
+    limit: float | None
+    job_second: float
+    worker_second: float
+    clock: Callable[[], float] = time.monotonic
+    spent: float = 0.0
+    counted_until: float | None = field(default=None, init=False)
+
+    def count(self, workers: int) -> None:
+        now = self.clock()
+        if self.counted_until is not None:
+            seconds = now - self.counted_until
+            self.spent += seconds * (self.job_second + workers * self.worker_second)
+        self.counted_until = now
+        if self.limit is not None and self.spent >= self.limit:
+            raise reached(self.limit)

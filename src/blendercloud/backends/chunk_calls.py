@@ -27,6 +27,7 @@ def results_of(
     chunks: Sequence[Chunk],
     at_once: int,
     pause: Callable[[float], object] = time.sleep,
+    each_round: Callable[[int], object] = lambda running: None,
 ) -> list[object]:
     waiting = deque(enumerate(chunks))
     running: dict[int, ChunkCall] = {}
@@ -36,6 +37,7 @@ def results_of(
             while waiting and len(running) < at_once:
                 index, chunk = waiting.popleft()
                 running[index] = start(chunk)
+            each_round(len(running))
             for index, call in list(running.items()):
                 try:
                     results[index] = call.get(timeout=0)

@@ -1,6 +1,8 @@
+import math
+import os
 import sys
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
 from functools import partial
 from importlib.metadata import version
 from typing import Any
@@ -22,6 +24,7 @@ from blendercloud.backends.modal_app import (
     APP_NAME,
     BLENDERS_TAG,
     JOB_PROCESS,
+    MAX_WORKERS,
     PACKAGE,
     VERSION_TAG,
     WORKER_PLATFORM,
@@ -29,15 +32,20 @@ from blendercloud.backends.modal_app import (
     reason_of,
     with_its_volume,
 )
+from blendercloud.backends.modal_prices import NoPriceError, gpu_second
 from blendercloud.backends.time_limit import TookTooLongError, within
 from blendercloud.core.blender_lock import pinned_blenders
-from blendercloud.core.job import JobSpec, JobStatus, job_prefix
+from blendercloud.core.job import JobError, JobSpec, JobStatus, job_prefix
 from blendercloud.core.storage import Storage
 
 DEPLOY = "Run `bcloud deploy`, then submit again."
 SUBMIT_AGAIN = "Submit the snapshot again."
 ANSWER_SECONDS = 60.0
 DEPLOY_SECONDS = 900.0
+DEFAULT_MAX_WORKERS = 4
+DEFAULT_MAX_COST = 1.0
+MAX_WORKERS_VARIABLE = "BLENDERCLOUD_MAX_WORKERS"
+MAX_COST_VARIABLE = "BLENDERCLOUD_MAX_COST"
 
 
 class ModalBackendError(OSError):
@@ -97,6 +105,8 @@ class ModalBackend:
     storage: Storage
     app: str = APP_NAME
     gpu: str | None = None
+    max_workers: int = DEFAULT_MAX_WORKERS
+    max_cost: float = DEFAULT_MAX_COST
     version: str = field(default_factory=package_version)
     find_function: Callable[[str, str], Any] = modal.Function.from_name
     find_call: Callable[[str], Any] = modal.FunctionCall.from_id
@@ -106,6 +116,16 @@ class ModalBackend:
     deploy_seconds: float = DEPLOY_SECONDS
 
     def check(self, job: JobSpec) -> None:
+        self._with_limits(job)
+        if self.max_workers > MAX_WORKERS:
+            raise CannotRunJobError(
+                f"A job on Modal renders on {MAX_WORKERS} workers at most, and "
+                f"{self.max_workers} were asked for. Ask for {MAX_WORKERS} or fewer."
+            )
+        try:
+            gpu_second(self.gpu)
+        except NoPriceError as error:
+            raise CannotRunJobError(str(error)) from error
         try:
             self._check(job)
         except TookTooLongError as error:
@@ -135,6 +155,7 @@ class ModalBackend:
         )
 
     def submit(self, job: JobSpec) -> str:
+        job = self._with_limits(job)
         self._deploy_if_behind()
         try:
             job_id = self._ask(partial(open_job, self.storage, job), self._call_off)
@@ -223,6 +244,9 @@ class ModalBackend:
             )
         return "The job is cancelled, so nothing renders."
 
+    def _with_limits(self, job: JobSpec) -> JobSpec:
+        return replace(job, max_workers=self.max_workers, max_cost=self.max_cost)
+
     def _look_up(self, function: str, missing: str) -> None:
         try:
             self._ask(self.find_function(self.app, function).hydrate)
@@ -301,3 +325,41 @@ class ModalBackend:
             "snapshot. A snapshot renders with the version that saved it. Save the "
             f"snapshot from a Blender that Modal renders with: {listed(renders_with)}."
         )
+
+
+def limit_setting(
+    given: float | None,
+    variable: str,
+    kind: Callable[[str], float],
+    default: float,
+    environment: Mapping[str, str],
+) -> Any:
+    if given is not None:
+        return given
+    text = environment.get(variable)
+    if not text:
+        return default
+    try:
+        limit = kind(text)
+    except ValueError:
+        limit = 0
+    if not 0 < limit < math.inf:
+        raise JobError(f"{variable} is {text!r}, and must be a number above 0.")
+    return limit
+
+
+def modal_backend(
+    storage: Storage,
+    max_workers: int | None = None,
+    max_cost: float | None = None,
+    environment: Mapping[str, str] = os.environ,
+) -> ModalBackend:
+    return ModalBackend(
+        storage,
+        max_workers=limit_setting(
+            max_workers, MAX_WORKERS_VARIABLE, int, DEFAULT_MAX_WORKERS, environment
+        ),
+        max_cost=limit_setting(
+            max_cost, MAX_COST_VARIABLE, float, DEFAULT_MAX_COST, environment
+        ),
+    )

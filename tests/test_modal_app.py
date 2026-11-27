@@ -20,7 +20,7 @@ from modal._utils.git_utils import get_git_commit_info
 from modal.client import _Client
 from modal.exception import ImageBuildError, InputCancellation
 
-from blendercloud.backends import job_process, modal_app
+from blendercloud.backends import chunk_calls, job_process, modal_app
 from blendercloud.backends.base import job_status
 from blendercloud.backends.job_process import (
     JobCancelledError,
@@ -33,9 +33,12 @@ from blendercloud.backends.job_process import (
 from blendercloud.backends.modal_app import (
     APP_NAME,
     ATTEMPTS,
+    CHUNK_CPU_LIMIT,
     CHUNK_TASKS,
     JOB_PROCESS,
+    JOB_SECOND,
     KERNEL_CACHE,
+    MAX_WORKERS,
     REQUIREMENTS,
     WORKER_PLATFORM,
     ChunkTimedOutError,
@@ -46,6 +49,7 @@ from blendercloud.backends.modal_app import (
     render_on_workers,
     rendered_chunk,
     run_job_on_workers,
+    worker_second,
 )
 from blendercloud.cli import main
 from blendercloud.core import storage_setting
@@ -73,6 +77,15 @@ from blendercloud.worker.render_chunk import RenderError, render_chunk, scene_ke
 SNAPSHOT_ID = "launch-20261127"
 OTHER_BLENDER_VERSION = "4.5.0"
 GPU = "RTX-PRO-6000"
+WIDE_SPEC = JobSpec(
+    snapshot_id=SNAPSHOT_ID,
+    blender_version="5.2.5",
+    frame_start=1,
+    frame_end=4,
+    frame_rate=24,
+    chunk_size=2,
+    max_workers=2,
+)
 PROGRAM_SECONDS = 120
 REMOTE_WITH_A_TOKEN = "https://token-in-the-address@example.com/studio/film.git"
 BRANCH = "branch-of-the-checkout"
@@ -199,7 +212,7 @@ def render_here(
     storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
 
     def rendering(job_id: str) -> modal_app.RenderChunks:
-        def render_chunks(blender_version: str, chunks: Sequence[Chunk]) -> list[Any]:
+        def render_chunks(spec: JobSpec, chunks: Sequence[Chunk]) -> list[Any]:
             return [
                 render_chunk(storage, job_id, chunk, blender=blender)
                 for chunk in chunks
@@ -211,7 +224,7 @@ def render_here(
 
 
 def answering(*results: object) -> modal_app.RenderChunks:
-    return lambda blender_version, chunks: list(results)
+    return lambda spec, chunks: list(results)
 
 
 def job_process_with(
@@ -346,7 +359,7 @@ def test_chunks_go_to_the_worker_of_the_blender_version_without_a_gpu(
     tasks = {"5.2.5": worker, OTHER_BLENDER_VERSION: other}
 
     results = render_on_workers(
-        storage, "job-a", None, "5.2.5", [Chunk(1, 2), Chunk(3, 4)], tasks=tasks
+        storage, "job-a", None, WIDE_SPEC, [Chunk(1, 2), Chunk(3, 4)], tasks=tasks
     )
 
     assert results == [[1, 2], failure]
@@ -361,7 +374,7 @@ def test_gpu_of_a_job_is_asked_of_the_worker_for_that_job_only(
     worker = WorkerStandIn([[1, 2]])
 
     results = render_on_workers(
-        storage, "job-a", GPU, "5.2.5", [Chunk(1, 2)], tasks={"5.2.5": worker}
+        storage, "job-a", GPU, WIDE_SPEC, [Chunk(1, 2)], tasks={"5.2.5": worker}
     )
 
     assert results == [[1, 2]]
@@ -375,7 +388,7 @@ def test_worker_of_a_job_in_a_modal_volume_is_asked_to_mount_the_volume() -> Non
     worker = WorkerStandIn([[1, 2]])
 
     results = render_on_workers(
-        storage, "job-a", None, "5.2.5", [Chunk(1, 2)], tasks={"5.2.5": worker}
+        storage, "job-a", None, WIDE_SPEC, [Chunk(1, 2)], tasks={"5.2.5": worker}
     )
 
     assert results == [[1, 2]]
@@ -460,6 +473,126 @@ def test_job_process_given_a_gpu_asks_the_worker_for_it(
     assert len(worker.with_those_options.calls) == 2
 
 
+class SlowWorker(WorkerStandIn):
+    def __init__(self, rounds: int) -> None:
+        super().__init__()
+        self.rounds = rounds
+        self.running: list[SlowCall] = []
+        self.most_at_once = 0
+        self.stopped: list[tuple[Any, ...]] = []
+
+    def spawn(self, *arguments: Any) -> "SlowCall":
+        self.calls.append(arguments)
+        call = SlowCall(self, arguments)
+        self.running.append(call)
+        self.most_at_once = max(self.most_at_once, len(self.running))
+        return call
+
+
+class SlowCall:
+    def __init__(self, worker: SlowWorker, arguments: tuple[Any, ...]) -> None:
+        self.worker = worker
+        self.arguments = arguments
+        self.rounds_left = worker.rounds
+
+    def get(self, timeout: float) -> object:
+        if self.rounds_left:
+            self.rounds_left -= 1
+            raise TimeoutError
+        self.worker.running.remove(self)
+        return []
+
+    def cancel(self) -> None:
+        self.worker.stopped.append(self.arguments)
+
+
+class JumpingClock:
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        self.now += self.seconds
+        return self.now
+
+
+@pytest.fixture
+def no_pause(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(chunk_calls, "POLL_SECONDS", 0)
+
+
+@pytest.mark.parametrize(
+    ("max_workers", "at_once"), [(1, 1), (3, 3), (50, MAX_WORKERS)]
+)
+def test_job_renders_on_no_more_workers_at_once_than_it_may(
+    storage: CountsListings, no_pause: None, max_workers: int, at_once: int
+) -> None:
+    spec = replace(WIDE_SPEC, frame_end=24, chunk_size=1, max_workers=max_workers)
+    worker = SlowWorker(rounds=2)
+
+    results = render_on_workers(
+        storage, "job-a", None, spec, spec.chunks(), tasks={"5.2.5": worker}
+    )
+
+    assert results == [[]] * 24
+    assert worker.most_at_once == at_once
+
+
+def test_job_that_reaches_its_cost_limit_fails_and_its_chunks_are_stopped(
+    storage: CountsListings, no_pause: None
+) -> None:
+    spec = replace(WIDE_SPEC, frame_end=8, max_cost=0.05)
+    worker = SlowWorker(rounds=1_000)
+    a_minute_each_round = JumpingClock(60)
+
+    with pytest.raises(
+        JobFailedError, match=re.escape("reached its cost limit of $0.05")
+    ):
+        render_on_workers(
+            storage,
+            "job-a",
+            None,
+            spec,
+            spec.chunks(),
+            tasks={"5.2.5": worker},
+            clock=a_minute_each_round,
+        )
+
+    two_workers_a_minute = 60 * (JOB_SECOND + 2 * worker_second(None))
+    assert two_workers_a_minute < 0.05 < 2 * two_workers_a_minute
+    assert a_minute_each_round.now == 180
+    assert worker.calls == [(storage, "job-a", 1, 2), (storage, "job-a", 3, 4)]
+    assert worker.stopped == worker.calls
+
+
+def test_job_without_a_cost_limit_renders_however_long_it_takes(
+    storage: CountsListings, no_pause: None
+) -> None:
+    worker = SlowWorker(rounds=3)
+
+    results = render_on_workers(
+        storage,
+        "job-a",
+        None,
+        WIDE_SPEC,
+        WIDE_SPEC.chunks(),
+        tasks={"5.2.5": worker},
+        clock=JumpingClock(1_000_000),
+    )
+
+    assert results == [[], []]
+    assert worker.stopped == []
+
+
+def test_worker_second_is_counted_at_the_most_a_worker_can_use_and_with_its_gpu() -> (
+    None
+):
+    assert CHUNK_CPU_LIMIT == 20
+    assert worker_second(None) == pytest.approx(0.00027976)
+    assert worker_second(GPU) == pytest.approx(0.00027976 + 0.000842)
+    assert pytest.approx(0.00001754) == JOB_SECOND
+
+
 def test_job_for_a_blender_version_without_a_worker_fails_and_names_the_versions(
     storage: CountsListings, spec: JobSpec
 ) -> None:
@@ -496,7 +629,7 @@ def test_cancelled_call_ends_the_work_as_a_cancelled_job() -> None:
             LocalFolderStorage(Path("unused")),
             "job-a",
             None,
-            "5.2.5",
+            WIDE_SPEC,
             [Chunk(1, 2)],
             tasks={"5.2.5": CancelledWorker()},
         )
@@ -523,7 +656,7 @@ def test_chunk_that_ends_with_a_timeout_of_its_own_is_not_taken_for_one_still_ru
 def test_missing_worker_is_a_failure_of_the_job_not_an_unexpected_error() -> None:
     with pytest.raises(JobFailedError):
         render_on_workers(
-            LocalFolderStorage(Path("unused")), "job-a", None, "5.2.5", [], tasks={}
+            LocalFolderStorage(Path("unused")), "job-a", None, WIDE_SPEC, [], tasks={}
         )
 
 
