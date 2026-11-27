@@ -287,7 +287,7 @@ bcloud-worker render-chunk --job <job id> --start 1 --end 8
 bcloud-worker stitch --job <job id>
 ```
 
-`render-chunk` renders the frames of the range that storage does not hold yet, in one Blender process, and stores each as `jobs/<job id>/frames/frame_0001.png` as soon as it is rendered. Running it again, or twice at once, is harmless. It refuses a Blender other than the version the job names, and it does not run scripts embedded in the scene.
+`render-chunk` renders the frames of the range that storage does not hold yet, in one Blender process, and stores each as `jobs/<job id>/frames/frame_0001.png` as soon as it is rendered. Running it again, or twice at once, is harmless. It refuses a Blender other than the version the job names, and it does not run scripts embedded in the scene. It refuses a job that is cancelled, one that has `jobs/<job id>/cancelled` in storage: it starts no Blender then and exits 1. A cancel that comes while it renders does not stop it; stopping work in progress is up to the backend that started it.
 
 `render-chunk` also records which devices Cycles rendered the chunk on, before it stores the first frame: `jobs/<job id>/devices/frames_0001_0008.<8 hex digits>.json`, with the `scene_device`, `devices` and `note` that [`bcloud status`](#rendering-a-scene) shows. Blender runs with `--log cycles --log-level info` for this, and the record holds the devices of the line `Path tracing on:` in the report of the first frame. The hex digits are a hash of the record, so chunks that rendered on the same devices have the same digits, and `bcloud status` reads one record for all of them.
 
@@ -324,7 +324,7 @@ backend.cancel(job_id)
 ```
 
 - A chunk or a stitch that fails or takes too long is stopped and tried again, `attempts` times in all (default 3). After that the reason is written to `jobs/<job id>/error.txt` and the job is `failed`. The time allowed is `frame_timeout` for each frame of a chunk and `stitch_timeout` for the stitch (default one hour each).
-- `cancel` takes effect at once and for good: a cancelled job never becomes `done`. The work in progress is stopped within about a second.
+- `cancel` takes effect at once and for good: a cancelled job never becomes `done`. The work in progress is stopped within about a second, and a chunk that starts after the cancel renders nothing.
 - Jobs do not queue. Two jobs submitted together render at the same time.
 
 ### The Modal app
