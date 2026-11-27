@@ -148,7 +148,10 @@ declare = modal.App.function
 
 
 def recorded(app, *arguments, **settings):
-    cut_off[settings["name"]] = settings.get("restrict_modal_access", False)
+    cut_off[settings["name"]] = [
+        settings.get("restrict_modal_access", False),
+        settings.get("block_network", False),
+    ]
     return declare(app, *arguments, **settings)
 
 
@@ -1549,7 +1552,7 @@ def modules_after(program: str, folder: Path) -> set[str]:
     return set(json.loads(listed.stdout))
 
 
-def test_workers_are_declared_cut_off_from_modal_and_the_job_process_is_not(
+def test_workers_are_declared_cut_off_from_modal_and_the_network_and_no_other_is(
     tmp_path: Path,
 ) -> None:
     declared = subprocess.run(
@@ -1562,11 +1565,11 @@ def test_workers_are_declared_cut_off_from_modal_and_the_job_process_is_not(
     )
 
     assert json.loads(declared.stdout) == {
-        **{chunk_task_name(version): True for version in CHUNK_TASKS},
-        JOB_PROCESS: False,
-        LINKS_FUNCTION: False,
-        SWEEP: False,
-        EXPIRY: False,
+        **{chunk_task_name(version): [True, True] for version in CHUNK_TASKS},
+        JOB_PROCESS: [False, False],
+        LINKS_FUNCTION: [False, False],
+        SWEEP: [False, False],
+        EXPIRY: [False, False],
     }
 
 
