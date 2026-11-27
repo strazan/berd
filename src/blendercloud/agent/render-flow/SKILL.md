@@ -18,7 +18,7 @@ The tools are on the MCP server `blendercloud`. Each one except `look` is also a
 | Look at the scene | `look` | `mode` | none | An image |
 | Save a snapshot | `save_snapshot` | `project` (optional), `force` (optional) | `bcloud snapshot` | `snapshot_id`, `frame_start`, `frame_end`, `frame_step`, `frame_rate`, `resolution`, `engine`, `findings` |
 | Submit the render | `submit_render` | `snapshot_id` | `bcloud submit <snapshot id>` | `job_id` |
-| Follow the job | `job_status` | `job_id`, `wait_seconds` (optional) | `bcloud status <job id>` | `state`, `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left` |
+| Follow the job | `job_status` | `job_id`, `wait_seconds` (optional) | `bcloud status <job id>` | `state`, `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left`, `rendered_on` |
 | Look at a frame | `fetch_preview_frame` | `job_id`, `frame` (optional), `size` (optional) | `bcloud preview <job id>` | `frame`, `width`, `height` and the image |
 | Fetch the video | `fetch_video` | `job_id`, `expires_in_minutes` (optional) | `bcloud video <job id>` | `link`, `size`, `duration`, `expires_at` |
 | Cancel the job | `cancel_job` | `job_id` | `bcloud cancel <job id>` | `state`, `frames_done`, `frames_total`, `last_error` |
@@ -54,6 +54,7 @@ The last column names the fields the steps below use. A result holds more.
    - **Where not to guess.** `seconds_left` is null when there is nothing to work it out from: before the first frame is done, while the job is `stitching`, and when it has ended. Then give no time for the rest and do not work one out yourself. Say how long the job has run and how many frames are done.
    - **A long job.** A long job is handed back to the user instead of holding the chat until it ends. When `seconds_left` is above 300, which is five minutes, stop following. Stop as well when no frame is done and `seconds_running` is above 120.
    - **When you stop.** If a frame is done, look at it first, as step 5 says. Then tell the user the job id, how far the job is, how long it has run, about how long the rest takes if `seconds_left` tells, that the job goes on without you, and that nothing will tell them when it ends: when they ask, you take one look.
+   - **What it renders on.** `rendered_on` lists the devices that rendered each range of frames: the CPU, or a GPU with Metal, OptiX or CUDA. When an entry has a note, pass it on to the user: the scene is set to render on a GPU and rendered on the CPU, which is slower.
    - **Blender stays free.** The user can go on working in the scene while the job renders, and so can you.
 
 5. **Look at a frame.** As soon as `frames_done` is above 0, call `fetch_preview_frame` with the `job_id`. It returns the last frame rendered so far, and `frame` says which one that is. Pass `frame` to see another one. Compare the image with the scene as you saw it and with what the user asked for, and tell the user what it shows. If the job renders the wrong thing, cancel it instead of letting it finish. `bcloud preview <job id>` writes the frame to a JPEG file and prints the path as `image`: open that file to see the frame, and give the user the path.

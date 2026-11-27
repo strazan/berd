@@ -1,16 +1,25 @@
+import hashlib
 import json
 import math
 import re
 import secrets
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
+from operator import attrgetter
 from typing import Self
 
 DEFAULT_CHUNK_SIZE = 8
 MAX_FRAME = 1_048_574
 JOB_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+DEVICE_RECORD_NAME = re.compile(r"frames_(\d+)_(\d+)\.([0-9a-f]{8})\.json")
+CPU = "CPU"
+GPU_COMPUTE = "GPU"
+NO_GPU = (
+    "The scene is set to GPU compute, but Cycles had no GPU to use "
+    "and rendered on the CPU."
+)
 
 
 class JobError(ValueError):
@@ -101,6 +110,21 @@ RUNNING = (JobState.RENDERING, JobState.STITCHING)
 
 
 @dataclass(frozen=True)
+class Device:
+    type: str
+    name: str
+
+
+@dataclass(frozen=True)
+class RenderedOn:
+    frame_start: int
+    frame_end: int
+    scene_device: str
+    devices: list[Device]
+    note: str | None
+
+
+@dataclass(frozen=True)
 class JobStatus:
     state: JobState
     frames_done: int
@@ -108,6 +132,7 @@ class JobStatus:
     last_error: str | None = None
     seconds_running: int | None = field(default=None, compare=False)
     seconds_left: int | None = field(default=None, compare=False)
+    rendered_on: list[RenderedOn] = field(default_factory=list, compare=False)
 
 
 def new_job_id() -> str:
@@ -151,6 +176,68 @@ def cancel_key(job_id: str) -> str:
 
 def error_key(job_id: str) -> str:
     return job_prefix(job_id) + "error.txt"
+
+
+def devices_prefix(job_id: str) -> str:
+    return job_prefix(job_id) + "devices/"
+
+
+def device_record(scene_device: str, devices: Sequence[Device]) -> bytes:
+    on_the_cpu = all(device.type == CPU for device in devices)
+    record = {
+        "scene_device": scene_device,
+        "devices": [asdict(device) for device in devices],
+        "note": NO_GPU if scene_device == GPU_COMPUTE and on_the_cpu else None,
+    }
+    return (json.dumps(record, indent=2) + "\n").encode()
+
+
+def device_record_key(job_id: str, chunk: Chunk, record: bytes) -> str:
+    same_for_the_same_record = hashlib.sha256(record).hexdigest()[:8]
+    return (
+        f"{devices_prefix(job_id)}frames_{chunk.start:04d}_{chunk.end:04d}"
+        f".{same_for_the_same_record}.json"
+    )
+
+
+def rendered_on(
+    job_id: str, keys: Iterable[str], read: Callable[[str], bytes]
+) -> list[RenderedOn]:
+    prefix = devices_prefix(job_id)
+    chunks: dict[str, list[Chunk]] = {}
+    stored_at: dict[str, str] = {}
+    for key in sorted(keys):
+        name = DEVICE_RECORD_NAME.fullmatch(key[len(prefix) :])
+        if key.startswith(prefix) and name:
+            chunks.setdefault(name[3], []).append(Chunk(int(name[1]), int(name[2])))
+            stored_at[name[3]] = key
+    found = []
+    for record, key in stored_at.items():
+        described = read_device_record(key, read(key))
+        found += [
+            RenderedOn(frames.start, frames.end, *described)
+            for frames in joined(chunks[record])
+        ]
+    return sorted(found, key=attrgetter("frame_start", "frame_end"))
+
+
+def joined(chunks: Iterable[Chunk]) -> list[Chunk]:
+    ranges: list[Chunk] = []
+    for chunk in sorted(chunks, key=attrgetter("start", "end")):
+        if ranges and chunk.start == ranges[-1].end + 1:
+            ranges[-1] = Chunk(ranges[-1].start, chunk.end)
+        else:
+            ranges.append(chunk)
+    return ranges
+
+
+def read_device_record(key: str, record: bytes) -> tuple[str, list[Device], str | None]:
+    try:
+        fields = json.loads(record)
+        devices = [Device(**device) for device in fields["devices"]]
+        return fields["scene_device"], devices, fields["note"]
+    except (ValueError, KeyError, TypeError) as error:
+        raise JobError(f"{key} is not a record of devices: {error!r}") from error
 
 
 def rendered_frames(job_id: str, spec: JobSpec, keys: Iterable[str]) -> set[int]:

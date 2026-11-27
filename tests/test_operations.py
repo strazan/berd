@@ -23,11 +23,16 @@ from blendercloud.backends.base import CannotRunJobError
 from blendercloud.backends.job_process import closed_key, open_key
 from blendercloud.backends.local import LocalBackend
 from blendercloud.core.job import (
+    NO_GPU,
+    Chunk,
+    Device,
     JobError,
     JobSpec,
     JobState,
     JobStatus,
     cancel_key,
+    device_record,
+    device_record_key,
     error_key,
     frame_key,
     spec_key,
@@ -189,7 +194,8 @@ def keys(storage: Storage) -> set[str]:
 
 
 def progress(status: dict[str, Any]) -> dict[str, Any]:
-    return {name: value for name, value in status.items() if name not in TIMES}
+    beside = (*TIMES, "rendered_on")
+    return {name: value for name, value in status.items() if name not in beside}
 
 
 def write_at(tmp_path: Path, key: str, time: datetime) -> None:
@@ -514,6 +520,7 @@ def test_cancel_asks_the_backend_and_returns_the_status_it_gives() -> None:
         "last_error": None,
         "seconds_running": None,
         "seconds_left": None,
+        "rendered_on": [],
     }
     assert backend.asked == [("cancel", JOB_ID), ("status", JOB_ID)]
 
@@ -559,6 +566,25 @@ def test_status_tells_the_state_the_frames_and_the_last_error(storage: Storage) 
     assert json.loads(json.dumps(failed)) == failed
 
 
+def test_status_tells_what_each_range_of_frames_rendered_on(storage: Storage) -> None:
+    store_job(storage, frames=range(3, 11))
+    record = device_record("GPU", [Device("CPU", "Apple M5 Max")])
+    storage.put(device_record_key(JOB_ID, Chunk(3, 10), record), record)
+
+    found = operations.status(storage, JOB_ID)
+
+    assert found["rendered_on"] == [
+        {
+            "frame_start": 3,
+            "frame_end": 10,
+            "scene_device": "GPU",
+            "devices": [{"type": "CPU", "name": "Apple M5 Max"}],
+            "note": NO_GPU,
+        }
+    ]
+    assert json.loads(json.dumps(found)) == found
+
+
 def test_status_tells_how_long_a_job_has_run_and_about_how_long_the_rest_takes(
     storage: Storage, tmp_path: Path
 ) -> None:
@@ -570,7 +596,7 @@ def test_status_tells_how_long_a_job_has_run_and_about_how_long_the_rest_takes(
 
     found = operations.status(storage, JOB_ID)
 
-    assert set(found) - set(progress(found)) == {"seconds_running", "seconds_left"}
+    assert set(TIMES) <= set(found)
     assert 100 <= found["seconds_running"] <= 100 + SOON_SECONDS
     assert found["seconds_left"] == 60 / 2 * 6
     assert json.loads(json.dumps(found)) == found

@@ -12,12 +12,17 @@ from pathlib import Path
 import pytest
 
 from blendercloud.core.job import (
+    NO_GPU,
     Chunk,
+    Device,
     JobError,
     JobSpec,
+    RenderedOn,
+    devices_prefix,
     frame_key,
     frames_prefix,
     job_prefix,
+    rendered_on,
     spec_key,
 )
 from blendercloud.core.local_storage import LocalFolderStorage
@@ -26,6 +31,7 @@ from blendercloud.worker.png import png_size
 from blendercloud.worker.render_chunk import (
     RenderError,
     render_chunk,
+    run_blender,
     scene_key,
     store_frame,
 )
@@ -63,13 +69,60 @@ from pathlib import Path
 image = Path(sys.argv[-2]) / "1.png"
 image.parent.mkdir()
 image.write_bytes(bytes.fromhex("{ONE_PIXEL_PNG.hex()}"))
-print("blendercloud-frame " + json.dumps({{"frame": 1, "path": str(image)}}), flush=True)
+rendered = {{"frame": 1, "path": str(image), "scene_device": None}}
+print("blendercloud-frame " + json.dumps(rendered), flush=True)
 deadline = time.monotonic() + {STAND_IN_PATIENCE_SECONDS}
 while time.monotonic() < deadline:
     if Path(os.environ["{STORED_FRAME_VARIABLE}"]).is_file():
         sys.exit(0)
     time.sleep(0.01)
 sys.exit(1)
+"""
+
+PRINTS_A_LOG_FOR_EACH_FRAME = f"""#!{sys.executable}
+import json
+import sys
+from pathlib import Path
+
+output, *frames = sys.argv[sys.argv.index("--") + 3 :]
+Path(output).mkdir()
+for frame in frames:
+    sys.stdout.write({{log!r}})
+    image = Path(output) / f"{{{{frame}}}}.png"
+    image.write_bytes(bytes.fromhex("{ONE_PIXEL_PNG.hex()}"))
+    rendered = {{{{
+        "frame": int(frame), "path": str(image), "scene_device": {{scene_device!r}}
+    }}}}
+    print("blendercloud-frame " + json.dumps(rendered), flush=True)
+"""
+MAC_ON_THE_CPU = """\
+00:00.438  cycles           | Added device "Apple M5 Max (GPU - 32 cores)" with id "METAL_Apple M5 Max (GPU - 32 cores)".
+00:00.438  cycles           | Using default CPU kernels.
+00:00.439  cycles           | Using default CPU kernels.
+                            | Path tracing on: Apple M5 Max (CPU) (18 threads) [CPU]
+"""
+MAC_ON_METAL = """\
+00:00.356  cycles           | Added device "Apple M5 Max (GPU - 32 cores)" with id "METAL_Apple M5 Max (GPU - 32 cores)".
+00:00.366  cycles           | Using default CPU kernels.
+                            | Path tracing on: Apple M5 Max (GPU - 32 cores) (Metal) (display) [METAL_Apple M5 Max (GPU - 32 cores)]
+"""
+GPU_AND_CPU = """\
+00:00.487  cycles           | Full path tracing report:
+                            | Path tracing on: NVIDIA RTX PRO 6000 (OptiX) [CUDA_NVIDIA RTX PRO 6000_0000:01:00_OptiX]
+                            |                      Hardware Ray-Tracing: On
+                            |                  AMD EPYC 9V84 (CPU) (24 threads) [CPU]
+                            |                      Hardware Ray-Tracing: Off
+                            | Denoising on: NVIDIA RTX PRO 6000 (OptiX) [CUDA_NVIDIA RTX PRO 6000_0000:01:00_OptiX]
+                            |                   Hardware Ray-Tracing: On
+"""
+METAL_GPU = Device("METAL", "Apple M5 Max (GPU - 32 cores)")
+RENDERS_ON_THE_GPU_AND_THEN_ON_THE_CPU = f"""#!{sys.executable}
+import json
+
+for frame, log in enumerate({[MAC_ON_METAL, MAC_ON_THE_CPU]!r}, start=1):
+    print(log, end="")
+    rendered = {{"frame": frame, "path": f"{{frame}}.png", "scene_device": "GPU"}}
+    print("blendercloud-frame " + json.dumps(rendered), flush=True)
 """
 
 
@@ -91,6 +144,20 @@ class ListsTogether(LocalFolderStorage):
     def put(self, key: str, data: bytes) -> None:
         self.put_keys.append(key)
         super().put(key, data)
+
+
+class TellsWhatItWrites(LocalFolderStorage):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.written: list[str] = []
+
+    def put(self, key: str, data: bytes) -> None:
+        super().put(key, data)
+        self.written.append(key)
+
+    def rename(self, source: str, destination: str) -> None:
+        super().rename(source, destination)
+        self.written.append(destination)
 
 
 class GoesDown(LocalFolderStorage):
@@ -140,16 +207,36 @@ def renders_until_its_frame_is_stored(
     return stand_in
 
 
+@pytest.fixture
+def stand_in_that_prints(tmp_path: Path) -> Callable[[str, str | None], Path]:
+    def stand_in(log: str, scene_device: str | None) -> Path:
+        path = tmp_path / "blender-that-prints"
+        path.write_text(
+            PRINTS_A_LOG_FOR_EACH_FRAME.format(log=log, scene_device=scene_device)
+        )
+        path.chmod(0o755)
+        return path
+
+    return stand_in
+
+
 def keys(objects: Sequence[StoredObject]) -> list[str]:
     return [stored.key for stored in objects]
 
 
-def test_chunk_adds_only_its_frames_to_the_job(
+def device_records(storage: Storage) -> list[RenderedOn]:
+    records = keys(storage.list(devices_prefix(JOB_ID)))
+    return rendered_on(JOB_ID, records, storage.get)
+
+
+def test_chunk_adds_only_its_frames_and_their_device_record_to_the_job(
     storage: Storage, blender: Path, scene_size: tuple[int, int]
 ) -> None:
     assert render_chunk(storage, JOB_ID, Chunk(2, 3), blender=blender) == [2, 3]
 
+    (record,) = keys(storage.list(devices_prefix(JOB_ID)))
     assert keys(storage.list(job_prefix(JOB_ID))) == [
+        record,
         frame_key(JOB_ID, 2),
         frame_key(JOB_ID, 3),
         spec_key(JOB_ID),
@@ -220,9 +307,12 @@ def test_two_attempts_at_one_chunk_at_the_same_time_both_succeed(
         rendered = [attempt.result() for attempt in attempts]
 
     assert rendered == [[1, 2], [1, 2]]
-    assert len(set(shared.put_keys)) == 4
+    (record,) = keys(storage.list(devices_prefix(JOB_ID)))
+    assert shared.put_keys.count(record) == 2
+    assert len(set(shared.put_keys)) == 5
     assert not any(key.startswith(frames_prefix(JOB_ID)) for key in shared.put_keys)
     assert keys(storage.list(job_prefix(JOB_ID))) == [
+        record,
         frame_key(JOB_ID, 1),
         frame_key(JOB_ID, 2),
         spec_key(JOB_ID),
@@ -355,3 +445,102 @@ def test_scripts_embedded_in_the_scene_do_not_run(
     storage.put_file(scene_key(SNAPSHOT_ID), scripted_scene)
 
     assert render_chunk(storage, JOB_ID, Chunk(1, 1), blender=blender) == [1]
+
+
+def test_chunk_records_the_device_cycles_rendered_its_frames_on(
+    storage: Storage, blender: Path
+) -> None:
+    render_chunk(storage, JOB_ID, Chunk(2, 3), blender=blender)
+
+    (record,) = device_records(storage)
+    (device,) = record.devices
+    assert (device.type, bool(device.name)) == ("CPU", True)
+    assert record == RenderedOn(2, 3, "CPU", [device], None)
+
+
+def test_scene_on_gpu_compute_renders_on_the_cpu_where_there_is_no_gpu_and_says_so(
+    storage: Storage, gpu_scene_file: Path, blender: Path
+) -> None:
+    storage.put_file(scene_key(SNAPSHOT_ID), gpu_scene_file)
+
+    assert render_chunk(storage, JOB_ID, Chunk(1, 2), blender=blender) == [1, 2]
+
+    (record,) = device_records(storage)
+    (device,) = record.devices
+    assert device.type == "CPU"
+    assert record == RenderedOn(1, 2, "GPU", [device], NO_GPU)
+
+
+def test_record_names_the_gpu_as_cycles_reports_it_on_a_mac(
+    storage: Storage, stand_in_that_prints: Callable[[str, str | None], Path]
+) -> None:
+    mac = stand_in_that_prints(MAC_ON_METAL, "GPU")
+
+    render_chunk(storage, JOB_ID, Chunk(1, 4), blender=mac)
+
+    assert device_records(storage) == [RenderedOn(1, 4, "GPU", [METAL_GPU], None)]
+
+
+def test_record_tells_the_cpu_render_of_a_gpu_scene_as_the_mac_logged_it(
+    storage: Storage, stand_in_that_prints: Callable[[str, str | None], Path]
+) -> None:
+    mac = stand_in_that_prints(MAC_ON_THE_CPU, "GPU")
+
+    render_chunk(storage, JOB_ID, Chunk(1, 4), blender=mac)
+
+    assert device_records(storage) == [
+        RenderedOn(1, 4, "GPU", [Device("CPU", "Apple M5 Max")], NO_GPU)
+    ]
+
+
+def test_record_names_every_device_that_path_traced_and_not_the_denoiser(
+    storage: Storage, stand_in_that_prints: Callable[[str, str | None], Path]
+) -> None:
+    render_chunk(
+        storage, JOB_ID, Chunk(1, 2), blender=stand_in_that_prints(GPU_AND_CPU, "GPU")
+    )
+
+    devices = [Device("OPTIX", "NVIDIA RTX PRO 6000"), Device("CPU", "AMD EPYC 9V84")]
+    assert device_records(storage) == [RenderedOn(1, 2, "GPU", devices, None)]
+
+
+def test_record_is_stored_once_and_before_the_first_frame(
+    storage_root: Path,
+    storage: Storage,
+    stand_in_that_prints: Callable[[str, str | None], Path],
+) -> None:
+    telling = TellsWhatItWrites(storage_root)
+
+    render_chunk(
+        telling, JOB_ID, Chunk(1, 3), blender=stand_in_that_prints(MAC_ON_METAL, "GPU")
+    )
+
+    (record,) = keys(storage.list(devices_prefix(JOB_ID)))
+    stored = [key for key in telling.written if "/incoming/" not in key]
+    assert stored == [record, *(frame_key(JOB_ID, frame) for frame in (1, 2, 3))]
+
+
+def test_chunk_whose_blender_reports_no_cycles_device_gets_no_record(
+    storage: Storage, stand_in_that_prints: Callable[[str, str | None], Path]
+) -> None:
+    other_engine = stand_in_that_prints("Fra:1 Mem:9.63M | Rendering\n", None)
+
+    assert render_chunk(storage, JOB_ID, Chunk(1, 2), blender=other_engine) == [1, 2]
+
+    assert keys(storage.list(devices_prefix(JOB_ID))) == []
+
+
+def test_each_frame_is_reported_with_the_devices_of_its_own_render(
+    tmp_path: Path,
+) -> None:
+    stand_in = tmp_path / "blender"
+    stand_in.write_text(RENDERS_ON_THE_GPU_AND_THEN_ON_THE_CPU)
+    stand_in.chmod(0o755)
+    reported = []
+
+    run_blender([str(stand_in)], lambda *frame: reported.append(frame))
+
+    assert reported == [
+        (1, Path("1.png"), "GPU", [METAL_GPU]),
+        (2, Path("2.png"), "GPU", [Device("CPU", "Apple M5 Max")]),
+    ]

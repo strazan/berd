@@ -19,6 +19,7 @@ def main() -> None:
         )
     bpy.ops.wm.open_mainfile(filepath=scene_file, use_scripts=False)
     scene = bpy.context.scene
+    scene_device = scene.cycles.device if scene.render.engine == "CYCLES" else None
     scene.render.image_settings.media_type = "IMAGE"
     scene.render.image_settings.file_format = "PNG"
     scene.render.use_file_extension = False
@@ -27,7 +28,8 @@ def main() -> None:
         scene.frame_set(frame)
         scene.render.filepath = path
         bpy.ops.render.render(write_still=True)
-        print(FRAME_MARKER + json.dumps({"frame": frame, "path": path}), flush=True)
+        rendered = {"frame": frame, "path": path, "scene_device": scene_device}
+        print(FRAME_MARKER + json.dumps(rendered), flush=True)
 
 
 if __name__ == "__main__":

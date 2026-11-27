@@ -19,8 +19,13 @@ from blendercloud.backends.job_process import closed_key, open_key
 from blendercloud.backends.local import BLENDER_VARIABLE, FFMPEG_VARIABLE
 from blendercloud.cli import main
 from blendercloud.core.job import (
+    NO_GPU,
+    Chunk,
+    Device,
     JobSpec,
     cancel_key,
+    device_record,
+    device_record_key,
     frame_key,
     job_prefix,
     spec_key,
@@ -129,7 +134,8 @@ def store_job(storage: Storage, frames: tuple[int, ...] = ()) -> None:
 
 
 def progress(status: dict[str, Any]) -> dict[str, Any]:
-    return {name: value for name, value in status.items() if name not in TIMES}
+    beside = (*TIMES, "rendered_on")
+    return {name: value for name, value in status.items() if name not in beside}
 
 
 def keys(storage: Storage, job_id: str) -> list[str]:
@@ -276,6 +282,15 @@ def test_open_scene_goes_from_snapshot_to_a_playable_video_through_the_verbs(
         "frames_total": 24,
         "last_error": None,
     }
+    (rendered_on,) = seen[-1]["rendered_on"]
+    (device,) = rendered_on["devices"]
+    assert rendered_on == {
+        "frame_start": 1,
+        "frame_end": 24,
+        "scene_device": "CPU",
+        "devices": [{"type": "CPU", "name": device["name"]}],
+        "note": None,
+    }
     assert seen[-1]["seconds_left"] is None
     assert 0 < seen[-1]["seconds_running"] <= WAIT_SECONDS
     assert [status["seconds_running"] for status in seen] == sorted(
@@ -401,6 +416,37 @@ def test_status_reads_the_job_from_the_storage_folder_of_the_variable(
         "frames_total": 8,
         "last_error": None,
     }
+
+
+def test_status_prints_what_each_range_of_frames_rendered_on(
+    storage: Storage, bcloud: Bcloud
+) -> None:
+    store_job(storage, frames=(3, 4, 5, 6, 7))
+    on_the_gpu = device_record("GPU", [Device("OPTIX", "NVIDIA RTX PRO 6000")])
+    on_the_cpu = device_record("GPU", [Device("CPU", "AMD EPYC 9V84")])
+    storage.put(device_record_key(JOB_ID, Chunk(3, 4), on_the_gpu), on_the_gpu)
+    storage.put(device_record_key(JOB_ID, Chunk(5, 6), on_the_gpu), on_the_gpu)
+    storage.put(device_record_key(JOB_ID, Chunk(7, 8), on_the_cpu), on_the_cpu)
+
+    exit_status, out, error = bcloud("status", JOB_ID)
+
+    assert (exit_status, error) == (0, "")
+    assert json.loads(out)["rendered_on"] == [
+        {
+            "frame_start": 3,
+            "frame_end": 6,
+            "scene_device": "GPU",
+            "devices": [{"type": "OPTIX", "name": "NVIDIA RTX PRO 6000"}],
+            "note": None,
+        },
+        {
+            "frame_start": 7,
+            "frame_end": 8,
+            "scene_device": "GPU",
+            "devices": [{"type": "CPU", "name": "AMD EPYC 9V84"}],
+            "note": NO_GPU,
+        },
+    ]
 
 
 def test_status_prints_how_long_the_job_has_run_and_about_how_long_the_rest_takes(
