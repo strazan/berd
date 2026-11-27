@@ -405,10 +405,16 @@ def folder_of(prefix: str) -> str:
 
 
 def with_the_folder_of_its_job(
-    function: modal.Function, storage: Storage, gpu: str | None, job_id: str
+    function: modal.Function,
+    storage: Storage,
+    gpu: str | None,
+    job_id: str,
+    workers: int | None = None,
 ) -> modal.Function:
     volumes = folder_to_mount(storage, folder_of(job_prefix(job_id)))
-    if gpu or volumes:
+    if volumes:
+        return function.with_options(gpu=gpu, volumes=volumes, max_containers=workers)
+    if gpu:
         return function.with_options(gpu=gpu, volumes=volumes)
     return function
 
@@ -434,9 +440,10 @@ def worker_of_a_job(
     gpu: str | None,
     job_id: str,
     snapshot_id: str,
+    workers: int | None = None,
 ) -> modal.Function:
     copy_the_snapshot_into_the_job(storage, job_id, snapshot_id)
-    return with_the_folder_of_its_job(function, storage, gpu, job_id)
+    return with_the_folder_of_its_job(function, storage, gpu, job_id, workers)
 
 
 def render_on_workers(
@@ -456,13 +463,13 @@ def render_on_workers(
     if spec.blender_version not in tasks:
         raise no_worker_for(spec.blender_version, list(tasks))
     gpu = gpu or spec.gpu
+    workers = min(spec.max_workers, MAX_WORKERS)
     task = worker_of_a_job(
-        tasks[spec.blender_version], storage, gpu, job_id, spec.snapshot_id
+        tasks[spec.blender_version], storage, gpu, job_id, spec.snapshot_id, workers
     )
     volume = volume_to_hand_on(storage)
     meter = CostMeter(spec.max_cost, JOB_SECOND, worker_second(gpu), clock)
 
-    workers = min(spec.max_workers, MAX_WORKERS)
     began = clock()
     estimates: list[Estimate] = []
     looked: list[float] = []
