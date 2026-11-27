@@ -23,6 +23,10 @@ def switch_gpus_off(preferences: bpy.types.AddonPreferences) -> str:
     return backend
 
 
+def listed_at_startup(preferences: bpy.types.AddonPreferences) -> str:
+    return backend_of_this_blender(preferences)
+
+
 def list_a_gpu(preferences: bpy.types.AddonPreferences) -> str:
     backend = backend_of_this_blender(preferences)
     gpu = ("A GPU", backend, GPU_ID, False, False, True, False, True)
