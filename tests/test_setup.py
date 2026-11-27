@@ -509,6 +509,89 @@ def test_one_variable_of_the_two_without_a_terminal_says_the_same_and_stores_not
     )
 
 
+ONE_EMPTY = (
+    "No Modal token was found: {name} is set in the environment bcloud was started "
+    "with and is empty{hidden}. Give {name} a value, or unset it; `bcloud setup` "
+    "then says whether Modal is set up."
+)
+BOTH_EMPTY = (
+    "No Modal token was found: MODAL_TOKEN_ID and MODAL_TOKEN_SECRET are set in the "
+    "environment bcloud was started with and are empty{hidden}. Give them values, or "
+    "unset them; `bcloud setup` then says whether Modal is set up."
+)
+HIDDEN = ", which hides the token in Modal's config"
+
+
+@pytest.mark.parametrize("name", ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"])
+def test_variable_that_is_set_and_empty_is_named_by_setup_as_such_with_the_way_out(
+    name: str,
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(name, "")
+    machine.modal.token = NO_TOKEN
+
+    assert bcloud_setup() == 1
+
+    output = capsys.readouterr().out
+    assert check_of(output)["Modal"] == (
+        "missing",
+        ONE_EMPTY.format(name=name, hidden=""),
+    )
+    assert "No Modal token on this machine" not in output
+    assert servers_in(machine.cursor_config) == {"blendercloud": SERVER}
+
+
+@pytest.mark.parametrize(
+    "empty",
+    [
+        ["MODAL_TOKEN_ID"],
+        ["MODAL_TOKEN_SECRET"],
+        ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"],
+    ],
+)
+def test_variable_that_is_set_and_empty_starts_no_sign_in_at_a_terminal(
+    empty: list[str],
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in empty:
+        monkeypatch.setenv(name, "")
+    machine.modal.token = NO_TOKEN
+    machine.modal.terminal = True
+    machine.modal.after_sign_in = IN_THE_CONFIG
+
+    assert bcloud_setup() == 1
+
+    output = capsys.readouterr().out
+    assert machine.modal.sign_ins == 0
+    assert "Signing in" not in output
+    assert check_of(output)["Modal"][0] == "missing"
+
+
+@pytest.mark.parametrize("hidden", ["", HIDDEN])
+def test_both_variables_set_and_empty_are_named_by_setup_in_one_line(
+    hidden: str,
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if hidden:
+        token_in_the_config(monkeypatch)
+    monkeypatch.setenv("MODAL_TOKEN_ID", "")
+    monkeypatch.setenv("MODAL_TOKEN_SECRET", "")
+    machine.modal.token = NO_TOKEN
+
+    assert bcloud_setup("--store-token") == 1
+
+    output = capsys.readouterr().out
+    assert machine.modal.stored == 0
+    assert check_of(output)["Modal"] == ("missing", BOTH_EMPTY.format(hidden=hidden))
+    assert "not set" not in check_of(output)["Modal"][1]
+
+
 def test_without_a_terminal_nobody_is_asked_to_sign_in_and_the_rest_is_set_up(
     machine: Machine, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1986,6 +2069,50 @@ def test_token_that_is_half_in_the_environment_is_named_with_both_places(
         "MODAL_TOKEN_SECRET of the environment and Modal's config "
         f"{modal.config.user_config_path}"
     )
+
+
+@pytest.mark.parametrize(
+    "empty",
+    [
+        ["MODAL_TOKEN_ID"],
+        ["MODAL_TOKEN_SECRET"],
+        ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"],
+    ],
+)
+def test_empty_variable_hides_the_token_of_modals_config_and_modal_is_asked_nothing(
+    empty: list[str], modal_answers: type[Client], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token_in_the_config(monkeypatch)
+    for name in empty:
+        monkeypatch.setenv(name, "")
+    modal_answers.answer = AssertionError("Modal was asked")
+
+    assert modal_token.state() == {"where": None, "from_environment": False}
+
+
+@pytest.mark.parametrize("terminal", [False, True])
+def test_empty_variable_beside_a_whole_token_in_modals_config_is_not_ok_and_hides_it(
+    terminal: bool,
+    machine: Machine,
+    modal_answers: type[Client],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token_in_the_config(monkeypatch)
+    monkeypatch.setenv("MODAL_TOKEN_ID", "")
+    modal_answers.answer = AssertionError("Modal was asked")
+    monkeypatch.setattr(setup, "token_state", lambda: Token(**modal_token.state()))
+    machine.modal.terminal = terminal
+
+    assert bcloud_setup() == 1
+
+    output = capsys.readouterr().out
+    assert machine.modal.sign_ins == 0
+    assert check_of(output)["Modal"] == (
+        "missing",
+        ONE_EMPTY.format(name="MODAL_TOKEN_ID", hidden=HIDDEN),
+    )
+    assert "in-the-file" not in output
 
 
 def test_machine_without_a_token_asks_modal_nothing(
