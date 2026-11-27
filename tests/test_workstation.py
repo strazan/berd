@@ -952,6 +952,20 @@ def test_name_a_user_wrote_into_the_file_is_the_name_of_the_machine(
     assert machine_name_file.read_text() == "studio-mac_2\n"
 
 
+def test_name_that_is_kept_is_read_from_a_folder_that_takes_no_new_file(
+    named: list[tuple[str, str]], machine_name_file: Path
+) -> None:
+    name = workstation.name_of_this_machine()
+    machine_name_file.parent.chmod(0o500)
+    try:
+        status = main(["down"])
+    finally:
+        machine_name_file.parent.chmod(0o700)
+
+    assert status == 0
+    assert named == [("down", name)]
+
+
 def test_setting_and_name_on_the_command_line_win_and_make_no_name_for_the_machine(
     named: list[tuple[str, str]],
     machine_name_file: Path,
