@@ -792,7 +792,7 @@ A job whose storage is a Modal Volume renders on Modal as well: see [the Modal b
 - **Cost.** A file written on the mount is not billed as network egress. An upload through the SDK from inside a container is.
 - **One thread at a time.** What a reload does to a write that another thread of the container has under way was not tried.
 
-**A container that reaches only its mount** uses `MountOnlyStorage`: the folder, and the Volume it was handed as an argument, of which it asks two things, to commit and to reload. A worker that renders a chunk needs no more.
+**A container that reaches only its mount** uses `MountOnlyStorage`: the folder, and the Volume it was handed as an argument, of which it asks two things, to commit and to reload. A worker that renders a chunk needs no more. Its `delete` removes the file and cannot take the key out of the Dict, so a key that was created stays taken there.
 
 - **Same as above:** every write commits, `list` reloads first, and so does a `get`, a `get_file` or a `rename` of an object the container does not have.
 - **No Dict.** `create` raises `ModalStorageError` and `link` raises `NoLinkError`: both are decided with the Dict of the Volume. An object that only the Dict holds yet is not found.

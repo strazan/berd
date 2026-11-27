@@ -513,6 +513,11 @@ class MountOnlyStorage:
         if source != destination:
             self.volume.commit()
 
+    def delete(self, key: str) -> None:
+        self._reload_unless_there(key)
+        self.files.delete(key)
+        self.volume.commit()
+
     def link(self, key: str, expires_in: timedelta) -> str:
         validate_key(key)
         validate_link_lifetime(expires_in)
