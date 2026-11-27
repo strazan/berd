@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -16,7 +17,7 @@ from urllib.parse import unquote, urlparse
 import pytest
 from PIL import Image
 
-from blendercloud import cli
+from blendercloud import cli, operations, workstation_blender
 from blendercloud.backends.job_process import closed_key, open_key
 from blendercloud.backends.local import BLENDER_VARIABLE, FFMPEG_VARIABLE
 from blendercloud.backends.modal_app import SOURCE_TAG, VERSION_TAG, stamp
@@ -36,6 +37,7 @@ from blendercloud.core.job import (
 )
 from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
 from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.modal_storage import ModalVolumeStorage
 from blendercloud.core.snapshot import (
     Manifest,
     PackedFile,
@@ -45,6 +47,7 @@ from blendercloud.core.snapshot import (
 )
 from blendercloud.core.storage import Storage
 from blendercloud.core.storage_setting import STORAGE_VARIABLE
+from blendercloud.workstation import WORKSTATION_VARIABLE
 
 BCLOUD = Path(sys.executable).with_name("bcloud")
 BCLOUD_TIMEOUT_SECONDS = 120
@@ -62,6 +65,7 @@ SPEC = JobSpec(
     frame_end=10,
     frame_rate=24,
 )
+JPEG_MAGIC = b"\xff\xd8\xff"
 RENDER_VERBS = ["snapshot", "submit", "status", "preview", "video", "cancel"]
 OPEN = """
 import bpy
@@ -249,11 +253,199 @@ def test_help_names_the_render_verbs(capsys: pytest.CaptureFixture[str]) -> None
         "connect",
         "skills",
         "blender",
+        "look",
+        "python",
         *RENDER_VERBS,
         "deploy",
         "up",
         "down",
     ]
+
+
+@pytest.fixture
+def blender_here(live_blender: LiveBlender, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(PORT_VARIABLE, str(live_blender.port))
+    monkeypatch.delenv(WORKSTATION_VARIABLE, raising=False)
+
+
+@pytest.mark.usefixtures("blender_here")
+def test_look_command_writes_a_render_of_the_scene_to_a_file_and_prints_its_path(
+    bcloud: Bcloud, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+    exit_status, out, err = bcloud("look")
+    _, again, _ = bcloud("look")
+
+    looked, looked_again = json.loads(out), json.loads(again)
+    image = Path(looked["image"])
+    assert (exit_status, err) == (0, "")
+    assert list(looked) == ["image", "mode", "seconds"]
+    assert looked["mode"] == "render"
+    assert looked["seconds"] > 0
+    assert image.is_absolute()
+    assert image.parent == tmp_path / "blendercloud-looks"
+    assert re.fullmatch(r"render-\d{8}-\d{6}-\d{6}\.jpg", image.name)
+    assert image.read_bytes().startswith(JPEG_MAGIC)
+    assert looked_again["image"] != looked["image"]
+
+
+@pytest.mark.usefixtures("blender_here")
+def test_look_command_writes_the_image_where_it_is_told(
+    bcloud: Bcloud, tmp_path: Path
+) -> None:
+    output = tmp_path / "seen" / "now.jpg"
+    output.parent.mkdir()
+
+    exit_status, out, _ = bcloud("look", "--mode", "render", "--output", output)
+
+    assert exit_status == 0
+    assert json.loads(out)["image"] == str(output)
+    assert output.read_bytes().startswith(JPEG_MAGIC)
+
+
+@pytest.mark.usefixtures("blender_here")
+def test_look_command_passes_on_what_blender_says_about_a_mode(
+    bcloud: Bcloud,
+) -> None:
+    exit_status, out, err = bcloud("look", "--mode", "viewport")
+
+    assert (exit_status, out) == (1, "")
+    assert err == (
+        "bcloud look: RuntimeError: This Blender runs without a window and has no "
+        "viewport.\n"
+    )
+
+
+def test_look_command_refuses_a_mode_it_does_not_have(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as exit_:
+        main(["look", "--mode", "final"])
+
+    assert exit_.value.code == 2
+    assert "'viewport', 'render'" in capsys.readouterr().err
+
+
+CHANGE_AND_TELL = """
+import bpy
+
+scene = bpy.context.scene
+scene["set by bcloud python"] = 17
+result = {"set": scene["set by bcloud python"], "scene": scene.name}
+del scene["set by bcloud python"]
+"""
+
+
+@pytest.mark.usefixtures("blender_here")
+@pytest.mark.parametrize("way", ["-c", "file", "standard input"])
+def test_python_command_runs_the_code_in_blender_and_prints_its_result(
+    bcloud: Bcloud, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    script = tmp_path / "change.py"
+    script.write_text(CHANGE_AND_TELL)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(CHANGE_AND_TELL))
+    arguments = {
+        "-c": ["-c", CHANGE_AND_TELL],
+        "file": [script],
+        "standard input": ["-"],
+    }[way]
+
+    exit_status, out, err = bcloud("python", *arguments)
+
+    assert (exit_status, err) == (0, "")
+    assert json.loads(out) == {"result": {"set": 17, "scene": "Scene"}}
+
+
+@pytest.mark.usefixtures("blender_here")
+def test_python_command_prints_the_traceback_of_code_that_fails_and_exits_1(
+    bcloud: Bcloud,
+) -> None:
+    exit_status, out, err = bcloud("python", "-c", "x = 1\nx / 0")
+
+    assert (exit_status, out) == (1, "")
+    assert err.startswith("bcloud python: Traceback (most recent call last)")
+    assert "line 2" in err
+    assert err.endswith("ZeroDivisionError: division by zero\n")
+
+
+@pytest.mark.parametrize("arguments", [[], ["change.py", "-c", "result = {}"]])
+def test_python_command_wants_the_code_once(
+    bcloud: Bcloud, monkeypatch: pytest.MonkeyPatch, arguments: list[str]
+) -> None:
+    monkeypatch.setattr(
+        operations, "run_python", lambda code: pytest.fail("It ran something.")
+    )
+
+    exit_status, out, err = bcloud("python", *arguments)
+
+    assert (exit_status, out) == (1, "")
+    assert err == (
+        "bcloud python: Give the Python once: as a file, as - to read it from the "
+        "standard input, or after -c.\n"
+    )
+
+
+def test_python_command_says_when_its_file_is_not_there(
+    bcloud: Bcloud, tmp_path: Path
+) -> None:
+    exit_status, out, err = bcloud("python", tmp_path / "no.py")
+
+    assert (exit_status, out) == (1, "")
+    assert err.startswith("bcloud python: ")
+    assert "no.py" in err
+    assert err.count("\n") == 1
+
+
+@pytest.mark.parametrize(
+    "command", [["look"], ["python", "-c", "result = {}"], ["snapshot"]]
+)
+def test_command_without_a_blender_on_the_machine_names_the_command_that_starts_one(
+    bcloud: Bcloud,
+    storage_root: Path,
+    unused_port: int,
+    monkeypatch: pytest.MonkeyPatch,
+    command: list[str],
+) -> None:
+    monkeypatch.setenv(PORT_VARIABLE, str(unused_port))
+    monkeypatch.delenv(WORKSTATION_VARIABLE, raising=False)
+
+    exit_status, out, err = bcloud(*command)
+
+    assert (exit_status, out) == (1, "")
+    assert err.startswith(
+        f"bcloud {command[0]}: No Blender is listening on 127.0.0.1:{unused_port}."
+    )
+    assert err.endswith(
+        " On a machine with no Blender to open, `bcloud up` starts one on Modal, "
+        "which costs money while it runs.\n"
+    )
+    assert err.count("\n") == 1
+
+
+@pytest.mark.parametrize(
+    "command", [["look"], ["python", "-c", "result = {}"], ["snapshot"]]
+)
+def test_command_whose_workstation_has_ended_says_how_to_start_it_and_what_is_gone(
+    bcloud: Bcloud,
+    storage_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: list[str],
+) -> None:
+    monkeypatch.setenv(WORKSTATION_VARIABLE, "bert")
+    monkeypatch.setattr(workstation_blender, "running", lambda app, name: None)
+    monkeypatch.setattr(
+        cli, "chosen_storage", lambda setting: ModalVolumeStorage("scenes")
+    )
+
+    exit_status, out, err = bcloud(*command)
+
+    assert (exit_status, out) == (1, "")
+    assert err == (
+        f"bcloud {command[0]}: No workstation named bert is running. Start it with "
+        "`bcloud up --name bert`. It then has Blender's default scene, or the file "
+        "after --scene: what was open in the workstation is gone.\n"
+    )
 
 
 def test_open_scene_goes_from_snapshot_to_a_playable_video_through_the_verbs(
