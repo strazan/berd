@@ -20,6 +20,11 @@ from modal.exception import AuthError, InputCancellation
 from blendercloud.backends import job_process
 from blendercloud.backends.chunk_calls import ChunkCall, results_of
 from blendercloud.backends.cost_limit import CostMeter
+from blendercloud.backends.job_estimate import (
+    above_the_limit,
+    estimate_from,
+    first_frames,
+)
 from blendercloud.backends.job_process import (
     JobCancelledError,
     JobFailedError,
@@ -39,7 +44,7 @@ from blendercloud.backends.modal_sweep import (
 )
 from blendercloud.backends.modal_sweep import sweep as sweep_jobs
 from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
-from blendercloud.core.job import Chunk, JobSpec, spec_key
+from blendercloud.core.job import Chunk, Estimate, JobSpec, estimate_key, spec_key
 from blendercloud.core.modal_storage import (
     LINKS_APP,
     LINKS_FUNCTION,
@@ -179,7 +184,7 @@ def render_chunk_task(
     start: int,
     end: int,
     volume: MountedVolume | None = None,
-) -> list[int]:
+) -> list[float]:
     return rendered_chunk(storage, job_id, Chunk(start, end), volume=volume)
 
 
@@ -189,12 +194,20 @@ def rendered_chunk(
     chunk: Chunk,
     render: Callable[..., list[int]] = render_chunk,
     volume: MountedVolume | None = None,
-) -> list[int]:
+) -> list[float]:
+    began = time.monotonic()
+    stored_after: list[float] = []
     try:
-        here = on_its_mount_alone(storage, volume)
-        return render(here, job_id, chunk, blender=BLENDER)
+        render(
+            on_its_mount_alone(storage, volume),
+            job_id,
+            chunk,
+            blender=BLENDER,
+            on_frame=lambda frame: stored_after.append(time.monotonic() - began),
+        )
     except TimeoutError as error:
         raise ChunkTimedOutError(reason_of(error)) from error
+    return stored_after
 
 
 CHUNK_TASKS: dict[str, modal.Function] = {
@@ -209,6 +222,7 @@ CHUNK_TASKS: dict[str, modal.Function] = {
         ),
         max_containers=MAX_WORKERS,
         scaledown_window=IDLE_SECONDS,
+        restrict_modal_access=True,
     )(render_chunk_task)
     for blender in pinned_blenders(WORKER_PLATFORM)
 }
@@ -270,6 +284,7 @@ def render_on_workers(
     tasks: Mapping[str, modal.Function] = CHUNK_TASKS,
     clock: Callable[[], float] = time.monotonic,
     look_for_the_end: Callable[[], object] = lambda: None,
+    keep: Callable[[Estimate], object] = lambda estimate: None,
 ) -> list[object]:
     if spec.blender_version not in tasks:
         raise no_worker_for(spec.blender_version, list(tasks))
@@ -285,7 +300,27 @@ def render_on_workers(
         look_for_the_end()
 
     workers = min(spec.max_workers, MAX_WORKERS)
-    return results_of(start, chunks, workers, each_round=each_round)
+    render = partial(results_of, start, at_once=workers, each_round=each_round)
+    first = first_frames(spec)
+    if first is not None:
+        began = clock()
+        (stored_after,) = render([first])
+        if isinstance(stored_after, Exception):
+            raise chunk_failed(first, ATTEMPTS, reason_of(stored_after))
+        estimate = estimate_from(
+            spec,
+            stored_after,
+            clock() - began,
+            workers,
+            worker_second(gpu),
+            JOB_SECOND,
+            meter.spent,
+        )
+        if estimate is not None:
+            keep(estimate)
+            if spec.max_cost is not None and estimate.cost > spec.max_cost:
+                raise above_the_limit(estimate, spec.max_cost)
+    return render(chunks)
 
 
 def run_job_on_workers(
@@ -304,6 +339,9 @@ def run_job_on_workers(
         gpu,
         tasks=tasks,
         look_for_the_end=EndWatch(here, job_id).look,
+        keep=lambda estimate: here.put(
+            estimate_key(job_id), estimate.to_json().encode()
+        ),
     )
 
     def work() -> str:

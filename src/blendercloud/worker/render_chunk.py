@@ -39,7 +39,12 @@ class RenderError(Exception):
 
 
 def render_chunk(
-    storage: Storage, job_id: str, chunk: Chunk, *, blender: Path | str = "blender"
+    storage: Storage,
+    job_id: str,
+    chunk: Chunk,
+    *,
+    blender: Path | str = "blender",
+    on_frame: Callable[[int], object] = lambda frame: None,
 ) -> list[int]:
     spec = JobSpec.from_json(storage.get(spec_key(job_id)))
     if not (
@@ -71,6 +76,7 @@ def render_chunk(
             storage.put(device_record_key(job_id, chunk, record), record)
         store_frame(storage, job_id, frame, image, incoming)
         stored.append(frame)
+        on_frame(frame)
 
     with tempfile.TemporaryDirectory() as directory:
         scene = fetch_snapshot(storage, spec.snapshot_id, Path(directory) / "snapshot")
