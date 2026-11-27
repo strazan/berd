@@ -1,12 +1,15 @@
 import argparse
 import json
+import os
 import shlex
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import timedelta
 from functools import partial
 from importlib.metadata import version
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import modal
@@ -28,8 +31,12 @@ from blendercloud.core.modal_storage import LINKS_APP, LINKS_FUNCTION
 from blendercloud.core.storage import Storage
 from blendercloud.worker.render_chunk import render_chunk
 
+PACKAGE = "blendercloud"
 APP_NAME = LINKS_APP
+VERSION_TAG = "blendercloud-version"
+BLENDERS_TAG = "blender-versions"
 JOB_PROCESS = "run_job"
+GIT_FOLDER = "GIT_DIR"
 WORKER_PLATFORM = "linux-x86_64"
 PYTHON_VERSION = "3.13"
 BLENDER_FOLDER = "/opt/blender"
@@ -247,10 +254,35 @@ def links() -> WsgiApplication:
     return serve_links()
 
 
+def stamp() -> dict[str, str]:
+    return {
+        VERSION_TAG: version(PACKAGE).partition("+")[0],
+        BLENDERS_TAG: "_".join(sorted(CHUNK_TASKS)),
+    }
+
+
+@contextmanager
+def no_checkout_for_git() -> Iterator[None]:
+    before = os.environ.get(GIT_FOLDER)
+    with TemporaryDirectory() as not_a_repository:
+        os.environ[GIT_FOLDER] = not_a_repository
+        try:
+            yield
+        finally:
+            if before is None:
+                del os.environ[GIT_FOLDER]
+            else:
+                os.environ[GIT_FOLDER] = before
+
+
 def deploy(name: str = APP_NAME) -> dict[str, Any]:
-    app.deploy(name=name)
+    stamped = stamp()
+    with no_checkout_for_git():
+        app.deploy(name=name)
+    app.set_tags(stamped)
     return {
         "app": name,
+        "version": stamped[VERSION_TAG],
         "job_process": JOB_PROCESS,
         "links": links.get_web_url(),
         "workers": {

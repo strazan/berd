@@ -42,21 +42,35 @@ Mode `render`:
 
 - **Settings.** Everything under the scene's render settings, its Cycles settings and the Cycles preferences is put back, including what Blender changes on its own when the output format changes. One exception: an output color space that was never set cannot be unset again and keeps the default Blender gives it.
 - **Device.** A GPU that is enabled in the Cycles preferences is used as configured. When the preferences select no device, the first of OptiX, CUDA and Metal with an enabled GPU is selected for this render only. Otherwise the render runs on the CPU.
-- **A GPU that has not rendered yet.** The look renders on the CPU, and a second Blender warms the GPU up in the background. See [The first render on a GPU](#the-first-render-on-a-gpu).
+- **A GPU that has not compiled the kernels of the scene yet.** The look renders on the CPU, and a second Blender compiles them in the background. See [The first render on a GPU](#the-first-render-on-a-gpu).
 - **Engine.** Always Cycles, also for a scene set to another engine.
 
 ### The first render on a GPU
 
-The first time Cycles renders on a GPU, it compiles its kernels. On an Apple M5 Max with Metal that took three minutes, and Blender answers nothing meanwhile. An AI client gives up on a tool call after about one minute, so `look` does not wait for it:
+The first time Cycles renders on a GPU, it compiles its kernels, and Blender answers nothing meanwhile. It compiles again the first time a scene has a feature that needs other kernels. Measured on an Apple M5 Max with Metal: about 160 seconds for the first render, 157 for the first with motion blur, 59 for the first with an ambient occlusion node. An AI client gives up on a tool call after about one minute, so `look` waits for none of it:
 
-- **Until the GPU has rendered once, a look renders on the CPU.** The first such look also starts a second Blender in the background, which renders a 32-pixel image on the GPU and so compiles the kernels.
-- **Once that render has succeeded, looks use the GPU.** Cycles keeps the compiled kernels on disk, so this holds after Blender is restarted.
+- **Until the GPU has rendered with the kernels the open scene needs, a look renders on the CPU.** The first such look also starts a second Blender in the background, which renders 32-pixel images on the GPU and so compiles the kernels.
+- **Once those renders have succeeded, looks use the GPU.** Cycles keeps the compiled kernels on disk, so this holds after Blender is restarted.
 - **The second Blender** is the same executable, started with `--background --factory-startup` and given the Cycles preferences of the first. It has a scene of its own and changes nothing in the first: no setting, no file, not the latest image. It goes on when the first Blender is closed, and ends itself after an hour at the latest.
-- **What is known about a GPU** is kept in `blendercloud/gpu-warm-up/` under `XDG_CACHE_HOME`, or under `~/.cache` when that is not set. Cycles keeps its kernels under the same folder, in `cycles/kernels/`, so the two are lost together. There is one JSON file per GPU setup, with a `state` of `warming`, `ready` or `failed`, the `seconds` the second Blender took and the `error` of one that failed.
+
+These features need other kernels:
+
+| Feature | The file has it when | Metal | OptiX |
+| --- | --- | --- | --- |
+| `motion_blur` | Motion blur is on in the render settings and in a view layer | Yes | Yes |
+| `ray_tracing` | A material, a world, a light or a node group has an Ambient Occlusion, Bevel or Raycast node | Yes | Yes |
+| `caustics` | A light or the world casts shadow caustics, one object casts them and one receives them | Yes | Yes |
+| `thick_hair`, `ribbon_hair` | There are hair curves or hair particles. Thick: the curve shape of the scene is not Rounded Ribbons, or there are hair curves, which Cycles renders thick when they are of the poly type. Ribbons: the curve shape is Rounded Ribbons | No | Yes |
+| `point_clouds` | There is a point cloud | No | Yes |
+
+- **A feature counts when the file has it, used or not.** A node that is linked to nothing counts, and so does a hair object that is hidden. So a look never takes the GPU for kernels it has not seen compiled, and sometimes waits for kernels the render does not use.
+- **Every combination is rendered.** For the features of the open scene, the second Blender renders a scene with each combination of them, the smallest first: four renders for motion blur with an occlusion node. A look takes the GPU once all of them have succeeded. A combination that has succeeded before is not rendered again.
+- **What is known about a GPU** is kept in `blendercloud/gpu-warm-up/` under `XDG_CACHE_HOME`, or under `~/.cache` when that is not set. Cycles keeps its kernels under the same folder, in `cycles/kernels/`. There is one JSON file per GPU setup and combination of features, with the `features`, a `state` of `warming`, `ready` or `failed`, the `seconds` its render took and the `error` of one that failed.
 - **A warm-up counts for one setup:** one build of Blender, one version of the system and of the NVIDIA driver, and one state of the Cycles preferences and their devices. When any of them changes, looks render on the CPU until a second Blender has rendered again. With the kernels still on disk that takes seconds.
 - **A warm-up that failed or was cut off** is started again by the first look that comes 15 minutes later. Until one succeeds, looks stay on the CPU.
+- **Other GPU backends.** CUDA and HIP ship their kernels compiled. For them and for oneAPI only the first render is warmed up.
 
-Not covered: kernels that only some scenes need. Cycles compiles more of them, inside the look, the first time a scene on that machine has an ambient occlusion or bevel node, or caustics. With OptiX, and with Metal on a GPU that traces rays in hardware, it compiles a whole new set the first time a scene has motion blur, hair or point clouds.
+Not covered, so compiled inside the look: OSL shaders; with OptiX, hair and point clouds that geometry nodes make; with Metal, a scene with more than 16 million instances. What OptiX compiles is taken from the source of Cycles and has not been run on a GPU.
 
 ### How it reaches Blender
 

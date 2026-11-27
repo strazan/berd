@@ -1,6 +1,8 @@
+import asyncio
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -8,12 +10,14 @@ import uuid
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from functools import partial
-from importlib.metadata import packages_distributions
+from importlib.metadata import packages_distributions, version
 from pathlib import Path
 from typing import Any
 
 import modal
 import pytest
+from modal._utils.git_utils import get_git_commit_info
+from modal.client import _Client
 from modal.exception import ImageBuildError, InputCancellation
 
 from blendercloud.backends import modal_app
@@ -36,6 +40,7 @@ from blendercloud.backends.modal_app import (
     WORKER_PLATFORM,
     chunk_task_name,
     fetch_blender,
+    no_checkout_for_git,
     render_and_stitch,
     render_on_workers,
     run_job_on_workers,
@@ -60,7 +65,12 @@ SNAPSHOT_ID = "launch-20261127"
 OTHER_BLENDER_VERSION = "4.5.0"
 GPU = "RTX-PRO-6000"
 PROGRAM_SECONDS = 120
+REMOTE_WITH_A_TOKEN = "https://token-in-the-address@example.com/studio/film.git"
+BRANCH = "branch-of-the-checkout"
+AUTHOR = "Author Of The Commit"
+AUTHOR_EMAIL = "author-of-the-commit@example.com"
 DEPLOY_SECONDS = 600
+TAG_MODAL_TAKES = re.compile(r"[A-Za-z0-9._-]{1,63}")
 IMPORTED = """
 import json
 import sys
@@ -536,19 +546,23 @@ def test_help_names_the_deploy_command(capsys: pytest.CaptureFixture[str]) -> No
 def test_deploy_puts_the_app_under_the_given_name_and_tells_what_is_in_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    deployed_as = []
+    done = []
     monkeypatch.setattr(
-        modal_app.app, "deploy", lambda *, name: deployed_as.append(name)
+        modal_app.app, "deploy", lambda *, name: done.append(("deploy", name))
     )
     monkeypatch.setattr(
-        modal_app.links, "get_web_url", lambda: f"https://{deployed_as[0]}.example"
+        modal_app.app, "set_tags", lambda tags: done.append(("stamp", tags))
+    )
+    monkeypatch.setattr(
+        modal_app.links, "get_web_url", lambda: f"https://{done[0][1]}.example"
     )
 
     deployed = modal_app.deploy("render-farm")
 
-    assert deployed_as == ["render-farm"]
+    assert done == [("deploy", "render-farm"), ("stamp", modal_app.stamp())]
     assert deployed == {
         "app": "render-farm",
+        "version": version("blendercloud"),
         "job_process": "run_job",
         "links": "https://render-farm.example",
         "workers": {
@@ -558,6 +572,142 @@ def test_deploy_puts_the_app_under_the_given_name_and_tells_what_is_in_it(
     }
     assert JOB_PROCESS == "run_job"
     assert APP_NAME == "blendercloud"
+
+
+def test_stamp_of_the_app_is_the_version_of_the_package_and_the_blenders_it_renders_with(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert modal_app.stamp() == {
+        "blendercloud-version": version("blendercloud"),
+        "blender-versions": "_".join(
+            sorted(blender.version for blender in pinned_blenders(WORKER_PLATFORM))
+        ),
+    }
+
+    monkeypatch.setattr(modal_app, "version", lambda package: "0.2.0rc1+checkout.7")
+    monkeypatch.setattr(modal_app, "CHUNK_TASKS", {"5.3.0": None, "5.2.5": None})
+
+    stamped = modal_app.stamp()
+
+    assert stamped == {
+        "blendercloud-version": "0.2.0rc1",
+        "blender-versions": "5.2.5_5.3.0",
+    }
+    assert all(
+        TAG_MODAL_TAKES.fullmatch(text) for tag in stamped.items() for text in tag
+    )
+
+
+def git(*arguments: str, folder: Path | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", *arguments], cwd=folder, capture_output=True, text=True, check=False
+    )
+
+
+@pytest.fixture
+def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    for variable in ("GIT_DIR", "GIT_WORK_TREE"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    folder = tmp_path / "checkout"
+    folder.mkdir()
+    for arguments in (
+        ("init", "--quiet", "--initial-branch", BRANCH),
+        ("config", "user.name", AUTHOR),
+        ("config", "user.email", AUTHOR_EMAIL),
+        ("commit", "--quiet", "--allow-empty", "--message", "A commit"),
+        ("remote", "add", "origin", REMOTE_WITH_A_TOKEN),
+    ):
+        assert git(*arguments, folder=folder).returncode == 0
+    return folder
+
+
+def what_git_tells() -> dict[str, str]:
+    told = asyncio.run(get_git_commit_info())
+    if told is None:
+        return {}
+    return {
+        "remote": told.repo_url,
+        "branch": told.branch,
+        "author": told.author_name,
+        "email": told.author_email,
+        "commit": told.commit_hash,
+    }
+
+
+def test_deploy_from_a_checkout_lets_modal_learn_nothing_from_git(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(checkout)
+    commit = git("rev-parse", "HEAD").stdout.strip()
+    told_during_the_deploy = []
+
+    def modal_deploys(*, name: str) -> None:
+        told_during_the_deploy.append(what_git_tells())
+        told_during_the_deploy.append(git("remote", "get-url", "origin").stdout)
+
+    monkeypatch.setattr(modal_app.app, "deploy", modal_deploys)
+    monkeypatch.setattr(modal_app.app, "set_tags", lambda tags: None)
+    monkeypatch.setattr(modal_app.links, "get_web_url", lambda: "")
+    told_outside = what_git_tells()
+
+    modal_app.deploy("render-farm")
+
+    assert told_outside == {
+        "remote": REMOTE_WITH_A_TOKEN,
+        "branch": BRANCH,
+        "author": AUTHOR,
+        "email": AUTHOR_EMAIL,
+        "commit": commit,
+    }
+    assert told_during_the_deploy == [{}, ""]
+    assert what_git_tells() == told_outside
+    assert "GIT_DIR" not in os.environ
+
+
+def test_deploy_hides_a_checkout_that_git_is_pointed_at_from_elsewhere(
+    checkout: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GIT_DIR", str(checkout / ".git"))
+    told_during_the_deploy = []
+    monkeypatch.setattr(
+        modal_app.app,
+        "deploy",
+        lambda *, name: told_during_the_deploy.append(what_git_tells()),
+    )
+    monkeypatch.setattr(modal_app.app, "set_tags", lambda tags: None)
+    monkeypatch.setattr(modal_app.links, "get_web_url", lambda: "")
+    assert what_git_tells()["remote"] == REMOTE_WITH_A_TOKEN
+
+    modal_app.deploy("render-farm")
+
+    assert told_during_the_deploy == [{}]
+    assert os.environ["GIT_DIR"] == str(checkout / ".git")
+    assert what_git_tells()["remote"] == REMOTE_WITH_A_TOKEN
+
+
+def test_git_finds_the_checkout_again_after_a_deploy_that_failed(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(checkout)
+
+    def modal_refuses(*, name: str) -> None:
+        raise modal.exception.AuthError("Token missing.")
+
+    monkeypatch.setattr(modal_app.app, "deploy", modal_refuses)
+
+    with pytest.raises(modal.exception.AuthError):
+        modal_app.deploy("render-farm")
+
+    assert what_git_tells()["remote"] == REMOTE_WITH_A_TOKEN
+    assert "GIT_DIR" not in os.environ
+    with no_checkout_for_git():
+        assert what_git_tells() == {}
+        hidden_in = Path(os.environ["GIT_DIR"])
+        assert list(hidden_in.iterdir()) == []
+    assert not hidden_in.exists()
 
 
 def test_deploy_prints_what_it_deployed(
@@ -621,9 +771,11 @@ def test_deploy_leaves_the_job_process_and_a_worker_for_each_pinned_blender(
 ) -> None:
     deployed = modal_app.deploy(deployed_app)
 
+    assert modal.App.lookup(deployed_app).get_tags() == modal_app.stamp()
     links = modal.Function.from_name(deployed_app, LINKS_FUNCTION).get_web_url()
     assert deployed == {
         "app": deployed_app,
+        "version": version("blendercloud"),
         "job_process": JOB_PROCESS,
         "links": links,
         "workers": {
@@ -635,6 +787,41 @@ def test_deploy_leaves_the_job_process_and_a_worker_for_each_pinned_blender(
     for function in (JOB_PROCESS, *deployed["workers"].values()):
         modal.Function.from_name(deployed_app, function).hydrate()
         assert not modal.Function.from_name(deployed_app, function).get_web_url()
+
+
+@pytest.mark.modal
+def test_deploy_from_a_checkout_sends_modal_nothing_that_git_knows(
+    deployed_app: str, checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(checkout)
+    commit = git("rev-parse", "HEAD").stdout.strip()
+    sent = []
+    call_unary, call_stream = _Client._call_unary, _Client._call_stream
+
+    async def recorded_unary(self, method, request, **options):
+        sent.append((method.name.rpartition("/")[2], request.SerializeToString()))
+        return await call_unary(self, method, request, **options)
+
+    def recorded_stream(self, method, request, **options):
+        sent.append((method.name.rpartition("/")[2], request.SerializeToString()))
+        return call_stream(self, method, request, **options)
+
+    monkeypatch.setattr(_Client, "_call_unary", recorded_unary)
+    monkeypatch.setattr(_Client, "_call_stream", recorded_stream)
+
+    modal_app.deploy(deployed_app)
+
+    assert "AppPublish" in [method for method, _ in sent]
+    assert deployed_app.encode() in b"".join(request for _, request in sent)
+    for told in (
+        "token-in-the-address",
+        "studio/film",
+        BRANCH,
+        AUTHOR,
+        AUTHOR_EMAIL,
+        commit,
+    ):
+        assert [method for method, request in sent if told.encode() in request] == []
 
 
 @pytest.mark.modal
