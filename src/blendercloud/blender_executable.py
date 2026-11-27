@@ -25,8 +25,9 @@ from blendercloud.core.blender_lock import (
     pinned_version,
     this_platform,
 )
-from blendercloud.worker.cli import BLENDER_VARIABLE
 
+BLENDER_VARIABLE = "BLENDERCLOUD_BLENDER"
+BLENDER_ON_PATH = "blender"
 DATA_HOME_VARIABLE = "XDG_DATA_HOME"
 INSTALL_FOLDER = Path("blendercloud", "blender")
 SOCKET_TIMEOUT_SECONDS = 60
@@ -142,6 +143,15 @@ def installed_blender() -> Path | None:
     return executable if executable.is_file() else None
 
 
+def chosen_blender(named: Path | str | None = None) -> Path | str:
+    return (
+        named
+        or os.environ.get(BLENDER_VARIABLE)
+        or installed_blender()
+        or BLENDER_ON_PATH
+    )
+
+
 def sha256_of(path: Path) -> str:
     with path.open("rb") as file:
         return hashlib.file_digest(file, "sha256").hexdigest()
@@ -253,6 +263,11 @@ def run_install(options: argparse.Namespace) -> int:
         build = pinned_build()
         installed = install(build, install_root())
         check_it_starts(installed.blender, build.version)
+        if Path(chosen := chosen_blender()) != installed.blender:
+            say(
+                f"{BLENDER_VARIABLE} is set to {chosen}, so bcloud renders with "
+                "that one and not with the one installed here."
+            )
     except (InstallError, OSError, tarfile.TarError) as error:
         print(f"bcloud blender install: {error}", file=sys.stderr)
         return 1
