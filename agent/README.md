@@ -167,7 +167,7 @@ That block is for a Blender on the same machine as the AI client. For a Blender 
 
 ## Render flow
 
-`src/blendercloud/agent/render-flow/` is a skill. It teaches an agent the way from the open scene to a video: look at the scene, save a snapshot, submit the render, follow the job, look at a frame of it, fetch the video, cancel. It also says what to ask the user and what to do when a step fails.
+`src/blendercloud/agent/render-flow/` is a skill. It teaches an agent the way from the open scene to a video: look at the scene, save a snapshot, submit the render, follow the job, look at a frame of it, fetch the video, cancel. It also says what to ask the user and what to do when a step fails, and when and how to start a workstation on Modal for a machine that has no Blender to open: what it costs, how a scene file gets into it, and when to stop it.
 
 The fast-preview rule is always in the context of the agent. The skill is not: a client shows the agent its name and description, and the agent reads the rest when the user asks for final frames or a video.
 

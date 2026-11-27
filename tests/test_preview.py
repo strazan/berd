@@ -700,11 +700,14 @@ def renders_of(tmp_path: Path, completed: subprocess.CompletedProcess[str]) -> A
 
 @pytest.fixture(scope="module")
 def first_preview(
-    blender: Path, tmp_path_factory: pytest.TempPathFactory
+    blender: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    request: pytest.FixtureRequest,
 ) -> FirstPreview:
     folder = tmp_path_factory.mktemp("first-preview")
     cache = folder / "cache"
-    report = preview_with_a_gpu(blender, folder, cache)
+    backend = getattr(request, "param", None)
+    report = preview_with_a_gpu(blender, folder, cache, backend=backend)
     [state_file] = state_files(cache)
     start_file = state_file.with_suffix(".start")
     eventually(start_file.is_file)
@@ -737,14 +740,18 @@ def test_second_blender_starts_on_its_own_with_the_cache_folder_of_the_first(
     assert start["cache"] == str(first_preview.cache)
 
 
-def test_second_blender_is_told_the_gpu_settings_of_the_first(
+@pytest.mark.parametrize("first_preview", [None, "METAL"], indirect=True)
+def test_second_blender_is_told_the_gpu_settings_the_look_will_render_with(
     first_preview: FirstPreview, blender_version: str
 ) -> None:
     report, state = first_preview.report, first_preview.start["state"]
     preferences = dict(report["before"]["preferences"])
     devices = preferences.pop("devices")
     del preferences["bl_idname"]
+    if report["backend"] == "METAL":
+        preferences["metalrt"] = "OFF"
 
+    assert report["before"]["preferences"]["metalrt"] == "AUTO"
     assert state["state"] == "warming"
     assert "features" not in state
     assert state["backend"] == report["backend"]
