@@ -798,12 +798,11 @@ def snapshot_that_renders_with(storage: Storage, engine: str) -> None:
 @pytest.mark.parametrize(
     ("engine", "name"),
     [
-        ("BLENDER_EEVEE", "EEVEE"),
         ("BLENDER_WORKBENCH", "Workbench"),
         ("AN_ADDON_ENGINE", "AN_ADDON_ENGINE"),
     ],
 )
-def test_gpu_is_refused_for_a_snapshot_that_does_not_render_with_cycles(
+def test_gpu_is_refused_for_a_snapshot_of_an_engine_not_measured_on_a_gpu(
     storage: LocalFolderStorage, on_modal: ModalStandIn, engine: str, name: str
 ) -> None:
     snapshot_that_renders_with(storage, engine)
@@ -813,18 +812,19 @@ def test_gpu_is_refused_for_a_snapshot_that_does_not_render_with_cycles(
 
     assert str(refusal.value) == (
         f"The snapshot renders with {name}, and a job is given a GPU on Modal for "
-        "Cycles only: Cycles was measured there on a GPU, and no other engine was "
-        "run on one yet. Submit the snapshot without a GPU, and it renders on CPU "
-        "workers."
+        "Cycles and EEVEE only: those two were measured there on a GPU, and no "
+        "other engine was run on one yet. Submit the snapshot without a GPU, and "
+        "it renders on CPU workers."
     )
     assert on_modal.spawned == []
     assert list(storage.list("jobs/")) == []
 
 
-def test_gpu_is_taken_for_a_snapshot_that_renders_with_cycles(
-    storage: LocalFolderStorage, on_modal: ModalStandIn
+@pytest.mark.parametrize("engine", ["CYCLES", "BLENDER_EEVEE"])
+def test_gpu_is_taken_for_a_snapshot_that_renders_with_cycles_or_eevee(
+    storage: LocalFolderStorage, on_modal: ModalStandIn, engine: str
 ) -> None:
-    snapshot_that_renders_with(storage, "CYCLES")
+    snapshot_that_renders_with(storage, engine)
 
     on_modal.backend(storage, gpu=GPU).check(job())
 
@@ -832,7 +832,7 @@ def test_gpu_is_taken_for_a_snapshot_that_renders_with_cycles(
 def test_job_without_a_gpu_is_not_asked_which_engine_renders_it(
     storage: LocalFolderStorage, backend: ModalBackend
 ) -> None:
-    snapshot_that_renders_with(storage, "BLENDER_EEVEE")
+    snapshot_that_renders_with(storage, "BLENDER_WORKBENCH")
 
     backend.check(job())
 

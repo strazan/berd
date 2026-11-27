@@ -47,7 +47,7 @@ SUBMIT_RENDER_DESCRIPTION = (
     "Starts a job that renders every frame of a snapshot into a video. "
     "Returns job_id at once: the job runs in the background. "
     "Call job_status to follow it.\n"
-    "gpu: on Modal, a Cycles scene renders on a GPU."
+    "gpu: on Modal, the job renders on workers with a GPU."
 )
 JOB_STATUS_DESCRIPTION = (
     "How far a job is: state (rendering, stitching, done, failed or cancelled), "

@@ -66,7 +66,7 @@ DEPLOY_SECONDS = 900.0
 DEFAULT_MAX_WORKERS = 4
 DEFAULT_MAX_COST = 1.0
 JOB_GPU = "RTX-PRO-6000"
-GPU_ENGINE = "CYCLES"
+GPU_ENGINES = frozenset({"CYCLES", "BLENDER_EEVEE"})
 KEEP_DAYS_VARIABLE = "BLENDERCLOUD_KEEP_DAYS"
 MAX_WORKERS_VARIABLE = "BLENDERCLOUD_MAX_WORKERS"
 MAX_COST_VARIABLE = "BLENDERCLOUD_MAX_COST"
@@ -292,11 +292,12 @@ class ModalBackend:
             ).engine
         except (ObjectNotFoundError, InvalidKeyError):
             return
-        if engine != GPU_ENGINE:
+        if engine not in GPU_ENGINES:
             raise CannotRunJobError(
                 f"The snapshot renders with {ENGINES_THAT_DRAW.get(engine, engine)}, "
-                "and a job is given a GPU on Modal for Cycles only: Cycles was "
-                "measured there on a GPU, and no other engine was run on one yet. "
+                "and a job is given a GPU on Modal for Cycles and EEVEE only: "
+                "those two were measured there on a GPU, and no other engine was "
+                "run on one yet. "
                 "Submit the snapshot without a GPU, and it renders on CPU workers."
             )
 

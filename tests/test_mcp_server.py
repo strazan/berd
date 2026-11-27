@@ -331,7 +331,7 @@ def test_submit_render_gives_a_job_no_gpu_unless_it_is_asked_to(
         "type": "boolean",
     }
     assert submit_render.inputSchema["required"] == ["snapshot_id"]
-    assert "gpu: on Modal, a Cycles scene renders on a GPU." in (
+    assert "gpu: on Modal, the job renders on workers with a GPU." in (
         submit_render.description
     )
 

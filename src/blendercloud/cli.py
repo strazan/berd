@@ -424,8 +424,8 @@ def add_render_commands(commands: Any) -> None:
         action="store_true",
         help=(
             f"render a job on Modal on workers with a GPU, an {JOB_GPU}: for a "
-            "scene that renders with Cycles. It costs more a second and far less "
-            "a frame (default: workers without a GPU)"
+            "scene that renders with Cycles or EEVEE. It costs more a second and "
+            "far less a frame (default: workers without a GPU)"
         ),
     )
     command = add("status", status, "show how far a job is")
