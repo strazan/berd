@@ -4,8 +4,10 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -18,7 +20,7 @@ from typing import Any
 import modal
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
-from modal.exception import NotFoundError
+from modal.exception import AuthError, NotFoundError
 
 from blendercloud import (
     cli,
@@ -551,6 +553,190 @@ def test_workstation_a_process_takes_wins_over_the_variable_until_it_is_let_go(
 
     monkeypatch.delenv(WORKSTATION_VARIABLE)
     assert chosen_blender() == LiveBlender(port=9001)
+
+
+@dataclass
+class Looked:
+    runs: bool = True
+    refuses: Exception | None = None
+    never_answers: threading.Event | None = None
+    lookups: list[tuple[str, str]] = field(default_factory=list)
+
+    def running(self, app: str, name: str) -> object | None:
+        self.lookups.append((app, name))
+        if self.never_answers is not None:
+            self.never_answers.wait(HANG_SECONDS)
+        if self.refuses is not None:
+            raise self.refuses
+        return object() if self.runs else None
+
+
+@pytest.fixture
+def machine_with_a_workstation(
+    machine_name_file: Path, unused_port: int, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Looked]:
+    machine_name_file.parent.mkdir(parents=True, exist_ok=True)
+    machine_name_file.write_text("ws-0a1b2c3d\n")
+    looked = Looked()
+    monkeypatch.setattr(workstation_blender, "running", looked.running)
+    monkeypatch.setattr(workstation_blender, "modal_token_found", lambda: True)
+    monkeypatch.setenv(PORT_VARIABLE, str(unused_port))
+    monkeypatch.delenv(WORKSTATION_VARIABLE, raising=False)
+    yield looked
+    if looked.never_answers is not None:
+        looked.never_answers.set()
+
+
+def test_blender_that_listens_on_the_machine_wins_and_no_request_goes_to_modal(
+    machine_with_a_workstation: Looked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as listening:
+        port = listening.getsockname()[1]
+        monkeypatch.setenv(PORT_VARIABLE, str(port))
+
+        chosen = chosen_blender()
+
+    assert chosen == LiveBlender(port=port)
+    assert machine_with_a_workstation.lookups == []
+
+
+def test_without_a_blender_on_the_machine_its_own_running_workstation_is_taken(
+    machine_with_a_workstation: Looked,
+) -> None:
+    assert chosen_blender() == WorkstationBlender("ws-0a1b2c3d", APP_NAME)
+    assert machine_with_a_workstation.lookups == [(APP_NAME, "ws-0a1b2c3d")]
+
+
+def test_without_a_blender_and_without_a_running_workstation_the_machine_is_asked(
+    machine_with_a_workstation: Looked, unused_port: int
+) -> None:
+    machine_with_a_workstation.runs = False
+
+    assert chosen_blender() == LiveBlender(port=unused_port)
+    assert machine_with_a_workstation.lookups == [(APP_NAME, "ws-0a1b2c3d")]
+
+
+def test_machine_without_a_modal_token_asks_modal_for_no_workstation(
+    machine_with_a_workstation: Looked,
+    unused_port: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(workstation_blender, "modal_token_found", lambda: False)
+
+    assert chosen_blender() == LiveBlender(port=unused_port)
+    assert machine_with_a_workstation.lookups == []
+
+
+@pytest.mark.parametrize("kept", [None, "", "not a name", "../elsewhere"])
+def test_machine_that_never_named_a_workstation_asks_modal_for_none_and_names_none(
+    machine_with_a_workstation: Looked,
+    machine_name_file: Path,
+    unused_port: int,
+    kept: str | None,
+) -> None:
+    machine_name_file.unlink()
+    if kept is not None:
+        machine_name_file.write_text(kept)
+
+    assert chosen_blender() == LiveBlender(port=unused_port)
+    assert machine_with_a_workstation.lookups == []
+    assert machine_name_file.exists() == (kept is not None)
+
+
+def test_workstation_the_setting_names_is_taken_without_a_look_at_the_machine(
+    machine_with_a_workstation: Looked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(WORKSTATION_VARIABLE, "of-the-setting")
+    monkeypatch.setattr(
+        LiveBlender, "listens", lambda blender: pytest.fail("It looked.")
+    )
+
+    assert chosen_blender() == WorkstationBlender("of-the-setting", APP_NAME)
+    assert machine_with_a_workstation.lookups == []
+
+
+def test_token_that_modal_refuses_leaves_the_blender_of_the_machine(
+    machine_with_a_workstation: Looked, unused_port: int
+) -> None:
+    machine_with_a_workstation.refuses = AuthError("Token ID is malformed.")
+
+    assert chosen_blender() == LiveBlender(port=unused_port)
+
+
+def test_modal_that_never_answers_about_the_workstation_fails_in_time_with_one_line(
+    machine_with_a_workstation: Looked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    machine_with_a_workstation.never_answers = threading.Event()
+    monkeypatch.setattr(workstation_blender, "ANSWER_SECONDS", PATIENCE)
+    began = time.monotonic()
+
+    with pytest.raises(WorkstationError) as failure:
+        chosen_blender()
+
+    assert time.monotonic() - began < HANG_SECONDS / 2
+    assert str(failure.value) == (
+        f"{NO_ANSWER} workstation ws-0a1b2c3d of this machine was looked for. "
+        "Try again."
+    )
+
+
+@pytest.fixture
+def workstation_of_this_machine_runs(
+    sandbox: SandboxOnThisMachine,
+    machine_name_file: Path,
+    unused_port: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> SandboxOnThisMachine:
+    machine_name_file.parent.mkdir(parents=True, exist_ok=True)
+    machine_name_file.write_text("bert\n")
+    monkeypatch.setattr(workstation_blender, "modal_token_found", lambda: True)
+    monkeypatch.setenv(PORT_VARIABLE, str(unused_port))
+    monkeypatch.delenv(WORKSTATION_VARIABLE, raising=False)
+    sandbox.port = unused_port
+    return sandbox
+
+
+def test_tool_of_a_server_that_was_started_again_finds_the_workstation_by_itself(
+    workstation_of_this_machine_runs: SandboxOnThisMachine,
+    windowed_blender_on_its_port: LiveBlender,
+) -> None:
+    workstation_of_this_machine_runs.port = windowed_blender_on_its_port.port
+    assert workstation_blender.workstation_of_this_process() is None
+
+    [content] = asyncio.run(
+        mcp_server.server.call_tool("run_python", {"code": MOVE_THE_CUBE})
+    )
+
+    assert json.loads(content.text) == {"result": {"z": 2.5}}
+    assert [command[0] for command, _ in workstation_of_this_machine_runs.asked] == [
+        "python"
+    ]
+
+
+@pytest.mark.parametrize(
+    "command", [["python", "-c", MOVE_THE_CUBE], ["look", "--mode", "viewport"]]
+)
+def test_command_in_a_shell_finds_the_workstation_of_this_machine_by_itself(
+    workstation_of_this_machine_runs: SandboxOnThisMachine,
+    windowed_blender_on_its_port: LiveBlender,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: list[str],
+) -> None:
+    workstation_of_this_machine_runs.port = windowed_blender_on_its_port.port
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+    status = main(command)
+
+    printed = json.loads(capsys.readouterr().out)
+    assert status == 0
+    assert list(printed) in (["result"], ["image", "mode", "seconds"])
+    assert workstation_of_this_machine_runs.asked[0][0][:3] == (
+        "python",
+        "-m",
+        "blendercloud.in_workstation",
+    )
 
 
 def test_look_of_the_server_takes_the_blender_of_the_named_workstation(
@@ -1361,6 +1547,30 @@ def test_snapshot_command_prints_the_snapshot_of_the_workstation(
     assert status == 0
     printed = json.loads(capsys.readouterr().out)
     assert read_manifest(volume, printed["snapshot_id"]).engine == printed["engine"]
+
+
+def test_snapshot_command_in_a_shell_finds_the_workstation_of_this_machine_by_itself(
+    sandbox: SandboxOnThisMachine,
+    volume: VolumeOnThisMachine,
+    machine_name_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    machine_name_file.parent.mkdir(parents=True, exist_ok=True)
+    machine_name_file.write_text("bert\n")
+    monkeypatch.setattr(workstation_blender, "modal_token_found", lambda: True)
+    monkeypatch.setenv(PORT_VARIABLE, "1")
+    monkeypatch.delenv(WORKSTATION_VARIABLE, raising=False)
+    monkeypatch.setattr(cli, "chosen_storage", lambda setting: volume)
+
+    status = main(["snapshot"])
+
+    assert status == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert keys_of(volume) == [
+        f"snapshots/{printed['snapshot_id']}/manifest.json",
+        f"snapshots/{printed['snapshot_id']}/scene.blend",
+    ]
 
 
 def test_snapshot_command_says_on_one_line_what_went_wrong_in_the_workstation(

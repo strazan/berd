@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import modal
+from modal.exception import AuthError
 
 from blendercloud import blender_scripts, in_workstation, scene_files
 from blendercloud.core.live_blender import (
@@ -30,7 +31,7 @@ from blendercloud.core.snapshot import (
     snapshot_prefix,
 )
 from blendercloud.core.storage import Storage
-from blendercloud.core.storage_setting import MODAL_VOLUME
+from blendercloud.core.storage_setting import MODAL_VOLUME, modal_token_found
 from blendercloud.scene_files import Sent, not_sent, to_send
 from blendercloud.workstation import (
     ANSWER_SECONDS,
@@ -39,6 +40,7 @@ from blendercloud.workstation import (
     WORKSTATION_VARIABLE,
     WorkstationError,
     asked,
+    kept_name,
     running,
     staging_prefix,
 )
@@ -251,6 +253,22 @@ def open_scene(name: str, scene: Path) -> dict[str, Any]:
     return WorkstationBlender(name).open_scene(scene)
 
 
+def workstation_of_this_machine() -> WorkstationBlender | None:
+    name = kept_name()
+    if name is None or not modal_token_found():
+        return None
+    try:
+        found = asked(
+            ANSWER_SECONDS,
+            f"workstation {name} of this machine was looked for",
+            "Try again.",
+            partial(running, APP_NAME, name),
+        )
+    except AuthError:
+        return None
+    return WorkstationBlender(name) if found is not None else None
+
+
 def chosen_blender(workstation: str | None = None) -> LiveBlender | WorkstationBlender:
     name = (
         workstation
@@ -259,4 +277,7 @@ def chosen_blender(workstation: str | None = None) -> LiveBlender | WorkstationB
     )
     if name:
         return WorkstationBlender(name)
-    return LiveBlender.from_environment()
+    on_this_machine = LiveBlender.from_environment()
+    if on_this_machine.listens():
+        return on_this_machine
+    return workstation_of_this_machine() or on_this_machine

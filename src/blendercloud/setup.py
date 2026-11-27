@@ -75,7 +75,9 @@ NO_DISPLAY = (
     "This machine has no display, so nobody can open Blender on it. Start Cursor or "
     "Claude again. The AI client then gets a Blender on Modal with the tool "
     "start_workstation, which costs money while it runs; the render-flow skill says "
-    "when and how."
+    "when and how. In a shell the commands do the same without a client: "
+    "`bcloud up`, then `bcloud python`, `bcloud look` and `bcloud snapshot`, and "
+    "`bcloud down` to stop it."
 )
 
 
