@@ -15,10 +15,10 @@ from blendercloud.backends import modal_app
 from blendercloud.backends.base import CannotRunJobError, job_status
 from blendercloud.backends.chunk_start import DEFAULT_START_MINUTES
 from blendercloud.backends.job_process import (
+    Cancel,
     cancel_job,
     closed_key,
     content,
-    is_cancelled,
     open_job,
 )
 from blendercloud.backends.modal_app import (
@@ -214,10 +214,7 @@ class ModalBackend:
         return job_status(self.storage, job_id)
 
     def cancel(self, job_id: str) -> None:
-        cancel_job(self.storage, job_id)
-        if not is_cancelled(self.storage, job_id):
-            return
-        if content(self.storage, closed_key(job_id)) is not None:
+        if cancel_job(self.storage, job_id) is not Cancel.CANCELLED:
             return
         call_id = content(self.storage, call_key(job_id))
         if call_id is None:

@@ -1,5 +1,6 @@
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Collection
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,12 @@ RESULT = b"result"
 
 class JobCancelledError(Exception):
     pass
+
+
+class Cancel(Enum):
+    LEFT_ALONE = "the job is not cancelled"
+    CANCELLED = "the job is cancelled and not closed"
+    CLOSED = "the job is cancelled and closed"
 
 
 class JobFailedError(Exception):
@@ -119,19 +126,23 @@ def open_job(storage: Storage, job: JobSpec) -> str:
     return job_id
 
 
-def has_its_video(storage: Storage, job_id: str) -> bool:
-    key = video_key(job_id)
-    return any(stored.key == key for stored in storage.list(key))
+def claimed_by_a_cancel(storage: Storage, job_id: str, keys: Collection[str]) -> bool:
+    if video_key(job_id) in keys or claim_key(job_id) in keys:
+        return is_cancelled(storage, job_id)
+    return claim(storage, job_id, CANCEL) or is_cancelled(storage, job_id)
 
 
-def cancel_job(storage: Storage, job_id: str) -> None:
-    storage.get(spec_key(job_id))
-    if content(storage, open_key(job_id)) is None:
-        return
-    if has_its_video(storage, job_id) and not is_cancelled(storage, job_id):
-        return
-    claim(storage, job_id, CANCEL)
-    mark_if_cancelled(storage, job_id)
+def cancel_job(storage: Storage, job_id: str) -> Cancel:
+    keys = {stored.key for stored in storage.list(job_prefix(job_id))}
+    if spec_key(job_id) not in keys:
+        raise ObjectNotFoundError(f"No object at {spec_key(job_id)!r}")
+    if open_key(job_id) not in keys:
+        return Cancel.LEFT_ALONE
+    if not claimed_by_a_cancel(storage, job_id, keys):
+        return Cancel.LEFT_ALONE
+    if cancel_key(job_id) not in keys:
+        storage.put(cancel_key(job_id), b"")
+    return Cancel.CLOSED if closed_key(job_id) in keys else Cancel.CANCELLED
 
 
 def run_job(
