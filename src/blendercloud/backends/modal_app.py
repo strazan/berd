@@ -36,7 +36,10 @@ from blendercloud.core.storage import Storage
 from blendercloud.core.storage_setting import on_its_mount
 from blendercloud.worker.render_chunk import render_chunk
 
+PACKAGE = "blendercloud"
 APP_NAME = LINKS_APP
+VERSION_TAG = "blendercloud-version"
+BLENDERS_TAG = "blender-versions"
 JOB_PROCESS = "run_job"
 GIT_FOLDER = "GIT_DIR"
 WORKER_PLATFORM = "linux-x86_64"
@@ -264,6 +267,13 @@ def links() -> WsgiApplication:
     return serve_links()
 
 
+def stamp() -> dict[str, str]:
+    return {
+        VERSION_TAG: version(PACKAGE).partition("+")[0],
+        BLENDERS_TAG: "_".join(sorted(CHUNK_TASKS)),
+    }
+
+
 @contextmanager
 def no_checkout_for_git() -> Iterator[None]:
     before = os.environ.get(GIT_FOLDER)
@@ -279,10 +289,13 @@ def no_checkout_for_git() -> Iterator[None]:
 
 
 def deploy(name: str = APP_NAME) -> dict[str, Any]:
+    stamped = stamp()
     with no_checkout_for_git():
         app.deploy(name=name)
+    app.set_tags(stamped)
     return {
         "app": name,
+        "version": stamped[VERSION_TAG],
         "job_process": JOB_PROCESS,
         "links": links.get_web_url(),
         "workers": {
