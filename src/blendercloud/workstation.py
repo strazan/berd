@@ -23,6 +23,7 @@ from blendercloud.backends.modal_app import (
     blender_image,
     with_the_package,
 )
+from blendercloud.backends.modal_prices import sandbox_hour
 from blendercloud.blender_executable import DATA_HOME_VARIABLE, data_folder
 from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
 from blendercloud.core.live_blender import PORT_VARIABLE
@@ -100,13 +101,16 @@ def start_command(
     machine: Machine = SANDBOX,
     *,
     volume: str | None = None,
+    cpu: float = CPU_CORES,
+    memory: int = MEMORY_MIB,
 ) -> str:
     display = f":{machine.display}"
     passwords = shlex.quote(machine.passwords_file)
     ends_at = f"$(( $(date +%s) + {int(lifetime.total_seconds())} ))"
     session = (
         '{"control": "%s", "watch": "%s", "ends_at": %d, "idle_seconds": %d, '
-        f'"volume": {json.dumps(volume)}}}\\n'
+        f'"volume": {json.dumps(volume)}, "cpu": {json.dumps(float(cpu))}, '
+        f'"memory_mib": {int(memory)}}}\\n'
     )
     scripts = f"{machine.package}/blender_scripts"
     blender = shlex.join(
@@ -188,7 +192,7 @@ def start(
         return modal.Sandbox.create(
             "bash",
             "-c",
-            start_command(lifetime, idle, volume=volume),
+            start_command(lifetime, idle, volume=volume, cpu=cpu, memory=memory),
             app=modal.App.lookup(app_name, create_if_missing=True),
             name=name,
             image=workstation_image(blender),
@@ -254,7 +258,15 @@ def up(
         "ends_at": ends_at.isoformat(timespec="seconds"),
         "idle_minutes": session["idle_seconds"] // 60,
         "storage": session["volume"] and MODAL_VOLUME + session["volume"],
+        "dollars_per_hour": dollars_per_hour(session),
+        "stop": f"bcloud down --name {name}",
     }
+
+
+def dollars_per_hour(session: dict[str, Any]) -> float | None:
+    if "cpu" not in session or "memory_mib" not in session:
+        return None
+    return round(sandbox_hour(session["cpu"], session["memory_mib"]), 2)
 
 
 def down(name: str = DEFAULT_NAME, app_name: str = APP_NAME) -> dict[str, Any]:
