@@ -230,7 +230,7 @@ Claude Desktop reads no folder. Upload the zip files in /Users/alice/blenderclou
 - **Claude Code only where it is.** Its files are written when `claude` is on `PATH` or `~/.claude` exists. Otherwise the command says that it skipped Claude Code. A machine with only Cursor then holds each skill once.
 - **Cursor reads Claude's folder too.** Cursor also loads skills from `~/.claude/skills/`, unless "Include third-party Plugins, Skills, and other configs" is switched off in its settings. On a machine with both clients it finds each skill in both folders, with the same text. If it lists a skill twice, switch that setting off: Cursor then reads only its own folder.
 - **Claude Desktop.** Upload each zip file under Customize, Skills, with the + button. Skills there need code execution switched on. After a line that says `Updated` for a zip file, upload it again.
-- **The skills match the `bcloud` that installed them.** Run `bcloud skills` again after an update of `bcloud`. With [`bcloud connect`](#blender-on-another-machine) the tools are those of the `bcloud` on the Blender host, so keep both machines on one version.
+- **The skills match the `bcloud` that installed them.** Run `bcloud skills` again after an update of `bcloud`. With [`bcloud connect`](#blender-on-another-machine) the tools are those of the `bcloud` on the Blender host, so keep both machines on one version: [`bcloud --version`](../README.md#updating-and-which-bcloud-is-installed) prints the same line on both when they match.
 - **`bcloud connect` installs no rule and no skill.** A Blender on this machine needs them as well, and there `bcloud connect` never runs.
 
 ### What happens to a file that is already there

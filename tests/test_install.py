@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from blendercloud import blender_executable
+from blendercloud.backends.modal_app import source_fingerprint
 from blendercloud.core.azure_storage import AzureBlobStorage
 from blendercloud.core.blender_lock import pinned_blenders, pinned_version
 
@@ -166,6 +167,23 @@ def test_command_of_a_plain_install_starts(
 
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout.startswith(f"usage: {command} ")
+
+
+def test_plain_install_tells_the_version_and_source_of_the_checkout_it_was_built_from(
+    plain_install: Path, tmp_path: Path
+) -> None:
+    completed = subprocess.run(
+        [plain_install / "bcloud", "--version"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=PROGRAM_SECONDS,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout == (
+        f"bcloud {version('blendercloud')} (source {source_fingerprint()})\n"
+    )
 
 
 def test_plain_install_carries_the_blender_lock_of_the_checkout(
