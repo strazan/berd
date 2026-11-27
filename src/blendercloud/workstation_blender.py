@@ -1,5 +1,7 @@
 import json
 import os
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -26,7 +28,7 @@ from blendercloud.core.snapshot import (
     remove_what_is_there,
     snapshot_prefix,
 )
-from blendercloud.core.storage import Storage
+from blendercloud.core.storage import ObjectNotFoundError, Storage
 from blendercloud.core.storage_setting import MODAL_VOLUME
 from blendercloud.workstation import (
     ANSWER_SECONDS,
@@ -43,6 +45,42 @@ PYTHON = "python"
 PACKAGE_PARENT = str(PurePosixPath(SANDBOX.package).parent)
 RUN_SECONDS = DEFAULT_TIMEOUT + HANDSHAKE_TIMEOUT + ANSWER_SECONDS
 SNAPSHOT_SECONDS = 1800.0
+BYTES_SECONDS = 60.0
+LOOK_AGAIN_SECONDS = 1.0
+
+
+def reads_as(storage: Storage, key: str, manifest: Manifest) -> bool:
+    try:
+        return Manifest.from_json(storage.get(key)) == manifest
+    except (SnapshotError, ObjectNotFoundError):
+        return False
+
+
+def wait_for_the_bytes(
+    storage: Storage,
+    key: str,
+    manifest: Manifest,
+    name: str,
+    clock: Callable[[], float] = time.monotonic,
+    pause: Callable[[float], object] = time.sleep,
+) -> None:
+    """Comes back once the manifest reads from outside as the workstation wrote it.
+
+    A Volume shows a file that a sandbox wrote by its name and size before it has
+    its bytes. The manifest is written last, so when its bytes are there, those of
+    the scene and the files are too.
+    """
+    began = clock()
+    while not reads_as(storage, key, manifest):
+        if clock() - began >= BYTES_SECONDS:
+            raise SnapshotError(
+                f"Workstation {name} wrote the snapshot, and after "
+                f"{BYTES_SECONDS:g} seconds the Volume still did not hold its "
+                "bytes: the manifest does not read as the workstation wrote it. "
+                "No snapshot was saved. Saving again is safe: it makes a new "
+                "snapshot."
+            )
+        pause(LOOK_AGAIN_SECONDS)
 
 
 @dataclass(frozen=True)
@@ -105,10 +143,17 @@ class WorkstationBlender:
         manifest = Manifest.from_json(answer["manifest"])
         staged = staging_prefix(self.name)
         saved = snapshot_prefix(manifest.snapshot_id)
-        keys = [
-            found.key.removeprefix(staged) for found in storage.list(staged + saved)
-        ]
+
+        def written() -> list[str]:
+            listed = storage.list(staged + saved)
+            return [found.key.removeprefix(staged) for found in listed]
+
+        keys = written()
         try:
+            wait_for_the_bytes(
+                storage, staged + saved + MANIFEST_NAME, manifest, self.name
+            )
+            keys = written()
             for key in sorted(keys, key=lambda key: key.endswith("/" + MANIFEST_NAME)):
                 storage.rename(staged + key, key)
         except Exception:

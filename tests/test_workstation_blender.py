@@ -598,6 +598,30 @@ class VolumeOnThisMachine(ModalVolumeStorage):
         self.folder.delete(key)
 
 
+@dataclass(frozen=True)
+class ShowsNamesBeforeBytes(VolumeOnThisMachine):
+    """A Volume as readers outside Modal found it while a container had not committed.
+
+    What the sandbox wrote is listed by its name and size, and reads as zeros of
+    that size until the bytes are there. Here they arrive after some reads of the
+    manifest, or never.
+    """
+
+    reads_until_the_bytes: int = 0
+    did: list[str] = field(default_factory=list)
+
+    def get(self, key: str) -> bytes:
+        self.did.append(f"read {key.rpartition('/')[2]}")
+        data = super().get(key)
+        if self.did.count(self.did[-1]) <= self.reads_until_the_bytes:
+            return bytes(len(data))
+        return data
+
+    def rename(self, source: str, destination: str) -> None:
+        self.did.append(f"moved {source.rpartition('/')[2]}")
+        super().rename(source, destination)
+
+
 class TakesNoManifest(VolumeOnThisMachine):
     def rename(self, source: str, destination: str) -> None:
         if destination.endswith("/manifest.json"):
@@ -675,6 +699,52 @@ def test_snapshot_of_a_workstation_is_saved_in_its_sandbox_and_then_put_where_jo
         (f"workstations/bert/{saved}/scene.blend", f"{saved}/scene.blend"),
         (f"workstations/bert/{saved}/manifest.json", f"{saved}/manifest.json"),
     ]
+
+
+def test_snapshot_of_a_workstation_is_moved_only_once_the_volume_has_its_bytes(
+    sandbox: SandboxOnThisMachine,
+    volume: VolumeOnThisMachine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(workstation_blender, "LOOK_AGAIN_SECONDS", 0.01)
+    shows_names_first = ShowsNamesBeforeBytes(
+        volume.volume, volume.folder, reads_until_the_bytes=3
+    )
+
+    manifest = WorkstationBlender("bert").save_snapshot(shows_names_first)
+
+    saved = f"snapshots/{manifest.snapshot_id}"
+    assert shows_names_first.did == [
+        *["read manifest.json"] * 4,
+        "moved scene.blend",
+        "moved manifest.json",
+    ]
+    assert keys_of(volume) == [f"{saved}/manifest.json", f"{saved}/scene.blend"]
+    assert read_manifest(volume, manifest.snapshot_id) == manifest
+
+
+def test_snapshot_whose_bytes_never_reach_the_volume_is_not_saved_and_leaves_nothing(
+    sandbox: SandboxOnThisMachine,
+    volume: VolumeOnThisMachine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(workstation_blender, "LOOK_AGAIN_SECONDS", 0.01)
+    monkeypatch.setattr(workstation_blender, "BYTES_SECONDS", 0.1)
+    never_has_them = ShowsNamesBeforeBytes(
+        volume.volume, volume.folder, reads_until_the_bytes=10**6
+    )
+
+    with pytest.raises(SnapshotError) as failed:
+        WorkstationBlender("bert").save_snapshot(never_has_them)
+
+    assert str(failed.value) == (
+        "Workstation bert wrote the snapshot, and after 0.1 seconds the Volume "
+        "still did not hold its bytes: the manifest does not read as the "
+        "workstation wrote it. No snapshot was saved. Saving again is safe: it "
+        "makes a new snapshot."
+    )
+    assert set(never_has_them.did) == {"read manifest.json"}
+    assert keys_of(volume) == []
 
 
 def test_snapshot_of_a_workstation_that_cannot_be_put_where_jobs_look_leaves_nothing(
