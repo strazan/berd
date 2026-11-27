@@ -157,6 +157,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "blender-asset-tracer" },
+    { name = "certifi" },
     { name = "mcp" },
     { name = "modal" },
     { name = "pillow" },
@@ -181,6 +182,7 @@ requires-dist = [
     { name = "azure-identity", marker = "extra == 'azure'", specifier = ">=1.27.0" },
     { name = "azure-storage-blob", marker = "extra == 'azure'", specifier = ">=12.31.1" },
     { name = "blender-asset-tracer", specifier = "==2.2.1" },
+    { name = "certifi", specifier = ">=2026.11.20" },
     { name = "mcp", specifier = ">=1.30.0,<2" },
     { name = "modal", specifier = "==1.6.4" },
     { name = "pillow", specifier = ">=13.0.0" },
