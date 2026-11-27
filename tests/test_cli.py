@@ -8,6 +8,7 @@ import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -18,6 +19,7 @@ from PIL import Image
 from blendercloud import cli
 from blendercloud.backends.job_process import closed_key, open_key
 from blendercloud.backends.local import BLENDER_VARIABLE, FFMPEG_VARIABLE
+from blendercloud.backends.modal_app import SOURCE_TAG, VERSION_TAG, stamp
 from blendercloud.cli import main
 from blendercloud.core.job import (
     NO_GPU,
@@ -182,6 +184,33 @@ def test_bcloud_without_a_command_exits_with_its_usage(
 
     assert exit_.value.code == 2
     assert "usage: bcloud" in capsys.readouterr().err
+
+
+def test_version_is_the_one_the_app_on_modal_is_stamped_with(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as exit_:
+        main(["--version"])
+
+    stamped = stamp()
+    assert exit_.value.code == 0
+    assert version("blendercloud").partition("+")[0] == stamped[VERSION_TAG]
+    assert capsys.readouterr().out == (
+        f"bcloud {version('blendercloud')} (source {stamped[SOURCE_TAG]})\n"
+    )
+
+
+def test_version_is_asked_without_a_command_and_named_in_the_help(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        main(["--version", "status"])
+    asked_with_a_command = capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        main(["--help"])
+
+    assert asked_with_a_command.startswith("bcloud ")
+    assert "--version" in capsys.readouterr().out
 
 
 def test_help_names_the_mcp_command(capsys: pytest.CaptureFixture[str]) -> None:
