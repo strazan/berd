@@ -670,7 +670,9 @@ bcloud down
   "watch": "https://<address>.w.modal.host/vnc.html?autoconnect=1&resize=scale&view_only=1&_modal_connect_token=<token>#password=<password>",
   "ends_at": "2026-11-27T20:25:06+00:00",
   "idle_minutes": 10,
-  "storage": "modal://scenes"
+  "storage": "modal://scenes",
+  "dollars_per_hour": 0.38,
+  "stop": "bcloud down --name ws-3f9a1c0b"
 }
 ```
 
@@ -691,7 +693,11 @@ bcloud down
   - **When the file is lost,** the next command makes a new name, and the workstation of the old name can no longer be stopped without `--name`. It still ends by itself when nothing has been connected to it for 10 minutes, as every workstation does. `bcloud up` prints the name, and the Modal dashboard lists the sandboxes of the app `blendercloud-workstations` by name.
 - **Starting twice leaves one.** `bcloud up` for a name that is running starts nothing: it prints the links of the running workstation again, with the same passwords and a new token. Modal takes each name once, so of two `bcloud up` at the same moment one starts the sandbox and the other finds it.
 - **It ends on its own.** A workstation ends when nothing has been connected to it for 10 minutes, 8 hours after its start at the latest (`ends_at`), when Blender quits, and with `bcloud down`. Connected means a browser tab that shows it, or a command that runs in it. A tab left open keeps it running until `ends_at`.
-- **It costs while it runs,** at Modal's price for a sandbox of 2 cores and 4 GiB without a GPU, and nothing after it has ended. The app `blendercloud-workstations`, which holds the sandboxes, stays in the workspace and costs nothing.
+- **It costs while it runs,** and nothing after it has ended. `dollars_per_hour` in what `bcloud up` prints says how much, and `stop` is the command that ends it. The app `blendercloud-workstations`, which holds the sandboxes, stays in the workspace and costs nothing.
+  - The figure is Modal's price for a sandbox of that size: $0.1419 for a core and $0.024 for a GiB of memory, each for an hour. A workstation has 2 cores and 4 GiB and no GPU, which makes 2 × 0.1419 + 4 × 0.024 = $0.38 an hour.
+  - The two rates are in `blendercloud.backends.modal_prices`, as `modal billing rates` gave them on 27 November 2026 (`cpu_hour_cost_sandbox` and `mem_gib_hour_cost_sandbox`). A sandbox costs three times what a function costs for the same core. When Modal changes its rates, the two numbers there are the ones to change.
+  - The size is the one the workstation was made with: the start command writes it into the session file of the sandbox, and `bcloud up` works the figure out from there, also for a workstation that was started earlier. A workstation from before this, which does not say its size, gets `null`.
+  - It leaves out what leaves the workstation over the network (the viewer's picture): Modal bills that per GiB.
 - **Who can open a link.** Whoever has the whole link, and nobody else:
   - The address answers only to a request that carries the token: Modal turns every other request away with 401 before it reaches the workstation. The token is made by Modal for this one sandbox and this one port, and is valid for 24 hours or until the workstation ends, whichever comes first. The workstation has no other address: no port of it is open to the internet.
   - The screen then asks for the password after the `#`. It has two, made of 8 random letters and digits when the workstation starts: one that may control, one that may only watch. A browser keeps the part after `#` to itself; it is sent neither to Modal nor to the workstation's web server.
