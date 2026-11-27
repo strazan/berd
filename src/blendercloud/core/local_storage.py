@@ -65,6 +65,12 @@ class LocalFolderStorage:
         destination_path.parent.mkdir(parents=True, exist_ok=True)
         source_path.replace(destination_path)
 
+    def delete(self, key: str) -> None:
+        try:
+            self._existing_path(key).unlink()
+        except FileNotFoundError as error:
+            raise ObjectNotFoundError(f"No object at {key!r}") from error
+
     def link(self, key: str, expires_in: timedelta) -> str:
         validate_link_lifetime(expires_in)
         return self._existing_path(key).as_uri()
