@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = "==3.13.*"
 dependencies = [
     "blender-asset-tracer==2.2.1",
+    "certifi>=2026.11.20",
     "mcp>=1.30.0,<2",
     "modal==1.6.4",
     "pillow>=13.0.0",
@@ -37,7 +38,7 @@ build-backend = "uv_build"
 required-version = "==0.13.10"
 
 [tool.ruff]
-src = ["src", "scripts", "tests"]
+src = ["src", "tests"]
 
 [tool.ruff.lint]
 select = ["B", "C4", "E", "F", "I", "PTH", "RUF", "SIM", "UP", "W"]
@@ -45,7 +46,6 @@ ignore = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["scripts"]
 addopts = ["-ra", "--import-mode=importlib", "--strict-config", "--strict-markers"]
 xfail_strict = true
 markers = [

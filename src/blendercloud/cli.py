@@ -8,7 +8,14 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from blendercloud import connect, mcp_server, operations, skills, workstation
+from blendercloud import (
+    blender_executable,
+    connect,
+    mcp_server,
+    operations,
+    skills,
+    workstation,
+)
 from blendercloud.backends import modal_app
 from blendercloud.backends.backend_choice import backend_for
 from blendercloud.backends.local import BLENDER_VARIABLE, FFMPEG_VARIABLE
@@ -169,7 +176,10 @@ def add_render_commands(commands: Any) -> None:
     command.add_argument(
         "--blender",
         metavar="PATH",
-        help=f"Blender executable (default: ${BLENDER_VARIABLE}, then blender)",
+        help=(
+            f"Blender executable (default: ${BLENDER_VARIABLE}, then the one "
+            "bcloud blender install installed, then blender)"
+        ),
     )
     command.add_argument(
         "--ffmpeg",
@@ -237,6 +247,7 @@ def command_line() -> argparse.ArgumentParser:
     ).set_defaults(run=serve_mcp)
     connect.add_command(commands)
     skills.add_command(commands)
+    blender_executable.add_command(commands)
     add_render_commands(commands)
     modal_app.add_command(commands)
     workstation.add_commands(commands)

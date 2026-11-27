@@ -211,6 +211,7 @@ def test_help_names_the_render_verbs(capsys: pytest.CaptureFixture[str]) -> None
         "mcp",
         "connect",
         "skills",
+        "blender",
         *RENDER_VERBS,
         "deploy",
         "up",
@@ -536,6 +537,30 @@ def test_submit_without_blender_or_ffmpeg_exits_1_and_starts_no_job(
 
     assert (exit_status, out) == (1, "")
     assert error.startswith("bcloud submit: " + message.replace("MISSING", missing))
+    assert storage.list("jobs/") == []
+
+
+def test_submit_without_a_blender_setting_takes_the_blender_that_bcloud_installed(
+    storage: Storage,
+    bcloud: Bcloud,
+    blender_version: str,
+    ffmpeg: Path,
+    installed_stand_in: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data_home, installed = installed_stand_in
+    monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+    monkeypatch.delenv(BLENDER_VARIABLE, raising=False)
+    monkeypatch.setenv(FFMPEG_VARIABLE, str(ffmpeg))
+    store_snapshot(storage, blender_version)
+
+    exit_status, out, error = bcloud("submit", SNAPSHOT_ID)
+
+    assert (exit_status, out) == (1, "")
+    assert error.startswith(
+        f"bcloud submit: {installed} is Blender 4.2.1, "
+        f"and the snapshot was saved with Blender {blender_version}."
+    )
     assert storage.list("jobs/") == []
 
 
