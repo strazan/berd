@@ -410,6 +410,14 @@ def name_of_this_machine() -> str:
     return name
 
 
+def kept_name() -> str | None:
+    try:
+        name = name_file().read_text().strip()
+    except OSError:
+        return None
+    return name if NAME.fullmatch(name) else None
+
+
 def default_name() -> str:
     return os.environ.get(WORKSTATION_VARIABLE) or name_of_this_machine()
 

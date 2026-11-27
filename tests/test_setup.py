@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import shutil
 import signal
 import stat
@@ -28,7 +29,13 @@ from mcp.types import ImageContent
 from modal.exception import AuthError
 from modal_proto import api_pb2
 
-from blendercloud import blender_addon, blender_executable, modal_token, setup
+from blendercloud import (
+    blender_addon,
+    blender_executable,
+    modal_token,
+    setup,
+    workstation,
+)
 from blendercloud.ai_clients import backed_up, claude_desktop_config
 from blendercloud.blender_executable import executable_of, pinned_build
 from blendercloud.cli import main
@@ -75,6 +82,11 @@ NOT_FOUND = (
     "installed later."
 )
 NOT_SET_UP = "Not set up yet: {names}. Its line above says what to do."
+FROM_A_SHELL = (
+    "In a shell, `bcloud up` starts the same Blender, and `bcloud look` and "
+    "`bcloud python` see and change its scene: they find the workstation of this "
+    "machine by themselves."
+)
 ONLY_IN_THE_ENVIRONMENT = (
     f"{ACCEPTED} It is only in the environment: an AI client that does not pass "
     "its environment on to its MCP servers has no token then. "
@@ -366,8 +378,9 @@ def test_setup_with_a_token_in_the_environment_sets_everything_up_and_asks_nothi
         "Claude Code": ("skipped", "no claude on PATH. Once it is there: bcloud setup"),
         "Skills": (
             "ok",
-            "for Cursor. Claude Desktop takes them as an upload: the zip files in "
-            f"{machine.home / 'blendercloud-skills'}, under Customize, Skills",
+            "for Cursor. No Claude Desktop was found on this machine: the zip "
+            f"files in {machine.home / 'blendercloud-skills'} are for one that is "
+            "installed later.",
         ),
         "ffmpeg": (
             "skipped",
@@ -798,6 +811,35 @@ def test_what_setup_wrote_for_a_client_does_not_make_the_client_one_of_the_machi
         assert second[client][1].endswith(NOT_FOUND.format(client=client))
 
 
+def test_zip_files_of_the_skills_are_for_a_claude_desktop_that_is_installed_later(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert bcloud_setup() == 0
+
+    assert check_of(capsys.readouterr().out)["Skills"] == (
+        "ok",
+        "for Cursor. No Claude Desktop was found on this machine: the zip files in "
+        f"{machine.home / 'blendercloud-skills'} are for one that is installed later.",
+    )
+    assert (machine.home / "blendercloud-skills/render-flow.zip").is_file()
+
+
+def test_claude_desktop_that_is_on_the_machine_is_told_to_upload_the_zip_files(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    settings_of_claude_desktop(machine, machine.desktop_config.parent.parent)
+    machine.install_claude()
+
+    assert bcloud_setup() == 0
+
+    assert check_of(capsys.readouterr().out)["Skills"] == (
+        "ok",
+        "for Cursor and Claude Code. Claude Desktop takes them as an upload: the "
+        f"zip files in {machine.home / 'blendercloud-skills'}, under Customize, "
+        "Skills",
+    )
+
+
 def test_app_of_a_mac_is_no_client_of_a_linux_machine(
     machine: Machine,
     capsys: pytest.CaptureFixture[str],
@@ -981,7 +1023,7 @@ def test_machine_with_no_display_is_told_of_the_blender_on_modal_instead(
         "\n\nThis machine has no display, so nobody can open Blender on it. Start "
         "Cursor or Claude again. The AI client then gets a Blender on Modal with "
         "the tool start_workstation, which costs money while it runs; the "
-        "render-flow skill says when and how.\n"
+        f"render-flow skill says when and how. {FROM_A_SHELL}\n"
     )
 
 
@@ -1003,7 +1045,7 @@ def test_machine_with_no_display_and_no_token_is_told_what_the_token_is_for(
         "This machine has no display, so nobody can open Blender on it. Once Modal "
         "has a token, start Cursor or Claude again. The AI client then gets a "
         "Blender on Modal with the tool start_workstation, which costs money while "
-        "it runs; the render-flow skill says when and how.\n"
+        f"it runs; the render-flow skill says when and how. {FROM_A_SHELL}\n"
     )
 
 
@@ -1025,7 +1067,7 @@ def test_machine_with_no_display_whose_token_is_there_is_not_told_to_get_one(
         "This machine has no display, so nobody can open Blender on it. Start "
         "Cursor or Claude again. The AI client then gets a Blender on Modal with "
         "the tool start_workstation, which costs money while it runs; the "
-        "render-flow skill says when and how.\n"
+        f"render-flow skill says when and how. {FROM_A_SHELL}\n"
     )
 
 
@@ -1060,6 +1102,37 @@ def test_machine_without_a_blender_is_not_told_to_open_one(
     output = capsys.readouterr().out
     assert output.endswith(f"\n\n{NOT_SET_UP.format(names='Blender')}\n")
     assert "Open Blender" not in output
+
+
+def test_machine_with_no_display_is_told_of_the_commands_beside_the_tool(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("DISPLAY")
+    bcloud_setup()
+    last_line = capsys.readouterr().out.splitlines()[-1]
+    with pytest.raises(SystemExit):
+        main(["--help"])
+    commands = capsys.readouterr().out.split("positional arguments:")[1].split()
+
+    named = re.findall(r"`bcloud (\w+)`", last_line)
+    assert "the tool start_workstation" in last_line
+    assert sorted(set(named)) == ["look", "python", "up"]
+    assert set(named) <= set(commands)
+    assert "they find the workstation of this machine by themselves" in last_line
+    assert workstation.WORKSTATION_VARIABLE not in last_line
+
+
+def test_machine_with_a_display_is_not_told_of_the_commands_of_a_workstation(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert bcloud_setup() == 0
+
+    output = capsys.readouterr().out
+    assert "\nOpen Blender (" in output
+    assert "bcloud up" not in output
 
 
 @pytest.mark.parametrize("variable", ["DISPLAY", "WAYLAND_DISPLAY"])
