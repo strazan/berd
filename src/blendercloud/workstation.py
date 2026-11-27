@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 import re
 import shlex
 import sys
@@ -24,6 +25,7 @@ from blendercloud.core.live_blender import PORT_VARIABLE
 
 APP_NAME = "blendercloud-workstations"
 DEFAULT_NAME = "workstation"
+WORKSTATION_VARIABLE = "BLENDERCLOUD_WORKSTATION"
 MAX_NAME_LENGTH = 63
 NAME = re.compile(rf"[A-Za-z0-9._-]{{1,{MAX_NAME_LENGTH}}}")
 VIEWER_PACKAGES = ("novnc", "websockify", "x11vnc", "xvfb")
@@ -297,6 +299,9 @@ def add_commands(commands: Any) -> None:
         command.add_argument(
             "--name",
             type=workstation_name,
-            default=DEFAULT_NAME,
-            help=f"name of the workstation (default: {DEFAULT_NAME})",
+            default=os.environ.get(WORKSTATION_VARIABLE) or DEFAULT_NAME,
+            help=(
+                f"name of the workstation (default: ${WORKSTATION_VARIABLE}, "
+                f"then {DEFAULT_NAME})"
+            ),
         )
