@@ -443,7 +443,9 @@ def test_snapshot_says_when_no_blender_is_listening(
         (
             BLENDER_VARIABLE,
             "Blender was not found as 'MISSING'. "
-            "Set BLENDERCLOUD_BLENDER to the Blender executable.",
+            "Set BLENDERCLOUD_BLENDER to the Blender executable. Without that "
+            "setting, bcloud takes the Blender that `bcloud blender install` "
+            "installs.",
         ),
         (
             FFMPEG_VARIABLE,
@@ -477,6 +479,30 @@ def test_submit_without_blender_or_ffmpeg_names_the_setting_and_starts_no_job(
 
     assert error == "Error executing tool submit_render: " + message.replace(
         "MISSING", missing
+    )
+    assert keys(storage) == set()
+
+
+def test_submit_without_a_blender_setting_takes_the_blender_that_bcloud_installed(
+    storage: Storage,
+    settings: Settings,
+    scene_file: Path,
+    blender_version: str,
+    unused_port: int,
+    installed_stand_in: tuple[Path, Path],
+) -> None:
+    data_home, installed = installed_stand_in
+    store_snapshot(storage, scene_file, blender_version)
+    no_setting = {**settings, "XDG_DATA_HOME": str(data_home)}
+    del no_setting[BLENDER_VARIABLE]
+
+    error = error_in(
+        call_tool(unused_port, no_setting, "submit_render", snapshot_id=SNAPSHOT_ID)
+    )
+
+    assert error.startswith(
+        f"Error executing tool submit_render: {installed} is Blender 4.2.1, "
+        f"and the snapshot was saved with Blender {blender_version}."
     )
     assert keys(storage) == set()
 

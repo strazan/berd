@@ -169,7 +169,10 @@ def add_render_commands(commands: Any) -> None:
     command.add_argument(
         "--blender",
         metavar="PATH",
-        help=f"Blender executable (default: ${BLENDER_VARIABLE}, then blender)",
+        help=(
+            f"Blender executable (default: ${BLENDER_VARIABLE}, then the one "
+            "bcloud blender install installed, then blender)"
+        ),
     )
     command.add_argument(
         "--ffmpeg",

@@ -826,8 +826,9 @@ def test_local_backend_has_every_operation_of_a_render_backend() -> None:
 
 
 def test_tools_are_the_named_ones_then_the_variables_then_found_by_name(
-    storage: Storage, monkeypatch: pytest.MonkeyPatch
+    storage: Storage, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "nothing-installed"))
     monkeypatch.delenv(BLENDER_VARIABLE, raising=False)
     monkeypatch.delenv(FFMPEG_VARIABLE, raising=False)
     by_name = local_backend(storage)
@@ -843,6 +844,22 @@ def test_tools_are_the_named_ones_then_the_variables_then_found_by_name(
     )
     assert (named.blender, named.ffmpeg) == ("/named/blender", "/named/ffmpeg")
     assert by_name.storage is storage
+
+
+def test_blender_that_bcloud_installed_is_taken_before_the_one_on_path(
+    storage: Storage,
+    installed_stand_in: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data_home, installed = installed_stand_in
+    monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+    monkeypatch.delenv(BLENDER_VARIABLE, raising=False)
+    without_a_setting = local_backend(storage)
+    monkeypatch.setenv(BLENDER_VARIABLE, "/opt/blender/blender")
+    by_variable = local_backend(storage)
+
+    assert without_a_setting.blender == installed
+    assert by_variable.blender == "/opt/blender/blender"
 
 
 def test_tool_named_without_a_folder_is_looked_up_on_path(
