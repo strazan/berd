@@ -529,6 +529,8 @@ The first deploy builds the images on Modal, which took 45 s when it was tried. 
   - `bcloud deploy --stop-jobs` cancels those jobs, deploys, and prints their ids as `stopped_jobs`. The jobs read `cancelled`.
   - A submit that would deploy refuses in the same way; see [the Modal backend](#the-modal-backend).
   - With no job that has not ended, and where the workspace has no app yet, `bcloud deploy` deploys as before.
+  - **A job in the register whose storage cannot be read** counts as not ended, because nobody can tell that it has: Modal refuses the read, or does not answer. The line names the job, its storage and what Modal said, so a submit and `bcloud deploy` refuse for a job the user can find. `bcloud deploy --stop-jobs` cannot cancel such a job in its storage, so it stops the app, which ends every call on it, takes the job out of the register, and deploys. The job is listed under `stopped_jobs`; in its storage it reads as it did, until someone who can write there cancels it.
+  - **A job whose Volume Modal no longer has** has ended: its entry is taken out of the register and nothing is refused for it. Whether the Volume is gone is asked of Modal by its name, apart from the read that failed. [The sweep](#the-sweep) forgets such a job in the same way.
 - **What this does not close.**
   - A job that another `bcloud` submits in the second or two between the look into the register and the deploy is stopped by the deploy. Modal starts its call again on the new code, where it then runs or fails.
   - A job whose process is gone and that the sweep has not ended yet keeps a deploy away until it is swept, which happens within five minutes, or cancelled.
@@ -752,6 +754,7 @@ A job on Modal could be left in a wrong state for good in two ways: its call end
 | The job | The sweep |
 | --- | --- |
 | Is closed, or its storage no longer holds it | Forgets it: takes it out of the register |
+| Cannot be read, and Modal no longer has the Volume of its storage | Forgets it. A job in a Volume that was deleted has ended |
 | Is cancelled in storage and not closed | Has Modal cancel its call, writes `closed`, forgets it. If Modal does not take the cancel, the job stays for the next sweep |
 | Is not ended, and its call runs | Leaves it |
 | Is not ended, and its call is gone: cancelled on Modal, its app stopped, at its time limit, or failed | Ends it as `failed` with `The process of the job on Modal stopped before the job had ended: it was cancelled there, its app was stopped, or it ran into its time limit. Submit the snapshot again.`, writes `closed`, forgets it |

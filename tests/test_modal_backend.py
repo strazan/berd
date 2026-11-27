@@ -414,6 +414,41 @@ def test_app_built_from_other_source_is_not_deployed_over_while_a_job_on_it_has_
     assert storage.list() == []
 
 
+class CannotBeRead(LocalFolderStorage):
+    def get(self, key: str) -> bytes:
+        raise ConnectionError("Could not connect to the Modal server.")
+
+
+def test_app_is_not_deployed_over_while_the_storage_of_a_job_on_it_cannot_be_read(
+    storage: LocalFolderStorage, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    on_modal = ModalStandIn.with_app(*PINNED_FOR_MODAL, source=OTHER_SOURCE)
+    of_a_colleague = CannotBeRead(tmp_path / "storage of a colleague")
+    on_modal.register["5f4e3d2c1b0a"] = of_a_colleague
+    backend = on_modal.backend(storage)
+    message = (
+        "Job 5f4e3d2c1b0a is in the register of the app blendercloud on Modal, and "
+        f"its storage {tmp_path}/storage of a colleague cannot be read, so the job "
+        "may still render: "
+        "Could not connect to the Modal server. The app was built from other source "
+        "than this bcloud, and a deploy over it stops every job on it. Wait until "
+        "they have ended, or stop them and replace the app with "
+        "`bcloud deploy --stop-jobs`, which stops the app to end a job whose "
+        "storage it cannot read. Then submit again."
+    )
+
+    with pytest.raises(CannotRunJobError) as refused:
+        backend.check(job())
+    with pytest.raises(ModalBackendError) as not_submitted:
+        backend.submit(job())
+
+    assert str(refused.value) == str(not_submitted.value) == message
+    assert on_modal.deploys == []
+    assert on_modal.spawned == []
+    assert storage.list() == []
+    assert on_modal.register == {"5f4e3d2c1b0a": of_a_colleague}
+
+
 def test_app_built_from_other_source_is_deployed_over_once_its_jobs_have_ended(
     storage: LocalFolderStorage, tmp_path: Path
 ) -> None:
