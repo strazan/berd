@@ -141,10 +141,10 @@ def add_render_commands(commands: Any) -> None:
         )
         command.add_argument(
             "--storage",
-            metavar="FOLDER",
+            metavar="STORAGE",
             help=(
-                f"storage folder (default: ${STORAGE_VARIABLE}, "
-                f"then ~/{DEFAULT_STORAGE_FOLDER})"
+                "storage: a folder, or modal://NAME for the Modal Volume NAME "
+                f"(default: ${STORAGE_VARIABLE}, then ~/{DEFAULT_STORAGE_FOLDER})"
             ),
         )
         command.set_defaults(run=partial(report, name, verb))
