@@ -1,6 +1,8 @@
 import argparse
+import contextlib
 import time
-from collections.abc import Callable
+import uuid
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, get_protocol_members
@@ -24,7 +26,9 @@ from blendercloud.backends.job_process import (
 from blendercloud.backends.local import LocalBackend
 from blendercloud.backends.modal_app import (
     APP_NAME,
+    BLENDERS_TAG,
     JOB_PROCESS,
+    VERSION_TAG,
     WORKER_PLATFORM,
     chunk_task_name,
 )
@@ -52,6 +56,13 @@ SNAPSHOT_ID = "launch-20261127"
 PINNED_BLENDER_VERSION = pinned_version()
 PINNED_FOR_MODAL = [blender.version for blender in pinned_blenders(WORKER_PLATFORM)]
 OTHER_BLENDER_VERSION = "4.5.0"
+THIS_BCLOUD = "0.2.0"
+OLDER_BCLOUD = "0.1.9"
+NEWER_BCLOUD = "0.10.0"
+DEPLOYING = (
+    "Deploying the app blendercloud to Modal before the job is submitted. "
+    "The first deploy to a workspace takes about a minute.\n"
+)
 GPU = "RTX-PRO-6000"
 CALL_ID = "fc-01KBACKENDTEST"
 JOB_SECONDS = 600
@@ -88,19 +99,54 @@ class FunctionStandIn:
 
     def spawn(self, *arguments: object) -> CallStandIn:
         self.hydrate()
+        if self._modal.starts_nothing is not None:
+            raise self._modal.starts_nothing
         self._modal.spawned.append((*self._place, *arguments))
         return CallStandIn(self._modal, CALL_ID)
 
 
+class AppStandIn:
+    def __init__(self, stamp: dict[str, str]) -> None:
+        self._stamp = stamp
+
+    def get_tags(self) -> dict[str, str]:
+        return dict(self._stamp)
+
+
 class ModalStandIn:
-    def __init__(self, *blender_versions: str, app: str = APP_NAME) -> None:
-        self.deployed = {(app, JOB_PROCESS)} | {
-            (app, chunk_task_name(version)) for version in blender_versions
-        }
+    def __init__(self) -> None:
+        self.deployed: set[tuple[str, str]] = set()
+        self.stamps: dict[str, dict[str, str]] = {}
         self.refuses: Exception | None = None
         self.options: list[dict[str, object]] = []
+        self.starts_nothing: Exception | None = None
+        self.deploys: list[str] = []
         self.spawned: list[tuple[object, ...]] = []
         self.cancelled: list[str] = []
+
+    @classmethod
+    def with_app(
+        cls,
+        *blender_versions: str,
+        app: str = APP_NAME,
+        version: str | None = THIS_BCLOUD,
+    ) -> "ModalStandIn":
+        on_modal = cls()
+        on_modal.put_app(*blender_versions, app=app, version=version)
+        return on_modal
+
+    def put_app(
+        self, *blender_versions: str, app: str, version: str | None = THIS_BCLOUD
+    ) -> None:
+        self.deployed = {place for place in self.deployed if place[0] != app}
+        self.deployed |= {(app, JOB_PROCESS)} | {
+            (app, chunk_task_name(blender)) for blender in blender_versions
+        }
+        self.stamps[app] = (
+            {}
+            if version is None
+            else {VERSION_TAG: version, BLENDERS_TAG: "_".join(blender_versions)}
+        )
 
     def function(self, app: str, name: str) -> FunctionStandIn:
         return FunctionStandIn(self, app, name)
@@ -108,9 +154,28 @@ class ModalStandIn:
     def call(self, call_id: str) -> CallStandIn:
         return CallStandIn(self, call_id)
 
+    def app(self, name: str) -> AppStandIn:
+        if self.refuses is not None:
+            raise self.refuses
+        if name not in self.stamps:
+            raise NotFoundError(f"App {name!r} not found")
+        return AppStandIn(self.stamps[name])
+
+    def deploy(self, name: str) -> None:
+        if self.refuses is not None:
+            raise self.refuses
+        self.deploys.append(name)
+        self.put_app(*PINNED_FOR_MODAL, app=name)
+
     def backend(self, storage: Storage, **settings: Any) -> ModalBackend:
         return ModalBackend(
-            storage, find_function=self.function, find_call=self.call, **settings
+            storage,
+            version=THIS_BCLOUD,
+            find_function=self.function,
+            find_call=self.call,
+            find_app=self.app,
+            deploy=self.deploy,
+            **settings,
         )
 
 
@@ -128,7 +193,7 @@ def storage(tmp_path: Path) -> LocalFolderStorage:
 
 @pytest.fixture
 def on_modal() -> ModalStandIn:
-    return ModalStandIn(PINNED_BLENDER_VERSION)
+    return ModalStandIn.with_app(*PINNED_FOR_MODAL)
 
 
 @pytest.fixture
@@ -165,24 +230,108 @@ def test_job_whose_blender_has_a_worker_in_the_deployed_app_can_run(
     assert storage.list() == []
 
 
-def test_app_that_is_not_deployed_is_named_with_the_command_that_deploys_it(
-    storage: LocalFolderStorage, on_modal: ModalStandIn
+def test_job_can_run_where_no_app_is_deployed_and_the_check_deploys_nothing(
+    storage: LocalFolderStorage,
 ) -> None:
-    backend = on_modal.backend(storage, app="renders-of-another-team")
+    on_modal = ModalStandIn()
+
+    on_modal.backend(storage).check(job())
+
+    assert on_modal.deploys == []
+    assert storage.list() == []
+
+
+def test_submit_deploys_the_app_first_where_none_is_deployed(
+    storage: LocalFolderStorage, capsys: pytest.CaptureFixture[str]
+) -> None:
+    on_modal = ModalStandIn()
+
+    job_id = on_modal.backend(storage).submit(job())
+
+    assert on_modal.deploys == [APP_NAME]
+    assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None)]
+    assert capsys.readouterr() == ("", DEPLOYING)
+
+
+@pytest.mark.parametrize("deployed_by", [OLDER_BCLOUD, None, "not a version"])
+def test_submit_deploys_over_an_app_from_an_older_bcloud_or_one_without_a_stamp(
+    storage: LocalFolderStorage, deployed_by: str | None
+) -> None:
+    on_modal = ModalStandIn.with_app(*PINNED_FOR_MODAL, version=deployed_by)
+    backend = on_modal.backend(storage)
+
+    backend.check(job())
+    assert on_modal.deploys == []
+    job_id = backend.submit(job())
+
+    assert on_modal.deploys == [APP_NAME]
+    assert on_modal.stamps[APP_NAME][VERSION_TAG] == THIS_BCLOUD
+    assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None)]
+
+
+@pytest.mark.parametrize("deployed_by", [THIS_BCLOUD, NEWER_BCLOUD])
+def test_submit_leaves_an_app_of_this_bcloud_or_a_newer_one_as_it_is(
+    storage: LocalFolderStorage,
+    capsys: pytest.CaptureFixture[str],
+    deployed_by: str,
+) -> None:
+    on_modal = ModalStandIn.with_app(*PINNED_FOR_MODAL, version=deployed_by)
+    backend = on_modal.backend(storage)
+
+    backend.check(job())
+    job_id = backend.submit(job())
+
+    assert on_modal.deploys == []
+    assert on_modal.stamps[APP_NAME][VERSION_TAG] == deployed_by
+    assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None)]
+    assert capsys.readouterr() == ("", "")
+
+
+def test_older_app_with_a_worker_this_bcloud_has_none_for_is_not_deployed_over(
+    storage: LocalFolderStorage,
+) -> None:
+    on_modal = ModalStandIn.with_app(
+        *PINNED_FOR_MODAL, OTHER_BLENDER_VERSION, version=OLDER_BCLOUD
+    )
+    backend = on_modal.backend(storage)
+    message = (
+        "The app blendercloud on Modal is from bcloud 0.1.9 and has workers with "
+        "Blender 4.5.0, which bcloud 0.2.0 has none for. A deploy takes those "
+        "workers away, and a job that renders on them fails. Run `bcloud deploy` "
+        "when no job is rendering, then submit again."
+    )
 
     with pytest.raises(CannotRunJobError) as refused:
         backend.check(job())
+    with pytest.raises(ModalBackendError) as not_submitted:
+        backend.submit(job())
 
-    assert str(refused.value) == (
-        "The app renders-of-another-team is not in the Modal workspace of the "
-        "token. Run `bcloud deploy`, then submit again."
-    )
+    assert str(refused.value) == str(not_submitted.value) == message
+    assert on_modal.deploys == []
+    assert on_modal.spawned == []
+    assert storage.list() == []
 
 
-def test_pinned_blender_the_deployed_app_lacks_asks_for_a_deploy(
+def test_deploy_that_modal_refuses_submits_no_job(
     storage: LocalFolderStorage,
 ) -> None:
-    backend = ModalStandIn().backend(storage)
+    on_modal = ModalStandIn()
+    on_modal.refuses = ConnectionError("Could not connect to the Modal server.")
+
+    with pytest.raises(ModalBackendError) as failed:
+        on_modal.backend(storage).submit(job())
+
+    assert str(failed.value) == (
+        "Modal did not take the app blendercloud, so nothing renders. "
+        "Modal said: Could not connect to the Modal server."
+    )
+    assert storage.list() == []
+
+
+def test_pinned_blender_that_an_app_of_this_bcloud_lacks_asks_for_a_deploy(
+    storage: LocalFolderStorage,
+) -> None:
+    backend = ModalStandIn.with_app().backend(storage)
 
     with pytest.raises(CannotRunJobError) as refused:
         backend.check(job())
@@ -193,18 +342,44 @@ def test_pinned_blender_the_deployed_app_lacks_asks_for_a_deploy(
     )
 
 
+@pytest.mark.parametrize(
+    "on_modal",
+    [
+        ModalStandIn(),
+        ModalStandIn.with_app(*PINNED_FOR_MODAL),
+        ModalStandIn.with_app(*PINNED_FOR_MODAL, version=OLDER_BCLOUD),
+    ],
+    ids=["no app", "app of this bcloud", "older app"],
+)
 def test_blender_that_is_not_pinned_names_the_versions_modal_renders_with(
-    backend: ModalBackend,
+    storage: LocalFolderStorage, on_modal: ModalStandIn
 ) -> None:
     with pytest.raises(CannotRunJobError) as refused:
-        backend.check(job(OTHER_BLENDER_VERSION))
+        on_modal.backend(storage).check(job(OTHER_BLENDER_VERSION))
 
     assert str(refused.value) == (
-        "The app blendercloud on Modal has no worker with Blender 4.5.0, which "
-        "saved the snapshot. A snapshot renders with the version that saved it. "
+        "Modal has no worker with Blender 4.5.0, which saved the snapshot. "
+        "A snapshot renders with the version that saved it. "
         "Save the snapshot from a Blender that Modal renders with: "
         f"{', '.join(PINNED_FOR_MODAL)}."
     )
+
+
+def test_blender_that_a_newer_app_lacks_names_the_versions_that_app_renders_with(
+    storage: LocalFolderStorage,
+) -> None:
+    on_modal = ModalStandIn.with_app("6.0.0", "6.1.0", version=NEWER_BCLOUD)
+
+    with pytest.raises(CannotRunJobError) as refused:
+        on_modal.backend(storage).check(job())
+
+    assert str(refused.value) == (
+        "The app blendercloud on Modal is from bcloud 0.10.0, which is newer than "
+        f"this one. Modal has no worker with Blender {PINNED_BLENDER_VERSION}, "
+        "which saved the snapshot. A snapshot renders with the version that saved "
+        "it. Save the snapshot from a Blender that Modal renders with: 6.0.0, 6.1.0."
+    )
+    assert on_modal.deploys == []
 
 
 @pytest.mark.parametrize(
@@ -271,7 +446,7 @@ def test_gpu_of_the_backend_goes_to_the_job_process(
 def test_job_that_modal_does_not_start_is_cancelled_and_closed(
     storage: LocalFolderStorage, on_modal: ModalStandIn, backend: ModalBackend
 ) -> None:
-    on_modal.refuses = ConnectionError("Could not connect to the Modal server.")
+    on_modal.starts_nothing = ConnectionError("Could not connect to the Modal server.")
 
     with pytest.raises(ModalBackendError) as failed:
         backend.submit(job())
@@ -418,9 +593,17 @@ def has_ended(job_id: str, storage: Storage) -> None:
         call.get(timeout=CALL_ENDS_SECONDS)
 
 
+@pytest.fixture
+def app_not_deployed_yet() -> Iterator[str]:
+    name = f"{APP_NAME}-test-{uuid.uuid4().hex[:12]}"
+    yield name
+    with contextlib.suppress(NotFoundError):
+        modal.App.lookup(name).stop()
+
+
 @pytest.mark.modal
-def test_job_submitted_to_modal_renders_there_and_ends_with_a_video(
-    deployed_app: str,
+def test_job_submitted_where_no_app_is_deployed_gets_the_app_and_ends_with_a_video(
+    app_not_deployed_yet: str,
     modal_volume_storage: ModalVolumeStorage,
     blender_version: str,
     scene_file: Path,
@@ -428,14 +611,17 @@ def test_job_submitted_to_modal_renders_there_and_ends_with_a_video(
     tmp_path: Path,
 ) -> None:
     modal_volume_storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
-    backend = ModalBackend(modal_volume_storage, app=deployed_app)
+    backend = ModalBackend(modal_volume_storage, app=app_not_deployed_yet)
     spec = job(blender_version)
     with pytest.raises(CannotRunJobError, match="has no worker with Blender 4"):
         backend.check(replace(spec, blender_version=OTHER_BLENDER_VERSION))
     backend.check(spec)
+    with pytest.raises(NotFoundError):
+        modal.App.lookup(app_not_deployed_yet)
 
     job_id = backend.submit(spec)
 
+    assert modal.App.lookup(app_not_deployed_yet).get_tags() == modal_app.stamp()
     done = wait_until(lambda status: status.state not in RUNNING, backend, job_id)
     assert done == JobStatus(JobState.DONE, 4, 4)
     volume = modal.Volume.from_name(modal_volume_storage.volume)
@@ -473,13 +659,15 @@ def test_job_cancelled_on_modal_while_it_renders_stops_rendering(
 
 
 @pytest.mark.modal
-def test_job_cancelled_on_modal_before_its_process_started_is_closed(
+def test_submit_deploys_over_an_older_app_on_modal_and_a_job_cancelled_before_its_start_is_closed(
     deployed_app: str,
     modal_volume_storage: ModalVolumeStorage,
     blender_version: str,
     scene_file: Path,
 ) -> None:
     modal_volume_storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    older = {**modal_app.stamp(), VERSION_TAG: "0.0.1"}
+    modal.App.lookup(deployed_app).set_tags(older)
     backend = ModalBackend(modal_volume_storage, app=deployed_app)
     job_id = backend.submit(
         replace(job(blender_version), frame_end=400, chunk_size=400)
@@ -487,6 +675,7 @@ def test_job_cancelled_on_modal_before_its_process_started_is_closed(
 
     backend.cancel(job_id)
 
+    assert modal.App.lookup(deployed_app).get_tags() == modal_app.stamp()
     assert backend.status(job_id).state is JobState.CANCELLED
     assert closed_key(job_id) in keys_of(modal_volume_storage, job_id)
     has_ended(job_id, modal_volume_storage)
@@ -495,10 +684,19 @@ def test_job_cancelled_on_modal_before_its_process_started_is_closed(
 
 
 @pytest.mark.modal
-def test_app_that_is_not_deployed_on_modal_refuses_the_job(
-    modal_volume_storage: ModalVolumeStorage, blender_version: str
+def test_older_app_on_modal_with_a_worker_this_bcloud_has_none_for_is_left_alone(
+    deployed_app: str, modal_volume_storage: ModalVolumeStorage, blender_version: str
 ) -> None:
-    backend = ModalBackend(modal_volume_storage, app=f"{APP_NAME}-test-never-deployed")
+    older = {VERSION_TAG: "0.0.1", BLENDERS_TAG: f"{OTHER_BLENDER_VERSION}_9.9.9"}
+    modal.App.lookup(deployed_app).set_tags(older)
+    backend = ModalBackend(modal_volume_storage, app=deployed_app)
 
-    with pytest.raises(CannotRunJobError, match="Run `bcloud deploy`"):
+    with pytest.raises(
+        CannotRunJobError, match=r"Blender 4\.5\.0, 9\.9\.9, which bcloud"
+    ):
         backend.check(job(blender_version))
+    with pytest.raises(ModalBackendError, match="when no job is rendering"):
+        backend.submit(job(blender_version))
+
+    assert modal.App.lookup(deployed_app).get_tags() == older
+    assert modal_volume_storage.list() == []
