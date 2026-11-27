@@ -20,7 +20,7 @@ import modal
 import pytest
 from modal._utils.git_utils import get_git_commit_info
 from modal.client import _Client
-from modal.exception import ImageBuildError, InputCancellation
+from modal.exception import ImageBuildError, InputCancellation, RemoteError
 
 from blendercloud.backends import chunk_calls, job_process, modal_app, modal_deploy
 from blendercloud.backends.base import job_status
@@ -63,6 +63,8 @@ from blendercloud.backends.modal_app import (
     worker_second,
 )
 from blendercloud.backends.modal_call import WATCH_SECONDS, EndWatch, call_key
+from blendercloud.backends.modal_sweep import STOPPED_ON_MODAL
+from blendercloud.backends.modal_sweep import sweep as sweep_jobs
 from blendercloud.cli import main
 from blendercloud.core import modal_storage, storage_setting
 from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
@@ -517,6 +519,7 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
         blender: str,
         on_frame: object,
         tell: object,
+        ended_by: object,
     ) -> None:
         given.append((storage, job_id, chunk))
 
@@ -946,6 +949,7 @@ def test_worker_writes_a_line_to_the_log_at_each_step_of_a_chunk(
         blender: str,
         on_frame: Any,
         tell: Any,
+        ended_by: Any,
     ) -> list[int]:
         rendered_with.append(storage)
         tell("the job is read from storage")
@@ -964,6 +968,127 @@ def test_worker_writes_a_line_to_the_log_at_each_step_of_a_chunk(
         "frames 9 to 10: the first frame is stored",
         "frames 9 to 10: 2 frames are stored, the chunk is done",
     ]
+
+
+class CallThatIsGone:
+    def get(self, timeout: float) -> None:
+        raise RemoteError("Function call was cancelled by user or a failure.")
+
+
+def swept_after_its_process_was_stopped(storage: Storage, job_id: str) -> None:
+    storage.put(call_key(job_id), b"fc-01KJOBPROCESS")
+    swept = sweep_jobs({job_id: storage}, find_call=lambda call_id: CallThatIsGone())
+    assert swept["ended"] == [job_id]
+
+
+class EndsWhenAFrameIsStored(CountsListings):
+    def __init__(self, root: Path, frame: int, end: Callable[..., None]) -> None:
+        super().__init__(root)
+        self.frame = frame
+        self.end = end
+
+    def rename(self, source: str, destination: str) -> None:
+        super().rename(source, destination)
+        job_id = destination.split("/")[1]
+        if destination == frame_key(job_id, self.frame):
+            self.end(self, job_id)
+
+
+@pytest.mark.parametrize(
+    ("end", "state", "reason", "refusal"),
+    [
+        (cancel_job, JobState.CANCELLED, None, "is cancelled"),
+        (
+            swept_after_its_process_was_stopped,
+            JobState.FAILED,
+            STOPPED_ON_MODAL,
+            "has ended",
+        ),
+    ],
+    ids=["cancelled", "ended by the sweep"],
+)
+def test_worker_stops_at_the_frame_after_which_it_sees_that_its_job_has_ended(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    spec: JobSpec,
+    scene_file: Path,
+    blender: Path,
+    end: Callable[..., None],
+    state: JobState,
+    reason: str | None,
+    refusal: str,
+) -> None:
+    storage = EndsWhenAFrameIsStored(tmp_path / "storage", 2, end)
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    job_id = open_job(storage, spec)
+    monkeypatch.setattr(modal_app, "BLENDER", str(blender))
+    longer_than_the_watch = JumpingClock(WATCH_SECONDS)
+
+    with pytest.raises(JobError, match=f"Job {job_id} has ended"):
+        rendered_chunk(storage, job_id, Chunk(1, 4), clock=longer_than_the_watch)
+    with pytest.raises(JobError, match=f"Job {job_id} {refusal}"):
+        rendered_chunk(storage, job_id, Chunk(3, 4), clock=longer_than_the_watch)
+
+    assert job_status(storage, job_id) == JobStatus(state, 2, 4, reason)
+    assert (
+        "frames 1 to 4: the job has ended, so the chunk stops after 2 frames"
+        in lines_of(capsys.readouterr().out, job_id)
+    )
+
+
+class CountsReads(LocalFolderStorage):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.read: list[str] = []
+
+    def get(self, key: str) -> bytes:
+        self.read.append(key)
+        return super().get(key)
+
+
+@pytest.mark.parametrize("ending", [CANCEL, RESULT])
+def test_worker_looks_for_the_end_of_its_job_after_a_frame_and_once_in_five_seconds(
+    tmp_path: Path, ending: bytes
+) -> None:
+    storage = CountsReads(tmp_path / "storage")
+    job_id = open_job(storage, WIDE_SPEC)
+    now = [0.0]
+    rendered = []
+
+    def two_seconds_a_frame(
+        storage: Storage, job_id: str, chunk: Chunk, **settings: Any
+    ) -> list[int]:
+        for frame in chunk.frames:
+            now[0] += 2
+            rendered.append(frame)
+            if frame == 2:
+                assert claim(storage, job_id, ending)
+            settings["on_frame"](frame)
+        return list(chunk.frames)
+
+    with pytest.raises(JobError, match=f"Job {job_id} has ended"):
+        rendered_chunk(
+            storage, job_id, Chunk(1, 40), two_seconds_a_frame, clock=lambda: now[0]
+        )
+
+    assert WATCH_SECONDS == 5
+    assert rendered == [1, 2, 3, 4]
+    assert storage.read == [job_process.claim_key(job_id)] * 2
+
+
+def test_worker_hands_the_render_the_claim_as_what_ends_its_job(
+    storage: CountsListings,
+) -> None:
+    handed = []
+
+    def render(storage: Storage, job_id: str, chunk: Chunk, **settings: Any) -> list:
+        handed.append(settings["ended_by"])
+        return []
+
+    rendered_chunk(storage, "job-a", Chunk(1, 2), render)
+
+    assert handed == [["jobs/job-a/claim"]]
 
 
 def test_job_process_outside_a_call_of_modal_writes_no_call(

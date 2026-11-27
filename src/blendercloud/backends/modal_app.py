@@ -28,6 +28,7 @@ from blendercloud.backends.job_process import (
     JobCancelledError,
     JobFailedError,
     chunk_failed,
+    claim_key,
     is_cancelled,
     new_staged_video_key,
     stitch_failed,
@@ -59,6 +60,7 @@ from blendercloud.core.modal_storage import (
 )
 from blendercloud.core.storage import Storage
 from blendercloud.core.storage_setting import on_its_mount, on_its_mount_alone
+from blendercloud.worker.render_chunk import has_ended as job_has_ended
 from blendercloud.worker.render_chunk import render_chunk
 
 PACKAGE = "blendercloud"
@@ -135,6 +137,7 @@ class ChunkTimedOutError(Exception):
 
 
 CHUNK_RECEIVED = "the chunk is received"
+JOB_HAS_ENDED = "the job has ended, so the chunk stops"
 VOLUME_MOUNTED = "the Volume is mounted"
 NO_VOLUME_MOUNTED = "no Volume is mounted, storage goes through requests"
 CALL_STARTS = "the job process starts the call of the chunk"
@@ -220,24 +223,35 @@ def rendered_chunk(
     render: Callable[..., list[int]] = render_chunk,
     volume: MountedVolume | None = None,
     frame_times: bool = False,
+    clock: Callable[[], float] = time.monotonic,
 ) -> list[int]:
     def tell(what: str) -> None:
         say(job_id, of_chunk(chunk, what))
 
     tell(CHUNK_RECEIVED)
-    began = time.monotonic()
+    began = clock()
     stored_after: list[float] = []
     try:
         here = on_its_mount_alone(storage, volume)
         tell(VOLUME_MOUNTED if here is not storage else NO_VOLUME_MOUNTED)
+        watch = EndWatch(here, job_id, clock)
 
         def on_frame(frame: int) -> None:
-            stored_after.append(time.monotonic() - began)
+            stored_after.append(clock() - began)
             if frame_times and len(stored_after) == TEST_FRAMES:
                 keep_frame_times(here, job_id, chunk, stored_after)
+            if watch.sees_the_end():
+                tell(f"{JOB_HAS_ENDED} after {len(stored_after)} frames")
+                raise job_has_ended(job_id)
 
         frames = render(
-            here, job_id, chunk, blender=BLENDER, on_frame=on_frame, tell=tell
+            here,
+            job_id,
+            chunk,
+            blender=BLENDER,
+            on_frame=on_frame,
+            tell=tell,
+            ended_by=[claim_key(job_id)],
         )
     except TimeoutError as error:
         raise ChunkTimedOutError(reason_of(error)) from error
