@@ -301,8 +301,10 @@ def test_look_command_refuses_a_mode_it_does_not_have(
 CHANGE_AND_TELL = """
 import bpy
 
-bpy.context.scene.frame_end = 17
-result = {"frame_end": bpy.context.scene.frame_end}
+scene = bpy.context.scene
+scene["set by bcloud python"] = 17
+result = {"set": scene["set by bcloud python"], "scene": scene.name}
+del scene["set by bcloud python"]
 """
 
 
@@ -323,7 +325,7 @@ def test_python_command_runs_the_code_in_blender_and_prints_its_result(
     exit_status, out, err = bcloud("python", *arguments)
 
     assert (exit_status, err) == (0, "")
-    assert json.loads(out) == {"result": {"frame_end": 17}}
+    assert json.loads(out) == {"result": {"set": 17, "scene": "Scene"}}
 
 
 @pytest.mark.usefixtures("blender_here")
