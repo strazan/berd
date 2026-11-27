@@ -721,21 +721,38 @@ bcloud down
 bcloud up --scene shots/launch.blend
 ```
 
-With `--scene FILE`, `bcloud up` sends that `.blend` file of this machine into the workstation and opens it there, also in a workstation that already runs. What was open there is replaced, unsaved changes included. Without the option a new workstation shows Blender's default scene. The answer gets one more field:
+With `--scene FILE`, `bcloud up` sends that `.blend` file of this machine into the workstation, with the files it uses from beside it, and opens it there, also in a workstation that already runs. What was open there is replaced, unsaved changes included. Without the option a new workstation shows Blender's default scene. The answer gets one more field:
 
 ```json
 "scene": {
-  "file": "/root/scenes/launch.blend",
+  "file": "/root/scenes/3f9a1c0b/launch.blend",
   "engine": "CYCLES",
   "frame_start": 1,
   "frame_end": 120,
   "resolution": [1920, 1080],
-  "missing_files": ["/root/scenes/textures/wood.png"]
+  "missing_files": ["/root/scenes/3f9a1c0b/../plates/sky.exr"],
+  "files_sent": 14,
+  "not_sent": [
+    "Outside the folder of the scene, and so not sent: /root/scenes/3f9a1c0b/../plates/sky.exr. Only files in the folder the scene is in, and in folders below it, are sent."
+  ]
 }
 ```
 
-- **Only the one file is sent.** What the scene takes from beside it, such as textures and linked libraries, is not in the workstation, and `missing_files` names each such file where the scene looks for it there. Files that are packed into the `.blend` are in it and are not named. A snapshot of a scene with missing files is refused by [the pre-flight check](#pre-flight), as on any machine. In Blender, File, External Data, Pack Resources puts the files into the `.blend` before it is sent.
-- **How it gets there.** Through Modal's file copy into a sandbox (`Sandbox.filesystem.copy_from_local`), to `/root/scenes/<file name>`, then Blender opens that path. The file does not pass through the storage and ends with the workstation.
+| Field | Says |
+| --- | --- |
+| `missing_files` | Every file the scene looks for in the workstation and does not find, at the path where it looks |
+| `files_sent` | How many files were sent after the scene file |
+| `not_sent` | A line for each reason a file that is missing was held back. Empty when nothing was |
+
+- **The files a scene uses are sent with it,** such as textures and linked libraries, and the files those libraries use.
+  - The scene is opened in the workstation, which names the files it misses. `bcloud` looks for each at the same place beside the scene file on this machine, sends those it finds and has the scene opened again. A library that arrived names its own files then, so this repeats until the scene names nothing more that can be sent, 10 times at most.
+  - Files packed into the `.blend` are in it and are not sent.
+  - A snapshot of a scene that still has missing files is refused by [the pre-flight check](#pre-flight), as on any machine.
+- **Only from the folder of the scene.** A file is sent when it is in the folder the scene file is in, or in a folder below it. A file anywhere else stays missing, and `not_sent` says so: one the scene reaches with `..`, one at an absolute path, and one that is a link leading out of the folder. So a scene file cannot make `bcloud` send a file of the machine that does not belong to it. A scene that keeps its textures in a folder beside its own has to be moved with them, or have them packed into it (in Blender: File, External Data, Pack Resources).
+- **1,000 files and 1 GiB at most.** The files sent with one scene, the scene file not counted. They are taken in the order of their paths while they fit; one that does not fit stays missing, and `not_sent` names it with the limit. The two numbers are `MAX_FILES` and `MAX_BYTES` in `blendercloud.scene_files`.
+- **Not sent:** the further files of an image sequence or of a tiled image, of which the scene names one path; a folder the scene names, such as a cache. They stay missing.
+- **Each scene gets a folder of its own** in the workstation, `/root/scenes/<8 hex digits>/`, with the files below it as beside the scene on this machine. A scene opened earlier keeps its files, and a file of that scene cannot be taken for one of the next. Nothing there is deleted before the workstation ends.
+- **How it gets there.** Through Modal's file copy into a sandbox (`Sandbox.filesystem.copy_from_local`), one file per request, then Blender opens the scene. The files do not pass through the storage and end with the workstation. Each round of sending is bounded at 30 minutes.
 - **A file that is not there is found before anything starts.** `bcloud up --scene` with a path that is no file starts no workstation and says so. A file that Blender cannot open leaves open what was open, and the command prints what Blender said.
 
 ### A workstation from the tools
