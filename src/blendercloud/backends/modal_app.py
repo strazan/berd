@@ -28,8 +28,13 @@ from blendercloud.backends.job_process import (
 from blendercloud.backends.modal_links import WsgiApplication, serve_links
 from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
 from blendercloud.core.job import Chunk, JobSpec, spec_key
-from blendercloud.core.modal_storage import LINKS_APP, LINKS_FUNCTION
+from blendercloud.core.modal_storage import (
+    LINKS_APP,
+    LINKS_FUNCTION,
+    volumes_to_mount,
+)
 from blendercloud.core.storage import Storage
+from blendercloud.core.storage_setting import on_its_mount
 from blendercloud.worker.render_chunk import render_chunk
 
 PACKAGE = "blendercloud"
@@ -154,7 +159,7 @@ def rendered_chunk(
     render: Callable[..., list[int]] = render_chunk,
 ) -> list[int]:
     try:
-        return render(storage, job_id, chunk, blender=BLENDER)
+        return render(on_its_mount(storage), job_id, chunk, blender=BLENDER)
     except TimeoutError as error:
         raise ChunkTimedOutError(reason_of(error)) from error
 
@@ -210,6 +215,15 @@ def render_and_stitch(
     raise stitch_failed(ATTEMPTS, failure)
 
 
+def with_its_volume(
+    function: modal.Function, storage: Storage, gpu: str | None = None
+) -> modal.Function:
+    volumes = volumes_to_mount(storage)
+    if gpu or volumes:
+        return function.with_options(gpu=gpu, volumes=volumes)
+    return function
+
+
 def render_on_workers(
     storage: Storage,
     job_id: str,
@@ -220,9 +234,7 @@ def render_on_workers(
 ) -> list[object]:
     if blender_version not in tasks:
         raise no_worker_for(blender_version, list(tasks))
-    task = tasks[blender_version]
-    if gpu:
-        task = task.with_options(gpu=gpu)
+    task = with_its_volume(tasks[blender_version], storage, gpu)
 
     def start(chunk: Chunk) -> ChunkCall:
         return task.spawn(storage, job_id, chunk.start, chunk.end)
@@ -241,10 +253,9 @@ def run_job_on_workers(
     ffmpeg: Path | str = FFMPEG,
 ) -> None:
     render_chunks = partial(render_on_workers, storage, job_id, gpu, tasks=tasks)
+    here = on_its_mount(storage)
     job_process.run_job(
-        storage,
-        job_id,
-        partial(render_and_stitch, storage, job_id, render_chunks, ffmpeg),
+        here, job_id, partial(render_and_stitch, here, job_id, render_chunks, ffmpeg)
     )
 
 
