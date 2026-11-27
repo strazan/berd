@@ -18,7 +18,7 @@ def main() -> None:
     case = json.loads(Path(sys.argv[-1]).read_text())
     render_preview = runpy.run_path(case["source"])["render_preview"]
     preferences = bpy.context.preferences.addons["cycles"].preferences
-    backend = gpus["list_a_gpu" if case["gpu"] else "switch_gpus_off"](preferences)
+    backend = gpus[case["gpu"]](preferences)
     start_process = subprocess.Popen
     started: list[list[str]] = []
     report: dict[str, object] = {
@@ -39,6 +39,7 @@ def main() -> None:
 
     subprocess.Popen = recorded_start
     bpy.app.handlers.render_write.append(record_write)
+    exec(case["change"], {"bpy": bpy, "scene": bpy.context.scene})
     report["before"] = describe_settings()
     try:
         report["result"] = render_preview(case["target"], **case["arguments"])

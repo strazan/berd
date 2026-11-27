@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import platform
@@ -19,12 +20,40 @@ PREVIEW_SOURCE = REPO_ROOT / "src" / "blendercloud" / "blender_scripts" / "previ
 WARM_UP_SCRIPT = PREVIEW_SOURCE.with_name("warm_gpu.py")
 BLENDER_SCRIPTS = Path(__file__).resolve().parent / "blender_scripts"
 RECORDING_WARM_UP = BLENDER_SCRIPTS / "recording_warm_up.py"
+GPU_IN_EVERY_BLENDER = BLENDER_SCRIPTS / "gpu_in_every_blender"
 JPEG_MAGIC = b"\xff\xd8\xff"
 PREVIOUS_PREVIEW = b"previous preview"
 FAST = {"samples": 1, "percent": 10}
 STATE_FOLDER = Path("blendercloud") / "gpu-warm-up"
 SECOND_BLENDER_SECONDS = 60
 LIMIT_SECONDS = 0.5
+MOTION_BLUR = "scene.render.use_motion_blur = True"
+# A state file as PR #26 wrote it on an Apple M5 Max, before kernel sets were told apart.
+WARM_BEFORE = "5b96d4bc7b1d69e8.json"
+SETTINGS_BEFORE = {
+    "backend": "METAL",
+    "blender": ["5.2.5 LTS", "5f2fd03c4701"],
+    "devices": [
+        ["METAL_Apple M5 Max (GPU - 32 cores)", "METAL", True],
+        ["CPU", "CPU", False],
+    ],
+    "preferences": {
+        "compute_device_type": "METAL",
+        "kernel_optimization_level": "FULL",
+        "metalrt": "AUTO",
+        "peer_memory": False,
+        "use_hiprt": True,
+        "use_oneapirt": True,
+    },
+    "system": [
+        "Darwin",
+        "27.2.0",
+        "Darwin Kernel Version 27.2.0: Wed Oct 14 23:47:58 PDT 2026; "
+        "root:xnu-13432.41.4~25/RELEASE_ARM64_T6050",
+        "arm64",
+        "",
+    ],
+}
 
 FINAL_SETTINGS = [
     ["render.resolution_x", 640],
@@ -73,6 +102,7 @@ def start_blender(
     case: dict[str, Any],
     tmp_path: Path,
     cache: Path | None = None,
+    system_scripts: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     case_file = tmp_path / "case.json"
     report_file = tmp_path / "report.json"
@@ -83,6 +113,8 @@ def start_blender(
     environment = {**os.environ, "TMPDIR": str(temporary)}
     if cache:
         environment["XDG_CACHE_HOME"] = str(cache)
+    if system_scripts:
+        environment["BLENDER_SYSTEM_SCRIPTS"] = str(system_scripts)
     return subprocess.run(
         [
             blender,
@@ -106,8 +138,9 @@ def run_in_blender(
     case: dict[str, Any],
     tmp_path: Path,
     cache: Path | None = None,
+    system_scripts: Path | None = None,
 ) -> Any:
-    completed = start_blender(blender, script, case, tmp_path, cache)
+    completed = start_blender(blender, script, case, tmp_path, cache, system_scripts)
     report_file = tmp_path / "report.json"
     assert report_file.is_file(), completed.stdout + completed.stderr
     return json.loads(report_file.read_text())
@@ -453,12 +486,49 @@ def test_state_of_a_warm_up_is_kept_next_to_the_kernels_cycles_compiles(
     assert state_file.suffix == ".json"
 
 
+def test_gpu_that_was_warm_before_kernel_sets_were_told_apart_stays_warm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    names = warm_up_functions(monkeypatch)
+    state_file_of, kernel_set = names["state_file_of"], names["kernel_set"]
+
+    assert kernel_set(SETTINGS_BEFORE, []) == SETTINGS_BEFORE
+    assert state_file_of(kernel_set(SETTINGS_BEFORE, [])).name == WARM_BEFORE
+    assert state_file_in(Path(), SETTINGS_BEFORE).name == WARM_BEFORE
+
+
+def test_kernels_of_each_combination_of_features_have_a_state_of_their_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    names = warm_up_functions(monkeypatch)
+    state_file_of, kernel_set = names["state_file_of"], names["kernel_set"]
+    combinations = [
+        [],
+        ["motion_blur"],
+        ["ray_tracing"],
+        ["motion_blur", "ray_tracing"],
+    ]
+
+    kernels = [kernel_set(SETTINGS_BEFORE, features) for features in combinations]
+
+    assert kernels[3] == {**SETTINGS_BEFORE, "features": ["motion_blur", "ray_tracing"]}
+    assert len({state_file_of(of_one) for of_one in kernels}) == len(combinations)
+    assert [state_file_of(of_one).name for of_one in kernels] == [
+        state_file_in(Path(), of_one).name for of_one in kernels
+    ]
+
+
 @dataclass(frozen=True)
 class FirstPreview:
     report: dict[str, Any]
     cache: Path
     state_file: Path
     start: dict[str, Any] = field(repr=False)
+
+    @property
+    def settings(self) -> dict[str, Any]:
+        told = self.start["state"]
+        return {name: told[name] for name in told if name != "state"}
 
 
 def eventually[T](find: Callable[[], T | None]) -> T:
@@ -473,12 +543,28 @@ def state_files(cache: Path) -> list[Path]:
     return sorted((cache / STATE_FOLDER).glob("*.json"))
 
 
+def states(cache: Path) -> list[dict[str, Any]]:
+    found = [json.loads(state_file.read_text()) for state_file in state_files(cache)]
+    return sorted(found, key=lambda state: state.get("features", []))
+
+
+def with_features(settings: dict[str, Any], *features: str) -> dict[str, Any]:
+    return {**settings, "features": list(features)} if features else settings
+
+
+def state_file_in(cache: Path, kernels: dict[str, Any]) -> Path:
+    text = json.dumps(kernels, indent=2, sort_keys=True)
+    name = hashlib.sha256(text.encode()).hexdigest()[:16]
+    return cache / STATE_FOLDER / f"{name}.json"
+
+
 def preview_with_a_gpu(
     blender: Path,
     tmp_path: Path,
     cache: Path,
     warm_up_script: Path | None = RECORDING_WARM_UP,
-    gpu: bool = True,
+    gpu: str = "list_a_gpu",
+    change: str = "",
 ) -> dict[str, Any]:
     arguments: dict[str, Any] = dict(FAST)
     if warm_up_script:
@@ -488,8 +574,11 @@ def preview_with_a_gpu(
         "target": str(tmp_path / "previews" / "latest.jpg"),
         "arguments": arguments,
         "gpu": gpu,
+        "change": change,
     }
-    return run_in_blender(blender, "warm_up_scenario.py", case, tmp_path, cache)
+    at_startup = GPU_IN_EVERY_BLENDER if gpu == "listed_at_startup" else None
+    script = "warm_up_scenario.py"
+    return run_in_blender(blender, script, case, tmp_path, cache, at_startup)
 
 
 def second_blender(report: dict[str, Any], script: Path, state_file: Path) -> list[str]:
@@ -505,25 +594,30 @@ def second_blender(report: dict[str, Any], script: Path, state_file: Path) -> li
 
 
 def warm_up_in_a_second_blender(
-    blender: Path, tmp_path: Path, state: dict[str, Any], **options: Any
+    blender: Path, tmp_path: Path, kernels: dict[str, Any], **options: Any
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
-    state_file = tmp_path / "state.json"
-    state_file.write_text(json.dumps(state))
-    case = {"source": str(WARM_UP_SCRIPT), "state_file": str(state_file), **options}
     cache = tmp_path / "cache"
+    state_file = keep_state(cache, kernels, "warming")
+    case = {"source": str(WARM_UP_SCRIPT), "state_file": str(state_file), **options}
     script = "second_blender_scenario.py"
     return start_blender(blender, script, case, tmp_path, cache), state_file
 
 
 def keep_state(
-    cache: Path, first_preview: FirstPreview, state: str, age: float = 0
+    cache: Path, kernels: dict[str, Any], state: str, age: float = 0
 ) -> Path:
-    state_file = cache / STATE_FOLDER / first_preview.state_file.name
-    state_file.parent.mkdir(parents=True)
-    state_file.write_text(json.dumps({**first_preview.start["state"], "state": state}))
+    state_file = state_file_in(cache, kernels)
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(json.dumps({**kernels, "state": state}))
     written = time.time() - age
     os.utime(state_file, (written, written))
     return state_file
+
+
+def renders_of(tmp_path: Path, completed: subprocess.CompletedProcess[str]) -> Any:
+    report_file = tmp_path / "report.json"
+    assert report_file.is_file(), completed.stdout + completed.stderr
+    return json.loads(report_file.read_text())["renders"]
 
 
 @pytest.fixture(scope="module")
@@ -574,6 +668,7 @@ def test_second_blender_is_told_the_gpu_settings_of_the_first(
     del preferences["bl_idname"]
 
     assert state["state"] == "warming"
+    assert "features" not in state
     assert state["backend"] == report["backend"]
     assert state["blender"][0].startswith(blender_version)
     assert state["system"][:4] == [
@@ -587,13 +682,16 @@ def test_second_blender_is_told_the_gpu_settings_of_the_first(
     assert {(name, kind, use) for name, kind, use in state["devices"]} <= {
         (device["id"], device["type"], device["use"]) for device in devices
     }
+    assert first_preview.state_file == state_file_in(
+        first_preview.cache, first_preview.settings
+    )
 
 
 def test_preview_renders_on_the_gpu_once_a_second_blender_has_rendered_on_it(
     blender: Path, tmp_path: Path, first_preview: FirstPreview
 ) -> None:
     cache = tmp_path / "cache"
-    keep_state(cache, first_preview, "ready")
+    keep_state(cache, first_preview.settings, "ready")
 
     report = preview_with_a_gpu(blender, tmp_path, cache)
 
@@ -603,6 +701,52 @@ def test_preview_renders_on_the_gpu_once_a_second_blender_has_rendered_on_it(
     assert report["after"]["preferences"] == report["before"]["preferences"]
     assert report["after"]["cycles"] == report["before"]["cycles"]
     assert report["started"] == []
+
+
+def test_preview_of_a_scene_with_other_kernels_renders_on_the_cpu_until_they_are_warm(
+    blender: Path, tmp_path: Path, first_preview: FirstPreview
+) -> None:
+    cache = tmp_path / "cache"
+    keep_state(cache, first_preview.settings, "ready")
+    with_motion_blur = with_features(first_preview.settings, "motion_blur")
+
+    report = preview_with_a_gpu(blender, tmp_path, cache, change=MOTION_BLUR)
+
+    state_file = state_file_in(cache, with_motion_blur)
+    assert report["result"]["device"] == "CPU"
+    assert report["during"]["cycles"]["device"] == "CPU"
+    assert report["during"]["render"]["use_motion_blur"] is True
+    assert report["started"] == [second_blender(report, RECORDING_WARM_UP, state_file)]
+    assert json.loads(state_file.read_text()) == {
+        **with_motion_blur,
+        "state": "warming",
+    }
+
+
+def test_preview_of_a_scene_with_other_kernels_renders_on_the_gpu_once_they_are_warm(
+    blender: Path, tmp_path: Path, first_preview: FirstPreview
+) -> None:
+    cache = tmp_path / "cache"
+    keep_state(cache, with_features(first_preview.settings, "motion_blur"), "ready")
+
+    report = preview_with_a_gpu(blender, tmp_path, cache, change=MOTION_BLUR)
+
+    assert report["result"]["device"] == report["backend"]
+    assert report["during"]["cycles"]["device"] == "GPU"
+    assert report["started"] == []
+
+
+def test_kernels_that_are_warm_for_one_scene_do_not_count_for_a_plain_one(
+    blender: Path, tmp_path: Path, first_preview: FirstPreview
+) -> None:
+    cache = tmp_path / "cache"
+    keep_state(cache, with_features(first_preview.settings, "motion_blur"), "ready")
+
+    report = preview_with_a_gpu(blender, tmp_path, cache)
+
+    state_file = state_file_in(cache, first_preview.settings)
+    assert report["result"]["device"] == "CPU"
+    assert report["started"] == [second_blender(report, RECORDING_WARM_UP, state_file)]
 
 
 @pytest.mark.parametrize(
@@ -626,7 +770,7 @@ def test_warm_up_that_did_not_get_ready_is_tried_again_after_a_quarter_of_an_hou
     retry_seconds = warm_up_functions(monkeypatch)["RETRY_SECONDS"]
     cache = tmp_path / "cache"
     age = retry_seconds - seconds_until_the_next_try
-    state_file = keep_state(cache, first_preview, state, age)
+    state_file = keep_state(cache, first_preview.settings, state, age)
 
     report = preview_with_a_gpu(blender, tmp_path, cache)
 
@@ -641,7 +785,9 @@ def test_preview_without_a_gpu_starts_no_second_blender(
 ) -> None:
     cache = tmp_path / "cache"
 
-    report = preview_with_a_gpu(blender, tmp_path, cache, gpu=False)
+    report = preview_with_a_gpu(
+        blender, tmp_path, cache, gpu="switch_gpus_off", change=MOTION_BLUR
+    )
 
     assert report["result"]["device"] == "CPU"
     assert report["started"] == []
@@ -674,41 +820,79 @@ def test_preview_renders_on_the_cpu_when_the_state_of_the_warm_up_cannot_be_kept
     assert report["started"] == []
 
 
+@pytest.mark.parametrize(
+    ("change", "asked", "failed"),
+    [("", [], [[]]), (MOTION_BLUR, ["motion_blur"], [[], ["motion_blur"]])],
+)
 def test_second_blender_says_when_it_cannot_render_on_the_gpu(
-    blender: Path, tmp_path: Path
+    blender: Path,
+    tmp_path: Path,
+    change: str,
+    asked: list[str],
+    failed: list[list[str]],
 ) -> None:
     cache = tmp_path / "cache"
 
-    report = preview_with_a_gpu(blender, tmp_path, cache, WARM_UP_SCRIPT)
+    report = preview_with_a_gpu(blender, tmp_path, cache, WARM_UP_SCRIPT, change=change)
 
-    def outcome() -> dict[str, Any] | None:
-        [state_file] = state_files(cache)
-        state = json.loads(state_file.read_text())
-        return state if state["state"] != "warming" else None
+    def outcome() -> list[dict[str, Any]] | None:
+        found = states(cache)
+        return found if all(state["state"] != "warming" for state in found) else None
 
-    state = eventually(outcome)
-    [state_file] = state_files(cache)
+    found = eventually(outcome)
     backend = report["backend"]
+    [started] = report["started"]
     assert report["result"]["device"] == "CPU"
-    assert report["started"] == [second_blender(report, WARM_UP_SCRIPT, state_file)]
-    assert state["state"] == "failed"
-    assert state["error"] == (
+    assert started[:-1] == second_blender(report, WARM_UP_SCRIPT, Path())[:-1]
+    assert json.loads(Path(started[-1]).read_text()).get("features", []) == asked
+    assert [state.get("features", []) for state in found] == failed
+    assert {state["state"] for state in found} == {"failed"}
+    assert {state["error"] for state in found} == {
         f"RuntimeError: The second Blender rendered on CPU, not on {backend}."
-    )
-    assert state["seconds"] > 0
+    }
+    assert all(state["seconds"] > 0 for state in found)
+
+
+@pytest.mark.parametrize(
+    ("change", "combinations"),
+    [("", [[]]), (MOTION_BLUR, [[], ["motion_blur"]])],
+)
+def test_look_takes_the_gpu_after_the_second_blender_it_started_has_rendered_on_it(
+    blender: Path, tmp_path: Path, change: str, combinations: list[list[str]]
+) -> None:
+    cache = tmp_path / "cache"
+
+    def look() -> dict[str, Any]:
+        gpu = "listed_at_startup"
+        return preview_with_a_gpu(blender, tmp_path, cache, WARM_UP_SCRIPT, gpu, change)
+
+    def warm() -> list[dict[str, Any]] | None:
+        found = states(cache)
+        return found if all(state["state"] != "warming" for state in found) else None
+
+    first = look()
+    found = eventually(warm)
+    second = look()
+
+    assert first["result"]["device"] == "CPU"
+    assert len(first["started"]) == 1
+    assert [state.get("features", []) for state in found] == combinations
+    assert [state["state"] for state in found] == ["ready"] * len(combinations)
+    assert second["result"]["device"] == second["backend"]
+    assert second["during"]["cycles"]["device"] == "GPU"
+    assert second["started"] == []
 
 
 def test_second_blender_renders_a_small_preview_on_the_gpu_as_the_first_has_it_set(
     blender: Path, tmp_path: Path, first_preview: FirstPreview
 ) -> None:
-    told = first_preview.start["state"]
-    told = {**told, "preferences": {**told["preferences"], "peer_memory": True}}
+    settings = first_preview.settings
+    told = {**settings, "preferences": {**settings["preferences"], "peer_memory": True}}
 
     completed, state_file = warm_up_in_a_second_blender(blender, tmp_path, told)
 
-    report_file = tmp_path / "report.json"
-    assert report_file.is_file(), completed.stdout + completed.stderr
-    during = json.loads(report_file.read_text())["during"]
+    [render] = renders_of(tmp_path, completed)
+    during = render["settings"]
     state = json.loads(state_file.read_text())
     assert state == {**told, "state": "ready", "seconds": state["seconds"]}
     assert state["seconds"] > 0
@@ -720,18 +904,75 @@ def test_second_blender_renders_a_small_preview_on_the_gpu_as_the_first_has_it_s
         64,
         64,
     )
+    assert state_files(tmp_path / "cache") == [state_file]
     assert not list((tmp_path / "tmp").rglob("*.jpg"))
+
+
+def test_second_blender_renders_every_combination_of_the_features_smallest_first(
+    blender: Path, tmp_path: Path, first_preview: FirstPreview
+) -> None:
+    settings = first_preview.settings
+    told = with_features(settings, "motion_blur", "ray_tracing")
+
+    completed, _ = warm_up_in_a_second_blender(blender, tmp_path, told)
+
+    renders = renders_of(tmp_path, completed)
+    switched_on = [
+        (
+            render["settings"]["render"]["use_motion_blur"],
+            "Occluded" in render["rendered"],
+        )
+        for render in renders
+    ]
+    found = states(tmp_path / "cache")
+    assert switched_on == [(False, False), (True, False), (False, True), (True, True)]
+    assert [state.pop("seconds") > 0 for state in found] == [True] * 4
+    assert found == [
+        {**settings, "state": "ready"},
+        {**with_features(settings, "motion_blur"), "state": "ready"},
+        {**told, "state": "ready"},
+        {**with_features(settings, "ray_tracing"), "state": "ready"},
+    ]
+    assert {render["settings"]["cycles"]["device"] for render in renders} == {"GPU"}
+
+
+def test_second_blender_leaves_out_a_combination_that_is_warm(
+    blender: Path, tmp_path: Path, first_preview: FirstPreview
+) -> None:
+    settings, cache = first_preview.settings, tmp_path / "cache"
+    warm = [settings, with_features(settings, "ray_tracing")]
+    told = with_features(settings, "motion_blur", "ray_tracing")
+    kept = [keep_state(cache, kernels, "ready") for kernels in warm]
+    before = [state_file.read_text() for state_file in kept]
+
+    completed, state_file = warm_up_in_a_second_blender(blender, tmp_path, told)
+
+    switched_on = [
+        (
+            render["settings"]["render"]["use_motion_blur"],
+            "Occluded" in render["rendered"],
+        )
+        for render in renders_of(tmp_path, completed)
+    ]
+    assert switched_on == [(True, False), (True, True)]
+    assert [state_file.read_text() for state_file in kept] == before
+    assert json.loads(state_file.read_text())["state"] == "ready"
+    assert len(state_files(cache)) == 4
 
 
 def test_second_blender_ends_itself_when_the_warm_up_takes_too_long(
     blender: Path, tmp_path: Path, first_preview: FirstPreview
 ) -> None:
-    told = first_preview.start["state"]
+    settings = first_preview.settings
+    told = with_features(settings, "motion_blur")
 
-    completed, state_file = warm_up_in_a_second_blender(
+    completed, _ = warm_up_in_a_second_blender(
         blender, tmp_path, told, limit_seconds=LIMIT_SECONDS
     )
 
     assert completed.returncode == 1
     assert not (tmp_path / "report.json").exists()
-    assert json.loads(state_file.read_text()) == told
+    assert states(tmp_path / "cache") == [
+        {**settings, "state": "warming"},
+        {**told, "state": "warming"},
+    ]
