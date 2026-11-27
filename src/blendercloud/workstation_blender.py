@@ -41,6 +41,7 @@ from blendercloud.workstation import (
 )
 
 PYTHON = "python"
+NO_WORKSTATION = "No workstation named"
 OPEN_SCENE = files(blender_scripts).joinpath("open_scene.py")
 PACKAGE_PARENT = str(PurePosixPath(SANDBOX.package).parent)
 RUN_SECONDS = DEFAULT_TIMEOUT + HANDSHAKE_TIMEOUT + ANSWER_SECONDS
@@ -173,7 +174,7 @@ class WorkstationBlender:
         sandbox = running(self.app_name, self.name)
         if sandbox is None:
             raise BlenderUnreachableError(
-                f"No workstation named {self.name} is running. "
+                f"{NO_WORKSTATION} {self.name} is running. "
                 f"Start it with `bcloud up --name {self.name}`."
             )
         return sandbox
@@ -202,13 +203,24 @@ class WorkstationBlender:
 @dataclass
 class Choice:
     workstation: str | None = None
+    for_good: bool = False
 
 
 OF_THIS_PROCESS = Choice()
 
 
-def use_workstation(name: str | None) -> None:
+def use_workstation(name: str | None, for_good: bool = False) -> None:
     OF_THIS_PROCESS.workstation = name
+    OF_THIS_PROCESS.for_good = for_good and name is not None
+
+
+def let_go_of_the_workstation() -> None:
+    if not OF_THIS_PROCESS.for_good:
+        OF_THIS_PROCESS.workstation = None
+
+
+def workstation_of_this_process() -> str | None:
+    return OF_THIS_PROCESS.workstation
 
 
 def open_scene(name: str, scene: Path) -> dict[str, Any]:

@@ -26,7 +26,7 @@ Wrote /Users/alice/.cursor/skills/fast-preview/SKILL.md
 ok         Modal           token from Modal's config /Users/alice/.modal.toml, accepted by Modal.
 ok         Blender         5.2.5, /Users/alice/.local/share/blendercloud/blender/blender-5.2.5-macos-arm64/Blender.app/Contents/MacOS/Blender
 ok         Blender add-on  enabled, in /Users/alice/Library/Application Support/Blender/5.2/extensions/user_default/blendercloud
-ok         MCP server      /opt/homebrew/bin/bcloud mcp answers with 8 tools
+ok         MCP server      /opt/homebrew/bin/bcloud mcp answers with 10 tools
 ok         Cursor          blendercloud in /Users/alice/.cursor/mcp.json
 ok         Claude Desktop  blendercloud in /Users/alice/Library/Application Support/Claude/claude_desktop_config.json
 skipped    Claude Code     no claude on PATH. Once it is there: bcloud setup
@@ -198,6 +198,8 @@ The storage decides it, and nothing else does.
 | `fetch_preview_frame` | `bcloud preview` | `job_id`; `frame` and `size`, both optional | A JSON object with `job_id`, `frame`, `width` and `height`, then the JPEG as an image the model sees. No file is written |
 | `fetch_video` | `bcloud video` | `job_id`; `expires_in_minutes`, optional | The JSON object the command prints |
 | `cancel_job` | `bcloud cancel` | `job_id` | The JSON object the command prints |
+| `start_workstation` | `bcloud up` | `scene`, optional | The JSON object the command prints, or `"state": "starting"` while the start takes longer than a client waits. See [A workstation from the tools](#a-workstation-from-the-tools) |
+| `stop_workstation` | `bcloud down` | none | The JSON object the command prints |
 
 - **No tool waits for a render.** `submit_render` returns the job id, and the job goes on in the background, also after the client has closed the server. The client calls `job_status` to see how far it is.
 - **`job_status` can wait, for 30 seconds at most.** With `wait_seconds` it answers when the state of the job changes, and otherwise after that many seconds, with the frames done as they are then. A frame that gets done does not end the wait, so a client follows a job with one call per half minute, also a client without a shell. A job that has ended is answered at once. The most is 30 seconds because an AI client gives up on a tool call that takes too long: the shortest such limit found for Cursor, Claude Desktop and Claude Code is 60 seconds, and the wait stays at half of it. A longer wait is refused. Without `wait_seconds` the tool answers at once, as before.
@@ -205,8 +207,8 @@ The storage decides it, and nothing else does.
 - **Settings.** The server takes one option, [`--workstation`](#the-blender-of-a-workstation-as-the-blender-of-bcloud-mcp). It reads `BLENDERCLOUD_STORAGE`, `BLENDERCLOUD_BLENDER`, `BLENDERCLOUD_FFMPEG`, `BLENDERCLOUD_MAX_WORKERS`, `BLENDERCLOUD_MAX_COST`, `BLENDERCLOUD_KEEP_DAYS`, `BLENDERCLOUD_START_MINUTES`, `BLENDER_MCP_PORT` and `BLENDERCLOUD_WORKSTATION` from its environment and falls back to the defaults of the commands. So it renders with the Blender that `bcloud blender install` installed when nothing names another one. With a Modal token it keeps the files on Modal and `submit_render` renders there, unless `BLENDERCLOUD_STORAGE` names a folder; see [Where a job renders](#where-a-job-renders). An AI client starts the server with the environment its configuration gives it, which is not the one of a shell: a token that is only in the variables of a shell may not reach the server. The token in `~/.modal.toml` does, and [`bcloud setup --store-token`](#an-agent-with-a-modal-token) puts the token of the variables there.
 - **Version.** The server tells a client the version of the `blendercloud` package it runs from, as the version of the server `blendercloud`. A client that shows the versions of its servers shows which `bcloud` answers.
 - **Where the files are.** The tools run on the machine `bcloud mcp` runs on. With a storage folder, the link of `fetch_video` is a `file://` address on that machine. With a Modal Volume it is an `https://` address that opens anywhere.
-- **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job` and `run_python` as destructive.
-- **Size.** The definitions of all eight tools together stay under 4,000 characters, so they cost a client little context. A test fails when they grow past that. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
+- **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job`, `run_python`, `start_workstation` and `stop_workstation` as destructive: a start with a `scene` replaces what is open in the workstation, and a stop loses it.
+- **Size.** The definitions of all ten tools together stay under 4,800 characters, so they cost a client little context. A test fails when they grow past that. They are at 4,793. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
 - **Order.** [The render-flow skill](agent/README.md#render-flow) teaches an agent which tool to call when, from the open scene to the video. [`bcloud skills`](agent/README.md#installing-the-rule-and-the-skills) installs it for Cursor, Claude Code and Claude Desktop.
 
 ### `run_python`
@@ -733,6 +735,26 @@ With `--scene FILE`, `bcloud up` sends that `.blend` file of this machine into t
 - **Only the one file is sent.** What the scene takes from beside it, such as textures and linked libraries, is not in the workstation, and `missing_files` names each such file where the scene looks for it there. Files that are packed into the `.blend` are in it and are not named. A snapshot of a scene with missing files is refused by [the pre-flight check](#pre-flight), as on any machine. In Blender, File, External Data, Pack Resources puts the files into the `.blend` before it is sent.
 - **How it gets there.** Through Modal's file copy into a sandbox (`Sandbox.filesystem.copy_from_local`), to `/root/scenes/<file name>`, then Blender opens that path. The file does not pass through the storage and ends with the workstation.
 - **A file that is not there is found before anything starts.** `bcloud up --scene` with a path that is no file starts no workstation and says so. A file that Blender cannot open leaves open what was open, and the command prints what Blender said.
+
+### A workstation from the tools
+
+A machine with no display has no Blender to open: a cloud machine an agent works on, or a server. There the tools `look`, `run_python` and `save_snapshot` say `No Blender is listening`, and add that the tool `start_workstation` starts one on Modal. With the two tools below an agent that has only a Modal token goes from nothing to a video through `bcloud mcp` alone: no command in a shell, no file of its client to edit, no restart.
+
+| Tool | Does |
+| --- | --- |
+| `start_workstation` | What `bcloud up` does, for the workstation of this machine: starts it, or finds it when it runs. With `scene`, what `bcloud up --scene` does. From then on `look`, `run_python` and `save_snapshot` of this server use that workstation |
+| `stop_workstation` | What `bcloud down` does for it. The three tools then use the Blender on the machine again |
+
+- **Nothing else starts a workstation.** No tool starts one on the side, and a server that finds no Blender only says so. The definition of the tool says what an hour costs, and so does its answer.
+- **The answer** is the one of `bcloud up`, with `dollars_per_hour`, and `stop` naming both ways to end it: the tool `stop_workstation`, or `bcloud down --name <name>` in a shell.
+- **A start that takes long answers anyway.** A client gives up on a tool call after about a minute, and the first start in a workspace builds an image, which can take longer. The start runs in the background of the server; a call waits 45 seconds for it and then answers `"state": "starting"`, with the cost and the way to stop. The next call joins the same start. A `stop_workstation` during a start waits for it in the same way and then stops what started, so a start cannot be lost track of.
+- **How the server knows its workstation.** In memory, from the call. No file of a client changes, and `bcloud setup` registers the same server for every machine. After a client has started the server again, the tools look for a Blender on the machine once more; `start_workstation` finds the workstation that runs and takes it again.
+- **Which workstation.** The one `--workstation` or `BLENDERCLOUD_WORKSTATION` names, else the one of this machine, as for `bcloud up`. A server that was started with `--workstation` keeps that workstation after a stop.
+- **On a machine with a Blender nothing changes.** Until `start_workstation` is called, the tools use the Blender that listens on the machine, as before.
+- **It ends by itself** as every workstation: 10 minutes after the last tool call that used it, 8 hours after its start at the latest. When it has ended, `look` and `run_python` say so, and that `start_workstation` starts a new one with Blender's default scene.
+- **Errors** of a start are one line. Without a Modal token for the server: `No Modal token reaches the tools on this machine, so they cannot use a workstation.` and how `bcloud setup --store-token` gives them one.
+- **`bcloud setup` on a machine with no display** (Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY`) ends with a line that says so and names the tool, where it otherwise says to open Blender.
+- **In code.** `blendercloud.workstation_tools` has `start` and `stop`. They call `workstation.started` and `workstation.down`, the functions of the two commands.
 
 ### The Blender of a workstation as the Blender of `bcloud mcp`
 
