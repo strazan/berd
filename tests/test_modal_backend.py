@@ -10,6 +10,7 @@ import pytest
 from modal.exception import AuthError, ConnectionError, NotFoundError, RemoteError
 
 from blendercloud import cli, operations
+from blendercloud.backends import modal_app
 from blendercloud.backends.backend_choice import backend_for
 from blendercloud.backends.base import CannotRunJobError, RenderBackend, job_status
 from blendercloud.backends.job_process import (
@@ -42,7 +43,7 @@ from blendercloud.core.job import (
     job_prefix,
     video_key,
 )
-from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.local_storage import STAGING_DIRECTORY, LocalFolderStorage
 from blendercloud.core.modal_storage import ModalVolumeStorage
 from blendercloud.core.snapshot import scene_key
 from blendercloud.core.storage import ObjectNotFoundError, Storage
@@ -81,6 +82,10 @@ class FunctionStandIn:
         if self._place not in self._modal.deployed:
             raise NotFoundError(f"Lookup failed for Function {self._place}")
 
+    def with_options(self, **options: object) -> "FunctionStandIn":
+        self._modal.options.append(options)
+        return self
+
     def spawn(self, *arguments: object) -> CallStandIn:
         self.hydrate()
         self._modal.spawned.append((*self._place, *arguments))
@@ -93,6 +98,7 @@ class ModalStandIn:
             (app, chunk_task_name(version)) for version in blender_versions
         }
         self.refuses: Exception | None = None
+        self.options: list[dict[str, object]] = []
         self.spawned: list[tuple[object, ...]] = []
         self.cancelled: list[str] = []
 
@@ -238,11 +244,27 @@ def test_submit_starts_the_job_process_of_the_app_and_keeps_its_call(
     assert backend.status(job_id).state is JobState.RENDERING
 
 
+def test_job_process_of_a_job_in_a_modal_volume_is_started_with_the_volume_mounted(
+    storage: LocalFolderStorage,
+    on_modal: ModalStandIn,
+    backend: ModalBackend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    volumes = {"/mnt/modal-volume-renders": "the Volume renders"}
+    monkeypatch.setattr(modal_app, "volumes_to_mount", lambda storage: volumes)
+
+    job_id = backend.submit(job())
+
+    assert on_modal.options == [{"gpu": None, "volumes": volumes}]
+    assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None)]
+
+
 def test_gpu_of_the_backend_goes_to_the_job_process(
     storage: LocalFolderStorage, on_modal: ModalStandIn
 ) -> None:
     job_id = on_modal.backend(storage, gpu=GPU).submit(job())
 
+    assert on_modal.options == []
     assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, GPU)]
 
 
@@ -416,6 +438,8 @@ def test_job_submitted_to_modal_renders_there_and_ends_with_a_video(
 
     done = wait_until(lambda status: status.state not in RUNNING, backend, job_id)
     assert done == JobStatus(JobState.DONE, 4, 4)
+    volume = modal.Volume.from_name(modal_volume_storage.volume)
+    assert STAGING_DIRECTORY in [entry.path for entry in volume.listdir("/")]
     modal_volume_storage.get_file(video_key(job_id), tmp_path / "render.mp4")
     assert probe_video(tmp_path / "render.mp4")["nb_read_frames"] == "4"
     backend.cancel(job_id)

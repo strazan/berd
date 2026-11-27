@@ -19,6 +19,7 @@ from blendercloud.backends.modal_app import (
     WORKER_PLATFORM,
     chunk_task_name,
     reason_of,
+    with_its_volume,
 )
 from blendercloud.core.blender_lock import pinned_blenders
 from blendercloud.core.job import JobSpec, JobStatus, job_prefix
@@ -65,7 +66,8 @@ class ModalBackend:
     def submit(self, job: JobSpec) -> str:
         job_id = open_job(self.storage, job)
         try:
-            call = self.find_function(self.app, JOB_PROCESS).spawn(
+            job_process = self.find_function(self.app, JOB_PROCESS)
+            call = with_its_volume(job_process, self.storage).spawn(
                 self.storage, job_id, self.gpu
             )
         except modal.exception.Error as error:
