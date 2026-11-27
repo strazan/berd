@@ -3,7 +3,7 @@ from pathlib import Path
 
 from modal.config import config
 
-from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.local_storage import STAGING_DIRECTORY, LocalFolderStorage
 from blendercloud.core.modal_storage import (
     ModalStorageError,
     ModalVolumeStorage,
@@ -34,11 +34,13 @@ def on_its_mount(storage: Storage) -> Storage:
     return storage
 
 
-def on_its_mount_alone(storage: Storage, volume: MountedVolume | None) -> Storage:
+def on_its_mount_alone(
+    storage: Storage, volume: MountedVolume | None, writes_below: str = ""
+) -> Storage:
     if not isinstance(storage, ModalVolumeStorage):
         return storage
     folder = Path(mount_folder(storage.volume))
-    if volume is None or not folder.is_dir():
+    if volume is None or not (folder / writes_below).is_dir():
         raise ModalStorageError(
             f"The Volume {storage.volume} is reached here only as the folder {folder}, "
             "through the Volume that is handed over with the call. "
@@ -48,7 +50,10 @@ def on_its_mount_alone(storage: Storage, volume: MountedVolume | None) -> Storag
                 else "It is not mounted there."
             )
         )
-    return MountOnlyStorage(volume, LocalFolderStorage(folder))
+    staging = folder / writes_below / STAGING_DIRECTORY
+    return MountOnlyStorage(
+        volume, LocalFolderStorage(folder, staging), writes_below=writes_below
+    )
 
 
 def modal_token_found() -> bool:

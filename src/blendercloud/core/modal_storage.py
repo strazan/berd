@@ -513,6 +513,28 @@ def volumes_to_mount(storage: object) -> dict[str, modal.Volume]:
     return {}
 
 
+def folders_to_mount(
+    storage: object, to_write: str, to_read: Sequence[str]
+) -> dict[str, modal.Volume]:
+    """Folders of the Volume of a storage, mounted where their keys lie.
+
+    Each folder is mounted at its place under the folder the whole Volume would
+    be mounted at, so a key is the same path either way. `to_write` can be
+    written, the folders of `to_read` cannot, and the rest of the Volume is not
+    there.
+    """
+    if not isinstance(storage, ModalVolumeStorage):
+        return {}
+    volume = volume_named(storage.volume, create=False)
+    whole = mount_folder(storage.volume)
+    mounts = {f"{whole}/{to_write}": volume.with_mount_options(sub_path=f"/{to_write}")}
+    for folder in to_read:
+        mounts[f"{whole}/{folder}"] = volume.with_mount_options(
+            sub_path=f"/{folder}", read_only=True
+        )
+    return mounts
+
+
 def volume_to_hand_on(storage: object) -> modal.Volume | None:
     """The Volume of a storage, looked up, so that it can be an argument of a call.
 
@@ -644,8 +666,10 @@ class MountOnlyStorage:
 
     volume: MountedVolume
     files: LocalFolderStorage
+    writes_below: str = ""
 
     def put(self, key: str, data: bytes) -> None:
+        self._may_write(key)
         file_where_one_can_be(self.files.root, key)
         before_it_appears = self.volume.commit if data else nothing
         self.files.put(key, data, before_it_appears=before_it_appears)
@@ -660,6 +684,7 @@ class MountOnlyStorage:
         )
 
     def put_file(self, key: str, source: Path) -> None:
+        self._may_write(key)
         file_where_one_can_be(self.files.root, key)
         self.files.put_file(key, source, before_it_appears=self.volume.commit)
         self.volume.commit()
@@ -673,6 +698,8 @@ class MountOnlyStorage:
         self.files.get_file(key, destination)
 
     def rename(self, source: str, destination: str) -> None:
+        self._may_write(source)
+        self._may_write(destination)
         file_where_one_can_be(self.files.root, destination)
         self._reload_unless_there(source)
         self.files.rename(source, destination)
@@ -680,6 +707,7 @@ class MountOnlyStorage:
             self.volume.commit()
 
     def delete(self, key: str) -> None:
+        self._may_write(key)
         self._reload_unless_there(key)
         self.files.delete(key)
         self.volume.commit()
@@ -701,3 +729,11 @@ class MountOnlyStorage:
         validate_key(key)
         if not (self.files.root / key).is_file():
             self.volume.reload()
+
+    def _may_write(self, key: str) -> None:
+        validate_key(key)
+        if self.writes_below and not key.startswith(f"{self.writes_below}/"):
+            raise ModalStorageError(
+                f"{key!r} cannot be written from here: this container may write "
+                f"below {self.writes_below!r} only."
+            )

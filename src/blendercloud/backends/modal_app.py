@@ -56,14 +56,23 @@ from blendercloud.backends.modal_sweep import (
 )
 from blendercloud.backends.modal_sweep import sweep as sweep_jobs
 from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
-from blendercloud.core.job import Chunk, Estimate, JobSpec, estimate_key, spec_key
+from blendercloud.core.job import (
+    Chunk,
+    Estimate,
+    JobSpec,
+    estimate_key,
+    job_prefix,
+    spec_key,
+)
 from blendercloud.core.modal_storage import (
     LINKS_APP,
     LINKS_FUNCTION,
     MountedVolume,
+    folders_to_mount,
     volume_to_hand_on,
     volumes_to_mount,
 )
+from blendercloud.core.snapshot import snapshot_prefix
 from blendercloud.core.storage import Storage
 from blendercloud.core.storage_setting import on_its_mount, on_its_mount_alone
 from blendercloud.worker.render_chunk import JobEndedError, render_chunk
@@ -240,7 +249,7 @@ def rendered_chunk(
     stored: list[int] = []
     stored_after: list[float] = []
     try:
-        here = on_its_mount_alone(storage, volume)
+        here = on_its_mount_alone(storage, volume, folder_of(job_prefix(job_id)))
         tell(VOLUME_MOUNTED if here is not storage else NO_VOLUME_MOUNTED)
         mark_started(here, job_id, chunk)
         tell(START_WRITTEN)
@@ -285,6 +294,7 @@ CHUNK_TASKS: dict[str, modal.Function] = {
         max_containers=MAX_WORKERS,
         scaledown_window=IDLE_SECONDS,
         restrict_modal_access=True,
+        block_network=True,
     )(render_chunk_task)
     for blender in pinned_blenders(WORKER_PLATFORM)
 }
@@ -337,6 +347,27 @@ def with_its_volume(
     return function
 
 
+def folder_of(prefix: str) -> str:
+    return prefix.rstrip("/")
+
+
+def with_the_folders_of_a_job(
+    function: modal.Function,
+    storage: Storage,
+    gpu: str | None,
+    job_id: str,
+    snapshot_id: str,
+) -> modal.Function:
+    volumes = folders_to_mount(
+        storage,
+        to_write=folder_of(job_prefix(job_id)),
+        to_read=[folder_of(snapshot_prefix(snapshot_id))],
+    )
+    if gpu or volumes:
+        return function.with_options(gpu=gpu, volumes=volumes)
+    return function
+
+
 def render_on_workers(
     storage: Storage,
     job_id: str,
@@ -353,7 +384,9 @@ def render_on_workers(
 ) -> list[object]:
     if spec.blender_version not in tasks:
         raise no_worker_for(spec.blender_version, list(tasks))
-    task = with_its_volume(tasks[spec.blender_version], storage, gpu)
+    task = with_the_folders_of_a_job(
+        tasks[spec.blender_version], storage, gpu, job_id, spec.snapshot_id
+    )
     volume = volume_to_hand_on(storage)
     meter = CostMeter(spec.max_cost, JOB_SECOND, worker_second(gpu), clock)
 
