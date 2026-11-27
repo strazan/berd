@@ -1,5 +1,7 @@
 import json
 import os
+import secrets
+from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import partial
 from importlib.resources import files
@@ -8,7 +10,7 @@ from typing import Any
 
 import modal
 
-from blendercloud import blender_scripts, in_workstation
+from blendercloud import blender_scripts, in_workstation, scene_files
 from blendercloud.core.live_blender import (
     DEFAULT_TIMEOUT,
     HANDSHAKE_TIMEOUT,
@@ -29,6 +31,7 @@ from blendercloud.core.snapshot import (
 )
 from blendercloud.core.storage import Storage
 from blendercloud.core.storage_setting import MODAL_VOLUME
+from blendercloud.scene_files import Sent, not_sent, to_send
 from blendercloud.workstation import (
     ANSWER_SECONDS,
     APP_NAME,
@@ -47,6 +50,7 @@ PACKAGE_PARENT = str(PurePosixPath(SANDBOX.package).parent)
 RUN_SECONDS = DEFAULT_TIMEOUT + HANDSHAKE_TIMEOUT + ANSWER_SECONDS
 SNAPSHOT_SECONDS = 1800.0
 SCENE_SECONDS = 1800.0
+SCENE_FOLDER_HEX_BYTES = 4
 
 
 @dataclass(frozen=True)
@@ -76,14 +80,32 @@ class WorkstationBlender:
         return self._checked(answer)["result"]
 
     def open_scene(self, scene: Path) -> dict[str, Any]:
-        there = f"{SANDBOX.scenes}/{scene.name}"
+        folder = f"{SANDBOX.scenes}/{secrets.token_hex(SCENE_FOLDER_HEX_BYTES)}"
+        there = f"{folder}/{scene.name}"
         asked(
             SCENE_SECONDS,
             f"{scene} was sent to workstation {self.name}",
             "What was open there is still open. Try again.",
-            partial(self._copy_into_the_workstation, scene, there),
+            partial(self._copy_into_the_workstation, [(scene, there)]),
         )
-        return self.run(f"{OPEN_SCENE.read_text()}\n\nresult = open_scene({there!r})\n")
+        open_it = f"{OPEN_SCENE.read_text()}\n\nresult = open_scene({there!r})\n"
+        opened = self.run(open_it)
+        sent = Sent()
+        for _ in range(scene_files.MAX_ROUNDS):
+            sending = to_send(scene, folder, opened["missing_files"], sent)
+            if not sending:
+                break
+            asked(
+                SCENE_SECONDS,
+                f"the files beside {scene} were sent to workstation {self.name}",
+                "The scene is open there without them. Try again.",
+                partial(self._copy_into_the_workstation, sending),
+            )
+            opened = self.run(open_it)
+        return opened | {
+            "files_sent": sent.files,
+            "not_sent": not_sent(scene, folder, opened["missing_files"], sent),
+        }
 
     def save_snapshot(
         self, storage: Storage, *, project: Path | None = None, force: bool = False
@@ -157,8 +179,10 @@ class WorkstationBlender:
             )
         return answer
 
-    def _copy_into_the_workstation(self, scene: Path, there: str) -> None:
-        self._sandbox().filesystem.copy_from_local(scene, there)
+    def _copy_into_the_workstation(self, files: Sequence[tuple[Path, str]]) -> None:
+        sandbox = self._sandbox()
+        for here, there in files:
+            sandbox.filesystem.copy_from_local(here, there)
 
     def _read_file(self, path: str) -> bytes:
         process = self._sandbox().exec("cat", path, text=False)
