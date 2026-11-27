@@ -1,4 +1,6 @@
 import json
+import os
+import runpy
 import shutil
 import sys
 from collections.abc import Iterator
@@ -10,6 +12,7 @@ from blender_asset_tracer.cli.pack import perform_path_rewriting
 
 FILES_DIRECTORY = "files"
 EVERY_FILE_OF_A_SEQUENCE = {"SKIP_PACKED", "SKIP_WEAK_REFERENCES", "EXPAND_SEQUENCES"}
+SEQUENCE_FILES = Path(__file__).with_name("sequence_files.py")
 
 
 def point_caches(scene: bpy.types.Scene) -> Iterator[tuple[str, bpy.types.PointCache]]:
@@ -98,16 +101,33 @@ def files_used(folder: Path) -> tuple[list[dict[str, str]], list[str]]:
     return packed, sorted(str(path) for path in known if not path.exists())
 
 
+def sequences_with_holes(scene: bpy.types.Scene) -> list[dict[str, object]]:
+    sequences = runpy.run_path(str(SEQUENCE_FILES))["sequences"]
+    holes = []
+    for held, files in sorted(sequences(scene).items()):
+        missing = [file for file in files - {held} if not Path(file).exists()]
+        if missing:
+            holes.append(
+                {
+                    "sequence": os.path.normpath(held),
+                    "missing": sorted(map(os.path.normpath, missing)),
+                }
+            )
+    return holes
+
+
 def main() -> None:
     scene_file, report_file = sys.argv[sys.argv.index("--") + 1 :]
     bpy.ops.wm.open_mainfile(filepath=scene_file, use_scripts=False)
     scripts = bpy.app.autoexec_fail_message if bpy.app.autoexec_fail else None
     simulations = unbaked_simulations(bpy.context.scene)
+    sequences = sequences_with_holes(bpy.context.scene)
     packed, missing = files_used(Path(scene_file).parent)
     report = {
         "scripts": scripts,
         "simulations": simulations,
         "missing": missing,
+        "sequences": sequences,
         "files": packed,
     }
     Path(report_file).write_text(json.dumps(report))

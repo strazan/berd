@@ -174,6 +174,10 @@ def main() -> None:
     report["of_sequences"] = below_the_folder(
         script["files_of_sequences"](bpy.context.scene)
     )
+    report["sequences"] = {
+        os.path.relpath(held, folder): below_the_folder(files)
+        for held, files in script["sequences"](bpy.context.scene).items()
+    }
     report["not_there"] = below_the_folder(
         files_not_there(script["files_of_sequences"])
     )

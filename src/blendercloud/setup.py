@@ -50,9 +50,9 @@ from blendercloud.blender_executable import (
     why_it_cannot_draw,
 )
 from blendercloud.core.blender_lock import pinned_version
+from blendercloud.core.modal_sign_in import only_one_is_set
 from blendercloud.core.storage_setting import MODAL_VOLUME, STORAGE_VARIABLE
 from blendercloud.modal_token import KEPT, NOT_KEPT, SAME, STORE, VARIABLES
-from blendercloud.workstation import WORKSTATION_VARIABLE
 
 COMMAND = "bcloud setup"
 PROGRAM = "bcloud"
@@ -84,8 +84,8 @@ NO_DISPLAY = (
     "or Claude again. The AI client then gets a Blender on Modal with the tool "
     "start_workstation, which costs money while it runs; the render-flow skill says "
     "when and how. In a shell, `bcloud up` starts the same Blender, and `bcloud "
-    "look` and `bcloud python` see and change its scene with "
-    f"{WORKSTATION_VARIABLE} set to the name that `bcloud up` prints."
+    "look` and `bcloud python` see and change its scene: they find the "
+    "workstation of this machine by themselves."
 )
 START = "Start"
 START_WITH_A_TOKEN = "Once Modal has a token, start"
@@ -243,7 +243,7 @@ def modal_part(store: bool) -> Part:
         if sign_in():
             token = token_state()
     if token.where is None:
-        reason = token.problem or "No Modal token on this machine."
+        reason = token.problem or only_one_is_set() or "No Modal token on this machine."
         return Part(
             "Modal",
             MISSING,

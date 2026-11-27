@@ -147,7 +147,7 @@ A snapshot that fails while it is stored leaves nothing: what it had written is 
 
 | Check | Severity | Found when |
 | --- | --- | --- |
-| `missing_file` | error | A file the scene uses is not on disk |
+| `missing_file` | error | A file the scene uses is not on disk. For an image sequence also: a file that a frame from the first to the last of the scene uses is not on disk. Each such sequence gets a finding of its own, which names the first ten files and says how many more there are |
 | `simulation` | error | Cloth, a soft body, particles, dynamic paint, rigid bodies or a fluid is not baked, or is baked to a disk cache next to the scene file. Workers render frames in any order, and a snapshot does not carry that cache |
 | `engine` | error | The render engine is not Cycles, EEVEE or Workbench, so it comes from an add-on |
 | `scripts` | warning | The scene has a driver that runs Python, or a script that registers itself. Workers do not run them |
@@ -156,6 +156,10 @@ A snapshot that fails while it is stored leaves nothing: what it had written is 
 An error stops the snapshot with `PreflightError`, which carries the findings, and nothing is stored. With `force=True` the snapshot is saved anyway and its manifest keeps the findings.
 
 Not checked: bakes of Geometry Nodes simulation zones, and add-ons other than the render engine.
+
+- **Which files of an image sequence count.** Those the frames of the scene use, worked out as Blender does from the frames, the start frame, the offset and the repeat of each use of the image. A file of the sequence that no frame of the scene uses may be missing. The uses that are read are the image texture and environment texture nodes of materials, worlds, lights, line styles and node groups, the image node of the compositor, and image textures with their nodes. A sequence that is used only otherwise is checked for the one path the scene holds: a frame that geometry nodes pick, a movie clip of numbered images, an image strip of the sequencer, a volume of numbered files.
+- **What goes into the snapshot of a sequence** is unchanged: every file of it that is on disk, also those no frame uses.
+- The rules for the frame and its file are in `blender_scripts/sequence_files.py`, which the workstation uses too when it [sends a scene's files](README.md#a-scene-file-in-a-workstation). `tests/test_open_scene.py` compares them with what the pinned Blender works out.
 
 ## Worker
 
@@ -517,7 +521,7 @@ BLENDERCLOUD_STORAGE=modal://renders bcloud submit <snapshot id>
 A job whose storage is a Modal Volume renders on Modal as well: see [the Modal backend](#the-modal-backend). Without the setting, a machine that has a Modal token uses the Volume named `blendercloud`, and a machine without one uses the folder and renders on itself: see [Where a job renders](README.md#where-a-job-renders). `bcloud video` gives a link to the video of such a job; see [Links](#links-to-objects-in-a-modal-volume).
 
 - **The name** is that of the Volume: 1 to 64 letters, digits, dots, dashes and underscores. Anything else is refused when the storage is made.
-- **Token.** Every call goes through the Modal client, which signs in with `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, or with the token `modal token new` wrote. `MODAL_ENVIRONMENT` picks another environment of the workspace than its default. Inside a Modal container the client signs in as the container, with no token in the environment.
+- **Token.** Every call goes through the Modal client, which signs in with `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, or with the token in Modal's config. `MODAL_ENVIRONMENT` picks another environment of the workspace than its default. Inside a Modal container the client signs in as the container, with no token in the environment.
 - **The first write makes the Volume**, as a Volume of version 2. Reading from a Volume that does not exist finds no object and makes nothing. A Volume of version 1 is refused for writing: it allows about five writers at once and 500,000 files.
 - **`create` is decided by a Dict.** A Volume cannot write a file only where there is none: of several writers at the same moment, several succeed. So a Modal Dict with the name of the Volume takes each created key with a write that only one caller wins, and keeps the data. The winner then writes the file. `get` and `get_file` read the file, and where there is none yet, what the Dict keeps, so an object is there for every reader from the moment `create` is decided, also when its creator stops before the file is written. The first `create` makes the Dict.
 - **What the Dict costs.** A created object is held twice, and Modal keeps a Dict entry for 7 days after its last read or write, so `create` is for small objects such as the claim of a job. `list` shows a created object once its file is written. `rename` takes the key out of the Dict, and the key can then be created again. `delete` removes the file and takes the key out of the Dict. An object that was created and is deleted in the Volume by other means stays readable until its entry expires.
