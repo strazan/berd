@@ -951,3 +951,34 @@ def windowed_blender_on_its_port(
 ) -> Iterator[LiveBlender]:
     folder = tmp_path_factory.mktemp("python-socket-window")
     yield from serve_python_socket(on_a_display(blender), folder)
+
+
+@pytest.fixture(scope="session")
+def blender_that_opens_scenes(
+    blender: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[LiveBlender]:
+    folder = tmp_path_factory.mktemp("python-socket-scenes")
+    yield from serve_python_socket(on_a_display(blender), folder)
+
+
+@pytest.fixture(scope="session")
+def scene_with_a_monkey(
+    blender: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    folder = tmp_path_factory.mktemp("scene-with-a-monkey")
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+            BLENDER_SCRIPTS / "build_scene_with_a_monkey.py",
+            "--",
+            folder,
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return folder / "monkey.blend"
