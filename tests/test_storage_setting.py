@@ -4,6 +4,8 @@ from typing import get_protocol_members
 
 import pytest
 
+from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.modal_storage import ModalVolumeStorage
 from blendercloud.core.storage import Storage
 from blendercloud.core.storage_setting import (
     STORAGE_VARIABLE,
@@ -51,6 +53,18 @@ def test_setting_names_a_folder_and_a_tilde_at_its_start_is_the_home_directory(
     ) == ["home/renders/at-home", "named/named"]
 
 
+def test_setting_that_starts_with_modal_names_a_modal_volume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(STORAGE_VARIABLE, "modal://from-variable")
+
+    assert storage_named("modal://renders") == ModalVolumeStorage("renders")
+    assert chosen_storage("modal://renders") == ModalVolumeStorage("renders")
+    assert chosen_storage() == ModalVolumeStorage("from-variable")
+    for folder in ("modal", "modal:renders", tmp_path / "modal:" / "renders"):
+        assert isinstance(storage_named(folder), LocalFolderStorage)
+
+
 def test_only_one_module_of_the_package_builds_a_storage() -> None:
     modules = {
         path.relative_to(PACKAGE).as_posix(): ast.parse(path.read_text())
@@ -75,5 +89,5 @@ def test_only_one_module_of_the_package_builds_a_storage() -> None:
         )
     )
 
-    assert {"LocalFolderStorage", "AzureBlobStorage"} <= storages
+    assert {"LocalFolderStorage", "AzureBlobStorage", "ModalVolumeStorage"} <= storages
     assert builds_one == ["core/storage_setting.py"]

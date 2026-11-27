@@ -15,9 +15,11 @@ import urllib.request
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import modal
 import pytest
 from azure.core.credentials import AccessToken
 
@@ -26,7 +28,9 @@ from blendercloud.core import azure_storage
 from blendercloud.core.azure_storage import AzureBlobStorage
 from blendercloud.core.live_blender import HELLO, LiveBlender
 from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.modal_storage import ModalVolumeStorage, NoLinkError
 from blendercloud.core.storage import Storage
+from blendercloud.core.storage_setting import storage_named
 from blendercloud.core.wire_formats import OFFICIAL
 
 BLENDER_OVERRIDE_VARIABLE = "BLENDERCLOUD_BLENDER"
@@ -84,6 +88,10 @@ TOKEN_CLAIMS = {
 }
 CLOUD_ACCOUNT_VARIABLE = "BLENDERCLOUD_TEST_AZURE_ACCOUNT"
 FOLDER = "folder"
+MODAL = "modal"
+MODAL_TEST_NAME = "blendercloud-test-"
+MODAL_LEFTOVER_AFTER = timedelta(hours=1)
+NO_LINKS_YET = ["test_link_serves_the_object"]
 AZURE_STORAGES = {
     "azure-key": "azure_storage_with_the_account_key",
     "azure-identity": "azure_storage_with_an_identity",
@@ -542,8 +550,37 @@ def azure_blob_storage(request: pytest.FixtureRequest) -> AzureBlobStorage:
     return request.getfixturevalue(AZURE_STORAGES[request.param])
 
 
-@pytest.fixture(params=[FOLDER, *AZURE_STORAGES])
+def remove_from_modal(name: str) -> None:
+    modal.Volume.objects.delete(name, allow_missing=True)
+    modal.Dict.objects.delete(name, allow_missing=True)
+
+
+@pytest.fixture(scope="session")
+def no_modal_leftovers() -> None:
+    old = datetime.now(UTC) - MODAL_LEFTOVER_AFTER
+    for kind in (modal.Volume, modal.Dict):
+        for leftover in kind.objects.list(created_before=old):
+            if leftover.name.startswith(MODAL_TEST_NAME):
+                remove_from_modal(leftover.name)
+
+
+@pytest.fixture
+def modal_volume_storage(
+    request: pytest.FixtureRequest, no_modal_leftovers: None
+) -> Iterator[ModalVolumeStorage]:
+    if request.node.originalname in NO_LINKS_YET:
+        request.applymarker(pytest.mark.xfail(raises=NoLinkError))
+    name = f"{MODAL_TEST_NAME}{uuid.uuid4().hex[:12]}"
+    yield storage_named(f"modal://{name}")
+    remove_from_modal(name)
+
+
+@pytest.fixture(
+    params=[FOLDER, *AZURE_STORAGES, pytest.param(MODAL, marks=pytest.mark.modal)]
+)
 def each_storage(request: pytest.FixtureRequest, tmp_path: Path) -> Storage:
     if request.param == FOLDER:
         return LocalFolderStorage(tmp_path / "storage")
+    if request.param == MODAL:
+        return request.getfixturevalue("modal_volume_storage")
     return request.getfixturevalue(AZURE_STORAGES[request.param])
