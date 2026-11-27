@@ -33,14 +33,26 @@ WHERE_BLENDER_LISTENS = """
 import gc
 import socket
 
+
+def waits_for_connections(found):
+    if not isinstance(found, socket.socket) or found.fileno() < 0:
+        return False
+    if found.type != socket.SOCK_STREAM:
+        return False
+    if found.family not in (socket.AF_INET, socket.AF_INET6):
+        return False
+    try:
+        found.getpeername()
+    except OSError:
+        return found.getsockname()[1] != 0
+    return False
+
+
 result = {
     "listening_on": sorted(
-        list(found.getsockname())
+        list(found.getsockname()[:2])
         for found in gc.get_objects()
-        if isinstance(found, socket.socket)
-        and found.fileno() >= 0
-        and found.type == socket.SOCK_STREAM
-        and found.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
+        if waits_for_connections(found)
     )
 }
 """

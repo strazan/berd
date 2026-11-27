@@ -83,6 +83,24 @@ NOT_FOUND = (
     "installed later."
 )
 NOT_SET_UP = "Not set up yet: {names}. Its line above says what to do."
+OPEN_BLENDER = (
+    "Open Blender ({way}) and start Cursor or Claude again. The AI client then {does}"
+)
+RENDERS = "sees and renders the scene that is open."
+RENDERS_HERE = (
+    "sees the scene that is open and renders it on this machine. A render on Modal "
+    "waits for Modal to be set up."
+)
+RENDERS_CYCLES_HERE = (
+    "sees the scene that is open and renders it on this machine when its render "
+    "engine is Cycles. A scene that renders with EEVEE or Workbench waits for what "
+    "the line EEVEE names, and a render on Modal for Modal to be set up."
+)
+RENDERS_NO_VIDEO = (
+    "sees the scene that is open, as its viewport and as a quick preview render. It "
+    "renders no video yet: on Modal that waits for Modal to be set up, and on this "
+    "machine for ffmpeg."
+)
 FROM_A_SHELL = (
     "In a shell, `bcloud up` starts the same Blender, and `bcloud look` and "
     "`bcloud python` see and change its scene: they find the workstation of this "
@@ -332,6 +350,17 @@ def check_of(output: str) -> dict[str, tuple[str, str]]:
             state, detail = check[name]
             check[name] = (state, f"{detail}\n{line}")
     return check
+
+
+def last_line(machine: Machine, does: str) -> str:
+    return OPEN_BLENDER.format(way=setup.way_to_open(machine.blender), does=does)
+
+
+def cannot_draw(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    machine.blender.with_name("nothing-to-draw-with").write_text(
+        f"Blender 5.2.5 LTS\n{NO_EGL}"
+    )
 
 
 def backups_of(path: Path) -> list[Path]:
@@ -614,10 +643,7 @@ def test_without_a_terminal_nobody_is_asked_to_sign_in_and_the_rest_is_set_up(
         "skipped",
     }
     assert output.endswith(
-        f"\n\n{NOT_SET_UP.format(names='Modal')}\n"
-        f"Open Blender ({setup.way_to_open(machine.blender)}) and start Cursor "
-        "or Claude again. "
-        "The AI client then sees and renders the scene that is open.\n"
+        f"\n\n{NOT_SET_UP.format(names='Modal')}\n{last_line(machine, RENDERS_NO_VIDEO)}\n"
     )
 
 
@@ -1291,6 +1317,139 @@ def test_machine_with_a_display_is_not_told_of_the_commands_of_a_workstation(
     assert "bcloud up" not in output
 
 
+@pytest.mark.parametrize("has_ffmpeg", [False, True])
+@pytest.mark.parametrize(
+    "token",
+    [
+        IN_THE_ENVIRONMENT,
+        IN_THE_CONFIG,
+        replace(IN_THE_CONFIG, accepted=None, problem="No network."),
+    ],
+)
+def test_machine_with_a_token_is_told_that_the_client_renders_with_or_without_ffmpeg(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    token: Token,
+    has_ffmpeg: bool,
+) -> None:
+    machine.modal.token = token
+    if has_ffmpeg:
+        machine.tool("ffmpeg", "#!/bin/sh\n")
+
+    assert bcloud_setup() == 0
+
+    output = capsys.readouterr().out
+    assert check_of(output)["ffmpeg"][0] == ("ok" if has_ffmpeg else "skipped")
+    assert output.endswith(f"\n\n{last_line(machine, RENDERS)}\n")
+
+
+def test_machine_without_a_token_that_has_ffmpeg_is_told_it_renders_on_this_machine(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.modal.token = NO_TOKEN
+    machine.tool("ffmpeg", "#!/bin/sh\n")
+
+    assert bcloud_setup() == 1
+
+    assert capsys.readouterr().out.endswith(
+        f"\n\n{NOT_SET_UP.format(names='Modal')}\n{last_line(machine, RENDERS_HERE)}\n"
+    )
+
+
+def test_machine_without_a_token_and_without_ffmpeg_is_told_that_no_video_renders_yet(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.modal.token = NO_TOKEN
+
+    assert bcloud_setup() == 1
+
+    output = capsys.readouterr().out
+    assert check_of(output)["ffmpeg"][0] == "skipped"
+    assert output.endswith(
+        f"\n\n{NOT_SET_UP.format(names='Modal')}\n"
+        f"{last_line(machine, RENDERS_NO_VIDEO)}\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("has_ffmpeg", "does"), [(True, RENDERS_HERE), (False, RENDERS_NO_VIDEO)]
+)
+def test_token_that_modal_refuses_promises_no_more_than_no_token_does(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    has_ffmpeg: bool,
+    does: str,
+) -> None:
+    machine.modal.token = replace(
+        IN_THE_CONFIG, accepted=False, problem="Token not found"
+    )
+    if has_ffmpeg:
+        machine.tool("ffmpeg", "#!/bin/sh\n")
+
+    assert bcloud_setup() == 1
+
+    assert capsys.readouterr().out.splitlines()[-1] == last_line(machine, does)
+
+
+def test_machine_without_a_token_whose_blender_cannot_draw_is_promised_cycles_alone(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    machine.modal.token = NO_TOKEN
+    machine.tool("ffmpeg", "#!/bin/sh\n")
+    cannot_draw(machine, monkeypatch)
+
+    assert bcloud_setup() == 1
+
+    output = capsys.readouterr().out
+    assert check_of(output)["EEVEE"][0] == "skipped"
+    assert output.splitlines()[-1] == last_line(machine, RENDERS_CYCLES_HERE)
+
+
+def test_blender_that_cannot_draw_changes_nothing_where_no_video_renders_anyway(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    machine.modal.token = NO_TOKEN
+    cannot_draw(machine, monkeypatch)
+
+    assert bcloud_setup() == 1
+
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        last_line(machine, RENDERS_NO_VIDEO)
+    )
+
+
+def test_blender_that_cannot_draw_changes_nothing_for_a_machine_that_renders_on_modal(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    machine.tool("ffmpeg", "#!/bin/sh\n")
+    cannot_draw(machine, monkeypatch)
+
+    assert bcloud_setup() == 0
+
+    output = capsys.readouterr().out
+    assert check_of(output)["EEVEE"][0] == "skipped"
+    assert output.splitlines()[-1] == last_line(machine, RENDERS)
+
+
+def test_another_part_that_is_missing_leaves_the_promise_of_a_render_as_it_is(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.cursor_config.parent.mkdir()
+    machine.cursor_config.write_text("{")
+
+    assert bcloud_setup() == 1
+
+    assert capsys.readouterr().out.endswith(
+        f"\n\n{NOT_SET_UP.format(names='Cursor')}\n{last_line(machine, RENDERS)}\n"
+    )
+
+
 @pytest.mark.parametrize("variable", ["DISPLAY", "WAYLAND_DISPLAY"])
 def test_machine_with_a_display_is_told_to_open_blender(
     machine: Machine,
@@ -1654,10 +1813,7 @@ def test_blender_with_nothing_to_draw_with_is_named_with_the_libraries_and_fails
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(sys, "platform", "linux")
-    machine.blender.with_name("nothing-to-draw-with").write_text(
-        f"Blender 5.2.5 LTS\n{NO_EGL}"
-    )
+    cannot_draw(machine, monkeypatch)
 
     assert bcloud_setup() == 0
 
