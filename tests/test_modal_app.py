@@ -557,7 +557,7 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
         assert storage.files.root == tmp_path / "renders"
     assert in_job_process[1] == "job-a"
     assert in_worker[1:] == ("job-a", Chunk(1, 2))
-    assert started_chunks(in_worker[0], "job-a") == {Chunk(1, 2)}
+    assert set(started_chunks(in_worker[0], "job-a")) == {Chunk(1, 2)}
     assert worker.with_those_options.calls == [
         (renders, "job-a", 1, 2, handed),
         (renders, "job-a", 3, 4, handed),
@@ -726,7 +726,7 @@ def test_job_whose_chunk_no_worker_takes_fails_at_the_start_limit_and_names_the_
             WIDE_SPEC.chunks(),
             tasks={"5.2.5": worker},
             clock=clock,
-            started=lambda: {Chunk(1, 2)},
+            started=lambda: {Chunk(1, 2): 0.0},
             start_minutes=2,
         )
 
@@ -756,7 +756,7 @@ def test_job_whose_workers_all_started_renders_past_the_start_limit(
         WIDE_SPEC.chunks(),
         tasks={"5.2.5": worker},
         clock=clock,
-        started=lambda: set(WIDE_SPEC.chunks()),
+        started=lambda: dict.fromkeys(WIDE_SPEC.chunks(), 0.0),
         start_minutes=2,
     )
 
@@ -769,15 +769,15 @@ def test_job_whose_workers_all_started_renders_past_the_start_limit(
     ("started", "reaches_the_limit"),
     [
         (None, True),
-        (lambda: {Chunk(1, 1), Chunk(2, 2), Chunk(3, 3)}, True),
-        (set, False),
+        (lambda: {Chunk(1, 1): 0.0, Chunk(2, 2): 0.0, Chunk(3, 3): 0.0}, True),
+        (dict, False),
     ],
     ids=["nobody tells", "all started", "none started"],
 )
 def test_worker_that_has_not_started_on_its_chunk_is_not_counted_as_cost(
     storage: CountsListings,
     no_pause: None,
-    started: Callable[[], set[Chunk]] | None,
+    started: Callable[[], dict[Chunk, float]] | None,
     reaches_the_limit: bool,
 ) -> None:
     spec = replace(WIDE_SPEC, frame_end=3, chunk_size=1, max_cost=0.1)
@@ -805,6 +805,40 @@ def test_worker_that_has_not_started_on_its_chunk_is_not_counted_as_cost(
     else:
         assert render() == [[], [], []]
         assert 3000 < clock.now < 4000
+
+
+def test_chunks_that_end_before_the_job_process_sees_their_start_are_counted_as_cost(
+    storage: CountsListings, no_pause: None
+) -> None:
+    spec = replace(WIDE_SPEC, frame_end=400, chunk_size=1, max_workers=1, max_cost=0.01)
+    clock = SetClock()
+    a_second_each = TakesTime(rounds=1, clock=clock, seconds_a_round=1)
+
+    def seen_only_once_they_have_ended() -> dict[Chunk, float]:
+        still_running = [call.arguments for call in a_second_each.running]
+        return {
+            Chunk(*call[2:4]): 0.9
+            for call in a_second_each.calls
+            if call not in still_running
+        }
+
+    with pytest.raises(
+        JobFailedError, match=re.escape("reached its cost limit of $0.01")
+    ):
+        render_on_workers(
+            storage,
+            "job-a",
+            None,
+            spec,
+            spec.chunks(),
+            tasks={"5.2.5": a_second_each},
+            clock=clock,
+            started=seen_only_once_they_have_ended,
+        )
+
+    assert chunk_start.LOOK_SECONDS > 1
+    assert 400 * JOB_SECOND < 0.01 < 400 * (JOB_SECOND + 0.9 * worker_second(None))
+    assert 30 < len(a_second_each.calls) < 60
 
 
 def test_job_process_fails_a_job_whose_chunks_no_worker_marks_as_started(
@@ -1297,7 +1331,7 @@ def test_worker_writes_that_it_started_on_its_chunk_before_it_renders(
     started_when_it_renders = []
 
     def render(storage: Storage, job_id: str, chunk: Chunk, **settings: Any) -> list:
-        started_when_it_renders.append(started_chunks(storage, job_id))
+        started_when_it_renders.append(set(started_chunks(storage, job_id)))
         return []
 
     rendered_chunk(storage, "job-a", Chunk(3, 4), render)
@@ -1988,7 +2022,7 @@ def test_job_given_to_the_deployed_app_renders_on_its_workers_and_ends_with_a_vi
     assert job_status(modal_volume_storage, job_id) == JobStatus(JobState.DONE, 4, 4)
     stored = [found.key for found in modal_volume_storage.list(job_prefix(job_id))]
     assert closed_key(job_id) in stored
-    assert started_chunks(modal_volume_storage, job_id) == set(spec.chunks())
+    assert set(started_chunks(modal_volume_storage, job_id)) == set(spec.chunks())
     modal_volume_storage.get_file(video_key(job_id), tmp_path / "render.mp4")
     assert probe_video(tmp_path / "render.mp4")["nb_read_frames"] == "4"
 
@@ -2139,7 +2173,7 @@ def test_job_whose_cut_off_worker_on_modal_cannot_start_fails_at_the_start_limit
         "within 0.5 minutes of its call, so the job was stopped."
     )
     assert 30 <= time.monotonic() - began < 60
-    assert started_chunks(storage, job_id) == set()
+    assert started_chunks(storage, job_id) == {}
 
 
 @pytest.mark.modal
