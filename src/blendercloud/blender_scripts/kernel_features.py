@@ -163,6 +163,7 @@ def add_caustics(scene: bpy.types.Scene) -> Switch:
 
 
 def add_hair(scene: bpy.types.Scene, curve_type: str) -> Switch:
+    # In a scene of ribbons, poly curves render as thick hair and the others as ribbons.
     curves = bpy.data.hair_curves.new("Hair")
     curves.add_curves([len(STRAND)])
     curves.points.foreach_set("position", [axis for point in STRAND for axis in point])
