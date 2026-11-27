@@ -29,6 +29,7 @@ from blendercloud import blender_executable, blender_scripts, workstation
 from blendercloud.backends import modal_app
 from blendercloud.backends.modal_app import APP_NAME
 from blendercloud.backends.modal_expiry import STORAGES
+from blendercloud.backends.modal_registers import registers_of
 from blendercloud.backends.modal_sweep import REGISTER
 from blendercloud.core import azure_storage, modal_storage
 from blendercloud.core.azure_storage import AzureBlobStorage
@@ -868,6 +869,8 @@ def mounted_volume_storage(
 def stop_modal_app(name: str) -> None:
     with contextlib.suppress(NotFoundError):
         modal.App.lookup(name).stop()
+    for register in registers_of(name):
+        modal.Dict.objects.delete(register, allow_missing=True)
 
 
 @pytest.fixture

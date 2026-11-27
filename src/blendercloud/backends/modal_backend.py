@@ -44,6 +44,7 @@ from blendercloud.backends.modal_expiry import (
 )
 from blendercloud.backends.modal_jobs import STOP_JOBS, jobs_not_ended, not_ended_on
 from blendercloud.backends.modal_prices import NoPriceError, gpu_second
+from blendercloud.backends.modal_registers import registers_of
 from blendercloud.backends.modal_sweep import Register, register_named
 from blendercloud.core.blender_lock import pinned_blenders
 from blendercloud.core.job import JobError, JobSpec, JobStatus
@@ -129,8 +130,8 @@ class ModalBackend:
     answer_seconds: float = ANSWER_SECONDS
     deploy_seconds: float = DEPLOY_SECONDS
     keep_days: float = DEFAULT_KEEP_DAYS
-    open_register: Callable[[], Register] = register_named
-    open_storages: Callable[[], Storages] = storages_named
+    open_register: Callable[[], Register] | None = None
+    open_storages: Callable[[], Storages] | None = None
     start_minutes: float = DEFAULT_START_MINUTES
 
     def check(self, job: JobSpec) -> None:
@@ -243,8 +244,8 @@ class ModalBackend:
         return f"Modal did not answer within {self.answer_seconds:g} seconds"
 
     def _start(self, job_id: str) -> Any:
-        self.open_register()[job_id] = self.storage
-        self.open_storages()[self.storage] = self.keep_days
+        self._register()[job_id] = self.storage
+        self._storages()[self.storage] = self.keep_days
         job_process = self.find_function(self.app, JOB_PROCESS)
         return with_its_volume(job_process, self.storage).spawn(
             self.storage, job_id, self.gpu, self.start_minutes
@@ -265,6 +266,16 @@ class ModalBackend:
                 f"`bcloud cancel {job_id}`."
             )
         return "The job is cancelled, so nothing renders."
+
+    def _register(self) -> Register:
+        if self.open_register is not None:
+            return self.open_register()
+        return register_named(registers_of(self.app)[0])
+
+    def _storages(self) -> Storages:
+        if self.open_storages is not None:
+            return self.open_storages()
+        return storages_named(registers_of(self.app)[1])
 
     def _with_limits(self, job: JobSpec) -> JobSpec:
         return replace(job, max_workers=self.max_workers, max_cost=self.max_cost)
@@ -319,7 +330,7 @@ class ModalBackend:
     def _check_no_job_is_in_flight(self, deployed: DeployedApp | None) -> None:
         if deployed is None:
             return
-        not_ended = self._ask(lambda: jobs_not_ended(self.open_register()))
+        not_ended = self._ask(lambda: jobs_not_ended(self._register()))
         if not_ended:
             raise CannotRunJobError(
                 f"{not_ended_on(self.app, list(not_ended))} The app was built from "

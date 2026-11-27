@@ -23,10 +23,16 @@ from blendercloud.backends.job_process import (
     closed_key,
     open_job,
 )
-from blendercloud.backends.modal_app import SWEEP, chunk_task_name, with_its_volume
+from blendercloud.backends.modal_app import (
+    APP_NAME,
+    SWEEP,
+    chunk_task_name,
+    with_its_volume,
+)
 from blendercloud.backends.modal_backend import ModalBackend
 from blendercloud.backends.modal_call import call_key
 from blendercloud.backends.modal_expiry import EXPIRY_STARTED, storages_named
+from blendercloud.backends.modal_registers import registers_of
 from blendercloud.backends.modal_sweep import (
     NEVER_STARTED,
     STARTING,
@@ -320,6 +326,32 @@ def test_call_runs_is_gone_or_cannot_be_told(
     answer: BaseException | None, state: CallState
 ) -> None:
     assert state_of(CallStandIn(answer, None)) is state
+
+
+@pytest.mark.modal
+def test_sweep_on_modal_called_as_its_schedule_calls_it_sweeps_the_registers_of_its_own_app(
+    deployed_app: str, modal_volume_storage: ModalVolumeStorage
+) -> None:
+    storage = modal_volume_storage
+    closed = open_job(storage, SPEC)
+    storage.put(closed_key(closed), b"")
+    jobs, storages = registers_of(deployed_app)
+    register_named(jobs)[closed] = storage
+
+    def of_the_workspace() -> set[str]:
+        real = set(registers_of(APP_NAME))
+        return {found.name for found in modal.Dict.objects.list()} & real
+
+    before = of_the_workspace()
+
+    swept = modal.Function.from_name(deployed_app, SWEEP).remote()
+
+    assert (jobs, storages) == (f"{deployed_app}-jobs", f"{deployed_app}-storages")
+    assert swept["forgotten"] == [closed]
+    assert list(register_named(jobs).keys()) == []
+    started = storages_named(storages).get(EXPIRY_STARTED)
+    assert abs(datetime.now(UTC) - started) < timedelta(minutes=5)
+    assert of_the_workspace() == before
 
 
 @pytest.mark.modal
