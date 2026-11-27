@@ -130,6 +130,8 @@ from blendercloud.core.modal_storage import (
 from blendercloud.core.storage import Storage, StoredObject
 from blendercloud.worker.render_chunk import RenderError, render_chunk, scene_key
 
+from .test_stitch import png
+
 SNAPSHOT_ID = "launch-20261127"
 OTHER_BLENDER_VERSION = "4.5.0"
 GPU = "RTX-PRO-6000"
@@ -202,6 +204,10 @@ if [ ! -e "$0.failed" ]; then
 fi
 exec {ffmpeg} "$@"
 """
+
+
+def a_frame() -> bytes:
+    return png((90, 90, 90))
 
 
 class CountsListings(LocalFolderStorage):
@@ -621,6 +627,27 @@ def test_job_process_copies_the_snapshot_into_the_job_before_a_worker_is_asked_f
     assert len(worker.asked_for) == 1
 
 
+def test_job_process_removes_what_its_workers_left_aside_once_the_job_is_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage = ModalVolumeStorage("renders")
+    done = []
+    monkeypatch.setattr(
+        job_process,
+        "run_job",
+        lambda storage, job_id, work: done.append(("closed", storage, job_id)),
+    )
+    monkeypatch.setattr(
+        modal_app,
+        "remove_what_workers_left_aside",
+        lambda storage, job_id: done.append(("removed", storage, job_id)),
+    )
+
+    run_job_on_workers(storage, "job-a", tasks={})
+
+    assert done == [("closed", storage, "job-a"), ("removed", storage, "job-a")]
+
+
 def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
     spec: JobSpec,
     tmp_path: Path,
@@ -648,9 +675,14 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
         lambda storage, job_id, work: given.append((storage, job_id, work)),
     )
     monkeypatch.setattr(
+        modal_app, "remove_what_workers_left_aside", lambda storage, job_id: None
+    )
+    monkeypatch.setattr(
         modal_app,
         "stitch_staged",
-        lambda storage, job_id, ffmpeg, staged_video_key: given.append(storage),
+        lambda storage, job_id, ffmpeg, staged_video_key, tell, frames_from, fetched: (
+            given.extend([frames_from, storage])
+        ),
     )
 
     def render(
@@ -686,6 +718,7 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
     assert snapshots.readlink() == tmp_path / "renders" / "jobs" / "job-a" / "snapshots"
     for storage in (in_job_process[0], given[-1]):
         assert storage == MountedVolumeStorage(renders, storage.files)
+    assert given[-2] is renders
     for storage in (in_job_process[0], in_worker[0], given[-1]):
         assert storage.files.root == tmp_path / "renders"
     assert in_job_process[1] == "job-a"
@@ -1176,6 +1209,32 @@ def test_job_whose_estimate_is_above_its_cost_limit_stops_the_chunks_that_render
         "of $0.01, so the job was stopped."
     )
     assert status.estimated_cost > 0.01
+
+
+def test_job_with_a_gpu_is_estimated_at_the_price_of_its_gpu_and_its_stop_names_it(
+    storage: CountsListings, spec: JobSpec, no_pause: None
+) -> None:
+    many_frames = replace(
+        spec, frame_end=100_000, chunk_size=8, max_workers=2, max_cost=0.01
+    )
+    estimated = {}
+    for gpu in (None, GPU):
+        worker = WritesFrameTimes(rounds=1_000, stored_after=[4.0, 4.5, 5.0])
+        worker.with_options = lambda worker=worker, **options: worker
+        job_id = open_job(storage, replace(many_frames, gpu=gpu))
+        run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+        estimated[gpu] = job_status(storage, job_id)
+
+    assert estimated[GPU].last_error.startswith(
+        "The first 3 frames took 0.5 seconds each on workers with the GPU "
+        "RTX-PRO-6000. At that rate the whole job costs about "
+    )
+    assert estimated[None].last_error.startswith(
+        "The first 3 frames took 0.5 seconds each. At that rate"
+    )
+    dearer = estimated[GPU].estimated_cost / estimated[None].estimated_cost
+    assert 3.8 < dearer < worker_second(GPU) / worker_second(None) < 4.1
+    assert (estimated[GPU].gpu, estimated[None].gpu) == (GPU, None)
 
 
 def test_job_whose_chunks_write_no_frame_times_renders_without_an_estimate(
@@ -1704,6 +1763,38 @@ def test_worker_hands_the_render_the_claim_as_what_ends_its_job(
     rendered_chunk(storage, "job-a", Chunk(1, 2), render)
 
     assert handed == [["jobs/job-a/claim"]]
+
+
+def test_job_process_fetches_the_frames_while_its_chunks_render_and_none_again_after(
+    tmp_path: Path,
+    spec: JobSpec,
+    ffmpeg: Path,
+    probe_video: Callable[[Path], dict[str, Any]],
+) -> None:
+    storage = LocalFolderStorage(tmp_path / "storage")
+    through_requests = CountsReads(tmp_path / "storage")
+    job_id = open_job(storage, spec)
+    frames = [frame_key(job_id, frame) for frame in spec.frames]
+    read_while_it_rendered = []
+
+    def workers_render(spec: JobSpec, chunks: Sequence[Chunk]) -> list[list[int]]:
+        for key in frames:
+            storage.put(key, a_frame())
+        deadline = time.monotonic() + PROGRAM_SECONDS
+        while sorted(set(through_requests.read)) != frames:
+            assert time.monotonic() < deadline, "The frames were not fetched"
+            time.sleep(0.05)
+        read_while_it_rendered.extend(through_requests.read)
+        return [[] for _ in chunks]
+
+    staged = render_and_stitch(
+        storage, job_id, workers_render, ffmpeg, through_requests
+    )
+
+    assert sorted(read_while_it_rendered) == frames
+    assert through_requests.read == read_while_it_rendered
+    storage.get_file(staged, tmp_path / "render.mp4")
+    assert probe_video(tmp_path / "render.mp4")["nb_read_frames"] == "4"
 
 
 def test_job_process_outside_a_call_of_modal_writes_no_call(
@@ -2553,14 +2644,18 @@ def test_job_given_to_the_deployed_app_renders_on_its_workers_and_ends_with_a_vi
     scene_file: Path,
     probe_video: Callable[[Path], dict[str, Any]],
     tmp_path: Path,
+    leave_aside: Callable[[ModalVolumeStorage, str], str],
+    left_aside: Callable[[ModalVolumeStorage, str], list[str]],
 ) -> None:
     modal_volume_storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
     job_id = open_job(modal_volume_storage, spec)
+    leave_aside(modal_volume_storage, f"jobs/{job_id}")
 
     modal.Function.from_name(deployed_app, JOB_PROCESS).remote(
         modal_volume_storage, job_id
     )
 
+    assert left_aside(modal_volume_storage, f"jobs/{job_id}") == []
     assert job_status(modal_volume_storage, job_id) == JobStatus(JobState.DONE, 4, 4)
     stored = [found.key for found in modal_volume_storage.list(job_prefix(job_id))]
     assert closed_key(job_id) in stored

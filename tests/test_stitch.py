@@ -1,4 +1,6 @@
 import struct
+import threading
+import time
 import zlib
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -24,7 +26,13 @@ from blendercloud.core.job import (
 )
 from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.storage import Storage
-from blendercloud.worker.stitch import FRAME_PATTERN, StitchError, stitch
+from blendercloud.worker.stitch import (
+    FETCHED_AT_ONCE,
+    FRAME_PATTERN,
+    FetchedFrames,
+    StitchError,
+    stitch,
+)
 
 JOB_ID = "3f9a1c0b77e2"
 SPEC = JobSpec(
@@ -347,3 +355,109 @@ def test_stitch_after_the_bad_frame_is_replaced_finishes_the_job(
     stitched()
 
     assert status(storage) == JobStatus(JobState.DONE, 6, 6)
+
+
+class CountsReads(LocalFolderStorage):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.read: list[str] = []
+        self.reading = 0
+        self.most_at_once = 0
+        self.count = threading.Lock()
+
+    def get(self, key: str) -> bytes:
+        with self.count:
+            self.read.append(key)
+            self.reading += 1
+            self.most_at_once = max(self.most_at_once, self.reading)
+        try:
+            time.sleep(0.01)
+            return super().get(key)
+        finally:
+            with self.count:
+                self.reading -= 1
+
+
+def frames_read(storage: CountsReads) -> list[int]:
+    prefix = job_prefix(JOB_ID) + "frames/frame_"
+    return sorted(
+        int(key.removeprefix(prefix).removesuffix(".png"))
+        for key in storage.read
+        if key.startswith(prefix)
+    )
+
+
+def test_stitch_tells_when_it_starts_has_the_frames_the_video_and_stored_it(
+    storage: Storage, ffmpeg: Path
+) -> None:
+    add_job(storage)
+    told = []
+
+    stitch(storage, JOB_ID, ffmpeg=ffmpeg, tell=told.append)
+
+    assert told == [
+        "the video starts",
+        "the frames are fetched",
+        "the video is encoded",
+        "the video is stored",
+    ]
+
+
+def test_frames_are_fetched_several_at_once_and_each_only_once(
+    tmp_path: Path, ffmpeg: Path, probe_video: Callable[[Path], dict[str, Any]]
+) -> None:
+    storage = CountsReads(tmp_path / "storage")
+    spec = replace(SPEC, frame_end=40)
+    storage.put(spec_key(JOB_ID), spec.to_json().encode())
+    for frame in spec.frames:
+        storage.put(frame_key(JOB_ID, frame), png(RED))
+
+    key = stitch(storage, JOB_ID, ffmpeg=ffmpeg)
+
+    assert frames_read(storage) == list(spec.frames)
+    assert FETCHED_AT_ONCE == 8
+    assert 1 < storage.most_at_once <= 8
+    storage.get_file(key, tmp_path / "video.mp4")
+    assert probe_video(tmp_path / "video.mp4")["nb_read_frames"] == "40"
+
+
+def test_frames_fetched_before_the_stitch_are_not_fetched_again(
+    tmp_path: Path, ffmpeg: Path, probe_video: Callable[[Path], dict[str, Any]]
+) -> None:
+    storage = CountsReads(tmp_path / "storage")
+    add_job(storage)
+    fetched = FetchedFrames(tmp_path / "fetched")
+    fetched.directory.mkdir()
+    fetched.fetch(storage, JOB_ID, [1, 2, 3, 4])
+    storage.read.clear()
+
+    key = stitch(storage, JOB_ID, ffmpeg=ffmpeg, fetched=fetched)
+
+    assert frames_read(storage) == [5, 6]
+    storage.get_file(key, tmp_path / "video.mp4")
+    assert probe_video(tmp_path / "video.mp4")["nb_read_frames"] == "6"
+    assert sorted(path.name for path in fetched.directory.iterdir()) == [
+        frame_name(frame) for frame in SPEC.frames
+    ]
+
+
+def test_frame_that_was_bad_when_it_was_fetched_is_fetched_again_for_the_stitch(
+    tmp_path: Path, ffmpeg: Path
+) -> None:
+    storage = CountsReads(tmp_path / "storage")
+    add_job(storage)
+    whole = storage.get(frame_key(JOB_ID, 3))
+    storage.put(frame_key(JOB_ID, 3), whole[:-1])
+    fetched = FetchedFrames(tmp_path / "fetched")
+    fetched.directory.mkdir()
+    fetched.fetch(storage, JOB_ID, SPEC.frames)
+    assert sorted(fetched.unusable) == [3]
+
+    with pytest.raises(StitchError, match="frame 3 is a PNG image cut short"):
+        stitch(storage, JOB_ID, ffmpeg=NO_FFMPEG, fetched=fetched)
+    storage.put(frame_key(JOB_ID, 3), whole)
+    storage.read.clear()
+    stitch(storage, JOB_ID, ffmpeg=ffmpeg, fetched=fetched)
+
+    assert frames_read(storage) == [3]
+    assert fetched.unusable == {}

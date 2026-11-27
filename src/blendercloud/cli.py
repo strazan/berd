@@ -31,6 +31,7 @@ from blendercloud.backends.modal_app import PACKAGE, source_fingerprint
 from blendercloud.backends.modal_backend import (
     DEFAULT_MAX_COST,
     DEFAULT_MAX_WORKERS,
+    JOB_GPU,
     KEEP_DAYS_VARIABLE,
     MAX_COST_VARIABLE,
     MAX_WORKERS_VARIABLE,
@@ -161,6 +162,7 @@ def submit(options: argparse.Namespace) -> dict[str, Any]:
         options.max_cost,
         options.keep_days,
         options.start_minutes,
+        options.gpu,
     )
     return operations.submit(storage, backend, options.snapshot)
 
@@ -415,6 +417,15 @@ def add_render_commands(commands: Any) -> None:
             "minutes a chunk of a job on Modal may wait for a worker to start on "
             f"it before the job is stopped (default: ${START_MINUTES_VARIABLE}, "
             f"then {DEFAULT_START_MINUTES:g})"
+        ),
+    )
+    command.add_argument(
+        "--gpu",
+        action="store_true",
+        help=(
+            f"render a job on Modal on workers with a GPU, an {JOB_GPU}: for a "
+            "scene that renders with Cycles or EEVEE. It costs more a second and "
+            "far less a frame (default: workers without a GPU)"
         ),
     )
     command = add("status", status, "show how far a job is")

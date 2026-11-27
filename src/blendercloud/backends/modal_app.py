@@ -25,6 +25,7 @@ from blendercloud.backends.chunk_start import (
     started_chunks,
 )
 from blendercloud.backends.cost_limit import CostMeter
+from blendercloud.backends.frame_prefetch import frames_fetched_as_they_come
 from blendercloud.backends.job_estimate import (
     TEST_FRAMES,
     above_the_limit,
@@ -58,6 +59,7 @@ from blendercloud.backends.modal_expiry import (
     start_expiry_if_due,
     storages_named,
 )
+from blendercloud.backends.modal_left_aside import remove_what_workers_left_aside
 from blendercloud.backends.modal_links import WsgiApplication, serve_links
 from blendercloud.backends.modal_log import of_chunk, say
 from blendercloud.backends.modal_prices import container_second
@@ -97,6 +99,7 @@ from blendercloud.core.storage import Storage
 from blendercloud.core.storage_setting import on_its_mount, on_its_mount_alone
 from blendercloud.worker.render_chunk import JobEndedError, render_chunk
 from blendercloud.worker.render_chunk import has_ended as job_has_ended
+from blendercloud.worker.stitch import FetchedFrames
 
 PACKAGE = "blendercloud"
 APP_NAME = LINKS_APP
@@ -364,21 +367,33 @@ def render_and_stitch(
     job_id: str,
     render_chunks: RenderChunks,
     ffmpeg: Path | str = FFMPEG,
+    frames_from: Storage | None = None,
 ) -> str:
     spec = JobSpec.from_json(storage.get(spec_key(job_id)))
     chunks = spec.chunks()
-    results = render_chunks(spec, chunks)
-    for chunk, result in zip(chunks, results, strict=True):
-        if isinstance(result, Exception):
-            raise chunk_failed(chunk, ATTEMPTS, reason_of(result))
-    staged_video_key = new_staged_video_key(job_id)
-    for _ in range(ATTEMPTS):
-        try:
-            stitch_staged(storage, job_id, ffmpeg, staged_video_key)
-        except Exception as error:
-            failure = reason_of(error)
-        else:
-            return staged_video_key
+    with TemporaryDirectory() as folder:
+        fetched = FetchedFrames(Path(folder))
+        with frames_fetched_as_they_come(frames_from or storage, job_id, spec, fetched):
+            results = render_chunks(spec, chunks)
+        for chunk, result in zip(chunks, results, strict=True):
+            if isinstance(result, Exception):
+                raise chunk_failed(chunk, ATTEMPTS, reason_of(result))
+        staged_video_key = new_staged_video_key(job_id)
+        for _ in range(ATTEMPTS):
+            try:
+                stitch_staged(
+                    storage,
+                    job_id,
+                    ffmpeg,
+                    staged_video_key,
+                    partial(say, job_id),
+                    frames_from,
+                    fetched,
+                )
+            except Exception as error:
+                failure = reason_of(error)
+            else:
+                return staged_video_key
     raise stitch_failed(ATTEMPTS, failure)
 
 
@@ -511,7 +526,7 @@ def render_on_workers(
         )
         keep(estimates[0])
         if spec.max_cost is not None and estimates[0].cost > spec.max_cost:
-            raise above_the_limit(estimates[0], spec.max_cost)
+            raise above_the_limit(estimates[0], spec.max_cost, gpu)
 
     def each_round(running: int) -> None:
         if starts:
@@ -569,13 +584,14 @@ def run_job_on_workers(
                 say(job_id, CALL_ID_WRITTEN)
             if has_ended(here, job_id):
                 raise JobCancelledError
-            return render_and_stitch(here, job_id, render_chunks, ffmpeg)
+            return render_and_stitch(here, job_id, render_chunks, ffmpeg, storage)
         except InputCancellation as stopped:
             if is_cancelled(here, job_id):
                 raise JobCancelledError from stopped
             raise JobFailedError(STOPPED_ON_MODAL) from stopped
 
     job_process.run_job(here, job_id, work)
+    remove_what_workers_left_aside(storage, job_id)
 
 
 @app.function(
