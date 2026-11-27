@@ -1,0 +1,661 @@
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import uuid
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import replace
+from functools import partial
+from importlib.metadata import packages_distributions
+from pathlib import Path
+from typing import Any
+
+import modal
+import pytest
+from modal.exception import ImageBuildError, InputCancellation
+
+from blendercloud.backends import modal_app
+from blendercloud.backends.base import job_status
+from blendercloud.backends.job_process import (
+    JobCancelledError,
+    JobFailedError,
+    cancel_job,
+    closed_key,
+    open_job,
+    run_job,
+)
+from blendercloud.backends.modal_app import (
+    APP_NAME,
+    ATTEMPTS,
+    CHUNK_TASKS,
+    JOB_PROCESS,
+    KERNEL_CACHE,
+    REQUIREMENTS,
+    WORKER_PLATFORM,
+    chunk_task_name,
+    fetch_blender,
+    render_and_stitch,
+    render_on_workers,
+    run_job_on_workers,
+)
+from blendercloud.cli import main
+from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
+from blendercloud.core.job import (
+    Chunk,
+    JobSpec,
+    JobState,
+    JobStatus,
+    frames_prefix,
+    job_prefix,
+    video_key,
+)
+from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.modal_storage import ModalVolumeStorage
+from blendercloud.core.storage import StoredObject
+from blendercloud.worker.render_chunk import RenderError, render_chunk, scene_key
+
+SNAPSHOT_ID = "launch-20261127"
+OTHER_BLENDER_VERSION = "4.5.0"
+GPU = "RTX-PRO-6000"
+PROGRAM_SECONDS = 120
+DEPLOY_SECONDS = 600
+IMPORTED = """
+import json
+import sys
+
+import {module}
+
+print(json.dumps(sorted({{name.partition(".")[0] for name in sys.modules}})))
+"""
+DEPLOY = """
+import sys
+
+from blendercloud.cli import main
+
+sys.exit(main(["deploy"]))
+"""
+FAILS_ONCE = """#!/bin/sh
+if [ ! -e "$0.failed" ]; then
+    touch "$0.failed"
+    echo "The first attempt fails" >&2
+    exit 1
+fi
+exec {ffmpeg} "$@"
+"""
+
+
+class CountsListings(LocalFolderStorage):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.listed: list[str] = []
+
+    def list(self, prefix: str = "") -> Sequence[StoredObject]:
+        self.listed.append(prefix)
+        return super().list(prefix)
+
+
+class WorkerStandIn:
+    def __init__(self, results: Sequence[object] = (), options: Any = None) -> None:
+        self.results = list(results)
+        self.options = options
+        self.asked_for: list[dict[str, Any]] = []
+        self.with_those_options: WorkerStandIn | None = None
+        self.calls: list[tuple[list[tuple[Any, ...]], bool]] = []
+
+    def with_options(self, **options: Any) -> "WorkerStandIn":
+        self.asked_for.append(options)
+        self.with_those_options = WorkerStandIn(self.results, options)
+        return self.with_those_options
+
+    def starmap(
+        self, inputs: Sequence[tuple[Any, ...]], *, return_exceptions: bool
+    ) -> Iterator[object]:
+        self.calls.append((list(inputs), return_exceptions))
+        return iter(self.results)
+
+
+class RendersHere(WorkerStandIn):
+    def __init__(self, blender: Path) -> None:
+        super().__init__()
+        self.blender = blender
+
+    def starmap(
+        self, inputs: Sequence[tuple[Any, ...]], *, return_exceptions: bool
+    ) -> Iterator[object]:
+        return iter(
+            [
+                render_chunk(storage, job_id, Chunk(start, end), blender=self.blender)
+                for storage, job_id, start, end in inputs
+            ]
+        )
+
+
+class StoresTheFirstVideoThenFails(CountsListings):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.videos: list[str] = []
+
+    def put_file(self, key: str, source: Path) -> None:
+        super().put_file(key, source)
+        if key.endswith(".mp4"):
+            self.videos.append(key)
+            if len(self.videos) == 1:
+                raise OSError("The connection was lost")
+
+
+class CancelledWorker(WorkerStandIn):
+    def starmap(
+        self, inputs: Sequence[tuple[Any, ...]], *, return_exceptions: bool
+    ) -> Iterator[object]:
+        raise InputCancellation
+
+
+@pytest.fixture
+def storage(tmp_path: Path) -> CountsListings:
+    return CountsListings(tmp_path / "storage")
+
+
+@pytest.fixture
+def spec(blender_version: str) -> JobSpec:
+    return JobSpec(
+        snapshot_id=SNAPSHOT_ID,
+        blender_version=blender_version,
+        frame_start=1,
+        frame_end=4,
+        frame_rate=24,
+        chunk_size=2,
+    )
+
+
+@pytest.fixture
+def render_here(
+    storage: CountsListings, scene_file: Path, blender: Path
+) -> Callable[[str], modal_app.RenderChunks]:
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+
+    def rendering(job_id: str) -> modal_app.RenderChunks:
+        def render_chunks(blender_version: str, chunks: Sequence[Chunk]) -> list[Any]:
+            return [
+                render_chunk(storage, job_id, chunk, blender=blender)
+                for chunk in chunks
+            ]
+
+        return render_chunks
+
+    return rendering
+
+
+def answering(*results: object) -> modal_app.RenderChunks:
+    return lambda blender_version, chunks: list(results)
+
+
+def job_process_with(
+    storage: LocalFolderStorage,
+    job_id: str,
+    render_chunks: modal_app.RenderChunks,
+    ffmpeg: Path | str,
+) -> None:
+    run_job(
+        storage,
+        job_id,
+        partial(render_and_stitch, storage, job_id, render_chunks, ffmpeg),
+    )
+
+
+def test_job_process_renders_every_chunk_then_stitches_the_video(
+    storage: CountsListings,
+    spec: JobSpec,
+    render_here: Callable[[str], modal_app.RenderChunks],
+    ffmpeg: Path,
+    probe_video: Callable[[Path], dict[str, Any]],
+    tmp_path: Path,
+) -> None:
+    job_id = open_job(storage, spec)
+
+    job_process_with(storage, job_id, render_here(job_id), ffmpeg)
+
+    assert job_status(storage, job_id) == JobStatus(JobState.DONE, 4, 4)
+    storage.get_file(video_key(job_id), tmp_path / "render.mp4")
+    assert probe_video(tmp_path / "render.mp4")["nb_read_frames"] == "4"
+    assert closed_key(job_id) in [stored.key for stored in storage.list()]
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        (RenderError("Blender exited with status 1:\nno scene"), "Blender exited"),
+        (TimeoutError(), "TimeoutError"),
+    ],
+)
+def test_chunk_that_failed_on_every_attempt_fails_the_job_with_its_frames_and_reason(
+    storage: CountsListings, spec: JobSpec, failure: Exception, reason: str
+) -> None:
+    job_id = open_job(storage, spec)
+
+    job_process_with(storage, job_id, answering([1, 2], failure), "no-ffmpeg-is-run")
+
+    status = job_status(storage, job_id)
+    assert status.state is JobState.FAILED
+    assert status.last_error.startswith(
+        f"Rendering frames 3 to 4 failed, attempt {ATTEMPTS} of {ATTEMPTS}: {reason}"
+    )
+    assert frames_prefix(job_id) not in storage.listed
+
+
+def test_stitch_that_keeps_failing_is_tried_three_times_then_fails_the_job(
+    storage: CountsListings, spec: JobSpec, ffmpeg: Path
+) -> None:
+    job_id = open_job(storage, spec)
+
+    job_process_with(storage, job_id, answering([], []), ffmpeg)
+
+    assert job_status(storage, job_id) == JobStatus(
+        JobState.FAILED,
+        0,
+        4,
+        "Stitching the video failed, attempt 3 of 3: "
+        "4 of 4 frames are missing: 1, 2, 3, 4",
+    )
+    assert storage.listed.count(frames_prefix(job_id)) == ATTEMPTS == 3
+
+
+def test_job_on_workers_is_stitched_with_the_given_ffmpeg_and_a_failed_stitch_is_tried_again(
+    storage: CountsListings,
+    spec: JobSpec,
+    scene_file: Path,
+    blender: Path,
+    ffmpeg: Path,
+    tmp_path: Path,
+) -> None:
+    fails_once = tmp_path / "ffmpeg-that-fails-once"
+    fails_once.write_text(FAILS_ONCE.format(ffmpeg=ffmpeg))
+    fails_once.chmod(0o755)
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    job_id = open_job(storage, spec)
+
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={spec.blender_version: RendersHere(blender)},
+        ffmpeg=fails_once,
+    )
+
+    assert job_status(storage, job_id) == JobStatus(JobState.DONE, 4, 4)
+    assert fails_once.with_name(f"{fails_once.name}.failed").exists()
+
+
+def test_every_stitch_attempt_of_a_job_stages_its_video_under_the_same_key(
+    tmp_path: Path,
+    spec: JobSpec,
+    scene_file: Path,
+    blender: Path,
+    ffmpeg: Path,
+) -> None:
+    storage = StoresTheFirstVideoThenFails(tmp_path / "storage")
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    job_id = open_job(storage, spec)
+
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={spec.blender_version: RendersHere(blender)},
+        ffmpeg=ffmpeg,
+    )
+
+    assert job_status(storage, job_id) == JobStatus(JobState.DONE, 4, 4)
+    assert len(storage.videos) == 2
+    assert len(set(storage.videos)) == 1
+    assert [
+        stored.key
+        for stored in storage.list(job_prefix(job_id))
+        if stored.key.endswith(".mp4")
+    ] == [video_key(job_id)]
+
+
+def test_chunks_go_to_the_worker_of_the_blender_version_without_a_gpu(
+    storage: CountsListings,
+) -> None:
+    failure = RenderError("no scene")
+    worker = WorkerStandIn([[1, 2], failure])
+    other = WorkerStandIn()
+    tasks = {"5.2.5": worker, OTHER_BLENDER_VERSION: other}
+
+    results = render_on_workers(
+        storage, "job-a", None, "5.2.5", [Chunk(1, 2), Chunk(3, 4)], tasks=tasks
+    )
+
+    assert results == [[1, 2], failure]
+    assert worker.calls == [
+        ([(storage, "job-a", 1, 2), (storage, "job-a", 3, 4)], True)
+    ]
+    assert worker.asked_for == []
+    assert other.calls == []
+
+
+def test_gpu_of_a_job_is_asked_of_the_worker_for_that_job_only(
+    storage: CountsListings,
+) -> None:
+    worker = WorkerStandIn([[1, 2]])
+
+    results = render_on_workers(
+        storage, "job-a", GPU, "5.2.5", [Chunk(1, 2)], tasks={"5.2.5": worker}
+    )
+
+    assert results == [[1, 2]]
+    assert worker.asked_for == [{"gpu": GPU}]
+    assert worker.calls == []
+    assert worker.with_those_options.calls == [([(storage, "job-a", 1, 2)], True)]
+
+
+def test_job_process_asks_for_no_gpu_unless_it_is_given_one(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    worker = WorkerStandIn([[], []])
+    job_id = open_job(storage, spec)
+
+    run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+
+    assert worker.asked_for == []
+    assert len(worker.calls) == 1
+
+
+def test_job_process_given_a_gpu_asks_the_worker_for_it(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    worker = WorkerStandIn([[], []])
+    job_id = open_job(storage, spec)
+
+    run_job_on_workers(storage, job_id, GPU, tasks={spec.blender_version: worker})
+
+    assert worker.asked_for == [{"gpu": GPU}]
+    assert worker.calls == []
+    assert len(worker.with_those_options.calls) == 1
+
+
+def test_job_for_a_blender_version_without_a_worker_fails_and_names_the_versions(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    worker = WorkerStandIn()
+    job_id = open_job(storage, replace(spec, blender_version=OTHER_BLENDER_VERSION))
+
+    run_job_on_workers(storage, job_id, tasks={"5.3.0": worker, "5.2.5": worker})
+
+    assert job_status(storage, job_id) == JobStatus(
+        JobState.FAILED,
+        0,
+        4,
+        f"The job needs Blender {OTHER_BLENDER_VERSION}, and this app has workers "
+        "for Blender 5.2.5, 5.3.0 only.",
+    )
+    assert worker.calls == []
+
+
+def test_job_process_that_modal_cancels_publishes_nothing_and_closes_the_job(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    job_id = open_job(storage, spec)
+    cancel_job(storage, job_id)
+
+    run_job_on_workers(storage, job_id, tasks={spec.blender_version: CancelledWorker()})
+
+    assert job_status(storage, job_id) == JobStatus(JobState.CANCELLED, 0, 4)
+    assert closed_key(job_id) in [stored.key for stored in storage.list()]
+
+
+def test_cancelled_call_ends_the_work_as_a_cancelled_job() -> None:
+    with pytest.raises(JobCancelledError):
+        render_on_workers(
+            LocalFolderStorage(Path("unused")),
+            "job-a",
+            None,
+            "5.2.5",
+            [Chunk(1, 2)],
+            tasks={"5.2.5": CancelledWorker()},
+        )
+
+
+def test_missing_worker_is_a_failure_of_the_job_not_an_unexpected_error() -> None:
+    with pytest.raises(JobFailedError):
+        render_on_workers(
+            LocalFolderStorage(Path("unused")), "job-a", None, "5.2.5", [], tasks={}
+        )
+
+
+def test_app_has_one_worker_for_each_blender_the_lock_pins_for_linux() -> None:
+    pinned = [blender.version for blender in pinned_blenders(WORKER_PLATFORM)]
+
+    assert sorted(CHUNK_TASKS) == sorted(pinned)
+    assert pinned
+    assert chunk_task_name("5.2.5") == "render_chunk_blender_5_2_5"
+    assert len({chunk_task_name(version) for version in ("5.2.5", "5.3.0")}) == 2
+
+
+@pytest.fixture
+def archive(tmp_path: Path) -> Path:
+    tree = tmp_path / "tree" / "blender-test"
+    tree.mkdir(parents=True)
+    executable = tree / "blender"
+    executable.write_text("#!/bin/sh\necho 'Blender 9.9.9'\n")
+    executable.chmod(0o755)
+    path = tmp_path / f"blender-test-{uuid.uuid4().hex}.tar.xz"
+    with tarfile.open(path, "w:xz") as tar:
+        tar.add(tree, arcname=tree.name)
+    return path
+
+
+def fetch(blender: PinnedBlender, folder: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["sh", "-c", fetch_blender(blender, str(folder))],
+        capture_output=True,
+        text=True,
+        timeout=PROGRAM_SECONDS,
+    )
+
+
+def test_image_takes_blender_from_the_first_source_that_matches_the_pinned_sha256(
+    archive: Path, tmp_path: Path
+) -> None:
+    tampered = tmp_path / "tampered" / archive.name
+    tampered.parent.mkdir()
+    tampered.write_bytes(b"not the pinned archive")
+    missing = tmp_path / "missing" / archive.name
+    blender = PinnedBlender(
+        version="9.9.9",
+        archive=archive.name,
+        sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),
+        urls=(missing.as_uri(), tampered.as_uri(), archive.as_uri()),
+    )
+
+    fetched = fetch(blender, tmp_path / "opt" / "blender")
+
+    assert fetched.returncode == 0, fetched.stderr
+    assert fetched.stdout.splitlines()[-1] == "Blender 9.9.9"
+    assert (tmp_path / "opt" / "blender" / "blender").is_file()
+    assert not Path("/tmp", archive.name).exists()
+
+
+def test_image_does_not_build_when_no_source_matches_the_pinned_sha256(
+    archive: Path, tmp_path: Path
+) -> None:
+    blender = PinnedBlender(
+        version="9.9.9",
+        archive=archive.name,
+        sha256="0" * 64,
+        urls=(archive.as_uri(), archive.as_uri()),
+    )
+
+    fetched = fetch(blender, tmp_path / "opt" / "blender")
+    Path("/tmp", archive.name).unlink(missing_ok=True)
+
+    assert fetched.returncode != 0
+    assert not (tmp_path / "opt").exists()
+
+
+def modules_after(program: str, folder: Path) -> set[str]:
+    listed = subprocess.run(
+        [sys.executable, "-I", "-c", program],
+        cwd=folder,
+        capture_output=True,
+        text=True,
+        timeout=PROGRAM_SECONDS,
+        check=True,
+    )
+    return set(json.loads(listed.stdout))
+
+
+def test_worker_and_job_process_import_only_what_their_images_have(
+    tmp_path: Path,
+) -> None:
+    with_the_app = modules_after(IMPORTED.format(module=modal_app.__name__), tmp_path)
+    with_modal_alone = modules_after(IMPORTED.format(module="modal"), tmp_path)
+    installed = packages_distributions()
+
+    beyond_modal = {
+        name
+        for name in with_the_app - with_modal_alone
+        if name in installed and name != "blendercloud"
+    }
+
+    assert beyond_modal == set(REQUIREMENTS) == {"zstandard"}
+
+
+def test_kernel_cache_of_the_gpu_has_a_folder_of_its_own() -> None:
+    assert KERNEL_CACHE.startswith("/var/cache/")
+    assert not KERNEL_CACHE.startswith(modal_app.BLENDER_FOLDER)
+
+
+def test_help_names_the_deploy_command(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        main(["--help"])
+
+    assert "deploy" in capsys.readouterr().out
+
+
+def test_deploy_puts_the_app_under_the_given_name_and_tells_what_is_in_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deployed_as = []
+    monkeypatch.setattr(
+        modal_app.app, "deploy", lambda *, name: deployed_as.append(name)
+    )
+
+    deployed = modal_app.deploy("render-farm")
+
+    assert deployed_as == ["render-farm"]
+    assert deployed == {
+        "app": "render-farm",
+        "job_process": "run_job",
+        "workers": {
+            blender.version: chunk_task_name(blender.version)
+            for blender in pinned_blenders(WORKER_PLATFORM)
+        },
+    }
+    assert JOB_PROCESS == "run_job"
+    assert APP_NAME == "blendercloud"
+
+
+def test_deploy_prints_what_it_deployed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    deployed = {"app": APP_NAME, "job_process": JOB_PROCESS, "workers": {}}
+    monkeypatch.setattr(modal_app, "deploy", lambda: deployed)
+
+    status = main(["deploy"])
+
+    assert status == 0
+    assert json.loads(capsys.readouterr().out) == deployed
+
+
+def test_deploy_that_modal_refuses_exits_1_with_what_modal_said(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def image_does_not_build() -> dict[str, Any]:
+        raise ImageBuildError("Image build for im-1 failed.", "im-1")
+
+    monkeypatch.setattr(modal_app, "deploy", image_does_not_build)
+
+    status = main(["deploy"])
+
+    captured = capsys.readouterr()
+    assert status == 1
+    assert captured.out == ""
+    assert captured.err == "bcloud deploy: Image build for im-1 failed.\n"
+
+
+def test_deploy_without_a_modal_token_exits_1_and_names_the_variables_to_set(
+    tmp_path: Path,
+) -> None:
+    without_a_token = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith("MODAL_")
+    }
+
+    completed = subprocess.run(
+        [sys.executable, "-c", DEPLOY],
+        cwd=tmp_path,
+        env={**without_a_token, "HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=PROGRAM_SECONDS,
+    )
+
+    assert completed.returncode == 1
+    assert completed.stdout == ""
+    assert completed.stderr.startswith(
+        "bcloud deploy: Modal took no token from this machine. Set MODAL_TOKEN_ID "
+        "and MODAL_TOKEN_SECRET to a token of the workspace the app is to run in. "
+        "Modal said: Token missing."
+    )
+
+
+@pytest.fixture
+def deployed_app() -> Iterator[str]:
+    name = f"{APP_NAME}-test-{uuid.uuid4().hex[:12]}"
+    modal_app.deploy(name)
+    try:
+        yield name
+    finally:
+        modal.App.lookup(name).stop()
+
+
+@pytest.mark.modal
+def test_deploy_leaves_the_job_process_and_a_worker_for_each_pinned_blender(
+    deployed_app: str,
+) -> None:
+    deployed = modal_app.deploy(deployed_app)
+
+    assert deployed == {
+        "app": deployed_app,
+        "job_process": JOB_PROCESS,
+        "workers": {
+            version: chunk_task_name(version) for version in sorted(CHUNK_TASKS)
+        },
+    }
+    for function in (JOB_PROCESS, *deployed["workers"].values()):
+        modal.Function.from_name(deployed_app, function).hydrate()
+
+
+@pytest.mark.modal
+def test_job_given_to_the_deployed_app_renders_on_its_workers_and_ends_with_a_video(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    scene_file: Path,
+    probe_video: Callable[[Path], dict[str, Any]],
+    tmp_path: Path,
+) -> None:
+    modal_volume_storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    job_id = open_job(modal_volume_storage, spec)
+
+    modal.Function.from_name(deployed_app, JOB_PROCESS).remote(
+        modal_volume_storage, job_id
+    )
+
+    assert job_status(modal_volume_storage, job_id) == JobStatus(JobState.DONE, 4, 4)
+    stored = [found.key for found in modal_volume_storage.list(job_prefix(job_id))]
+    assert closed_key(job_id) in stored
+    modal_volume_storage.get_file(video_key(job_id), tmp_path / "render.mp4")
+    assert probe_video(tmp_path / "render.mp4")["nb_read_frames"] == "4"

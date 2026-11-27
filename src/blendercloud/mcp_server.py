@@ -11,6 +11,7 @@ from mcp.server.fastmcp import FastMCP, Image
 from mcp.types import ToolAnnotations
 
 from blendercloud import operations
+from blendercloud.backends.local import local_backend
 from blendercloud.core.look import Mode
 from blendercloud.core.look import look as look_at_blender
 from blendercloud.core.snapshot import PreflightError
@@ -109,7 +110,7 @@ def save_snapshot(project: str | None = None, force: bool = False) -> dict[str, 
 @on_a_thread
 def submit_render(snapshot_id: str) -> dict[str, Any]:
     storage = chosen_storage()
-    return operations.submit(storage, operations.local_backend(storage), snapshot_id)
+    return operations.submit(storage, local_backend(storage), snapshot_id)
 
 
 @server.tool(
@@ -152,7 +153,7 @@ def fetch_video(
 @on_a_thread
 def cancel_job(job_id: str) -> dict[str, Any]:
     storage = chosen_storage()
-    return operations.cancel(operations.local_backend(storage), job_id)
+    return operations.cancel(local_backend(storage), job_id)
 
 
 def run() -> None:

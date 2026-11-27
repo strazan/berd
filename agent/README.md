@@ -154,7 +154,7 @@ That block is for a Blender on the same machine as the AI client. For a Blender 
 }
 ```
 
-`BLENDERCLOUD_STORAGE` in the same place names the folder for snapshots, frames and videos. Without it they go to `blendercloud` in the home directory.
+`BLENDERCLOUD_STORAGE` in the same place names the storage for snapshots, frames and videos: a folder, or `modal://<name>` for a [Modal Volume](../README.md#modal-volume). Without it they go to the folder `blendercloud` in the home directory.
 
 ## Render flow
 
