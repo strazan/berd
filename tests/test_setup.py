@@ -1231,6 +1231,194 @@ def test_machine_with_another_blender_gets_the_pinned_one_beside_it(
     assert not broken.exists()
 
 
+SKIPPED_BLENDER = (
+    "skipped",
+    "not installed: this machine has no display and renders on Modal. For a "
+    "render on this machine: bcloud blender install",
+)
+
+
+@pytest.fixture
+def only_modal(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> Machine:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("DISPLAY")
+    monkeypatch.delenv("BLENDERCLOUD_STORAGE", raising=False)
+    machine.modal.kept = SAME_IN_THE_CONFIG
+    return machine
+
+
+def a_mac(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+
+def a_linux_with_a_display(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+
+
+def no_token(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    machine.modal.token = NO_TOKEN
+
+
+def a_token_modal_could_not_be_asked_about(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    machine.modal.token = replace(IN_THE_CONFIG, accepted=None, problem="No network.")
+
+
+def a_token_no_server_of_a_client_finds(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    machine.modal.kept = NOT_IN_THE_CONFIG
+
+
+def a_storage_folder_in_the_shell(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("BLENDERCLOUD_STORAGE", "~/renders")
+
+
+def a_storage_folder_for_the_server_of_cursor(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = {**SERVER, "env": {"BLENDERCLOUD_STORAGE": "/srv/renders"}}
+    machine.cursor_config.parent.mkdir()
+    machine.cursor_config.write_text(
+        json.dumps({"mcpServers": {"blendercloud": entry}})
+    )
+
+
+def a_storage_folder_for_the_server_of_claude_code(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = {**SERVER, "env": {"BLENDERCLOUD_STORAGE": "/srv/renders"}}
+    machine.claude_code_config.write_text(
+        json.dumps({"mcpServers": {"blendercloud": entry}})
+    )
+
+
+def a_client_configuration_that_cannot_be_read(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    machine.desktop_config.parent.mkdir(parents=True)
+    machine.desktop_config.write_text("{")
+
+
+def test_machine_with_no_display_that_renders_on_modal_downloads_no_blender(
+    only_modal: Machine,
+    pinned_archive: PinnedBlender,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert bcloud_setup() == 0
+
+    captured = capsys.readouterr()
+    check = check_of(captured.out)
+    assert "Downloading" not in captured.err
+    installed = blender_executable.install_root().rglob("*")
+    assert [path for path in installed if path.is_file()] == []
+    assert only_modal.blenders_started() == []
+    assert captured.out.splitlines()[1] == (
+        "Skipped Blender: this machine has no display and renders on Modal"
+    )
+    assert check["Blender"] == SKIPPED_BLENDER
+    assert "Blender add-on" not in check
+    assert check["MCP server"][0] == "ok"
+    assert servers_in(only_modal.cursor_config) == {"blendercloud": SERVER}
+    assert captured.out.endswith(
+        "\n\nThis machine has no display, so nobody can open Blender on it. Start "
+        "Cursor or Claude again. The AI client then gets a Blender on Modal with "
+        "the tool start_workstation, which costs money while it runs; the "
+        "render-flow skill says when and how.\n"
+    )
+
+
+@pytest.mark.parametrize("storage", [None, "modal://scenes"])
+def test_token_in_modals_config_and_a_modal_volume_leave_the_blender_out_as_well(
+    only_modal: Machine,
+    pinned_archive: PinnedBlender,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    storage: str | None,
+) -> None:
+    only_modal.modal.token = IN_THE_CONFIG
+    if storage:
+        monkeypatch.setenv("BLENDERCLOUD_STORAGE", storage)
+    bcloud_setup()
+    first = capsys.readouterr()
+
+    assert bcloud_setup() == 0
+
+    second = capsys.readouterr()
+    assert check_of(first.out)["Blender"] == SKIPPED_BLENDER
+    assert check_of(second.out) == check_of(first.out)
+    assert "Downloading" not in first.err + second.err
+
+
+@pytest.mark.parametrize(
+    "machine_that_uses_a_blender",
+    [
+        a_mac,
+        a_linux_with_a_display,
+        no_token,
+        a_token_modal_could_not_be_asked_about,
+        a_token_no_server_of_a_client_finds,
+        a_storage_folder_in_the_shell,
+        a_storage_folder_for_the_server_of_cursor,
+        a_storage_folder_for_the_server_of_claude_code,
+        a_client_configuration_that_cannot_be_read,
+    ],
+)
+def test_every_other_machine_still_downloads_the_pinned_blender(
+    only_modal: Machine,
+    pinned_archive: PinnedBlender,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    machine_that_uses_a_blender: Callable[[Machine, pytest.MonkeyPatch], None],
+) -> None:
+    machine_that_uses_a_blender(only_modal, monkeypatch)
+
+    bcloud_setup()
+
+    captured = capsys.readouterr()
+    check = check_of(captured.out)
+    installed = executable_of(pinned_archive, blender_executable.install_root())
+    assert f"Downloading {pinned_archive.urls[0]}\n" in captured.err
+    assert f"Installed Blender 5.2.5: {installed}\n" in captured.out
+    assert check["Blender"] == ("ok", f"5.2.5, {installed}")
+    assert check["Blender add-on"] == ("ok", f"enabled, in {only_modal.addon}")
+
+
+def test_pinned_blender_that_is_there_already_is_found_and_gets_its_addon(
+    only_modal: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert bcloud_setup() == 0
+
+    output = capsys.readouterr().out
+    check = check_of(output)
+    assert f"Found Blender 5.2.5: {only_modal.blender}\n" in output
+    assert f"Installed {only_modal.addon}\n" in output
+    assert check["Blender"] == ("ok", f"5.2.5, {only_modal.blender}")
+    assert check["Blender add-on"] == ("ok", f"enabled, in {only_modal.addon}")
+
+
+def test_blender_named_in_the_environment_is_taken_where_none_would_be_downloaded(
+    only_modal: Machine,
+    pinned_archive: PinnedBlender,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    theirs = program(tmp_path / "their blender" / "blender", BLENDER)
+    monkeypatch.setenv(blender_executable.BLENDER_VARIABLE, str(theirs))
+
+    assert bcloud_setup() == 0
+
+    captured = capsys.readouterr()
+    check = check_of(captured.out)
+    assert "Downloading" not in captured.err
+    assert check["Blender"] == ("ok", f"5.2.5, {theirs}")
+    assert check["Blender add-on"] == ("ok", f"enabled, in {only_modal.addon}")
+
+
 def test_blender_that_does_not_start_is_passed_over(
     machine: Machine,
     pinned_archive: PinnedBlender,
