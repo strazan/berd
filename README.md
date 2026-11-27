@@ -40,7 +40,7 @@ Every command prints one JSON object and exits 0. When it cannot do its work it 
 | `--output FILE` | `preview` | `blendercloud-previews/<job id>_frame_0001.jpg` in the temporary directory | Where the JPEG is written |
 | `--expires-in MINUTES` | `video` | 60 | How long the link stays valid. A link into a storage folder is a `file://` address and does not expire |
 
-`bcloud snapshot` talks to the Blender that `look` talks to: it must be open with the MCP add-on enabled, on the port in `BLENDER_MCP_PORT` (default 9876). When the pre-flight check finds an error, the command prints every finding, saves nothing and exits 1.
+`bcloud snapshot` talks to the Blender that `look` talks to: it must be open with an MCP add-on enabled, on the port in `BLENDER_MCP_PORT` (default 9876). [`bcloud blender addon`](#the-add-on-of-bcloud) puts the add-on of `bcloud` into Blender. When the pre-flight check finds an error, the command prints every finding, saves nothing and exits 1.
 
 `bcloud submit` refuses a job that cannot finish, before anything is written or started:
 
@@ -162,6 +162,25 @@ bcloud blender install
 - **It starts the Blender it installed** with `--version`. When that Blender does not start, the command exits 1 with what Blender said. On Linux it then names the system libraries Blender loads and the `apt-get` line that installs them on Debian and Ubuntu. That line needs root, which the command never asks for. Blender stays installed, and a second run checks it again.
 - **macOS.** The build is a disk image. The command mounts it with `hdiutil`, without showing it in Finder, copies `Blender.app` out with `ditto` and detaches it. Both tools are part of macOS. This path has not run on a Mac yet: the tests run it against stand-ins for the two tools.
 - **Not installed:** ffmpeg, and a Blender for Windows.
+
+### The add-on of `bcloud`
+
+`look`, `run_python` and `bcloud snapshot` reach the Blender that is open through an add-on that listens on a port of the machine. `bcloud` brings one of its own:
+
+```bash
+bcloud blender addon
+```
+
+- **What it does.** It installs the add-on `blendercloud` in Blender and switches it on, through Blender's own command for extensions (`blender --command extension install-file`). The add-on is three files of the package: a manifest and two scripts. Nothing is downloaded.
+- **Which Blender.** The one `--blender` names, or else the one `bcloud` renders with: `BLENDERCLOUD_BLENDER`, then the Blender that `bcloud blender install` installed, then `blender` on `PATH`. Blender keeps add-ons per user and per version, in its own settings folder, so every Blender of that version on the machine has it afterwards.
+- **What the add-on does.** A Blender with a window listens on `127.0.0.1`, on the port in `BLENDER_MCP_PORT` (default 9876), from its start. It runs the Python that `bcloud` sends there and answers with the result, in the format of the MCP add-on of Blender Lab. It needs no online access in Blender's preferences, since it reaches nothing outside the machine. A Blender in the background, such as the one that renders a job, does not listen.
+- **A port that is taken.** When another Blender, or another MCP add-on in the same Blender, holds the port, the add-on says so once in Blender's console and tries again every two seconds. `bcloud` works with whichever add-on answers on the port.
+- **What it prints.** One JSON object: `blender` (the executable), `addon` (the folder the add-on is in) and `changed`. It then exits 0. When Blender does not take the add-on, the command exits 1 with what Blender said.
+- **A second run does nothing**, and prints `changed` as `false`. The command starts Blender in the background to ask which add-ons it has, about a second, and installs only when the add-on is missing, switched off, or not the one this `bcloud` ships. So after an update of `bcloud`, the same command updates the add-on.
+- **A Blender that is open** while the command runs has the add-on from its next start.
+- **Switching it off.** In Blender, under Preferences, Add-ons, as any add-on. The port closes at once.
+- **Whoever can connect to the port runs Python as the user.** That is every program of this machine, and no other machine: the port is open on `127.0.0.1` only. The MCP add-ons of Blender Lab and of `mcp-for-blender` work the same way. A request has to start with the JSON itself, which a web page cannot send: a browser puts the lines of HTTP first.
+- **Licence.** Blender refuses an extension whose manifest names no licence. The manifest names GPL-3.0-or-later, the licence of Blender, whose Python API the two scripts import.
 
 ## Preview page
 
@@ -404,7 +423,7 @@ bcloud deploy
 }
 ```
 
-The first deploy builds the images on Modal, which took 45 s when it was tried. After that a deploy takes about 2 s and replaces the app. A deployed app costs nothing until a job runs. It works the same from a checkout and from an installed `bcloud`.
+The first deploy builds the images on Modal, which took 45 s when it was tried. After that a deploy takes about 2 s and replaces the app. A deployed app runs nothing until a job is submitted, except [the sweep](#the-sweep): a few seconds every five minutes, which costs about a cent a day. It works the same from a checkout and from an installed `bcloud`.
 
 - **A deploy stamps the app** with two tags: `blendercloud-version`, the version of the package that deployed it, and `blender-versions`, the Blender versions it has workers for, joined by `_`. Anyone with the token reads them without starting anything: `modal.App.lookup("blendercloud").get_tags()`. A version such as `0.2.0+local` is stamped as `0.2.0`, because a tag takes no plus sign. An app that was deployed before the stamp existed has no tags.
 - **A deploy while jobs render.** Modal replaces the app without stopping it. Tried on a small app of the same shape, where one call hands its inputs to a worker function, two at a time:
@@ -418,6 +437,7 @@ The first deploy builds the images on Modal, which took 45 s when it was tried. 
 | --- | --- | --- |
 | `run_job` | `storage`, `job_id`, `gpu=None` | The process of one job. It hands the chunks of the job to the worker of the job's Blender version, as many at a time as the job has workers, then stitches the video and ends the job through `job_process.run_job`. It returns nothing; the job's state is in storage |
 | `render_chunk_blender_<version>`, one for each Blender version the lock pins for Linux | `storage`, `job_id`, `start`, `end` | One chunk: `render_chunk` with the Blender of its image. It returns the frames it stored |
+| `sweep` | `register="blendercloud-jobs"` | [The sweep](#the-sweep). Modal runs it every 5 minutes; it stops and ends jobs that would otherwise be left as they are. It returns the ids of the jobs it left, forgot, stopped and ended |
 | `links` | A web address, not called by name | Serves one object of a [Modal Volume storage](#modal-volume) for each [link](#links-to-objects-in-a-modal-volume) that storage signed. `blendercloud.backends.modal_links` is the WSGI application behind it |
 
 - **The storage is an argument.** The app builds no storage. Whoever starts `run_job` passes a `Storage`, and `run_job` passes it on to the workers. So the storage must pickle, and must work inside a Modal container, which holds no token of its own but may use the workspace. The [Modal Volume storage](#modal-volume) does both.
@@ -428,7 +448,9 @@ The first deploy builds the images on Modal, which took 45 s when it was tried. 
 - **Workers.** At most 10 containers of a worker function run at once for the jobs of one Volume: Modal keeps the containers that mount one Volume apart from those that mount another. Each job keeps to [its own number](#limits-of-a-job). A worker may use 20 cores, which is the limit Modal sets for a function that asks for 4; `modal_app.py` writes it out because the cost of a job is counted with it. A container leaves 2 seconds after its last chunk. The job process starts each chunk as a call of its own and asks every half second which have ended (`blendercloud.backends.chunk_calls`). A call that has not ended answers with Python's `TimeoutError`, so a worker passes a `TimeoutError` of its own on as `ChunkTimedOutError`, which fails the chunk like any other error.
 - **Links.** The function `links` runs on a quarter of a core without Blender or ffmpeg. At most 2 containers serve 4 requests each at once, and a container leaves 60 seconds after its last request.
 - **A deploy sends Modal nothing about a git checkout.** Modal's client asks git, in the folder a deploy runs in, for the commit, the branch, the author's name and e-mail and the address of `origin`, and sends them along; an address with a token in it would go with them. For the time of the deploy `GIT_DIR` points at an empty folder, so git finds no repository and Modal's history of the app shows no commit. Starting a workstation with `bcloud up` deploys nothing, and Modal's client asks git nothing for it.
-- **Cancel.** When Modal cancels the call of `run_job`, the job process stops the chunks it started, since Modal does not stop them by itself. It then publishes nothing and writes `closed`, as on the local backend. A call that is cancelled before the process started, or whose container is killed, writes nothing; the Modal backend writes `closed` itself once Modal has taken the cancel, and the job is `cancelled` either way once `cancel_job` has run.
+- **A job stops on the mark in storage alone.** The job process looks for the end of its job in storage before it hands out the first chunk, and every 5 seconds while chunks render. When the job was cancelled, or ended by anything else, it stops the chunks it started, publishes nothing and writes `closed`. So a job can be stopped by `cancel_job` whatever became of the process that submitted it, and it needs no call on Modal to be cancelled. The watch does not run while the video is stitched; a cancelled job gets no video all the same, because its claim is taken.
+- **The job process writes the id of its own call** to `jobs/<job id>/modal-call` when it starts, so the id is there even when the submitter never wrote it.
+- **Cancel.** When Modal cancels the call of `run_job`, the job process stops the chunks it started, since Modal does not stop them by itself. It then publishes nothing and writes `closed`, as on the local backend. If nobody cancelled the job in storage, so that the call was cancelled on Modal itself or ran into its time limit, the job is `failed` and says so. A call that is cancelled before the process started, or whose container is killed, writes nothing; the Modal backend writes `closed` itself once Modal has taken the cancel, and the job is `cancelled` either way once `cancel_job` has run.
 
 **The GPU is a setting of each job.** The workers are deployed without a GPU. `run_job(storage, job_id, gpu="RTX-PRO-6000")` runs the chunks of that one job on containers with that GPU, and `gpu=None`, the default, on CPU containers. Nothing is deployed again to switch.
 
@@ -437,7 +459,7 @@ The first deploy builds the images on Modal, which took 45 s when it was tried. 
 - **Not built yet: a chunk that fails when OptiX is missing.** A GPU container whose Blender finds no GPU renders on the CPU, and `rendered_on` in the status of the job says so. Failing instead waits for the first measurement on a GPU.
 - **The kernel cache has a place and nothing in it.** The first render on a GPU compiles the OptiX kernels, which can take minutes, and every new container would compile them again. The worker image tells the NVIDIA driver to keep them under `/var/cache/blendercloud/kernels` (`OPTIX_CACHE_PATH`). Nothing fills that folder and no Volume is mounted there. The first GPU run has to show whether the driver uses the folder, how long a cold start is, and whether the cache belongs in the image or on a Volume.
 
-The tests in `tests/test_modal_app.py` run the job process with stand-ins for the workers, so they need no Modal. Three tests carry the marker `modal`. Each deploys the app under a name of its own, `blendercloud-test-` and 12 hex digits, and stops it afterwards. One checks that the functions are there. One deploys from a git checkout and looks at every request the client sends for the commit, branch, author and remote address of that checkout. The third gives the app a job of four small frames on a [Modal Volume storage](#modal-volume) and expects the video; it starts `run_job` without the mount, so the job process goes through the SDK and the workers work on the mount. It starts three containers for a few seconds, without a GPU, which costs a fraction of a cent.
+The tests in `tests/test_modal_app.py` run the job process with stand-ins for the workers, so they need no Modal. Five tests carry the marker `modal`. Each deploys the app under a name of its own, `blendercloud-test-` and 12 hex digits, and stops it afterwards. One checks that the functions are there. One deploys from a git checkout and looks at every request the client sends for the commit, branch, author and remote address of that checkout. The third gives the app a job of four small frames on a [Modal Volume storage](#modal-volume) and expects the video; it starts `run_job` without the mount, so the job process goes through the SDK and the workers work on the mount. It starts three containers for a few seconds, without a GPU, which costs a fraction of a cent. The fourth starts two jobs as a submitter would that stopped before it wrote their calls, one of them with the Volume mounted, cancels them in storage and nowhere else, one before its first frame and one while it renders, and expects both to end as `cancelled` and the frames to stop. Its jobs have a cost limit of $0.008, so they end by themselves whatever happens. The fifth has a worker render two frames with the Volume mounted, cancels the job from outside, and expects that worker to refuse the next chunk.
 
 ### The Modal backend
 
@@ -467,9 +489,9 @@ The machine that submits needs neither Blender nor ffmpeg: `--blender`, `--ffmpe
 - Two people with different versions of `bcloud` share one app: the newer one. Nothing checks that an older `bcloud` still fits a newer app.
 
 - **`check`** reads the stamp of the app, which starts no container, and deploys nothing. Where `submit` will deploy, the job can run if this `bcloud` pins the Blender version of the job. Otherwise `check` asks Modal whether the app has the job process and a worker with that version. What it refuses says what to do: for a snapshot of a Blender that Modal has no worker for, `Modal has no worker with Blender 4.5.0, which saved the snapshot. A snapshot renders with the version that saved it. Save the snapshot from a Blender that Modal renders with: 5.2.5.`
-- **`submit`** deploys the app if the table above says so, writes the job to storage, starts `run_job` of the app with the storage and the job id, with the Volume mounted, and returns at once: 2 to 3 seconds when it was tried, without a deploy. If the deploy fails, no job is written. It keeps the id of that call as `jobs/<job id>/modal-call`. If Modal does not start the call, the job is cancelled and the command says that nothing renders.
+- **`submit`** deploys the app if the table above says so, writes the job to storage, puts it into the register of [the sweep](#the-sweep), starts `run_job` of the app with the storage and the job id, with the Volume mounted, and returns at once: 2 to 3 seconds when it was tried, without a deploy. If the deploy fails, no job is written. It keeps the id of that call as `jobs/<job id>/modal-call`, and so does the job process when it starts, so a submit that stops between the two leaves a job that can still be cancelled. If Modal does not start the call, the job is cancelled and the command says that nothing renders.
 - **`status`** is computed from storage, as for every backend, so `bcloud status` asks nothing of the app.
-- **`cancel`** marks the job cancelled in storage, which is final, then has Modal cancel the call, which stops its workers too, then writes `closed`. Frames that a worker was rendering can still arrive for a few seconds: when it was tried, the last one came 2 seconds later. A job that has its result is left alone. If Modal cannot be reached, the job is cancelled all the same, and the command says that the call may still render and to cancel again; cancelling again stops it.
+- **`cancel`** marks the job cancelled in storage, which is final, then has Modal cancel the call, which stops its workers too, then writes `closed`. Frames that a worker was rendering can still arrive for a few seconds: when it was tried, the last one came 2 seconds later. A job that has its result is left alone. If Modal cannot be reached, the job is cancelled all the same, and the command says that the call may still render and to cancel again; the job process sees the mark in storage within 5 seconds and stops by itself. A job without a recorded call, whose process has not started yet, is marked and nothing more: the process stops at its start.
 - **No GPU.** The backend has a `gpu` setting that it hands to `run_job`, and nothing sets it: `backend_for` gives a backend without one, so every job of `bcloud` renders on CPU containers. A GPU would be counted against the cost limit at its list price. See [the Modal app](#the-modal-app) on what a GPU needs first.
 - **The app has a fixed name**, `blendercloud`. `ModalBackend(storage, app=...)` names another, which the tests use. `MODAL_ENVIRONMENT` picks another environment of the workspace, for the app and for the Volume together.
 - **Errors.** `ModalBackendError` is an `OSError`. Whatever else the Modal client raises in a command is printed as one line as well: `bcloud submit: Could not connect to the Modal server.`
@@ -565,6 +587,29 @@ With the workstation named, `bcloud snapshot` and the tool `save_snapshot` save 
 `tests/test_workstation_blender.py` runs `WorkstationBlender` against the pinned Blender with a window on the machine of the tests, with a stand-in for the sandbox that runs each command on that machine, and a folder in the place of the Volume. One test with the marker `modal` does the same against a sandbox of half a core and a Volume, which it removes afterwards.
 
 The start command of the sandbox is tested on the machine of the tests: `tests/test_workstation.py` runs it with a real Xvfb and the pinned Blender, with stand-ins for `x11vnc` and `websockify`, so it needs `Xvfb` on `PATH` (`sudo apt-get install xvfb`) and runs on Linux only. `bcloud up` and `bcloud down` are tested with stand-ins for Modal. Two tests carry the marker `modal`: each starts a sandbox of half a core in an app named `blendercloud-test-` and 12 hex digits, for under half a minute, and stops the app afterwards.
+
+#### The sweep
+
+A job on Modal could be left in a wrong state for good in two ways: its call ends without a word, so that it reads `rendering` for ever, or it is cancelled in storage while no process is there to close it. The function `sweep` of the app puts both right. Modal runs it every 5 minutes.
+
+`ModalBackend.submit` puts every job into a register: a Modal Dict named `blendercloud-jobs`, from job id to the storage of the job. The sweep goes through it (`blendercloud.backends.modal_sweep`):
+
+| The job | The sweep |
+| --- | --- |
+| Is closed, or its storage no longer holds it | Forgets it: takes it out of the register |
+| Is cancelled in storage and not closed | Has Modal cancel its call, writes `closed`, forgets it. If Modal does not take the cancel, the job stays for the next sweep |
+| Is not ended, and its call runs | Leaves it |
+| Is not ended, and its call is gone: cancelled on Modal, its app stopped, at its time limit, or failed | Ends it as `failed` with `The process of the job on Modal stopped before the job had ended: it was cancelled there, its app was stopped, or it ran into its time limit. Submit the snapshot again.`, writes `closed`, forgets it |
+| Has no call 5 minutes after it was written | Ends it as `failed`: no call for it was started |
+
+- **A call is gone** when Modal answers for it with anything but "not ended yet". When Modal cannot be asked, the job is left for the next sweep, so a network that fails ends no job.
+- **A cancel still wins.** The sweep ends a job with the same claim as the job process, so a job that was cancelled in the same moment is `cancelled`, not `failed`.
+- **A job process that is alive needs no sweep to stop**: it looks at storage itself every 5 seconds. The sweep is for the jobs whose process is gone or never came.
+- **The register is one for an environment of the workspace**, whatever the name of the app, and the sweep of any app may sweep any job in it: what it does to a job is right whoever does it. The tests pass a register of their own.
+- **A stopped app sweeps nothing.** Its jobs are ended by the first sweep after the next `bcloud deploy`. Modal drops an entry of the register 7 days after it was last read.
+- **What it costs.** A sweep with an empty register took 0.3 s. Six of them in one container of 50 seconds cost $0.00012. Modal starts a container for each scheduled run, which stays for some seconds, so a day of 288 sweeps costs about a cent.
+
+The sweep is tested in `tests/test_modal_sweep.py` with stand-ins for the calls. One test there carries the marker `modal`: it submits two jobs with a cost limit of $0.004, cancels the call of one on Modal and cancels the other through the backend, runs the sweep, and expects the first to be `failed` with the sentence above, both to be closed and the register to be empty. It renders nothing.
 
 #### Limits of a job
 
