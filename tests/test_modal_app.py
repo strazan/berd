@@ -2531,7 +2531,7 @@ def test_worker_on_modal_reaches_the_folder_of_its_job_and_nothing_else_of_the_w
             attempts = {
                 "its folder": lambda: sorted(
                     file.relative_to(folder).as_posix()
-                    for file in folder.rglob("*")
+                    for file in (folder / "jobs/a").rglob("*")
                     if file.is_file()
                 ),
                 "another job of its Volume": lambda: (
@@ -2543,6 +2543,10 @@ def test_worker_on_modal_reaches_the_folder_of_its_job_and_nothing_else_of_the_w
                 "a file beside its folder": lambda: (
                     (folder / "beside-its-folder").write_bytes(b"from the worker")
                     and None
+                ),
+                "beside its folder": lambda: sorted(
+                    path.relative_to(folder).as_posix()
+                    for path in [*folder.iterdir(), *(folder / "jobs").iterdir()]
                 ),
                 "commit": lambda: self.handed.commit(),
                 "reload": lambda: self.handed.reload(),
@@ -2606,6 +2610,7 @@ def test_worker_on_modal_reaches_the_folder_of_its_job_and_nothing_else_of_the_w
             "another job of its Volume": not_there.format("jobs/b/job.json"),
             "a snapshot of its Volume": not_there.format("snapshots/s/scene.blend"),
             "a file beside its folder": None,
+            "beside its folder": ["beside-its-folder", "jobs", "jobs/a"],
             "commit": None,
             "reload": None,
             "its Volume by name": refused,
