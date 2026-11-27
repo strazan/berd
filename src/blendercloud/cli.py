@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, get_args
 
 import modal
+from modal.exception import AuthError
 
 from blendercloud import (
     blender_addon,
@@ -39,6 +40,7 @@ from blendercloud.backends.modal_expiry import DEFAULT_KEEP_DAYS
 from blendercloud.core.job import JobError, frame_name
 from blendercloud.core.live_blender import BlenderError
 from blendercloud.core.look import Mode
+from blendercloud.core.modal_sign_in import not_signed_in
 from blendercloud.core.snapshot import PreflightError, SnapshotError
 from blendercloud.core.storage import InvalidKeyError, ObjectNotFoundError
 from blendercloud.core.storage_setting import (
@@ -195,6 +197,9 @@ def video(options: argparse.Namespace) -> dict[str, Any]:
 def report(name: str, verb: Verb, options: argparse.Namespace) -> int:
     try:
         result = verb(options)
+    except AuthError as error:
+        print(f"bcloud {name}: {not_signed_in(error)}", file=sys.stderr)
+        return 1
     except (
         OperationError,
         JobError,

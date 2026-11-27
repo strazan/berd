@@ -223,7 +223,7 @@ backend.cancel(job_id)
 bcloud deploy
 ```
 
-`bcloud deploy` puts the app, named `blendercloud`, into the Modal workspace of the token in `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, and prints what it deployed:
+`bcloud deploy` puts the app, named `blendercloud`, into the Modal workspace of [the Modal token of the machine](README.md#where-a-job-renders), and prints what it deployed:
 
 ```json
 {

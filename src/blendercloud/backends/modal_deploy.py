@@ -20,6 +20,7 @@ from blendercloud.backends.modal_jobs import (
     stops_them,
 )
 from blendercloud.backends.modal_sweep import register_named
+from blendercloud.core.modal_sign_in import not_signed_in
 from blendercloud.core.storage import Storage
 from blendercloud.core.time_limit import TookTooLongError, within
 
@@ -118,12 +119,7 @@ def run(options: argparse.Namespace) -> int:
     try:
         deployed = deploy_by_hand(options.stop_jobs)
     except AuthError as error:
-        print(
-            "bcloud deploy: Modal took no token from this machine. Set "
-            "MODAL_TOKEN_ID and MODAL_TOKEN_SECRET to a token of the workspace the "
-            f"app is to run in. Modal said: {error}",
-            file=sys.stderr,
-        )
+        print(f"bcloud deploy: {not_signed_in(error)}", file=sys.stderr)
         return 1
     except TookTooLongError as error:
         print(
