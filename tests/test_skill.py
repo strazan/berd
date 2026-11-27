@@ -28,6 +28,7 @@ from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.look import Look, Mode
 from blendercloud.core.snapshot import Manifest, PackedFile, manifest_key
 from blendercloud.core.storage_setting import STORAGE_VARIABLE
+from blendercloud.modal_token import VARIABLES as MODAL_TOKEN_VARIABLES
 from blendercloud.operations import MAX_WAIT_SECONDS, OperationError
 
 AGENT_DIR = Path(__file__).resolve().parent.parent / "src" / "blendercloud" / "agent"
@@ -322,6 +323,7 @@ def test_skill_names_nothing_that_bcloud_does_not_have(
         FFMPEG_VARIABLE,
         MAX_COST_VARIABLE,
         PORT_VARIABLE,
+        *MODAL_TOKEN_VARIABLES,
         *(state.value for state in JobState),
     }
     for tool in asyncio.run(mcp_server.server.list_tools()):

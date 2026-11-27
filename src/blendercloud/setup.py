@@ -7,10 +7,12 @@ import shutil
 import subprocess
 import sys
 import tarfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from mcp.client.stdio import get_default_environment
 
 from blendercloud import blender_addon, skills
 from blendercloud.ai_clients import (
@@ -43,6 +45,7 @@ from blendercloud.blender_executable import (
     pinned_build,
 )
 from blendercloud.core.blender_lock import pinned_version
+from blendercloud.modal_token import KEPT, NOT_KEPT, SAME, STORE, VARIABLES
 
 COMMAND = "bcloud setup"
 PROGRAM = "bcloud"
@@ -50,6 +53,10 @@ SERVER = "blendercloud"
 SIGN_IN = [sys.executable, "-m", "modal", "token", "new"]
 TOKEN_STATE = [sys.executable, "-m", "blendercloud.modal_token"]
 TOKEN_SECONDS = 60
+STORE_OPTION = "--store-token"
+STORE_STEP = f"`{COMMAND} {STORE_OPTION}`"
+ONLY_IN_THE_SHELL = ("MODAL_CONFIG_PATH", "MODAL_PROFILE")
+NO_ANSWER = (OSError, subprocess.TimeoutExpired, ValueError, IndexError, TypeError)
 MAC_APP = FORMATS[".dmg"].executable
 MAC_APP_FOLDERS = (Path("/Applications"), Path("~/Applications"))
 FFMPEG_ON_PATH = "ffmpeg"
@@ -58,10 +65,10 @@ MISSING = "missing"
 UNCHECKED = "unchecked"
 SKIPPED = "skipped"
 IN_A_TERMINAL = f"`{COMMAND}` in a terminal signs in to Modal with the browser"
-NOT_EVERY_CLIENT = (
-    "An AI client that does not pass its environment on to its MCP servers has "
-    f"no token then. Without the variables, {IN_A_TERMINAL} and keeps the token "
-    "in Modal's config, where every client finds it."
+NOT_PASSED_ON = "an AI client that does not pass its environment on to its MCP servers"
+ONLY_IN_THE_ENVIRONMENT = (
+    f"It is only in the environment: {NOT_PASSED_ON} has no token then. "
+    f"{STORE_STEP} stores it in Modal's config, where every client finds it."
 )
 
 
@@ -70,6 +77,20 @@ class Token:
     where: str | None
     from_environment: bool = False
     accepted: bool | None = None
+    problem: str | None = None
+
+
+@dataclass(frozen=True)
+class Kept:
+    in_config: str = NOT_KEPT
+    path: str | None = None
+
+
+@dataclass(frozen=True)
+class Stored:
+    path: str | None = None
+    changed: bool = False
+    backup: str | None = None
     problem: str | None = None
 
 
@@ -93,18 +114,41 @@ def at_a_terminal() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
+def answer_of(
+    command: Sequence[str], environment: Mapping[str, str] | None = None
+) -> dict[str, Any]:
+    done = subprocess.run(
+        command,
+        env=environment,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=TOKEN_SECONDS,
+    )
+    return json.loads(done.stdout.splitlines()[-1])
+
+
 def token_state() -> Token:
     try:
-        done = subprocess.run(
-            TOKEN_STATE,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=TOKEN_SECONDS,
-        )
-        return Token(**json.loads(done.stdout.splitlines()[-1]))
-    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError, TypeError):
+        return Token(**answer_of(TOKEN_STATE))
+    except NO_ANSWER:
         return Token(where=None, problem="bcloud could not look for a Modal token.")
+
+
+def kept_for_clients() -> Kept:
+    token = {name: os.environ[name] for name in VARIABLES if name in os.environ}
+    as_a_client_starts_it = get_default_environment() | token
+    try:
+        return Kept(**answer_of([*TOKEN_STATE, KEPT], as_a_client_starts_it))
+    except NO_ANSWER:
+        return Kept()
+
+
+def store_token() -> Stored:
+    try:
+        return Stored(**answer_of([*TOKEN_STATE, STORE]))
+    except NO_ANSWER:
+        return Stored(problem="bcloud could not store the Modal token.")
 
 
 def sign_in() -> bool:
@@ -114,7 +158,60 @@ def sign_in() -> bool:
         return False
 
 
-def modal_part() -> Part:
+def not_found_by_clients(stored: Stored) -> str:
+    names = [name for name in ONLY_IN_THE_SHELL if name in os.environ]
+    found = (
+        f"It is stored in {stored.path}, but a program that does not get the "
+        "environment of this shell does not find it there"
+    )
+    if not names:
+        return f"{found}."
+    here = " and ".join(names)
+    return (
+        f"{found}: {here} {'is' if len(names) == 1 else 'are'} set here. "
+        f"Unset {'it' if len(names) == 1 else 'them'} and run {STORE_STEP} again."
+    )
+
+
+def token_of_the_environment(detail: str, store: bool) -> Part:
+    stored = None
+    if store:
+        stored = store_token()
+        if stored.problem:
+            return Part(
+                "Modal",
+                MISSING,
+                f"{detail} It was not stored in Modal's config: "
+                f"{ended(stored.problem)} Then: {COMMAND} {STORE_OPTION}",
+            )
+        if stored.backup:
+            say(f"Backed up {stored.path} as {stored.backup}")
+        if stored.changed:
+            say(f"Stored the Modal token of the environment in {stored.path}")
+        else:
+            say(f"Unchanged {stored.path}")
+    kept = kept_for_clients()
+    if kept.in_config == SAME:
+        return Part(
+            "Modal",
+            OK,
+            f"{detail} Modal's config {kept.path} holds it too, so the MCP "
+            "servers of every AI client find it.",
+        )
+    if stored is not None:
+        return Part("Modal", MISSING, f"{detail} {not_found_by_clients(stored)}")
+    if kept.in_config == NOT_KEPT:
+        return Part("Modal", OK, f"{detail} {ONLY_IN_THE_ENVIRONMENT}")
+    return Part(
+        "Modal",
+        OK,
+        f"{detail} Modal's config {kept.path} holds another token, and "
+        f"{NOT_PASSED_ON} gives them that one. {STORE_STEP} stores the token of "
+        "the environment there.",
+    )
+
+
+def modal_part(store: bool) -> Part:
     token = token_state()
     refused = token.accepted is False and not token.from_environment
     if (token.where is None or refused) and at_a_terminal():
@@ -127,7 +224,7 @@ def modal_part() -> Part:
             "Modal",
             MISSING,
             f"{reason} {IN_A_TERMINAL}. An agent sets MODAL_TOKEN_ID and "
-            "MODAL_TOKEN_SECRET.",
+            f"MODAL_TOKEN_SECRET and runs {STORE_STEP}.",
         )
     say(f"Using the Modal token from {token.where}")
     if token.accepted is False:
@@ -142,15 +239,21 @@ def modal_part() -> Part:
             f"Modal refuses the token from {token.where}: {ended(token.problem)} {fix}",
         )
     if token.accepted is None:
-        return Part(
-            "Modal",
-            UNCHECKED,
+        unknown = (
             f"token from {token.where}. Modal did not say whether it accepts it: "
-            f"{ended(token.problem)}",
+            f"{ended(token.problem)}"
         )
+        if store and token.from_environment:
+            return Part(
+                "Modal",
+                MISSING,
+                f"{unknown} So it was not stored in Modal's config. Then: "
+                f"{COMMAND} {STORE_OPTION}",
+            )
+        return Part("Modal", UNCHECKED, unknown)
     detail = f"token from {token.where}, accepted by Modal."
     if token.from_environment:
-        detail += f" {NOT_EVERY_CLIENT}"
+        return token_of_the_environment(detail, store)
     return Part("Modal", OK, detail)
 
 
@@ -341,7 +444,7 @@ def way_to_open(blender: Path) -> str:
 
 def run(options: argparse.Namespace) -> int:
     home = Path.home()
-    parts = [modal_part()]
+    parts = [modal_part(options.store_token)]
     blender_state, blender = blender_part()
     parts.append(blender_state)
     if blender is not None:
@@ -372,7 +475,7 @@ def run(options: argparse.Namespace) -> int:
 
 
 def add_command(commands: Any) -> None:
-    commands.add_parser(
+    command = commands.add_parser(
         "setup",
         help="set this machine up: Modal sign-in, AI clients, skills and Blender",
         description=(
@@ -384,4 +487,14 @@ def add_command(commands: Any) -> None:
             "whether it works. With a Modal token it asks nothing, and a second "
             "run changes nothing."
         ),
-    ).set_defaults(run=run)
+    )
+    command.add_argument(
+        STORE_OPTION,
+        action="store_true",
+        help=(
+            "store the Modal token that is in MODAL_TOKEN_ID and "
+            "MODAL_TOKEN_SECRET in Modal's own config, where the MCP servers of "
+            "every AI client find it. Without this option bcloud stores no token"
+        ),
+    )
+    command.set_defaults(run=run)
