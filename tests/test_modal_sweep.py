@@ -1,4 +1,5 @@
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -14,6 +15,7 @@ from modal.exception import (
     RemoteError,
 )
 
+from blendercloud.backends import modal_sweep
 from blendercloud.backends.base import job_status
 from blendercloud.backends.job_process import (
     CANCEL,
@@ -211,6 +213,30 @@ def test_cancelled_job_that_modal_does_not_stop_is_kept_for_the_next_sweep(
     assert closed_key(job_id) in keys_of(storage, job_id)
 
 
+def test_sweep_removes_what_workers_left_aside_from_the_jobs_it_closes_and_no_other(
+    storage: LocalFolderStorage, calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    removed = []
+    monkeypatch.setattr(
+        modal_sweep,
+        "remove_what_workers_left_aside",
+        lambda storage, job_id: removed.append(
+            (job_id, closed_key(job_id) in keys_of(storage, job_id))
+        ),
+    )
+    renders = submitted(storage, "fc-01KRENDERS")
+    gone = submitted(storage, "fc-01KGONE")
+    calls.answers["fc-01KGONE"] = None
+    cancelled = submitted(storage, "fc-01KCANCELLED")
+    cancel_job(storage, cancelled)
+    closed = submitted(storage, "fc-01KCLOSED")
+    storage.put(closed_key(closed), b"")
+
+    swept(storage, calls, renders, gone, cancelled, closed)
+
+    assert removed == [(gone, True), (cancelled, True)]
+
+
 @pytest.mark.parametrize("end", ENDS_OF_A_CALL, ids=repr)
 def test_job_whose_call_is_gone_fails_with_what_can_have_stopped_it(
     storage: LocalFolderStorage, calls: Calls, end: Exception | None
@@ -381,6 +407,8 @@ def test_sweep_on_modal_ends_a_job_whose_call_was_cancelled_there_and_forgets_th
     modal_volume_storage: ModalVolumeStorage,
     blender_version: str,
     scene_file: Path,
+    leave_aside: Callable[[ModalVolumeStorage, str], str],
+    left_aside: Callable[[ModalVolumeStorage, str], list[str]],
 ) -> None:
     storage = modal_volume_storage
     storage.put_file(scene_key(SPEC.snapshot_id), scene_file)
@@ -421,9 +449,11 @@ def test_sweep_on_modal_ends_a_job_whose_call_was_cancelled_there_and_forgets_th
             assert time.monotonic() < deadline, "The worker stored no frame"
             time.sleep(1)
         registered = sorted(register_named(register).keys())
+        left = leave_aside(storage, f"jobs/{process_is_gone}")
 
         modal.Function.from_name(deployed_app, SWEEP).remote(register, storages)
 
+        assert left not in left_aside(storage, f"jobs/{process_is_gone}")
         assert registered == sorted([process_is_gone, cancelled])
         assert list(register_named(register).keys()) == []
     finally:

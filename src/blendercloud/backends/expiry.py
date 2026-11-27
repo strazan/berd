@@ -1,6 +1,7 @@
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 
+from blendercloud.core.modal_storage import remove_staged
 from blendercloud.core.storage import ObjectNotFoundError, Storage, StoredObject
 
 JOBS = "jobs/"
@@ -21,6 +22,7 @@ def expire(storage: Storage, keep: timedelta, now: datetime | None = None) -> li
         written = [stored.modified for stored in objects]
         if None in written or now - max(written) < keep:
             continue
+        remove_staged(storage, f"{JOBS}{job_id}")
         for stored in sorted(objects, key=is_the_job_file, reverse=True):
             with suppress(ObjectNotFoundError):
                 storage.delete(stored.key)

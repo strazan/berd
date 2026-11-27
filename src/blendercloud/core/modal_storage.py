@@ -20,7 +20,11 @@ from modal.config import config
 from modal.exception import AuthError, ConflictError, InvalidError, NotFoundError
 from modal.volume import FileEntry, FileEntryType, VolumeUploadContextManager2
 
-from blendercloud.core.local_storage import LocalFolderStorage, nothing
+from blendercloud.core.local_storage import (
+    STAGING_DIRECTORY,
+    LocalFolderStorage,
+    nothing,
+)
 from blendercloud.core.modal_sign_in import not_signed_in
 from blendercloud.core.storage import (
     ObjectExistsError,
@@ -291,6 +295,21 @@ class ModalVolumeStorage:
         self._remove(key)
         self._forget(key)
 
+    def remove_staged(self, folder: str) -> None:
+        """Removes what was written aside in a folder and never moved to a key.
+
+        A container that mounts a folder stages its writes in the `.staging` of
+        that folder. One that is stopped between the two commits of a write
+        leaves its file there, where no listing shows it.
+        """
+        validate_key(folder)
+        staged = f"{folder}/{STAGING_DIRECTORY}"
+        with asking_modal(), suppress(*NOTHING_THERE):
+            self._ask(
+                f"{staged!r} was removed from",
+                partial(self._volume.remove_file, staged, recursive=True),
+            )
+
     def link(self, key: str, expires_in: timedelta) -> str:
         validate_key(key)
         validate_link_lifetime(expires_in)
@@ -529,6 +548,15 @@ def folder_to_mount(storage: object, folder: str) -> dict[str, modal.Volume]:
     volume = volume_named(storage.volume, create=False)
     place = f"{mount_folder(storage.volume)}/{folder}"
     return {place: volume.with_mount_options(sub_path=f"/{folder}")}
+
+
+def remove_staged(storage: object, folder: str) -> None:
+    """Removes what was written aside in a folder of a Modal Volume and never
+    moved to a key. Another storage stages nothing in a folder of its own."""
+    if isinstance(storage, MountedVolumeStorage):
+        storage = storage.through_modal
+    if isinstance(storage, ModalVolumeStorage):
+        storage.remove_staged(folder)
 
 
 def volume_to_hand_on(storage: object) -> modal.Volume | None:
