@@ -21,7 +21,9 @@ from blendercloud.core.job import (
     spec_key,
     video_key,
 )
-from blendercloud.core.live_blender import LiveBlender
+from blendercloud.core.live_blender import BlenderError, LiveBlender
+from blendercloud.core.look import Look, Mode
+from blendercloud.core.look import look as look_at_blender
 from blendercloud.core.modal_storage import NoAnswerError
 from blendercloud.core.snapshot import (
     Manifest,
@@ -53,6 +55,18 @@ class Preview:
     image: bytes
     width: int
     height: int
+
+
+def look(mode: Mode) -> Look:
+    return look_at_blender(mode, chosen_blender())
+
+
+def run_python(code: str) -> dict[str, Any]:
+    try:
+        return {"result": chosen_blender().run(code)}
+    except BlenderError as error:
+        traceback = "\n".join(getattr(error, "__notes__", [])).strip()
+        raise OperationError(traceback or str(error)) from error
 
 
 def snapshot(
