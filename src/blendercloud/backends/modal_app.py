@@ -1,9 +1,10 @@
 import hashlib
 import os
+import re
 import shlex
 import sys
 import time
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import timedelta
 from functools import partial
@@ -13,7 +14,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import modal
-from modal.exception import InputCancellation, ResourceExhaustedError
+from modal.exception import InputCancellation, InvalidError, ResourceExhaustedError
 
 from blendercloud.backends import job_process
 from blendercloud.backends.chunk_calls import ChunkCall, results_of
@@ -45,11 +46,13 @@ from blendercloud.backends.modal_call import EndWatch, call_key, has_ended
 from blendercloud.backends.modal_expiry import (
     STORAGES,
     expire_storages,
+    start_expiry_if_due,
     storages_named,
 )
 from blendercloud.backends.modal_links import WsgiApplication, serve_links
 from blendercloud.backends.modal_log import of_chunk, say
 from blendercloud.backends.modal_prices import container_second
+from blendercloud.backends.modal_schedule import sweep_then_expiry
 from blendercloud.backends.modal_sweep import (
     REGISTER,
     STOPPED_ON_MODAL,
@@ -78,6 +81,7 @@ SOURCE_TAG = "blendercloud-source"
 DEPLOY_STRATEGY = "recreate"
 RATE_LIMIT = "rate limit"
 WAITS_FOR_THE_RATE_LIMIT = (10.0, 20.0, 30.0)
+SCHEDULE_LIMIT = re.compile(r"reached limit of (\d+) scheduled functions")
 PACKAGE_FOLDER = Path(__file__).resolve().parent.parent
 SOURCE_SUFFIXES = (".py", ".toml")
 FINGERPRINT_LENGTH = 16
@@ -351,7 +355,7 @@ def render_on_workers(
     look_for_the_end: Callable[[], object] = lambda: None,
     frame_times: Callable[[], Sequence[float] | None] = lambda: None,
     keep: Callable[[Estimate], object] = lambda estimate: None,
-    started: Callable[[], Collection[Chunk]] | None = None,
+    started: Callable[[], Mapping[Chunk, float]] | None = None,
     start_minutes: float | None = None,
 ) -> list[object]:
     if spec.blender_version not in tasks:
@@ -406,6 +410,7 @@ def render_on_workers(
     def each_round(running: int) -> None:
         if starts:
             starts.look()
+            meter.add(starts.seconds_not_counted())
             running = max(0, running - starts.waiting)
         meter.count(running)
         look_for_the_end()
@@ -500,8 +505,13 @@ def links() -> WsgiApplication:
     max_containers=1,
     schedule=modal.Period(minutes=SWEEP_MINUTES),
 )
-def sweep(register: str = REGISTER) -> dict[str, list[str]]:
-    return sweep_jobs(register_named(register))
+def sweep(register: str = REGISTER, storages: str = STORAGES) -> dict[str, list[str]]:
+    return sweep_then_expiry(
+        lambda: sweep_jobs(register_named(register)),
+        lambda: start_expiry_if_due(
+            storages_named(storages), partial(expire.spawn, storages)
+        ),
+    )
 
 
 @app.function(
@@ -512,7 +522,6 @@ def sweep(register: str = REGISTER) -> dict[str, list[str]]:
     timeout=int(EXPIRY_TIMEOUT.total_seconds()),
     scaledown_window=IDLE_SECONDS,
     max_containers=1,
-    schedule=modal.Period(days=1),
 )
 def expire(storages: str = STORAGES) -> dict[str, list[str]]:
     return expire_storages(storages_named(storages))
@@ -556,6 +565,23 @@ def no_checkout_for_git() -> Iterator[None]:
                 os.environ[GIT_FOLDER] = before
 
 
+class ScheduleLimitError(InvalidError):
+    pass
+
+
+def no_room_for_a_schedule(name: str, refusal: Exception) -> ScheduleLimitError | None:
+    limit = SCHEDULE_LIMIT.search(str(refusal))
+    if limit is None:
+        return None
+    return ScheduleLimitError(
+        f"The Modal workspace may have {limit[1]} functions with a schedule over all "
+        f"its apps, and with the app {name} it would have more, so the app was not "
+        "deployed. Stop an app that is not needed (`modal app list`, then `modal app "
+        "stop <app>`), or move the workspace to a plan that allows more. Modal "
+        f"said: {str(refusal).splitlines()[0]}"
+    )
+
+
 def made_too_fast(error: ResourceExhaustedError) -> bool:
     return RATE_LIMIT in str(error).lower()
 
@@ -579,6 +605,11 @@ def deploy(
         for wait in (*WAITS_FOR_THE_RATE_LIMIT, None):
             try:
                 app.deploy(name=name, strategy=DEPLOY_STRATEGY)
+            except InvalidError as refusal:
+                no_room = no_room_for_a_schedule(name, refusal)
+                if no_room is None:
+                    raise
+                raise no_room from refusal
             except ResourceExhaustedError as error:
                 if wait is None or not made_too_fast(error):
                     raise
