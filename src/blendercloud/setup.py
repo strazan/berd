@@ -51,6 +51,7 @@ from blendercloud.blender_executable import (
 )
 from blendercloud.core.blender_lock import pinned_version
 from blendercloud.modal_token import KEPT, NOT_KEPT, SAME, STORE, VARIABLES
+from blendercloud.workstation import WORKSTATION_VARIABLE
 
 COMMAND = "bcloud setup"
 PROGRAM = "bcloud"
@@ -81,13 +82,12 @@ NO_DISPLAY = (
     "This machine has no display, so nobody can open Blender on it. {start} Cursor "
     "or Claude again. The AI client then gets a Blender on Modal with the tool "
     "start_workstation, which costs money while it runs; the render-flow skill says "
-    "when and how. A shell needs no client for that{then}: `bcloud up`, then "
-    "`bcloud python`, `bcloud look` and `bcloud snapshot`, and `bcloud down` to "
-    "stop it."
+    "when and how. In a shell, `bcloud up` starts the same Blender, and `bcloud "
+    "look` and `bcloud python` see and change its scene with "
+    f"{WORKSTATION_VARIABLE} set to the name that `bcloud up` prints."
 )
 START = "Start"
 START_WITH_A_TOKEN = "Once Modal has a token, start"
-THEN_WITH_A_TOKEN = ", once Modal has a token"
 NOT_FOUND = (
     "No {client} was found on this machine: the entry is for one that is "
     "installed later."
@@ -425,7 +425,7 @@ def server_part(variables: Mapping[str, str | None]) -> Part:
     return Part("MCP server", OK, f"{started} answers with {len(tools)} tools")
 
 
-def skills_part(home: Path) -> Part:
+def skills_part(home: Path, claude_desktop: bool) -> Part:
     claude_code = skills.has_claude_code(home)
     kept = 0
     try:
@@ -443,11 +443,19 @@ def skills_part(home: Path) -> Part:
             "now. Fix: bcloud skills --force",
         )
     clients = "Cursor and Claude Code" if claude_code else "Cursor"
+    zip_files = f"the zip files in {home / skills.ZIP_FOLDER}"
+    if claude_desktop:
+        return Part(
+            "Skills",
+            OK,
+            f"for {clients}. Claude Desktop takes them as an upload: {zip_files}, "
+            "under Customize, Skills",
+        )
     return Part(
         "Skills",
         OK,
-        f"for {clients}. Claude Desktop takes them as an upload: the zip files "
-        f"in {home / skills.ZIP_FOLDER}, under Customize, Skills",
+        f"for {clients}. No Claude Desktop was found on this machine: {zip_files} "
+        "are for one that is installed later.",
     )
 
 
@@ -501,8 +509,7 @@ def not_set_up(names: Sequence[str]) -> str:
 def next_step(blender: Path | None, modal_is_missing: bool) -> str | None:
     if not has_a_display():
         return NO_DISPLAY.format(
-            start=START_WITH_A_TOKEN if modal_is_missing else START,
-            then=THEN_WITH_A_TOKEN if modal_is_missing else "",
+            start=START_WITH_A_TOKEN if modal_is_missing else START
         )
     if blender is None:
         return None
@@ -515,6 +522,7 @@ def next_step(blender: Path | None, modal_is_missing: bool) -> str | None:
 def run(options: argparse.Namespace) -> int:
     home = Path.home()
     app_folders = MAC_APP_FOLDERS if sys.platform == "darwin" else ()
+    claude_desktop = has_claude_desktop(home, sys.platform, app_folders)
     parts = [modal_part(options.store_token)]
     blender_state, blender = blender_part()
     parts.append(blender_state)
@@ -533,10 +541,10 @@ def run(options: argparse.Namespace) -> int:
             "Claude Desktop",
             claude_desktop_config(home, sys.platform),
             variables,
-            has_claude_desktop(home, sys.platform, app_folders),
+            claude_desktop,
         ),
         claude_code_part(home, variables),
-        skills_part(home),
+        skills_part(home, claude_desktop),
         ffmpeg_part(variables),
     ]
     if blender is not None and is_asked_whether_it_draws():
