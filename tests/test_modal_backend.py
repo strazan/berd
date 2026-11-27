@@ -68,6 +68,7 @@ from blendercloud.core.job import (
     video_key,
 )
 from blendercloud.core.local_storage import STAGING_DIRECTORY, LocalFolderStorage
+from blendercloud.core.modal_sign_in import NO_TOKEN
 from blendercloud.core.modal_storage import ModalVolumeStorage
 from blendercloud.core.snapshot import scene_key
 from blendercloud.core.storage import ObjectNotFoundError, Storage, StoredObject
@@ -700,9 +701,7 @@ def test_blender_that_a_newer_app_lacks_names_the_versions_that_app_renders_with
     [
         (
             AuthError("Token missing."),
-            "Modal took no token from this machine. Set MODAL_TOKEN_ID and "
-            "MODAL_TOKEN_SECRET to a token of the workspace that renders. "
-            "Modal said: Token missing.",
+            NO_TOKEN,
         ),
         (
             ConnectionError("Could not connect to the Modal server."),

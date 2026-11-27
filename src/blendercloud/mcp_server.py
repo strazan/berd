@@ -9,6 +9,7 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP, Image
 from mcp.types import Tool, ToolAnnotations
+from modal.exception import AuthError
 
 from blendercloud import operations, workstation_tools
 from blendercloud.backends.backend_choice import backend_for
@@ -19,6 +20,7 @@ from blendercloud.core.live_blender import (
 )
 from blendercloud.core.look import Mode
 from blendercloud.core.look import look as look_at_blender
+from blendercloud.core.modal_sign_in import not_signed_in
 from blendercloud.core.snapshot import PreflightError
 from blendercloud.core.storage_setting import chosen_storage
 from blendercloud.operations import (
@@ -146,6 +148,8 @@ def with_a_way_to_a_blender[**P, T](work: Callable[P, T]) -> Callable[P, T]:
     def tool(*arguments: P.args, **options: P.kwargs) -> T:
         try:
             return work(*arguments, **options)
+        except AuthError as error:
+            raise OperationError(not_signed_in(error)) from error
         except BlenderUnreachableError as error:
             told = str(error)
             if told.startswith(NOTHING_LISTENS):

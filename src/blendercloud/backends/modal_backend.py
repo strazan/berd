@@ -52,6 +52,7 @@ from blendercloud.backends.modal_prices import NoPriceError, gpu_second
 from blendercloud.backends.modal_sweep import Register, register_named
 from blendercloud.core.blender_lock import pinned_blenders
 from blendercloud.core.job import JobError, JobSpec, JobStatus
+from blendercloud.core.modal_sign_in import not_signed_in
 from blendercloud.core.storage import Storage
 from blendercloud.core.time_limit import TookTooLongError, within
 
@@ -74,13 +75,9 @@ class ModalBackendError(OSError):
 def modal_said(error: Exception) -> str:
     if isinstance(error, ScheduleLimitError):
         return str(error)
-    said = f"Modal said: {reason_of(error)}"
     if isinstance(error, AuthError):
-        return (
-            "Modal took no token from this machine. Set MODAL_TOKEN_ID and "
-            f"MODAL_TOKEN_SECRET to a token of the workspace that renders. {said}"
-        )
-    return said
+        return not_signed_in(error)
+    return f"Modal said: {reason_of(error)}"
 
 
 def stop(call: Any) -> None:

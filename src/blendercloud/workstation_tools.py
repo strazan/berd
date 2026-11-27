@@ -11,6 +11,7 @@ from modal.exception import AuthError
 
 from blendercloud import workstation
 from blendercloud.backends.modal_prices import sandbox_hour
+from blendercloud.core.modal_sign_in import not_signed_in
 from blendercloud.operations import OperationError
 from blendercloud.workstation import (
     CPU_CORES,
@@ -31,12 +32,6 @@ WAIT_SECONDS = 45.0
 STARTING = "starting"
 START_TOOL = "start_workstation"
 STOP_TOOL = "stop_workstation"
-NO_TOKEN = (
-    "No Modal token reaches the tools on this machine, so they cannot use a "
-    "workstation. With a token in MODAL_TOKEN_ID and MODAL_TOKEN_SECRET of a shell, "
-    "`bcloud setup --store-token` stores it where the tools find it; the AI client "
-    "then has to start the server again."
-)
 
 
 @dataclass
@@ -102,7 +97,7 @@ def said_to_a_tool[**P, T](work: Callable[P, T]) -> Callable[P, T]:
         try:
             return work(*arguments, **options)
         except AuthError as error:
-            raise OperationError(f"{NO_TOKEN} Modal said: {one_line(error)}") from error
+            raise OperationError(not_signed_in(error)) from error
         except (WorkstationError, modal.exception.Error, OSError) as error:
             raise OperationError(one_line(error)) from error
 

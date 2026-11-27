@@ -10,6 +10,7 @@ from blendercloud.backends.job_process import open_job
 from blendercloud.core import modal_storage, storage_setting
 from blendercloud.core.job import JobSpec, frame_key, video_key
 from blendercloud.core.local_storage import STAGING_DIRECTORY, LocalFolderStorage
+from blendercloud.core.modal_sign_in import NO_TOKEN
 from blendercloud.core.modal_storage import (
     ModalStorageError,
     ModalVolumeStorage,
@@ -597,5 +598,7 @@ def test_volume_to_hand_on_without_a_token_says_what_the_storage_needs(
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
 
-    with pytest.raises(ModalStorageError, match="needs a token of Modal"):
+    with pytest.raises(ModalStorageError) as refused:
         volume_to_hand_on(ModalVolumeStorage("renders-without-a-token"))
+
+    assert str(refused.value) == NO_TOKEN
