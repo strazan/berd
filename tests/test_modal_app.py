@@ -20,7 +20,7 @@ from modal._utils.git_utils import get_git_commit_info
 from modal.client import _Client
 from modal.exception import ImageBuildError, InputCancellation
 
-from blendercloud.backends import modal_app
+from blendercloud.backends import job_process, modal_app
 from blendercloud.backends.base import job_status
 from blendercloud.backends.job_process import (
     JobCancelledError,
@@ -48,6 +48,7 @@ from blendercloud.backends.modal_app import (
     run_job_on_workers,
 )
 from blendercloud.cli import main
+from blendercloud.core import storage_setting
 from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
 from blendercloud.core.job import (
     Chunk,
@@ -56,10 +57,16 @@ from blendercloud.core.job import (
     JobStatus,
     frames_prefix,
     job_prefix,
+    spec_key,
     video_key,
 )
 from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.modal_storage import LINKS_FUNCTION, ModalVolumeStorage
+from blendercloud.core.modal_storage import (
+    LINKS_FUNCTION,
+    ModalVolumeStorage,
+    MountedVolumeStorage,
+    volume_named,
+)
 from blendercloud.core.storage import Storage, StoredObject
 from blendercloud.worker.render_chunk import RenderError, render_chunk, scene_key
 
@@ -358,9 +365,74 @@ def test_gpu_of_a_job_is_asked_of_the_worker_for_that_job_only(
     )
 
     assert results == [[1, 2]]
-    assert worker.asked_for == [{"gpu": GPU}]
+    assert worker.asked_for == [{"gpu": GPU, "volumes": {}}]
     assert worker.calls == []
     assert worker.with_those_options.calls == [(storage, "job-a", 1, 2)]
+
+
+def test_worker_of_a_job_in_a_modal_volume_is_asked_to_mount_the_volume() -> None:
+    storage = ModalVolumeStorage("renders")
+    worker = WorkerStandIn([[1, 2]])
+
+    results = render_on_workers(
+        storage, "job-a", None, "5.2.5", [Chunk(1, 2)], tasks={"5.2.5": worker}
+    )
+
+    assert results == [[1, 2]]
+    assert worker.asked_for == [
+        {
+            "gpu": None,
+            "volumes": {
+                "/mnt/modal-volume-renders": volume_named("renders", create=False)
+            },
+        }
+    ]
+    assert worker.calls == []
+    assert worker.with_those_options.calls == [(storage, "job-a", 1, 2)]
+
+
+def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
+    spec: JobSpec, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        storage_setting, "mount_folder", lambda volume: str(tmp_path / volume)
+    )
+    renders = ModalVolumeStorage("renders")
+    LocalFolderStorage(tmp_path / "renders").put(
+        spec_key("job-a"), spec.to_json().encode()
+    )
+    worker = WorkerStandIn([[1, 2], [3, 4]])
+    given = []
+    monkeypatch.setattr(
+        job_process,
+        "run_job",
+        lambda storage, job_id, work: given.append((storage, job_id, work)),
+    )
+    monkeypatch.setattr(
+        modal_app,
+        "stitch_staged",
+        lambda storage, job_id, ffmpeg, staged_video_key: given.append(storage),
+    )
+
+    def render(storage: Storage, job_id: str, chunk: Chunk, blender: str) -> None:
+        given.append((storage, job_id, chunk))
+
+    run_job_on_workers(renders, "job-a", tasks={spec.blender_version: worker})
+    rendered_chunk(renders, "job-a", Chunk(1, 2), render)
+    rendered_chunk(ModalVolumeStorage("elsewhere"), "job-a", Chunk(1, 2), render)
+
+    in_job_process, in_worker, without_the_mount = given
+    in_job_process[2]()
+    for storage in (in_job_process[0], in_worker[0], given[-1]):
+        assert storage == MountedVolumeStorage(renders, storage.files)
+        assert storage.files.root == tmp_path / "renders"
+    assert in_job_process[1] == "job-a"
+    assert in_worker[1:] == ("job-a", Chunk(1, 2))
+    assert without_the_mount == (ModalVolumeStorage("elsewhere"), "job-a", Chunk(1, 2))
+    assert worker.with_those_options.calls == [
+        (renders, "job-a", 1, 2),
+        (renders, "job-a", 3, 4),
+    ]
 
 
 def test_job_process_asks_for_no_gpu_unless_it_is_given_one(
@@ -383,7 +455,7 @@ def test_job_process_given_a_gpu_asks_the_worker_for_it(
 
     run_job_on_workers(storage, job_id, GPU, tasks={spec.blender_version: worker})
 
-    assert worker.asked_for == [{"gpu": GPU}]
+    assert worker.asked_for == [{"gpu": GPU, "volumes": {}}]
     assert worker.calls == []
     assert len(worker.with_those_options.calls) == 2
 
