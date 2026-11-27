@@ -360,6 +360,31 @@ def scene_file(blender: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(scope="session")
+def project_template(
+    blender: Path, scene_size: tuple[int, int], tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    project = tmp_path_factory.mktemp("project-template") / "project"
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+            BLENDER_SCRIPTS / "build_project.py",
+            "--",
+            project,
+            *map(str, scene_size),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=BLENDER_TIMEOUT_SECONDS,
+    )
+    return project
+
+
+@pytest.fixture(scope="session")
 def slow_scene_file(blender: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
     return build_scene(
         blender, tmp_path_factory.mktemp("slow-scene") / "scene.blend", SLOW_SCENE_SIZE

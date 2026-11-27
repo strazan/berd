@@ -105,12 +105,16 @@ def said_to_a_tool[**P, T](work: Callable[P, T]) -> Callable[P, T]:
 
 
 @said_to_a_tool
-def start(scene: Path | None = None, wait: float = WAIT_SECONDS) -> dict[str, Any]:
+def start(
+    scene: Path | None = None,
+    project: Path | None = None,
+    wait: float = WAIT_SECONDS,
+) -> dict[str, Any]:
     name = name_for_the_tools()
     with UNDER_WAY.lock:
         if name not in UNDER_WAY.starts:
             UNDER_WAY.starts[name] = in_the_background(
-                lambda: workstation.started(name, scene, open_scene)
+                lambda: workstation.started(name, scene, project, open_scene)
             )
         under_way = UNDER_WAY.starts[name]
     started = outcome_of(name, under_way, wait)

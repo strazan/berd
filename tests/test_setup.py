@@ -11,7 +11,7 @@ import tarfile
 import threading
 import time
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -61,6 +61,11 @@ ACCEPTED = (
 )
 MODALS_CONFIG = "/home/alice/.modal.toml"
 STORE_STEP = "`bcloud setup --store-token`"
+NOT_FOUND = (
+    "No {client} was found on this machine: the entry is for one that is "
+    "installed later."
+)
+NOT_SET_UP = "Not set up yet: {names}. Its line above says what to do."
 ONLY_IN_THE_ENVIRONMENT = (
     f"{ACCEPTED} It is only in the environment: an AI client that does not pass "
     "its environment on to its MCP servers has no token then. "
@@ -328,8 +333,16 @@ def test_setup_with_a_token_in_the_environment_sets_everything_up_and_asks_nothi
         "Blender": ("ok", f"5.2.5, {machine.blender}"),
         "Blender add-on": ("ok", f"enabled, in {machine.addon}"),
         "MCP server": ("ok", f"{BCLOUD} mcp answers with 10 tools"),
-        "Cursor": ("ok", f"blendercloud in {machine.cursor_config}"),
-        "Claude Desktop": ("ok", f"blendercloud in {machine.desktop_config}"),
+        "Cursor": (
+            "ok",
+            f"blendercloud in {machine.cursor_config}. "
+            f"{NOT_FOUND.format(client='Cursor')}",
+        ),
+        "Claude Desktop": (
+            "ok",
+            f"blendercloud in {machine.desktop_config}. "
+            f"{NOT_FOUND.format(client='Claude Desktop')}",
+        ),
         "Claude Code": ("skipped", "no claude on PATH. Once it is there: bcloud setup"),
         "Skills": (
             "ok",
@@ -410,7 +423,12 @@ def test_without_a_terminal_nobody_is_asked_to_sign_in_and_the_rest_is_set_up(
         "ok",
         "skipped",
     }
-    assert "Open Blender" not in output
+    assert output.endswith(
+        f"\n\n{NOT_SET_UP.format(names='Modal')}\n"
+        f"Open Blender ({setup.way_to_open(machine.blender)}) and start Cursor "
+        "or Claude again. "
+        "The AI client then sees and renders the scene that is open.\n"
+    )
 
 
 def test_sign_in_that_does_not_finish_leaves_modal_missing(
@@ -668,6 +686,113 @@ def test_other_servers_and_settings_of_a_client_stay_and_the_file_is_backed_up(
     assert backups_of(machine.desktop_config) == []
 
 
+def cursor_on_path(machine: Machine, settings: Path) -> None:
+    machine.tool("cursor", "#!/bin/sh\n")
+
+
+def cursor_agent_on_path(machine: Machine, settings: Path) -> None:
+    machine.tool("cursor-agent", "#!/bin/sh\n")
+
+
+def settings_of_cursor(machine: Machine, settings: Path) -> None:
+    (settings / "Cursor").mkdir(parents=True)
+
+
+def cursor_app(machine: Machine, settings: Path) -> None:
+    (machine.home / "Applications" / "Cursor.app").mkdir(parents=True)
+
+
+def settings_of_claude_desktop(machine: Machine, settings: Path) -> None:
+    (settings / "Claude").mkdir(parents=True)
+    (settings / "Claude" / "config.json").write_text("{}")
+
+
+def claude_app(machine: Machine, settings: Path) -> None:
+    (machine.home / "Applications" / "Claude.app").mkdir(parents=True)
+
+
+def client_configs(machine: Machine, platform: str) -> dict[str, Path]:
+    return {
+        "Cursor": machine.cursor_config,
+        "Claude Desktop": claude_desktop_config(machine.home, platform),
+    }
+
+
+@pytest.mark.parametrize(
+    ("client", "installed", "platform"),
+    [
+        ("Cursor", cursor_on_path, "linux"),
+        ("Cursor", cursor_agent_on_path, "linux"),
+        ("Cursor", settings_of_cursor, "linux"),
+        ("Cursor", settings_of_cursor, "darwin"),
+        ("Cursor", cursor_app, "darwin"),
+        ("Claude Desktop", settings_of_claude_desktop, "linux"),
+        ("Claude Desktop", settings_of_claude_desktop, "darwin"),
+        ("Claude Desktop", claude_app, "darwin"),
+    ],
+)
+def test_client_that_is_on_the_machine_is_not_said_to_be_missing_from_it(
+    machine: Machine,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    client: str,
+    installed: Callable[[Machine, Path], None],
+    platform: str,
+) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    configs = client_configs(machine, platform)
+    installed(machine, configs["Claude Desktop"].parent.parent)
+    other = "Claude Desktop" if client == "Cursor" else "Cursor"
+
+    bcloud_setup()
+
+    check = check_of(capsys.readouterr().out)
+    assert check[client] == ("ok", f"blendercloud in {configs[client]}")
+    assert check[other] == (
+        "ok",
+        f"blendercloud in {configs[other]}. {NOT_FOUND.format(client=other)}",
+    )
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_what_setup_wrote_for_a_client_does_not_make_the_client_one_of_the_machine(
+    machine: Machine,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    platform: str,
+) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    desktop_config = client_configs(machine, platform)["Claude Desktop"]
+    desktop_config.parent.mkdir(parents=True)
+    desktop_config.write_text(json.dumps(THEIR_CONFIG))
+    bcloud_setup()
+    first = check_of(capsys.readouterr().out)
+
+    bcloud_setup()
+
+    second = check_of(capsys.readouterr().out)
+    assert backups_of(desktop_config) != []
+    assert second == first
+    for client in ("Cursor", "Claude Desktop"):
+        assert second[client][1].endswith(NOT_FOUND.format(client=client))
+
+
+def test_app_of_a_mac_is_no_client_of_a_linux_machine(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    cursor_app(machine, machine.home)
+    claude_app(machine, machine.home)
+
+    assert bcloud_setup() == 0
+
+    check = check_of(capsys.readouterr().out)
+    for client in ("Cursor", "Claude Desktop"):
+        assert check[client][1].endswith(NOT_FOUND.format(client=client))
+
+
 def test_copy_of_a_file_is_readable_by_its_owner_alone_until_it_has_the_files_mode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -837,6 +962,83 @@ def test_machine_with_no_display_is_told_of_the_blender_on_modal_instead(
         "the tool start_workstation, which costs money while it runs; the "
         "render-flow skill says when and how.\n"
     )
+
+
+def test_machine_with_no_display_and_no_token_is_told_what_the_token_is_for(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("DISPLAY")
+    machine.modal.token = NO_TOKEN
+
+    assert bcloud_setup() == 1
+
+    output = capsys.readouterr().out
+    assert "Open Blender" not in output
+    assert output.endswith(
+        f"\n\n{NOT_SET_UP.format(names='Modal')}\n"
+        "This machine has no display, so nobody can open Blender on it. Once Modal "
+        "has a token, start Cursor or Claude again. The AI client then gets a "
+        "Blender on Modal with the tool start_workstation, which costs money while "
+        "it runs; the render-flow skill says when and how.\n"
+    )
+
+
+def test_machine_with_no_display_whose_token_is_there_is_not_told_to_get_one(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("DISPLAY")
+    theirs = machine.home / ".cursor/skills/render-flow/SKILL.md"
+    theirs.parent.mkdir(parents=True)
+    theirs.write_text("my own render flow")
+
+    assert bcloud_setup() == 1
+
+    assert capsys.readouterr().out.endswith(
+        f"\n\n{NOT_SET_UP.format(names='Skills')}\n"
+        "This machine has no display, so nobody can open Blender on it. Start "
+        "Cursor or Claude again. The AI client then gets a Blender on Modal with "
+        "the tool start_workstation, which costs money while it runs; the "
+        "render-flow skill says when and how.\n"
+    )
+
+
+def test_every_part_that_is_missing_is_named_in_the_last_lines(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.modal.token = NO_TOKEN
+    machine.cursor_config.parent.mkdir()
+    machine.cursor_config.write_text("{")
+
+    assert bcloud_setup() == 1
+
+    lines = capsys.readouterr().out.split("\n\n")[2].splitlines()
+    assert lines[0] == (
+        "Not set up yet: Modal, Cursor. Their lines above say what to do."
+    )
+    assert lines[1].startswith("Open Blender (")
+    assert len(lines) == 2
+
+
+def test_machine_without_a_blender_is_not_told_to_open_one(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    machine.blender.unlink()
+    monkeypatch.setattr(blender_executable, "pinned_blenders", lambda platform: [])
+    monkeypatch.setattr(blender_executable, "this_platform", lambda: "linux-aarch64")
+
+    assert bcloud_setup() == 1
+
+    output = capsys.readouterr().out
+    assert output.endswith(f"\n\n{NOT_SET_UP.format(names='Blender')}\n")
+    assert "Open Blender" not in output
 
 
 @pytest.mark.parametrize("variable", ["DISPLAY", "WAYLAND_DISPLAY"])
