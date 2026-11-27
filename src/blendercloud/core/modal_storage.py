@@ -20,7 +20,7 @@ from modal.config import config
 from modal.exception import AuthError, ConflictError, InvalidError, NotFoundError
 from modal.volume import FileEntry, FileEntryType, VolumeUploadContextManager2
 
-from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.local_storage import LocalFolderStorage, nothing
 from blendercloud.core.modal_sign_in import not_signed_in
 from blendercloud.core.storage import (
     ObjectExistsError,
@@ -548,8 +548,7 @@ class MountedVolumeStorage:
 
     def put(self, key: str, data: bytes) -> None:
         self._has_file_where_one_can_be(key)
-        self.files.put(key, data)
-        self._commit()
+        self._put_whole(key, data)
 
     def create(self, key: str, data: bytes) -> None:
         validate_key(key)
@@ -558,12 +557,11 @@ class MountedVolumeStorage:
             key, data
         ):
             raise ObjectExistsError(f"There is already an object at {key!r}")
-        self.files.put(key, data)
-        self._commit()
+        self._put_whole(key, data)
 
     def put_file(self, key: str, source: Path) -> None:
         self._has_file_where_one_can_be(key)
-        self.files.put_file(key, source)
+        self.files.put_file(key, source, before_it_appears=self._commit)
         self._commit()
 
     def get(self, key: str) -> bytes:
@@ -583,7 +581,8 @@ class MountedVolumeStorage:
         if self._is_on_the_mount(source):
             self.files.rename(source, destination)
         else:
-            self.files.put(destination, self.through_modal._created(source))
+            created = self.through_modal._created(source)
+            self.files.put(destination, created, before_it_appears=self._commit)
         if source != destination:
             self._commit()
             self.through_modal._forget(source)
@@ -614,6 +613,10 @@ class MountedVolumeStorage:
     def _has_file_where_one_can_be(self, key: str) -> bool:
         return file_where_one_can_be(self.files.root, key)
 
+    def _put_whole(self, key: str, data: bytes) -> None:
+        self.files.put(key, data, before_it_appears=self._commit if data else nothing)
+        self._commit()
+
     def _commit(self) -> None:
         commit(self.through_modal.volume)
 
@@ -640,7 +643,8 @@ class MountOnlyStorage:
 
     def put(self, key: str, data: bytes) -> None:
         file_where_one_can_be(self.files.root, key)
-        self.files.put(key, data)
+        before_it_appears = self.volume.commit if data else nothing
+        self.files.put(key, data, before_it_appears=before_it_appears)
         self.volume.commit()
 
     def create(self, key: str, data: bytes) -> None:
@@ -653,7 +657,7 @@ class MountOnlyStorage:
 
     def put_file(self, key: str, source: Path) -> None:
         file_where_one_can_be(self.files.root, key)
-        self.files.put_file(key, source)
+        self.files.put_file(key, source, before_it_appears=self.volume.commit)
         self.volume.commit()
 
     def get(self, key: str) -> bytes:
