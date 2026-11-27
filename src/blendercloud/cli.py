@@ -8,7 +8,9 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from blendercloud import connect, mcp_server, operations, skills
+import modal
+
+from blendercloud import blender_executable, connect, mcp_server, operations, skills
 from blendercloud.backends import modal_app
 from blendercloud.backends.backend_choice import backend_for
 from blendercloud.backends.local import BLENDER_VARIABLE, FFMPEG_VARIABLE
@@ -103,6 +105,7 @@ def report(name: str, verb: Verb, options: argparse.Namespace) -> int:
         InvalidKeyError,
         ObjectNotFoundError,
         OSError,
+        modal.exception.Error,
     ) as error:
         print(f"bcloud {name}: {error}", file=sys.stderr)
         return 1
@@ -169,12 +172,19 @@ def add_render_commands(commands: Any) -> None:
     command.add_argument(
         "--blender",
         metavar="PATH",
-        help=f"Blender executable (default: ${BLENDER_VARIABLE}, then blender)",
+        help=(
+            "Blender executable of this machine, for a job that renders here "
+            f"(default: ${BLENDER_VARIABLE}, then the one bcloud blender install "
+            "installed, then blender)"
+        ),
     )
     command.add_argument(
         "--ffmpeg",
         metavar="PATH",
-        help=f"ffmpeg executable (default: ${FFMPEG_VARIABLE}, then ffmpeg)",
+        help=(
+            "ffmpeg executable of this machine, for a job that renders here "
+            f"(default: ${FFMPEG_VARIABLE}, then ffmpeg)"
+        ),
     )
     command = add("status", status, "show how far a job is")
     command.add_argument("job", help="job id")
@@ -237,6 +247,7 @@ def command_line() -> argparse.ArgumentParser:
     ).set_defaults(run=serve_mcp)
     connect.add_command(commands)
     skills.add_command(commands)
+    blender_executable.add_command(commands)
     add_render_commands(commands)
     modal_app.add_command(commands)
     return parser

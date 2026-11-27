@@ -5,6 +5,7 @@ import sys
 from collections.abc import Sequence
 from typing import Any
 
+from blendercloud.blender_executable import BLENDER_VARIABLE, chosen_blender
 from blendercloud.core.job import Chunk, JobError
 from blendercloud.core.snapshot import SnapshotError
 from blendercloud.core.storage import InvalidKeyError, ObjectNotFoundError, Storage
@@ -12,15 +13,13 @@ from blendercloud.core.storage_setting import STORAGE_VARIABLE, storage_named
 from blendercloud.worker.render_chunk import RenderError, render_chunk
 from blendercloud.worker.stitch import StitchError, stitch
 
-BLENDER_VARIABLE = "BLENDERCLOUD_BLENDER"
-
 
 def run_render_chunk(storage: Storage, options: argparse.Namespace) -> dict[str, Any]:
     frames = render_chunk(
         storage,
         options.job,
         Chunk(options.start, options.end),
-        blender=options.blender,
+        blender=chosen_blender(options.blender),
     )
     return {"job": options.job, "rendered": frames}
 
@@ -45,8 +44,10 @@ def parse(arguments: Sequence[str] | None) -> argparse.Namespace:
     render.add_argument("--end", type=int, required=True, help="last frame")
     render.add_argument(
         "--blender",
-        default=os.environ.get(BLENDER_VARIABLE, "blender"),
-        help=f"Blender executable (default: ${BLENDER_VARIABLE}, then blender)",
+        help=(
+            f"Blender executable (default: ${BLENDER_VARIABLE}, then the one "
+            "bcloud blender install installed, then blender)"
+        ),
     )
     render.set_defaults(run=run_render_chunk)
     video = commands.add_parser(

@@ -4,7 +4,7 @@ Render Blender scenes on cloud GPUs, driven from an AI client.
 
 ## Rendering a scene
 
-`bcloud` takes the scene that is open in Blender to a video. Today the render runs on the machine the commands run on.
+`bcloud` takes the scene that is open in Blender to a video. The storage decides where the render runs: with a folder, on the machine the commands run on; with a [Modal Volume](#modal-volume), on [Modal](#the-modal-backend).
 
 ```bash
 bcloud snapshot
@@ -30,8 +30,8 @@ Every command prints one JSON object and exits 0. When it cannot do its work it 
 | `--storage STORAGE` | all | `BLENDERCLOUD_STORAGE`, then `~/blendercloud` | Storage that holds snapshots, frames and videos: a folder, or `modal://<name>` for a [Modal Volume](#modal-volume) |
 | `--project FOLDER` | `snapshot` | none | Adds a warning for each file the scene uses from outside this folder |
 | `--force` | `snapshot` | off | Saves the snapshot although the pre-flight check found an error |
-| `--blender PATH` | `submit` | `BLENDERCLOUD_BLENDER`, then `blender` on `PATH` | Blender that renders the job |
-| `--ffmpeg PATH` | `submit` | `BLENDERCLOUD_FFMPEG`, then `ffmpeg` on `PATH` | ffmpeg that encodes the video |
+| `--blender PATH` | `submit` | `BLENDERCLOUD_BLENDER`, then the Blender that [`bcloud blender install`](#installing-blender) installed, then `blender` on `PATH` | Blender that renders a job on this machine. Not used for a job on Modal |
+| `--ffmpeg PATH` | `submit` | `BLENDERCLOUD_FFMPEG`, then `ffmpeg` on `PATH` | ffmpeg that encodes the video of a job on this machine. Not used for a job on Modal |
 | `--wait SECONDS` | `status` | 0 | Answers when the state of the job changes, and otherwise after this many seconds, with the frames done as they are then. 0 to 30. A job that has ended is answered at once |
 | `--frame N` | `preview` | The last frame rendered so far | Frame to show |
 | `--size PIXELS` | `preview` | 1024 | Longer side of the image at most, 512 to 1024. A smaller frame is not enlarged |
@@ -40,12 +40,12 @@ Every command prints one JSON object and exits 0. When it cannot do its work it 
 
 `bcloud snapshot` talks to the Blender that `look` talks to: it must be open with the MCP add-on enabled, on the port in `BLENDER_MCP_PORT` (default 9876). When the pre-flight check finds an error, the command prints every finding, saves nothing and exits 1.
 
-`bcloud submit` refuses a job that cannot finish on this machine, before anything is written or started:
+`bcloud submit` refuses a job that cannot finish, before anything is written or started:
 
 - The snapshot must be complete in storage.
 - The scene must render every frame of its range. A frame step other than 1 is refused.
-- The Blender executable must exist and be the version that saved the snapshot.
-- ffmpeg must exist and have the `libx264` encoder.
+- For a job on this machine: the Blender executable must exist and be the version that saved the snapshot, and ffmpeg must exist and have the `libx264` encoder.
+- For a job on Modal: the app must be deployed, and it must have a worker with the Blender version that saved the snapshot. See [the Modal backend](#the-modal-backend).
 
 The frame rate of the video is the one of the scene. Blender keeps the base of its frame rate as a 32-bit number, so 24 over 1.001 arrives as 24 over 1.0010000467; the snapshot rounds the base to six decimals, and the video plays at exactly 24000/1001.
 
@@ -75,13 +75,32 @@ The same operations are plain functions in `blendercloud.operations`: `snapshot`
 
 - **No tool waits for a render.** `submit_render` returns the job id, and the job goes on in the background, also after the client has closed the server. The client calls `job_status` to see how far it is.
 - **`job_status` can wait, for 30 seconds at most.** With `wait_seconds` it answers when the state of the job changes, and otherwise after that many seconds, with the frames done as they are then. A frame that gets done does not end the wait, so a client follows a job with one call per half minute, also a client without a shell. A job that has ended is answered at once. The most is 30 seconds because an AI client gives up on a tool call that takes too long: the shortest such limit found for Cursor, Claude Desktop and Claude Code is 60 seconds, and the wait stays at half of it. A longer wait is refused. Without `wait_seconds` the tool answers at once, as before.
-- **Errors.** A tool that cannot do its work returns an error with the reason its command prints, such as `Error executing tool submit_render: Blender was not found as 'blender'. Set BLENDERCLOUD_BLENDER to the Blender executable.` When the pre-flight check finds an error, `save_snapshot` saves nothing and returns every finding on a line of its own. Its `force` argument saves the snapshot anyway.
-- **Settings.** The server takes no options. It reads `BLENDERCLOUD_STORAGE`, `BLENDERCLOUD_BLENDER`, `BLENDERCLOUD_FFMPEG` and `BLENDER_MCP_PORT` from its environment and falls back to the defaults of the commands.
+- **Errors.** A tool that cannot do its work returns an error with the reason its command prints, such as `Error executing tool submit_render: Blender was not found as 'blender'. Set BLENDERCLOUD_BLENDER to the Blender executable. Without that setting, bcloud takes the Blender that `bcloud blender install` installs.` When the pre-flight check finds an error, `save_snapshot` saves nothing and returns every finding on a line of its own. Its `force` argument saves the snapshot anyway.
+- **Settings.** The server takes no options. It reads `BLENDERCLOUD_STORAGE`, `BLENDERCLOUD_BLENDER`, `BLENDERCLOUD_FFMPEG` and `BLENDER_MCP_PORT` from its environment and falls back to the defaults of the commands. So it renders with the Blender that `bcloud blender install` installed when nothing names another one. With `BLENDERCLOUD_STORAGE=modal://<name>` and a Modal token in its environment, `submit_render` renders on Modal.
 - **Version.** The server tells a client the version of the `blendercloud` package it runs from, as the version of the server `blendercloud`. A client that shows the versions of its servers shows which `bcloud` answers.
 - **Where the files are.** The tools run on the machine `bcloud mcp` runs on. With a storage folder, the link of `fetch_video` is a `file://` address on that machine.
 - **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job` as destructive.
 - **Size.** The definitions of all seven tools together stay under 4,000 characters, so they cost a client little context. A test fails when they grow past that.
 - **Order.** [The render-flow skill](agent/README.md#render-flow) teaches an agent which tool to call when, from the open scene to the video. [`bcloud skills`](agent/README.md#installing-the-rule-and-the-skills) installs it for Cursor, Claude Code and Claude Desktop.
+
+## Installing Blender
+
+`bcloud blender install` puts the Blender that `bcloud` is pinned to on a machine that has none. It needs no checkout of this repository, only the installed package.
+
+```bash
+bcloud blender install
+```
+
+- **What it installs.** The build of the pinned version for this machine: Linux on x86-64 or macOS on Apple silicon. On another machine it exits 1, says so and installs nothing.
+- **Where.** `blendercloud/blender/` in the data folder of the user: `XDG_DATA_HOME`, or `~/.local/share` when that is not set, on macOS too. It needs no root and touches nothing else. About 1.2 GB on Linux.
+- **Every download is checked.** The package carries the pins in `locks/versions.toml`: the version and, per platform, the archive, its SHA256 and its sources. The command tries each source in order and keeps only an archive with the pinned SHA256, so a mirror serves when blender.org refuses. The archive is deleted once it is unpacked.
+- **It asks nothing**, so an agent can run it. Progress goes to stderr: the source it tries, why it skips one, and every ten seconds how far the download is.
+- **What it prints.** One JSON object: `version`, `blender` (the path of the executable) and `source` (the address the archive came from). It then exits 0.
+- **`bcloud` then finds that Blender with no setting.** `bcloud submit`, the tools of `bcloud mcp` and `bcloud-worker` take, in this order: the Blender named with `--blender`, the one `BLENDERCLOUD_BLENDER` names, the installed one, and `blender` on `PATH`. So a Blender the user points to still wins, and the command says so on stderr when the variable names another Blender than the installed one. The installed Blender is looked up by the pinned version: after an upgrade of `bcloud` to another pin, run the command again.
+- **A second run does nothing.** It prints the same object with `source` as `null`.
+- **It starts the Blender it installed** with `--version`. When that Blender does not start, the command exits 1 with what Blender said. On Linux it then names the system libraries Blender loads and the `apt-get` line that installs them on Debian and Ubuntu. That line needs root, which the command never asks for. Blender stays installed, and a second run checks it again.
+- **macOS.** The build is a disk image. The command mounts it with `hdiutil`, without showing it in Finder, copies `Blender.app` out with `ditto` and detaches it. Both tools are part of macOS. This path has not run on a Mac yet: the tests run it against stand-ins for the two tools.
+- **Not installed:** ffmpeg, and a Blender for Windows.
 
 ## Preview page
 
@@ -102,7 +121,7 @@ Tooling is [uv](https://docs.astral.sh/uv/) 0.13.10; `pyproject.toml` rejects an
 ```bash
 curl -LsSf https://astral.sh/uv/0.13.10/install.sh | sh
 uv sync
-uv run python scripts/fetch_blender.py
+uv run bcloud blender install
 npm ci --prefix tests/azurite --ignore-scripts
 uv run pytest
 uv run ruff check
@@ -119,15 +138,18 @@ The tests of `bcloud connect` run MCP sessions through an SSH server they start 
 
 - **The Modal client is required, at one exact version.** Every install then runs the version of `modal` the code was checked with, and a newer client arrives only with a change of that line in `pyproject.toml`. The [Modal Volume storage](#modal-volume) calls it, and [the Modal app](#the-modal-app) is defined with it. Importing it needs no Modal token; using either does.
 - **The Azure packages are the extra `azure`.** A plain install leaves out `azure-identity`, `azure-storage-blob` and the packages only they need; see [Azure Blob](#azure-blob). `uv sync` installs them, because the `dev` group names `blendercloud[azure]`, so the tests of the Azure Blob storage run in every checkout and in CI.
-- **A plain install is tested.** `tests/test_install.py` installs the package from `uv.lock` into a new environment, without the `dev` group and without the extra. There it checks that no Azure package is present, that every module imports, that `bcloud` and `bcloud-worker` start, that `modal` imports, and that making an `AzureBlobStorage` says what to install. `uv` takes the packages from its cache, where `uv sync` put them.
+- **`certifi` is required by name.** The download of `bcloud blender install` trusts the certificate authorities of `certifi` on top of those of the system, so it also works on a machine that has none, such as a bare container. The Modal client installs `certifi` anyway, so this adds no package.
+- **A plain install is tested.** `tests/test_install.py` installs the package from `uv.lock` into a new environment, without the `dev` group and without the extra. There it checks that no Azure package is present, that every module imports, that `bcloud` and `bcloud-worker` start, that `bcloud blender install` finds its pins and the Blender it installed, that `modal` imports, and that making an `AzureBlobStorage` says what to install. `uv` takes the packages from its cache, where `uv sync` put them.
 
 ### Blender
 
 `src/blendercloud/locks/versions.toml` pins the Blender version and, per platform, the archive, its SHA256 and where to download it. The file is part of the package, so an installed `bcloud` has the same pins as the checkout it was built from. `blendercloud.core.blender_lock` reads it: `pinned_version()` is the Blender version, and `pinned_blenders(platform)` lists the builds pinned for a platform such as `linux-x86_64`, each with its version, archive, SHA256 and sources. A platform without a pinned build has an empty list.
 
-`scripts/fetch_blender.py` downloads the build pinned for the current platform, tries each source in order, keeps only an archive that matches the pinned SHA256, unpacks it under `.cache/blender/` and prints the path of the executable. A second run does nothing.
+[`uv run bcloud blender install`](#installing-blender) installs the build pinned for the current platform, and a second run does nothing. A checkout has no Blender of its own: the tests use the one in the data folder of the user. CI keeps that folder in its cache under the hash of the pins.
 
-Tests reach Blender through the `blender` fixture, which is the path of the executable. It is the fetched build unless `BLENDERCLOUD_BLENDER` points at another one. The `blender_version` fixture is the pinned version. Only Linux x86_64 has a pinned build; on other platforms, install the pinned version and set `BLENDERCLOUD_BLENDER`.
+Tests reach Blender through the `blender` fixture, which is the path of the executable. It is the installed build unless `BLENDERCLOUD_BLENDER` points at another one. The `blender_version` fixture is the pinned version. On a platform without a pinned build, install the pinned version and set `BLENDERCLOUD_BLENDER`.
+
+`tests/test_blender_executable.py` downloads from files and installs into temporary folders, so it needs no network. The disk image of macOS is tested on every platform with stand-ins for `hdiutil` and `ditto` that record how they were called. `tests/test_install.py` runs `bcloud blender install` of a plain install from another folder, which shows that the pins are in the package.
 
 Tests that need a running Blender take the `live_blender` fixture, a `LiveBlender` connected to a headless Blender, or `windowed_blender`, one with a window. A test that opens its own scene file takes `scratch_blender`, a second Blender with a window that no other fixture shares. All three answer on a socket the way the Blender MCP add-on does. `community_blender` is a headless Blender that answers the way the add-on of `mcp-for-blender` does. The window opens on a virtual display where `xvfb-run` is installed, which Linux without a display needs (`sudo apt-get install xvfb`).
 
@@ -176,7 +198,7 @@ MODAL_TOKEN_ID=... MODAL_TOKEN_SECRET=... uv run pytest -m modal
 The tests in `tests/test_storage.py` carry the marker for the [Modal Volume storage](#modal-volume), as `[modal]`, and `tests/test_modal_storage.py` holds the tests of that storage alone.
 
 - Each test gets a Volume named `blendercloud-test-` and 12 hex digits, and removes it and the Dict of that name afterwards. Before the first of them, a run removes such Volumes and Dicts that are older than an hour: what a run that was stopped left behind.
-- Apart from the tests of links they start no container, so they cost time and no money. The one test that starts render workers is in `tests/test_modal_app.py`; see [the Modal app](#the-modal-app).
+- Apart from the tests of links they start no container, so they cost time and no money. The tests that start render workers are in `tests/test_modal_app.py` and `tests/test_modal_backend.py`; see [the Modal app](#the-modal-app) and [the Modal backend](#the-modal-backend).
 - The tests that fetch a link take the fixture `links_are_served`. It deploys the app once in a run, under a name of its own, points `link` at that app and stops it after the last test. Each fetch starts or uses a small container of the function `links`, without Blender and without a GPU: a fraction of a cent for a run.
 
 ## Snapshot
@@ -254,7 +276,7 @@ Both print one line of JSON and exit 0 when they succeed, exit 1 with the reason
 | Setting | Option | Environment variable | Default |
 | --- | --- | --- | --- |
 | Storage: a folder, or `modal://<name>` for a [Modal Volume](#modal-volume) | `--storage` | `BLENDERCLOUD_STORAGE` | none, one of the two is required |
-| Blender executable | `--blender` | `BLENDERCLOUD_BLENDER` | `blender` on `PATH` |
+| Blender executable | `--blender` | `BLENDERCLOUD_BLENDER` | The Blender that `bcloud blender install` installed, then `blender` on `PATH` |
 | ffmpeg executable | `--ffmpeg` | | `ffmpeg` on `PATH` |
 
 ## Backends
@@ -269,7 +291,7 @@ The operations in `blendercloud.operations` take any backend and name none. `ope
 
 `LocalBackend` in `blendercloud.backends.local` runs a job on this machine. `submit` writes the job to storage, starts a separate process for it and returns at once; that process keeps going after the one that submitted the job exits. It renders the chunks one after another, then stitches the video.
 
-Its `check` looks at the two tools of this machine: the Blender executable must exist and be the version that saved the snapshot, and ffmpeg must exist and have the `libx264` encoder. `local_backend(storage, blender, ffmpeg)` gives a `LocalBackend` with the tools it is given, else the ones `BLENDERCLOUD_BLENDER` and `BLENDERCLOUD_FFMPEG` name, else `blender` and `ffmpeg` on `PATH`. `backend_for(storage, blender, ffmpeg)` in `blendercloud.backends.backend_choice` gives the backend that renders the jobs of a storage, which today is always that one. `bcloud` and the tools of `bcloud mcp` get their backend from it, and it is the only place that picks one.
+Its `check` looks at the two tools of this machine: the Blender executable must exist and be the version that saved the snapshot, and ffmpeg must exist and have the `libx264` encoder. `local_backend(storage, blender, ffmpeg)` gives a `LocalBackend` with the tools it is given, else the ones `BLENDERCLOUD_BLENDER` and `BLENDERCLOUD_FFMPEG` name, else the Blender that `bcloud blender install` installed, else `blender` and `ffmpeg` on `PATH`. `chosen_blender` in `blendercloud.blender_executable` is the one place that picks the Blender. `backend_for(storage, blender, ffmpeg)` in `blendercloud.backends.backend_choice` gives the backend that renders the jobs of a storage: [the Modal backend](#the-modal-backend) for a Modal Volume, and the local backend for every other storage. `bcloud` and the tools of `bcloud mcp` get their backend from it, and it is the only place that picks one.
 
 ```python
 backend = LocalBackend(storage, blender="/path/to/blender")
@@ -285,7 +307,7 @@ backend.cancel(job_id)
 
 ### The Modal app
 
-`blendercloud.backends.modal_app` defines the app that runs jobs on [Modal](https://modal.com): the process of a job, and the workers that render its chunks. No command submits a job to it yet; a backend that does comes next.
+`blendercloud.backends.modal_app` defines the app that runs jobs on [Modal](https://modal.com): the process of a job, and the workers that render its chunks. [The Modal backend](#the-modal-backend) submits jobs to it.
 
 ```bash
 bcloud deploy
@@ -318,7 +340,7 @@ The first deploy builds the images on Modal, which took 45 s when it was tried. 
 - **Attempts.** Modal runs a chunk that fails up to 3 times, each attempt for 2 hours at most. The stitch is tried 3 times inside the job process. After that the job is `failed`, with the same sentences as on the local backend. The job process itself may run for 24 hours, which is the longest Modal allows.
 - **Workers.** At most 10 containers of a worker function run at once, whatever the number of jobs. A container leaves 2 seconds after its last chunk.
 - **Links.** The function `links` runs on a quarter of a core without Blender or ffmpeg. At most 2 containers serve 4 requests each at once, and a container leaves 60 seconds after its last request.
-- **Cancel.** When Modal cancels the call of `run_job`, it stops the workers of that call too. The job process then publishes nothing and writes `closed`, as on the local backend. If its container is killed instead, `closed` is never written; the job is `cancelled` either way once `cancel_job` has run.
+- **Cancel.** When Modal cancels the call of `run_job`, it stops the workers of that call too. The job process then publishes nothing and writes `closed`, as on the local backend. A call that is cancelled before the process started, or whose container is killed, writes nothing; the Modal backend writes `closed` itself once Modal has taken the cancel, and the job is `cancelled` either way once `cancel_job` has run.
 
 **The GPU is a setting of each job.** The workers are deployed without a GPU. `run_job(storage, job_id, gpu="RTX-PRO-6000")` runs the chunks of that one job on containers with that GPU, and `gpu=None`, the default, on CPU containers. Nothing is deployed again to switch.
 
@@ -327,6 +349,31 @@ The first deploy builds the images on Modal, which took 45 s when it was tried. 
 - **The kernel cache has a place and nothing in it.** The first render on a GPU compiles the OptiX kernels, which can take minutes, and every new container would compile them again. The worker image tells the NVIDIA driver to keep them under `/var/cache/blendercloud/kernels` (`OPTIX_CACHE_PATH`). Nothing fills that folder and no Volume is mounted there. The first GPU run has to show whether the driver uses the folder, how long a cold start is, and whether the cache belongs in the image or on a Volume.
 
 The tests in `tests/test_modal_app.py` run the job process with stand-ins for the workers, so they need no Modal. Two tests carry the marker `modal`. Each deploys the app under a name of its own, `blendercloud-test-` and 12 hex digits, and stops it afterwards. One checks that the functions are there. The other gives the app a job of four small frames on a [Modal Volume storage](#modal-volume) and expects the video; it starts three containers for a few seconds, without a GPU, which costs a fraction of a cent.
+
+### The Modal backend
+
+`ModalBackend` in `blendercloud.backends.modal_backend` runs a job on [the Modal app](#the-modal-app). A job whose storage is a [Modal Volume](#modal-volume) gets it, from `bcloud` and from the tools of `bcloud mcp`:
+
+```bash
+export MODAL_TOKEN_ID=... MODAL_TOKEN_SECRET=... BLENDERCLOUD_STORAGE=modal://renders
+bcloud deploy
+bcloud snapshot
+bcloud submit <snapshot id>
+bcloud status <job id>
+```
+
+`bcloud deploy` is needed once for a workspace, and again after an upgrade of `bcloud`, so that the app runs the version that submits. The machine that submits needs neither Blender nor ffmpeg: `--blender`, `--ffmpeg` and their two variables are not used.
+
+- **`check`** asks Modal whether the app has the job process and a worker with the Blender version of the job. It starts no container. What it refuses says what to do: `The app blendercloud is not in the Modal workspace of the token. Run `bcloud deploy`, then submit again.`, or, for a snapshot of a Blender that Modal has no worker for, the versions it renders with.
+- **`submit`** writes the job to storage, starts `run_job` of the app with the storage and the job id, and returns at once: 2 to 3 seconds when it was tried. It keeps the id of that call as `jobs/<job id>/modal-call`. If Modal does not start the call, the job is cancelled and the command says that nothing renders.
+- **`status`** is computed from storage, as for every backend, so `bcloud status` asks nothing of the app.
+- **`cancel`** marks the job cancelled in storage, which is final, then has Modal cancel the call, which stops its workers too, then writes `closed`. Frames that a worker was rendering can still arrive for a few seconds: when it was tried, the last one came 2 seconds later. A job that has its result is left alone. If Modal cannot be reached, the job is cancelled all the same, and the command says that the call may still render and to cancel again; cancelling again stops it.
+- **No GPU.** The backend has a `gpu` setting that it hands to `run_job`, and nothing sets it: `backend_for` gives a backend without one, so every job of `bcloud` renders on CPU containers. See [the Modal app](#the-modal-app) on what a GPU needs first.
+- **The app has a fixed name**, `blendercloud`. `ModalBackend(storage, app=...)` names another, which the tests use. `MODAL_ENVIRONMENT` picks another environment of the workspace, for the app and for the Volume together.
+- **Errors.** `ModalBackendError` is an `OSError`. Whatever else the Modal client raises in a command is printed as one line as well: `bcloud submit: Could not connect to the Modal server.`
+- **Times in the status.** `seconds_left` counts the time from the submit as time spent on frames, so the start of the containers makes the first estimates too long. With 48 small frames it said 210 seconds after the first 3 frames, when about 30 were left.
+
+Four tests in `tests/test_modal_backend.py` carry the marker `modal`. Three deploy the app under a name of their own and stop it afterwards: one renders four small frames into a video, one cancels a job while it renders and expects the frames to stop, and one cancels a job before its process has started. They start CPU containers for a few seconds each, which together cost under a cent. The fourth asks about an app that was never deployed and starts nothing. The other tests of the file use a stand-in for Modal.
 
 ## Storage
 
@@ -373,7 +420,7 @@ bcloud snapshot --storage modal://renders
 BLENDERCLOUD_STORAGE=modal://renders bcloud submit <snapshot id>
 ```
 
-Only the storage is on Modal. `bcloud submit` still renders on the machine it runs on, and Modal is not the default: without the setting `bcloud` uses the folder. `bcloud video` gives a link once `bcloud deploy` has put [the Modal app](#the-modal-app) into the workspace.
+A job whose storage is a Modal Volume renders on Modal as well: see [the Modal backend](#the-modal-backend). Modal is not the default: without the setting `bcloud` uses the folder and renders on this machine. `bcloud video` gives a link to the video of such a job; see [Links](#links-to-objects-in-a-modal-volume).
 
 - **The name** is that of the Volume: 1 to 64 letters, digits, dots, dashes and underscores. Anything else is refused when the storage is made.
 - **Token.** Every call goes through the Modal client, which signs in with `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, or with the token `modal token new` wrote. `MODAL_ENVIRONMENT` picks another environment of the workspace than its default. Inside a Modal container the client signs in as the container, with no token in the environment.
@@ -384,7 +431,7 @@ Only the storage is on Modal. `bcloud submit` still renders on the machine it ru
 - **Links come from the Modal app.** Modal has no address that serves one file of a Volume, so a function of [the Modal app](#the-modal-app) serves them, and `bcloud deploy` has to have run once in the workspace. `link` finds the address of that function by the name of the app. Without the app it raises `NoLinkError`, an `OSError` that says to deploy. See [Links](#links-to-objects-in-a-modal-volume).
 - **A key cannot be both an object and the start of other keys**, as in a folder. Writing one raises `ModalStorageError`.
 - **Other processes.** A storage is the name of its Volume and nothing else. It can be pickled and handed to another process or to a Modal function, which signs in for itself. The key that signs its links is not part of it.
-- **Errors.** `ModalStorageError` is an `OSError`, so `bcloud` and `bcloud-worker` print it as one line: a token that is missing or refused, a name that is not one, a Volume of version 1. Whatever else Modal refuses, and a network that fails, arrive as the exceptions of `modal.exception`.
+- **Errors.** `ModalStorageError` is an `OSError`, so `bcloud` and `bcloud-worker` print it as one line: a token that is missing or refused, a name that is not one, a Volume of version 1. Whatever else Modal refuses, and a network that fails, arrive as the exceptions of `modal.exception`; `bcloud` prints those as one line too, with what Modal said.
 - **Where the data is.** Modal keeps Volumes and Dicts in the United States.
 
 #### Links to objects in a Modal Volume

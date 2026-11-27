@@ -10,3 +10,13 @@ urls = [
     "https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.2/blender-5.2.5-linux-x64.tar.xz",
     "https://mirrors.dotsrc.org/blender/release/Blender5.2/blender-5.2.5-linux-x64.tar.xz",
 ]
+
+[blender.darwin-arm64]
+archive = "blender-5.2.5-macos-arm64.dmg"
+sha256 = "3703b832f5cb04c404a96bcb3da192b20e26a78d619abc46a6ac4578e76fbdf4"
+urls = [
+    "https://download.blender.org/release/Blender5.2/blender-5.2.5-macos-arm64.dmg",
+    "https://mirror.clarkson.edu/blender/release/Blender5.2/blender-5.2.5-macos-arm64.dmg",
+    "https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.2/blender-5.2.5-macos-arm64.dmg",
+    "https://mirrors.dotsrc.org/blender/release/Blender5.2/blender-5.2.5-macos-arm64.dmg",
+]

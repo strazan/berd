@@ -615,16 +615,6 @@ def test_deploy_without_a_modal_token_exits_1_and_names_the_variables_to_set(
     )
 
 
-@pytest.fixture
-def deployed_app() -> Iterator[str]:
-    name = f"{APP_NAME}-test-{uuid.uuid4().hex[:12]}"
-    modal_app.deploy(name)
-    try:
-        yield name
-    finally:
-        modal.App.lookup(name).stop()
-
-
 @pytest.mark.modal
 def test_deploy_leaves_the_job_process_and_a_worker_for_each_pinned_blender(
     deployed_app: str,

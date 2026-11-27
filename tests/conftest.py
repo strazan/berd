@@ -23,8 +23,9 @@ import modal
 import pytest
 from azure.core.credentials import AccessToken
 
-import fetch_blender
+from blendercloud import blender_executable
 from blendercloud.backends import modal_app
+from blendercloud.backends.modal_app import APP_NAME
 from blendercloud.core import azure_storage, modal_storage
 from blendercloud.core.azure_storage import AzureBlobStorage
 from blendercloud.core.blender_lock import pinned_version
@@ -185,13 +186,32 @@ def blender_version() -> str:
 @pytest.fixture(scope="session")
 def blender() -> Path:
     override = os.environ.get(BLENDER_OVERRIDE_VARIABLE)
-    executable = Path(override) if override else fetch_blender.pinned_build().executable
-    if not executable.is_file():
+    executable = Path(override) if override else blender_executable.installed_blender()
+    if executable is None or not executable.is_file():
         pytest.fail(
-            f"No Blender at {executable}. Run `uv run python scripts/fetch_blender.py` "
+            f"No Blender at {executable or blender_executable.install_root()}. "
+            "Run `uv run bcloud blender install` "
             f"or point {BLENDER_OVERRIDE_VARIABLE} at a Blender executable."
         )
     return executable
+
+
+@pytest.fixture
+def installed_stand_in(tmp_path: Path) -> tuple[Path, Path]:
+    """A data folder of the user with a program in the place of the installed Blender.
+
+    The program reports Blender 4.2.1, so a job that names another version is
+    refused with the path of the program.
+    """
+    data_home = tmp_path / "data-home"
+    build = blender_executable.pinned_build()
+    executable = blender_executable.executable_of(
+        build, data_home / blender_executable.INSTALL_FOLDER
+    )
+    executable.parent.mkdir(parents=True)
+    executable.write_text(f"#!{sys.executable}\nprint('Blender 4.2.1 LTS')\n")
+    executable.chmod(0o755)
+    return data_home, executable
 
 
 @pytest.fixture(scope="session")
@@ -648,6 +668,16 @@ def modal_volume_storage(
     name = f"{MODAL_TEST_NAME}{uuid.uuid4().hex[:12]}"
     yield storage_named(f"modal://{name}")
     remove_from_modal(name)
+
+
+@pytest.fixture
+def deployed_app() -> Iterator[str]:
+    name = f"{APP_NAME}-test-{uuid.uuid4().hex[:12]}"
+    modal_app.deploy(name)
+    try:
+        yield name
+    finally:
+        modal.App.lookup(name).stop()
 
 
 @pytest.fixture(
