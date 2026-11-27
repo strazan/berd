@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from blendercloud.backends.time_limit import (
+from blendercloud.core.time_limit import (
     SHUTDOWN_WITH_WORK_LEFT,
     TookTooLongError,
     within,
