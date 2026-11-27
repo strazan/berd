@@ -120,7 +120,14 @@ def submit(
     except CannotRunJobError as error:
         raise OperationError(str(error)) from error
     job_id = backend.submit(spec)
-    spec = JobSpec.from_json(storage.get(spec_key(job_id)))
+    try:
+        spec = JobSpec.from_json(storage.get(spec_key(job_id)))
+    except NoAnswerError as error:
+        raise OperationError(
+            f"Job {job_id} is submitted and renders, and Modal did not answer when "
+            f"the job was read back. Do not submit again: ask for the status of "
+            f"job {job_id}."
+        ) from error
     return {
         "job_id": job_id,
         "snapshot_id": spec.snapshot_id,
