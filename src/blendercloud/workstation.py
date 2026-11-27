@@ -20,6 +20,7 @@ from blendercloud.backends.modal_app import (
     with_the_package,
 )
 from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
+from blendercloud.core.live_blender import PORT_VARIABLE
 
 APP_NAME = "blendercloud-workstations"
 DEFAULT_NAME = "workstation"
@@ -54,6 +55,7 @@ class Machine:
     session: str = "/run/blendercloud"
     display: int = 1
     viewer_port: int = 6080
+    blender_port: int = 9876
 
     @property
     def passwords_file(self) -> str:
@@ -78,11 +80,14 @@ def start_command(
     passwords = shlex.quote(machine.passwords_file)
     ends_at = f"$(( $(date +%s) + {int(lifetime.total_seconds())} ))"
     session = '{"control": "%s", "watch": "%s", "ends_at": %d, "idle_seconds": %d}\\n'
+    scripts = f"{machine.package}/blender_scripts"
     blender = shlex.join(
         [
             machine.blender,
             "--python",
-            f"{machine.package}/blender_scripts/announce_window.py",
+            f"{scripts}/announce_window.py",
+            "--python",
+            f"{scripts}/python_socket.py",
             "--",
             machine.window_marker,
         ]
@@ -106,7 +111,7 @@ def start_command(
             f"-shared -passwdfile {passwords} -quiet -bg",
             f"websockify --web {VIEWER_FILES} {machine.viewer_port} "
             f"localhost:{VNC_PORT} > /dev/null 2>&1 &",
-            f"export DISPLAY={display}",
+            f"export DISPLAY={display} {PORT_VARIABLE}={machine.blender_port}",
             f"exec {blender}",
         ]
     )
@@ -115,7 +120,8 @@ def start_command(
 def ready_check(machine: Machine = SANDBOX) -> str:
     return (
         f"test -e {shlex.quote(machine.window_marker)} "
-        f"&& echo > /dev/tcp/localhost/{machine.viewer_port}"
+        f"&& echo > /dev/tcp/localhost/{machine.viewer_port} "
+        f"&& echo > /dev/tcp/localhost/{machine.blender_port}"
     )
 
 

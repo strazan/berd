@@ -357,18 +357,18 @@ The first deploy builds the images on Modal, which took 45 s when it was tried. 
 
 | Function of the app | Arguments | Does |
 | --- | --- | --- |
-| `run_job` | `storage`, `job_id`, `gpu=None` | The process of one job. It hands every chunk of the job to the worker of the job's Blender version, all at once, then stitches the video and ends the job through `job_process.run_job`. It returns nothing; the job's state is in storage |
+| `run_job` | `storage`, `job_id`, `gpu=None` | The process of one job. It hands the chunks of the job to the worker of the job's Blender version, at most 10 at a time, then stitches the video and ends the job through `job_process.run_job`. It returns nothing; the job's state is in storage |
 | `render_chunk_blender_<version>`, one for each Blender version the lock pins for Linux | `storage`, `job_id`, `start`, `end` | One chunk: `render_chunk` with the Blender of its image. It returns the frames it stored |
 | `links` | A web address, not called by name | Serves one object of a [Modal Volume storage](#modal-volume) for each [link](#links-to-objects-in-a-modal-volume) that storage signed. `blendercloud.backends.modal_links` is the WSGI application behind it |
 
 - **The storage is an argument.** The app builds no storage and mounts none. Whoever starts `run_job` passes a `Storage`, and `run_job` passes it on to the workers. So the storage must pickle, and must work inside a Modal container, which holds no token of its own but may use the workspace. The [Modal Volume storage](#modal-volume) does both.
 - **A worker for each Blender version.** A job renders with the Blender that saved its snapshot. Each pinned version has its own image and its own worker function. A job for a version without a worker fails with `The job needs Blender 5.3.0, and this app has workers for Blender 5.2.5 only.` The lock pins one version today.
 - **Images.** Modal builds them from what `modal_app.py` says: Debian, the libraries Blender loads, and Blender from the sources of the lock, kept only when the archive has the pinned SHA256. An archive that differs is not unpacked, and an image for which no source delivers the pinned archive does not build. The image of the job process has ffmpeg instead of Blender. Both get the package as it is installed on the machine that deploys, and `zstandard` at the version installed there. A test fails when the worker or the job process imports a package the images lack.
-- **Attempts.** Modal runs a chunk that fails up to 3 times, each attempt for 2 hours at most. The stitch is tried 3 times inside the job process. After that the job is `failed`, with the same sentences as on the local backend. The job process itself may run for 24 hours, which is the longest Modal allows.
-- **Workers.** At most 10 containers of a worker function run at once, whatever the number of jobs. A container leaves 2 seconds after its last chunk.
+- **Attempts.** Modal runs a chunk that fails up to 3 times, each attempt for 2 hours at most. When a chunk has failed 3 times, the job process stops the chunks that still run and starts no further one. The stitch is tried 3 times inside the job process. After that the job is `failed`, with the same sentences as on the local backend. The job process itself may run for 24 hours, which is the longest Modal allows.
+- **Workers.** At most 10 containers of a worker function run at once, whatever the number of jobs. A container leaves 2 seconds after its last chunk. The job process starts each chunk as a call of its own and asks every half second which have ended (`blendercloud.backends.chunk_calls`). A call that has not ended answers with Python's `TimeoutError`, so a worker passes a `TimeoutError` of its own on as `ChunkTimedOutError`, which fails the chunk like any other error.
 - **Links.** The function `links` runs on a quarter of a core without Blender or ffmpeg. At most 2 containers serve 4 requests each at once, and a container leaves 60 seconds after its last request.
 - **A deploy sends Modal nothing about a git checkout.** Modal's client asks git, in the folder a deploy runs in, for the commit, the branch, the author's name and e-mail and the address of `origin`, and sends them along; an address with a token in it would go with them. For the time of the deploy `GIT_DIR` points at an empty folder, so git finds no repository and Modal's history of the app shows no commit. Starting a workstation with `bcloud up` deploys nothing, and Modal's client asks git nothing for it.
-- **Cancel.** When Modal cancels the call of `run_job`, it stops the workers of that call too. The job process then publishes nothing and writes `closed`, as on the local backend. A call that is cancelled before the process started, or whose container is killed, writes nothing; the Modal backend writes `closed` itself once Modal has taken the cancel, and the job is `cancelled` either way once `cancel_job` has run.
+- **Cancel.** When Modal cancels the call of `run_job`, the job process stops the chunks it started, since Modal does not stop them by itself. It then publishes nothing and writes `closed`, as on the local backend. A call that is cancelled before the process started, or whose container is killed, writes nothing; the Modal backend writes `closed` itself once Modal has taken the cancel, and the job is `cancelled` either way once `cancel_job` has run.
 
 **The GPU is a setting of each job.** The workers are deployed without a GPU. `run_job(storage, job_id, gpu="RTX-PRO-6000")` runs the chunks of that one job on containers with that GPU, and `gpu=None`, the default, on CPU containers. Nothing is deployed again to switch.
 
@@ -458,8 +458,8 @@ bcloud down
   - Whoever holds the Modal token can run `bcloud up` and get both links.
   - A link cannot be withdrawn while the workstation runs. `bcloud down` ends every link; the next workstation has a new address and new passwords.
 - **Errors.** Without a token, or when Modal refuses, the commands print `bcloud up: <reason>` on one line and exit 1. When Blender does not open its window within 120 seconds, `bcloud up` stops the workstation and says where Modal keeps its output.
-- **What runs in it.** The pinned Blender of the [worker image](#the-modal-app) on a virtual display of 1920x1080 (Xvfb), `x11vnc` showing that display to the machine itself, and `websockify` serving the noVNC page and the screen on port 6080. Blender draws with the CPU. The package is in the image as on a worker. The first `bcloud up` builds the image on Modal; with the worker image already built that took 34 s, and a start after that 9 s.
-- **Not there yet:** the MCP servers of the workstation, a way to move a scene in or out, a GPU. The sandbox mounts no storage, so a scene made in it ends with it.
+- **What runs in it.** The pinned Blender of the [worker image](#the-modal-app) on a virtual display of 1920x1080 (Xvfb), `x11vnc` showing that display to the machine itself, and `websockify` serving the noVNC page and the screen on port 6080. Blender draws with the CPU. It runs `python_socket.py` of the package, which takes Python on port 9876 of the machine itself and runs it in Blender, in the wire format of the Blender Lab add-on, so `LiveBlender` talks to it inside the workstation. `bcloud up` returns once the window is laid out and both ports answer. The package is in the image as on a worker. The first `bcloud up` builds the image on Modal; with the worker image already built that took 34 s, and a start after that 9 s.
+- **Not there yet:** a way for `bcloud mcp` to reach that Blender from outside, a way to move a scene in or out, a GPU. The sandbox mounts no storage, so a scene made in it ends with it.
 
 The start command of the sandbox is tested on the machine of the tests: `tests/test_workstation.py` runs it with a real Xvfb and the pinned Blender, with stand-ins for `x11vnc` and `websockify`, so it needs `Xvfb` on `PATH` (`sudo apt-get install xvfb`) and runs on Linux only. `bcloud up` and `bcloud down` are tested with stand-ins for Modal. Two tests carry the marker `modal`: each starts a sandbox of half a core in an app named `blendercloud-test-` and 12 hex digits, for under half a minute, and stops the app afterwards.
 
@@ -522,6 +522,25 @@ A job whose storage is a Modal Volume renders on Modal as well: see [the Modal b
 - **Errors.** `ModalStorageError` is an `OSError`, so `bcloud` and `bcloud-worker` print it as one line: a token that is missing or refused, a name that is not one, a Volume of version 1. Whatever else Modal refuses, and a network that fails, arrive as the exceptions of `modal.exception`; `bcloud` prints those as one line too, with what Modal said.
 - **Where the data is.** Modal keeps Volumes and Dicts in the United States.
 
+**In a Modal container that has the Volume mounted**, `MountedVolumeStorage` is the same storage on the folder the Volume is mounted at. It reads and writes files where `ModalVolumeStorage` makes a request for each. Measured inside a container with one core, with files of 200 kB:
+
+| | On the mount | Through the SDK |
+| --- | --- | --- |
+| Store a frame: `put`, then `rename` | 0.9 s | 1.8 s |
+| Read 48 frames | 0.02 s | 26 to 32 s |
+| `list` of 48 frames | 0.2 s, the reload | 0.16 s |
+
+- **A container works on its own view of the Volume.** What it writes reaches the others when it commits, and what the others wrote reaches it when it reloads. A reload took 0.2 s.
+- **Every write commits before it returns.** So an object is there for every other reader, also one outside Modal, as soon as the write has returned.
+- **`list` reloads first.** So does a `get`, a `get_file` or a `rename` of an object the container does not have, and every `create`.
+- **An object the container has is read as it was at its last reload.** One that another container replaced or renamed away since then reads as the old one until the next `list`. A worker and the process of a job list the frames before they read them, and nothing replaces the snapshot or the job.
+- **`create` is decided by the same Dict**, so one caller wins, on a mount or outside Modal. An object that only the Dict holds yet is read from there, as by `ModalVolumeStorage`.
+- **`link` is the one `ModalVolumeStorage` gives.**
+- **Which folder.** `volumes_to_mount(storage)` names the Volume of a `ModalVolumeStorage` and the folder it belongs at, `/mnt/modal-volume-<name>`, in the form Modal's `with_options(volumes=...)` takes. `on_its_mount(storage)` in `blendercloud.core.storage_setting` gives the `MountedVolumeStorage` when that folder is there, and the storage as it is when not.
+- **Cost.** A file written on the mount is not billed as network egress. An upload through the SDK from inside a container is.
+- **One thread at a time.** What a reload does to a write that another thread of the container has under way was not tried.
+- **An empty folder `.staging`** appears at the top of the Volume: files are written there first and then moved to their keys.
+
 #### Links to objects in a Modal Volume
 
 ```
@@ -552,6 +571,7 @@ One setting picks the storage: the `--storage` option of a command, or `BLENDERC
 | --- | --- |
 | `storage_named(setting)` | The storage a setting names. A setting that starts with `modal://` names a [Modal Volume](#modal-volume) by what follows. Every other setting names a folder, and a `~` at its start is the home directory |
 | `chosen_storage(setting=None)` | The storage the setting names. Without a setting, the one `BLENDERCLOUD_STORAGE` names. Without that, the Modal Volume `blendercloud` where `modal_token_found()` says the Modal client has a token, and else the folder `blendercloud` in the home directory |
+| `on_its_mount(storage)` | In a Modal container that has the Volume of a `ModalVolumeStorage` mounted: the [storage on that folder](#modal-volume). A Volume that is not mounted there, and every other storage, comes back as it is |
 
 - `bcloud` and the tools of `bcloud mcp` call `chosen_storage`, the commands with their `--storage` option.
 - `bcloud-worker` has no default. It takes its `--storage` option, or else the variable, to `storage_named`.
