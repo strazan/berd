@@ -14,7 +14,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import TextContent
 from PIL import Image
 
-from blendercloud import cli, mcp_server, operations
+from blendercloud import cli, mcp_server, operations, workstation
 from blendercloud.backends.local import (
     BLENDER_VARIABLE,
     FFMPEG_VARIABLE,
@@ -30,6 +30,7 @@ from blendercloud.core.snapshot import Manifest, PackedFile, manifest_key
 from blendercloud.core.storage_setting import STORAGE_VARIABLE
 from blendercloud.modal_token import VARIABLES as MODAL_TOKEN_VARIABLES
 from blendercloud.operations import MAX_WAIT_SECONDS, OperationError
+from blendercloud.workstation import WorkstationError
 
 AGENT_DIR = Path(__file__).resolve().parent.parent / "src" / "blendercloud" / "agent"
 SKILL = AGENT_DIR / "render-flow" / "SKILL.md"
@@ -50,9 +51,8 @@ COMMANDS_THAT_ARE_NO_STEP = {
     "skills",
     "blender",
     "deploy",
-    "up",
-    "down",
 }
+WORK_OF_THE_WORKSTATION = ["started", "down"]
 RESERVED_BY_CLAUDE = ("anthropic", "claude")
 MAX_NAME_CHARACTERS = 64
 MAX_DESCRIPTION_CHARACTERS = 1024
@@ -75,6 +75,19 @@ SAMPLES = {
     "seconds": "5",
     "path": "tool",
     "dollars": "2.5",
+    "file": "scene.blend",
+}
+STARTED = {
+    "workstation": "ws-3f9a1c0b",
+    "state": "running",
+    "viewer": "https://viewer",
+    "watch": "https://watch",
+    "ends_at": "2026-11-27T20:15:17+00:00",
+    "idle_minutes": 10,
+    "storage": "modal://scenes",
+    "dollars_per_hour": 0.38,
+    "stop": "bcloud down --name ws-3f9a1c0b",
+    "scene": {"file": "/root/scenes/scene.blend", "missing_files": []},
 }
 MANIFEST = Manifest(
     snapshot_id=SNAPSHOT_ID,
@@ -205,6 +218,10 @@ def finished_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(operations, "save_snapshot", lambda *_, **__: MANIFEST)
     monkeypatch.setattr(LocalBackend, "check", lambda backend, job: None)
     monkeypatch.setattr(LocalBackend, "submit", lambda backend, job: JOB_ID)
+    monkeypatch.setattr(workstation, "started", lambda *_: dict(STARTED))
+    monkeypatch.setattr(
+        workstation, "down", lambda name: {"workstation": name, "state": "stopped"}
+    )
 
 
 @pytest.mark.parametrize("path", SKILLS, ids=lambda path: path.parent.name)
@@ -264,16 +281,18 @@ def test_command_of_a_step_does_the_work_of_its_tool(
 ) -> None:
     done: list[str] = []
 
-    def recording(name: str) -> Any:
+    def recording(name: str, error: type[Exception] = OperationError) -> Any:
         def work(*arguments: object, **options: object) -> None:
             done.append(name)
-            raise OperationError("recorded")
+            raise error("recorded")
 
         return work
 
     monkeypatch.setenv(STORAGE_VARIABLE, str(tmp_path))
     for name in OPERATIONS:
         monkeypatch.setattr(operations, name, recording(name))
+    for name in WORK_OF_THE_WORKSTATION:
+        monkeypatch.setattr(workstation, name, recording(name, WorkstationError))
     with_a_command = [step for step in steps() if step.command]
 
     for step in with_a_command:
@@ -283,7 +302,7 @@ def test_command_of_a_step_does_the_work_of_its_tool(
         assert cli.main(arguments_of(step.command)) == 1
 
     assert done[0::2] == done[1::2]
-    assert sorted(done[0::2]) == sorted(OPERATIONS)
+    assert sorted(done[0::2]) == sorted([*OPERATIONS, *WORK_OF_THE_WORKSTATION])
 
 
 @pytest.mark.usefixtures("finished_job")
@@ -329,9 +348,14 @@ def test_skill_names_nothing_that_bcloud_does_not_have(
     for tool in asyncio.run(mcp_server.server.list_tools()):
         known |= {tool.name, *tool.inputSchema["properties"]}
     for step in steps():
-        known |= set(answer_of_tool(step))
+        answers = [answer_of_tool(step)]
         if step.command:
-            known |= set(answer_of_command(step, capsys))
+            answers.append(answer_of_command(step, capsys))
+        for answer in answers:
+            known |= set(answer)
+            for part in answer.values():
+                if isinstance(part, dict):
+                    known |= set(part)
 
     named = set(CODE.findall(body)) - set(commands_in(body))
     assert sorted(named - known) == []
