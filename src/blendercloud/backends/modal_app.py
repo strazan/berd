@@ -43,10 +43,12 @@ from blendercloud.core.job import Chunk, JobSpec, spec_key
 from blendercloud.core.modal_storage import (
     LINKS_APP,
     LINKS_FUNCTION,
+    MountedVolume,
+    volume_to_hand_on,
     volumes_to_mount,
 )
 from blendercloud.core.storage import Storage
-from blendercloud.core.storage_setting import on_its_mount
+from blendercloud.core.storage_setting import on_its_mount, on_its_mount_alone
 from blendercloud.worker.render_chunk import render_chunk
 
 PACKAGE = "blendercloud"
@@ -180,8 +182,14 @@ def chunk_task_name(blender_version: str) -> str:
     return f"render_chunk_blender_{blender_version.replace('.', '_')}"
 
 
-def render_chunk_task(storage: Storage, job_id: str, start: int, end: int) -> list[int]:
-    return rendered_chunk(storage, job_id, Chunk(start, end))
+def render_chunk_task(
+    storage: Storage,
+    job_id: str,
+    start: int,
+    end: int,
+    volume: MountedVolume | None = None,
+) -> list[int]:
+    return rendered_chunk(storage, job_id, Chunk(start, end), volume=volume)
 
 
 def rendered_chunk(
@@ -189,14 +197,15 @@ def rendered_chunk(
     job_id: str,
     chunk: Chunk,
     render: Callable[..., list[int]] = render_chunk,
+    volume: MountedVolume | None = None,
 ) -> list[int]:
     def tell(what: str) -> None:
         say(job_id, of_chunk(chunk, what))
 
     tell(CHUNK_RECEIVED)
-    here = on_its_mount(storage)
-    tell(VOLUME_MOUNTED if here is not storage else NO_VOLUME_MOUNTED)
     try:
+        here = on_its_mount_alone(storage, volume)
+        tell(VOLUME_MOUNTED if here is not storage else NO_VOLUME_MOUNTED)
         frames = render(here, job_id, chunk, blender=BLENDER, tell=tell)
     except TimeoutError as error:
         raise ChunkTimedOutError(reason_of(error)) from error
@@ -281,11 +290,12 @@ def render_on_workers(
     if spec.blender_version not in tasks:
         raise no_worker_for(spec.blender_version, list(tasks))
     task = with_its_volume(tasks[spec.blender_version], storage, gpu)
+    volume = volume_to_hand_on(storage)
     meter = CostMeter(spec.max_cost, JOB_SECOND, worker_second(gpu), clock)
 
     def start(chunk: Chunk) -> ChunkCall:
         say(job_id, of_chunk(chunk, CALL_STARTS))
-        call = task.spawn(storage, job_id, chunk.start, chunk.end)
+        call = task.spawn(storage, job_id, chunk.start, chunk.end, volume)
         say(job_id, of_chunk(chunk, f"{CALL_STARTED} {id_of(call)}"))
         return call
 
