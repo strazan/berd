@@ -23,7 +23,7 @@ from blendercloud.backends.local import (
 from blendercloud.backends.modal_backend import MAX_COST_VARIABLE
 from blendercloud.connect import BlenderHost, servers_on
 from blendercloud.core.job import JobSpec, JobState, frame_key, spec_key, video_key
-from blendercloud.core.live_blender import PORT_VARIABLE
+from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
 from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.look import Look, Mode
 from blendercloud.core.snapshot import Manifest, PackedFile, manifest_key
@@ -57,7 +57,12 @@ MAX_DESCRIPTION_CHARACTERS = 1024
 MAX_BODY_LINES = 500
 JOB_ID = "5c07d2e9a1b4"
 SNAPSHOT_ID = "3f9a1c0b77e2"
-IDS = {"snapshot_id": SNAPSHOT_ID, "job_id": JOB_ID, "mode": "render"}
+IDS = {
+    "snapshot_id": SNAPSHOT_ID,
+    "job_id": JOB_ID,
+    "mode": "render",
+    "code": "result = {}",
+}
 SAMPLES = {
     "snapshot id": SNAPSHOT_ID,
     "job id": JOB_ID,
@@ -194,6 +199,7 @@ def finished_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(STORAGE_VARIABLE, str(tmp_path / "storage"))
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     monkeypatch.setattr(mcp_server, "look_at_blender", lambda mode, blender: looked)
+    monkeypatch.setattr(LiveBlender, "run", lambda blender, code: {})
     monkeypatch.setattr(operations, "save_snapshot", lambda *_, **__: MANIFEST)
     monkeypatch.setattr(LocalBackend, "check", lambda backend, job: None)
     monkeypatch.setattr(LocalBackend, "submit", lambda backend, job: JOB_ID)

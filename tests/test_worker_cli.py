@@ -11,6 +11,7 @@ from blendercloud.core.job import (
     JobSpec,
     JobState,
     JobStatus,
+    cancel_key,
     error_key,
     frame_key,
     job_prefix,
@@ -231,6 +232,29 @@ def test_job_that_cannot_run_exits_1_and_says_why(
     assert captured.out == ""
     assert captured.err.startswith("bcloud-worker: ")
     assert message in captured.err
+
+
+def test_chunk_of_a_cancelled_job_exits_1_and_renders_nothing(
+    storage: Storage,
+    storage_root: Path,
+    scene_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    storage.put(cancel_key(JOB_ID), b"")
+    monkeypatch.setenv(STORAGE_VARIABLE, str(storage_root))
+    monkeypatch.setenv(BLENDER_VARIABLE, NO_BLENDER)
+
+    exit_status = main(["render-chunk", "--job", JOB_ID, "--start", "1", "--end", "4"])
+
+    assert exit_status == 1
+    assert capsys.readouterr() == (
+        "",
+        f"bcloud-worker: Job {JOB_ID} is cancelled, "
+        "and a cancelled job renders no frames\n",
+    )
+    assert status(storage) == JobStatus(JobState.CANCELLED, 0, 4)
 
 
 def test_snapshot_whose_files_cannot_be_unpacked_exits_1_and_says_why(
