@@ -1,6 +1,6 @@
 # blendercloud
 
-Render Blender scenes on cloud GPUs, driven from an AI client.
+Render Blender scenes into videos on [Modal](https://modal.com), driven from an AI client. A job on Modal renders on CPUs today: rendering on a GPU there is not built yet.
 
 | Who | Reads |
 | --- | --- |
