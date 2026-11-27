@@ -26,7 +26,10 @@ from blendercloud.core.job import Chunk, JobSpec, spec_key
 from blendercloud.core.storage import Storage
 from blendercloud.worker.render_chunk import render_chunk
 
+PACKAGE = "blendercloud"
 APP_NAME = "blendercloud"
+VERSION_TAG = "blendercloud-version"
+BLENDERS_TAG = "blender-versions"
 JOB_PROCESS = "run_job"
 WORKER_PLATFORM = "linux-x86_64"
 PYTHON_VERSION = "3.13"
@@ -218,10 +221,20 @@ def run_job(storage: Storage, job_id: str, gpu: str | None = None) -> None:
     run_job_on_workers(storage, job_id, gpu)
 
 
+def stamp() -> dict[str, str]:
+    return {
+        VERSION_TAG: version(PACKAGE).partition("+")[0],
+        BLENDERS_TAG: "_".join(sorted(CHUNK_TASKS)),
+    }
+
+
 def deploy(name: str = APP_NAME) -> dict[str, Any]:
+    stamped = stamp()
     app.deploy(name=name)
+    app.set_tags(stamped)
     return {
         "app": name,
+        "version": stamped[VERSION_TAG],
         "job_process": JOB_PROCESS,
         "workers": {
             blender_version: chunk_task_name(blender_version)

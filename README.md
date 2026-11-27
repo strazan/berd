@@ -318,6 +318,7 @@ bcloud deploy
 ```json
 {
   "app": "blendercloud",
+  "version": "0.1.0",
   "job_process": "run_job",
   "workers": {
     "5.2.5": "render_chunk_blender_5_2_5"
@@ -326,6 +327,13 @@ bcloud deploy
 ```
 
 The first deploy builds the images on Modal, which took 45 s when it was tried. After that a deploy takes about 2 s and replaces the app. A deployed app costs nothing until a job runs. It works the same from a checkout and from an installed `bcloud`.
+
+- **A deploy stamps the app** with two tags: `blendercloud-version`, the version of the package that deployed it, and `blender-versions`, the Blender versions it has workers for, joined by `_`. Anyone with the token reads them without starting anything: `modal.App.lookup("blendercloud").get_tags()`. A version such as `0.2.0+local` is stamped as `0.2.0`, because a tag takes no plus sign. An app that was deployed before the stamp existed has no tags.
+- **A deploy while jobs render.** Modal replaces the app without stopping it. Tried on a small app of the same shape, where one call hands its inputs to a worker function, two at a time:
+  - A job that is running goes on with the workers it has, also for the inputs that still wait, and ends as it would have. It runs the code it started with.
+  - A job that was submitted and has not started yet runs the new code.
+  - For a while a worker of the old app takes inputs of new jobs too: until it has had nothing to do for 10 to 15 seconds.
+  - **A deploy that no longer has the worker function of a running job fails that job.** Every input of it that is running or waiting fails at once, and trying again does not help. That is the case when the new `bcloud` no longer pins the Blender version the job renders with.
 
 | Function of the app | Arguments | Does |
 | --- | --- | --- |
