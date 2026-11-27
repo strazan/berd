@@ -1,9 +1,12 @@
 import json
+import queue
 import subprocess
 import tempfile
+import threading
+import time
 import uuid
 from collections import deque
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from pathlib import Path
 
 from blendercloud import blender_scripts
@@ -30,6 +33,7 @@ from blendercloud.worker.png import PngError, png_size
 RENDER_SCRIPT = Path(blender_scripts.__file__).with_name("render_frames.py")
 FRAME_MARKER = "blendercloud-frame "
 LOG_TAIL_LINES = 20
+CLOCK_SECONDS = 5.0
 
 JOB_READ = "the job is read from storage"
 SCENE_FETCHED = "the scene is fetched"
@@ -66,6 +70,8 @@ def render_chunk(
     on_frame: Callable[[int], object] = lambda frame: None,
     tell: Callable[[str], object] = tell_nobody,
     ended_by: Collection[str] = (),
+    on_clock: Callable[[], object] | None = None,
+    every: float = CLOCK_SECONDS,
 ) -> list[int]:
     spec = JobSpec.from_json(storage.get(spec_key(job_id)))
     if not (
@@ -127,6 +133,8 @@ def render_chunk(
                 *map(str, frames),
             ],
             store,
+            on_clock,
+            every,
         )
     if stored != frames:
         raise RenderError(
@@ -135,7 +143,56 @@ def render_chunk(
     return stored
 
 
-def run_blender(command: list[str], on_frame: OnFrame) -> None:
+class Tick:
+    pass
+
+
+TICK = Tick()
+END_OF_OUTPUT = object()
+
+
+def lines_and_ticks(
+    output: Iterable[str], every: float, clock: Callable[[], float] = time.monotonic
+) -> Iterator[str | Tick]:
+    """The lines of an output as they come, and a tick each time `every` seconds passed.
+
+    Another thread reads the output, so a tick comes also while no line does.
+    """
+    lines: queue.SimpleQueue = queue.SimpleQueue()
+
+    def read() -> None:
+        try:
+            for line in output:
+                lines.put(line)
+        except BaseException as error:
+            lines.put(error)
+        else:
+            lines.put(END_OF_OUTPUT)
+
+    threading.Thread(target=read, daemon=True).start()
+    ticked = clock()
+    while True:
+        try:
+            line = lines.get(timeout=max(0.0, ticked + every - clock()))
+        except queue.Empty:
+            line = None
+        if clock() - ticked >= every:
+            yield TICK
+            ticked = clock()
+        if line is END_OF_OUTPUT:
+            return
+        if isinstance(line, BaseException):
+            raise line
+        if line is not None:
+            yield line
+
+
+def run_blender(
+    command: list[str],
+    on_frame: OnFrame,
+    on_clock: Callable[[], object] | None = None,
+    every: float = CLOCK_SECONDS,
+) -> None:
     log = deque(maxlen=LOG_TAIL_LINES)
     devices: list[Device] = []
     with subprocess.Popen(
@@ -146,8 +203,14 @@ def run_blender(command: list[str], on_frame: OnFrame) -> None:
         encoding="utf-8",
         errors="replace",
     ) as blender:
+        output = blender.stdout
+        if on_clock is not None:
+            output = lines_and_ticks(blender.stdout, every)
         try:
-            for line in blender.stdout:
+            for line in output:
+                if isinstance(line, Tick):
+                    on_clock()
+                    continue
                 _, marker, report = line.partition(FRAME_MARKER)
                 if marker:
                     rendered = json.loads(report)

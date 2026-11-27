@@ -41,7 +41,12 @@ from blendercloud.backends.job_process import (
     stitch_failed,
     stitch_staged,
 )
-from blendercloud.backends.modal_call import EndWatch, call_key, has_ended
+from blendercloud.backends.modal_call import (
+    WATCH_SECONDS,
+    EndWatch,
+    call_key,
+    has_ended,
+)
 from blendercloud.backends.modal_expiry import (
     STORAGES,
     expire_storages,
@@ -148,6 +153,7 @@ class ChunkTimedOutError(Exception):
 
 CHUNK_RECEIVED = "the chunk is received"
 JOB_HAS_ENDED = "the job has ended, so the chunk stops"
+FIRST_LOOK = "the first look for the end of the job took"
 VOLUME_MOUNTED = "the Volume is mounted"
 NO_VOLUME_MOUNTED = "no Volume is mounted, storage goes through requests"
 START_WRITTEN = "the start of the chunk is written to storage"
@@ -235,6 +241,7 @@ def rendered_chunk(
     volume: MountedVolume | None = None,
     frame_times: bool = False,
     clock: Callable[[], float] = time.monotonic,
+    every: float = WATCH_SECONDS,
 ) -> list[int]:
     def tell(what: str) -> None:
         say(job_id, of_chunk(chunk, what))
@@ -248,14 +255,21 @@ def rendered_chunk(
         tell(VOLUME_MOUNTED if here is not storage else NO_VOLUME_MOUNTED)
         mark_started(here, job_id, chunk)
         tell(START_WRITTEN)
-        watch = EndWatch(here, job_id, clock)
+        looks: list[float] = []
 
         def on_frame(frame: int) -> None:
             stored.append(frame)
             stored_after.append(clock() - began)
             if frame_times and len(stored_after) == TEST_FRAMES:
                 keep_frame_times(here, job_id, chunk, stored_after)
-            if watch.sees_the_end():
+
+        def look_for_the_end() -> None:
+            looking = clock()
+            ended = has_ended(here, job_id)
+            looks.append(clock() - looking)
+            if len(looks) == 1:
+                tell(f"{FIRST_LOOK} {looks[0]:.2f} seconds")
+            if ended:
                 raise job_has_ended(job_id)
 
         frames = render(
@@ -266,6 +280,8 @@ def rendered_chunk(
             on_frame=on_frame,
             tell=tell,
             ended_by=[claim_key(job_id)],
+            on_clock=look_for_the_end,
+            every=every,
         )
     except JobEndedError:
         tell(f"{JOB_HAS_ENDED} after {len(stored)} frames")

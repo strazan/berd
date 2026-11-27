@@ -131,6 +131,7 @@ BRANCH = "branch-of-the-checkout"
 AUTHOR = "Author Of The Commit"
 AUTHOR_EMAIL = "author-of-the-commit@example.com"
 DEPLOY_SECONDS = 600
+A_MOMENT = 0.05
 SCHEDULE_LIMIT_OF_MODAL = (
     "Deployment failed: reached limit of 5 scheduled functions "
     "(# already deployed => 4, # in this app => 2).\n"
@@ -548,6 +549,8 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
         on_frame: object,
         tell: object,
         ended_by: object,
+        on_clock: object,
+        every: float,
     ) -> None:
         given.append((storage, job_id, chunk))
 
@@ -1198,6 +1201,8 @@ def test_worker_writes_a_line_to_the_log_at_each_step_of_a_chunk(
         on_frame: Any,
         tell: Any,
         ended_by: Any,
+        on_clock: Any,
+        every: float,
     ) -> list[int]:
         rendered_with.append(storage)
         tell("the job is read from storage")
@@ -1251,7 +1256,7 @@ class EndsWhenAFrameIsStored(CountsListings):
     ],
     ids=["cancelled", "ended by the sweep"],
 )
-def test_worker_stops_at_the_frame_after_which_it_sees_that_its_job_has_ended(
+def test_worker_stops_within_a_look_of_the_end_of_its_job_and_keeps_its_frames(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -1264,17 +1269,57 @@ def test_worker_stops_at_the_frame_after_which_it_sees_that_its_job_has_ended(
 ) -> None:
     storage = EndsWhenAFrameIsStored(tmp_path / "storage", 2, end)
     storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
-    job_id = open_job(storage, spec)
+    job_id = open_job(storage, replace(spec, frame_end=40))
     monkeypatch.setattr(modal_app, "BLENDER", str(blender))
-    longer_than_the_watch = JumpingClock(WATCH_SECONDS)
 
-    stored = rendered_chunk(storage, job_id, Chunk(1, 4), clock=longer_than_the_watch)
+    stored = rendered_chunk(storage, job_id, Chunk(1, 40), every=A_MOMENT)
 
-    assert stored == [1, 2]
-    assert job_status(storage, job_id) == JobStatus(state, 2, 4, reason)
+    assert stored[:2] == [1, 2]
+    assert len(stored) < 40
+    assert job_status(storage, job_id) == JobStatus(state, len(stored), 40, reason)
     assert lines_of(capsys.readouterr().out, job_id)[-1] == (
-        "frames 1 to 4: the job has ended, so the chunk stops after 2 frames"
+        f"frames 1 to 40: the job has ended, so the chunk stops after {len(stored)} "
+        "frames"
     )
+
+
+HANGS = f"""#!{sys.executable}
+import time
+
+time.sleep({PROGRAM_SECONDS})
+"""
+
+
+@pytest.mark.parametrize("ending", [CANCEL, RESULT])
+def test_worker_whose_blender_stores_no_frame_stops_when_its_job_has_ended(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    spec: JobSpec,
+    scene_file: Path,
+    ending: bytes,
+) -> None:
+    storage = CountsListings(tmp_path / "storage")
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    job_id = open_job(storage, spec)
+    hangs = tmp_path / "blender-that-hangs"
+    hangs.write_text(HANGS)
+    hangs.chmod(0o755)
+    monkeypatch.setattr(modal_app, "BLENDER", str(hangs))
+    ends_the_job = threading.Timer(0.3, claim, [storage, job_id, ending])
+    ends_the_job.start()
+    began = time.monotonic()
+
+    stored = rendered_chunk(storage, job_id, Chunk(1, 4), every=A_MOMENT)
+
+    ends_the_job.join()
+    assert stored == []
+    assert 0.3 <= time.monotonic() - began < PROGRAM_SECONDS / 4
+    lines = lines_of(capsys.readouterr().out, job_id)
+    assert lines[-1] == (
+        "frames 1 to 4: the job has ended, so the chunk stops after 0 frames"
+    )
+    assert storage.list(frames_prefix(job_id)) == []
 
 
 @pytest.mark.parametrize("ending", [CANCEL, RESULT])
@@ -1310,32 +1355,36 @@ class CountsReads(LocalFolderStorage):
 
 
 @pytest.mark.parametrize("ending", [CANCEL, RESULT])
-def test_worker_looks_for_the_end_of_its_job_after_a_frame_and_once_in_five_seconds(
-    tmp_path: Path, ending: bytes
+def test_worker_has_the_render_look_for_the_end_of_its_job_every_five_seconds(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], ending: bytes
 ) -> None:
     storage = CountsReads(tmp_path / "storage")
     job_id = open_job(storage, WIDE_SPEC)
-    now = [0.0]
-    rendered = []
+    handed = []
 
-    def two_seconds_a_frame(
+    def looks_three_times(
         storage: Storage, job_id: str, chunk: Chunk, **settings: Any
     ) -> list[int]:
-        for frame in chunk.frames:
-            now[0] += 2
-            rendered.append(frame)
-            if frame == 2:
-                assert claim(storage, job_id, ending)
-            settings["on_frame"](frame)
-        return list(chunk.frames)
+        handed.append(settings["every"])
+        settings["on_frame"](1)
+        settings["on_clock"]()
+        settings["on_clock"]()
+        assert claim(storage, job_id, ending)
+        settings["on_clock"]()
+        raise AssertionError("The render went on after its job had ended")
 
-    stored = rendered_chunk(
-        storage, job_id, Chunk(1, 40), two_seconds_a_frame, clock=lambda: now[0]
+    stored = rendered_chunk(storage, job_id, Chunk(1, 40), looks_three_times)
+
+    assert handed == [WATCH_SECONDS] == [5]
+    assert stored == [1]
+    assert storage.read == [job_process.claim_key(job_id)] * 3
+    told = lines_of(capsys.readouterr().out, job_id)
+    took = [line for line in told if "the first look for the end of the job" in line]
+    assert len(took) == 1
+    assert re.fullmatch(
+        r"frames 1 to 40: the first look for the end of the job took 0\.\d\d seconds",
+        took[0],
     )
-
-    assert WATCH_SECONDS == 5
-    assert stored == rendered == [1, 2, 3, 4]
-    assert storage.read == [job_process.claim_key(job_id)] * 2
 
 
 def test_worker_writes_that_it_started_on_its_chunk_before_it_renders(
