@@ -83,6 +83,24 @@ The same operations are plain functions in `blendercloud.operations`: `snapshot`
 - **Size.** The definitions of all seven tools together stay under 4,000 characters, so they cost a client little context. A test fails when they grow past that.
 - **Order.** [The render-flow skill](agent/README.md#render-flow) teaches an agent which tool to call when, from the open scene to the video. [`bcloud skills`](agent/README.md#installing-the-rule-and-the-skills) installs it for Cursor, Claude Code and Claude Desktop.
 
+## Installing Blender
+
+`bcloud blender install` puts the Blender that `bcloud` is pinned to on a machine that has none. It needs no checkout of this repository, only the installed package.
+
+```bash
+bcloud blender install
+```
+
+- **What it installs.** The build of the pinned version for this machine: Linux on x86-64 or macOS on Apple silicon. On another machine it exits 1, says so and installs nothing.
+- **Where.** `blendercloud/blender/` in the data folder of the user: `XDG_DATA_HOME`, or `~/.local/share` when that is not set, on macOS too. It needs no root and touches nothing else. About 1.2 GB on Linux.
+- **Every download is checked.** The package carries the pins in `locks/versions.toml`: the version and, per platform, the archive, its SHA256 and its sources. The command tries each source in order and keeps only an archive with the pinned SHA256, so a mirror serves when blender.org refuses. The archive is deleted once it is unpacked.
+- **It asks nothing**, so an agent can run it. Progress goes to stderr: the source it tries, why it skips one, and every ten seconds how far the download is.
+- **What it prints.** One JSON object: `version`, `blender` (the path of the executable) and `source` (the address the archive came from). It then exits 0. `BLENDERCLOUD_BLENDER` set to that path makes `bcloud` render with it.
+- **A second run does nothing.** It prints the same object with `source` as `null`.
+- **It starts the Blender it installed** with `--version`. When that Blender does not start, the command exits 1 with what Blender said. On Linux it then names the system libraries Blender loads and the `apt-get` line that installs them on Debian and Ubuntu. That line needs root, which the command never asks for. Blender stays installed, and a second run checks it again.
+- **macOS.** The build is a disk image. The command mounts it with `hdiutil`, without showing it in Finder, copies `Blender.app` out with `ditto` and detaches it. Both tools are part of macOS. This path has not run on a Mac yet: the tests run it against stand-ins for the two tools.
+- **Not installed:** ffmpeg, and a Blender for Windows.
+
 ## Preview page
 
 A local page that always shows the newest preview image, so the scene can be watched in a browser tab while the agent works on it.
@@ -102,7 +120,7 @@ Tooling is [uv](https://docs.astral.sh/uv/) 0.13.10; `pyproject.toml` rejects an
 ```bash
 curl -LsSf https://astral.sh/uv/0.13.10/install.sh | sh
 uv sync
-uv run python scripts/fetch_blender.py
+uv run bcloud blender install
 npm ci --prefix tests/azurite --ignore-scripts
 uv run pytest
 uv run ruff check
@@ -119,15 +137,18 @@ The tests of `bcloud connect` run MCP sessions through an SSH server they start 
 
 - **The Modal client is required, at one exact version.** Every install then runs the version of `modal` the code was checked with, and a newer client arrives only with a change of that line in `pyproject.toml`. The [Modal Volume storage](#modal-volume) calls it, and [the Modal app](#the-modal-app) is defined with it. Importing it needs no Modal token; using either does.
 - **The Azure packages are the extra `azure`.** A plain install leaves out `azure-identity`, `azure-storage-blob` and the packages only they need; see [Azure Blob](#azure-blob). `uv sync` installs them, because the `dev` group names `blendercloud[azure]`, so the tests of the Azure Blob storage run in every checkout and in CI.
-- **A plain install is tested.** `tests/test_install.py` installs the package from `uv.lock` into a new environment, without the `dev` group and without the extra. There it checks that no Azure package is present, that every module imports, that `bcloud` and `bcloud-worker` start, that `modal` imports, and that making an `AzureBlobStorage` says what to install. `uv` takes the packages from its cache, where `uv sync` put them.
+- **`certifi` is required by name.** The download of `bcloud blender install` trusts the certificate authorities of `certifi` on top of those of the system, so it also works on a machine that has none, such as a bare container. The Modal client installs `certifi` anyway, so this adds no package.
+- **A plain install is tested.** `tests/test_install.py` installs the package from `uv.lock` into a new environment, without the `dev` group and without the extra. There it checks that no Azure package is present, that every module imports, that `bcloud` and `bcloud-worker` start, that `bcloud blender install` finds its pins and the Blender it installed, that `modal` imports, and that making an `AzureBlobStorage` says what to install. `uv` takes the packages from its cache, where `uv sync` put them.
 
 ### Blender
 
 `src/blendercloud/locks/versions.toml` pins the Blender version and, per platform, the archive, its SHA256 and where to download it. The file is part of the package, so an installed `bcloud` has the same pins as the checkout it was built from. `blendercloud.core.blender_lock` reads it: `pinned_version()` is the Blender version, and `pinned_blenders(platform)` lists the builds pinned for a platform such as `linux-x86_64`, each with its version, archive, SHA256 and sources. A platform without a pinned build has an empty list.
 
-`scripts/fetch_blender.py` downloads the build pinned for the current platform, tries each source in order, keeps only an archive that matches the pinned SHA256, unpacks it under `.cache/blender/` and prints the path of the executable. A second run does nothing.
+[`uv run bcloud blender install`](#installing-blender) installs the build pinned for the current platform, and a second run does nothing. A checkout has no Blender of its own: the tests use the one in the data folder of the user. CI keeps that folder in its cache under the hash of the pins.
 
-Tests reach Blender through the `blender` fixture, which is the path of the executable. It is the fetched build unless `BLENDERCLOUD_BLENDER` points at another one. The `blender_version` fixture is the pinned version. Only Linux x86_64 has a pinned build; on other platforms, install the pinned version and set `BLENDERCLOUD_BLENDER`.
+Tests reach Blender through the `blender` fixture, which is the path of the executable. It is the installed build unless `BLENDERCLOUD_BLENDER` points at another one. The `blender_version` fixture is the pinned version. On a platform without a pinned build, install the pinned version and set `BLENDERCLOUD_BLENDER`.
+
+`tests/test_blender_executable.py` downloads from files and installs into temporary folders, so it needs no network. The disk image of macOS is tested on every platform with stand-ins for `hdiutil` and `ditto` that record how they were called. `tests/test_install.py` runs `bcloud blender install` of a plain install from another folder, which shows that the pins are in the package.
 
 Tests that need a running Blender take the `live_blender` fixture, a `LiveBlender` connected to a headless Blender, or `windowed_blender`, one with a window. A test that opens its own scene file takes `scratch_blender`, a second Blender with a window that no other fixture shares. All three answer on a socket the way the Blender MCP add-on does. `community_blender` is a headless Blender that answers the way the add-on of `mcp-for-blender` does. The window opens on a virtual display where `xvfb-run` is installed, which Linux without a display needs (`sudo apt-get install xvfb`).
 

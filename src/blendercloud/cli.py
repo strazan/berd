@@ -10,7 +10,7 @@ from typing import Any
 
 import modal
 
-from blendercloud import connect, mcp_server, operations, skills
+from blendercloud import blender_executable, connect, mcp_server, operations, skills
 from blendercloud.backends import modal_app
 from blendercloud.backends.backend_choice import backend_for
 from blendercloud.backends.local import BLENDER_VARIABLE, FFMPEG_VARIABLE
@@ -246,6 +246,7 @@ def command_line() -> argparse.ArgumentParser:
     ).set_defaults(run=serve_mcp)
     connect.add_command(commands)
     skills.add_command(commands)
+    blender_executable.add_command(commands)
     add_render_commands(commands)
     modal_app.add_command(commands)
     return parser

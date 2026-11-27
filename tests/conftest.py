@@ -23,7 +23,7 @@ import modal
 import pytest
 from azure.core.credentials import AccessToken
 
-import fetch_blender
+from blendercloud import blender_executable
 from blendercloud.backends import modal_app
 from blendercloud.backends.modal_app import APP_NAME
 from blendercloud.core import azure_storage
@@ -186,10 +186,11 @@ def blender_version() -> str:
 @pytest.fixture(scope="session")
 def blender() -> Path:
     override = os.environ.get(BLENDER_OVERRIDE_VARIABLE)
-    executable = Path(override) if override else fetch_blender.pinned_build().executable
-    if not executable.is_file():
+    executable = Path(override) if override else blender_executable.installed_blender()
+    if executable is None or not executable.is_file():
         pytest.fail(
-            f"No Blender at {executable}. Run `uv run python scripts/fetch_blender.py` "
+            f"No Blender at {executable or blender_executable.install_root()}. "
+            "Run `uv run bcloud blender install` "
             f"or point {BLENDER_OVERRIDE_VARIABLE} at a Blender executable."
         )
     return executable

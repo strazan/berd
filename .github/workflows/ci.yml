@@ -56,12 +56,12 @@ jobs:
         run: |
           node --version
           npm ci --prefix tests/azurite --ignore-scripts
-      - name: Cache the Blender archive
+      - name: Cache the pinned Blender
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: .cache/blender/*.tar.xz
-          key: blender-archive-${{ hashFiles('src/blendercloud/locks/versions.toml') }}
-      - run: uv run python scripts/fetch_blender.py
+          path: ~/.local/share/blendercloud/blender
+          key: blender-${{ hashFiles('src/blendercloud/locks/versions.toml') }}
+      - run: uv run bcloud blender install
       - name: Run the tests. Those that need Modal run only when the repository has both secrets, and are named as not run otherwise
         run: uv run pytest
         env:

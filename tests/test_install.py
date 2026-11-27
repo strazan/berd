@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from blendercloud import blender_executable
 from blendercloud.core.azure_storage import AzureBlobStorage
 from blendercloud.core.blender_lock import pinned_blenders, pinned_version
 
@@ -180,6 +181,32 @@ def test_plain_install_carries_the_blender_lock_of_the_checkout(
         ],
     }
     assert answer["linux-x86_64"]
+
+
+def test_plain_install_finds_its_pins_and_the_blender_they_installed(
+    plain_install: Path, tmp_path: Path
+) -> None:
+    installed = blender_executable.installed_blender()
+    if installed is None:
+        pytest.fail(
+            "The pinned Blender is not installed. Run `uv run bcloud blender install`."
+        )
+
+    completed = subprocess.run(
+        [plain_install / "bcloud", "blender", "install"],
+        cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=PROGRAM_SECONDS,
+    )
+
+    assert (completed.returncode, completed.stderr) == (0, "")
+    assert json.loads(completed.stdout) == {
+        "version": pinned_version(),
+        "blender": str(installed),
+        "source": None,
+    }
 
 
 def test_modal_client_of_a_plain_install_imports_without_a_token(
