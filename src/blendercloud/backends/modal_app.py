@@ -55,6 +55,7 @@ from blendercloud.core.modal_storage import (
 )
 from blendercloud.core.storage import Storage
 from blendercloud.core.storage_setting import on_its_mount, on_its_mount_alone
+from blendercloud.core.time_limit import TookTooLongError, within
 from blendercloud.worker.render_chunk import render_chunk
 
 PACKAGE = "blendercloud"
@@ -97,6 +98,7 @@ DOWNLOAD_TOOLS = ("ca-certificates", "curl", "xz-utils")
 REQUIREMENTS = ("zstandard",)
 ATTEMPTS = 3
 MAX_WORKERS = 10
+DEPLOY_SECONDS = 900.0
 CHUNK_CPU_CORES = 4.0
 CHUNK_CPU_LIMIT = CHUNK_CPU_CORES + 16
 CHUNK_MEMORY_MIB = 8192
@@ -485,7 +487,15 @@ def deploy(name: str = APP_NAME) -> dict[str, Any]:
 
 def run(options: argparse.Namespace) -> int:
     try:
-        deployed = deploy()
+        deployed = within(DEPLOY_SECONDS, deploy)
+    except TookTooLongError:
+        print(
+            f"bcloud deploy: Modal did not answer within {DEPLOY_SECONDS:g} seconds "
+            f"when the app {APP_NAME} was deployed. Until a deploy has ended, the "
+            "app on Modal may be the one from before. Run `bcloud deploy` again.",
+            file=sys.stderr,
+        )
+        return 1
     except AuthError as error:
         print(
             "bcloud deploy: Modal took no token from this machine. Set "

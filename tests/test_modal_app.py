@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import uuid
 from collections.abc import Callable, Sequence
@@ -1449,6 +1450,30 @@ def test_deploy_that_modal_refuses_exits_1_with_what_modal_said(
     assert status == 1
     assert captured.out == ""
     assert captured.err == "bcloud deploy: Image build for im-1 failed.\n"
+
+
+def test_deploy_that_modal_never_answers_exits_1_in_time_and_says_to_deploy_again(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answers_after_all = threading.Event()
+    monkeypatch.setattr(modal_app, "deploy", lambda: answers_after_all.wait(20))
+    monkeypatch.setattr(modal_app, "DEPLOY_SECONDS", 0.3)
+    began = time.monotonic()
+
+    try:
+        status = main(["deploy"])
+    finally:
+        answers_after_all.set()
+
+    captured = capsys.readouterr()
+    assert time.monotonic() - began < 10
+    assert status == 1
+    assert captured.out == ""
+    assert captured.err == (
+        "bcloud deploy: Modal did not answer within 0.3 seconds when the app "
+        "blendercloud was deployed. Until a deploy has ended, the app on Modal may "
+        "be the one from before. Run `bcloud deploy` again.\n"
+    )
 
 
 def test_deploy_without_a_modal_token_exits_1_and_names_the_variables_to_set(

@@ -23,6 +23,7 @@ from blendercloud.backends.job_process import (
 from blendercloud.backends.modal_app import (
     APP_NAME,
     BLENDERS_TAG,
+    DEPLOY_SECONDS,
     JOB_PROCESS,
     MAX_WORKERS,
     PACKAGE,
@@ -45,7 +46,6 @@ from blendercloud.core.time_limit import TookTooLongError, within
 DEPLOY = "Run `bcloud deploy`, then submit again."
 SUBMIT_AGAIN = "Submit the snapshot again."
 ANSWER_SECONDS = 60.0
-DEPLOY_SECONDS = 900.0
 DEFAULT_MAX_WORKERS = 4
 DEFAULT_MAX_COST = 1.0
 MAX_WORKERS_VARIABLE = "BLENDERCLOUD_MAX_WORKERS"
@@ -206,14 +206,17 @@ class ModalBackend:
         call_id = content(self.storage, call_key(job_id))
         if call_id is None:
             return
+        call = call_id.decode()
+        not_stopped = (
+            f"Job {job_id} is cancelled, and its call {call} on Modal was not "
+            "stopped, so it may still render. Cancel the job again."
+        )
         try:
-            self.find_call(call_id.decode()).cancel()
+            self._ask(lambda: self.find_call(call).cancel())
+        except TookTooLongError as error:
+            raise ModalBackendError(f"{not_stopped} {self._no_answer()}.") from error
         except modal.exception.Error as error:
-            raise ModalBackendError(
-                f"Job {job_id} is cancelled, and its call {call_id.decode()} on Modal "
-                f"was not stopped, so it may still render. Cancel the job again. "
-                f"{modal_said(error)}"
-            ) from error
+            raise ModalBackendError(f"{not_stopped} {modal_said(error)}") from error
         self.storage.put(closed_key(job_id), b"")
 
     def _ask[Answer](
