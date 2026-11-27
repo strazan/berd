@@ -293,7 +293,7 @@ bcloud-worker stitch --job <job id>
 
 `render-chunk` renders the frames of the range that storage does not hold yet, in one Blender process, and stores each as `jobs/<job id>/frames/frame_0001.png` as soon as it is rendered. Running it again, or twice at once, is harmless. It refuses a Blender other than the version the job names, and it does not run scripts embedded in the scene. It refuses a job that is cancelled, one that has `jobs/<job id>/cancelled` in storage: it starts no Blender then and exits 1. A cancel that comes while it renders does not stop it; stopping work in progress is up to the backend that started it.
 
-`stitch` checks that every frame of the job is a complete PNG of the same size, then encodes them with ffmpeg into `jobs/<job id>/video/render.mp4` (H.264) at the frame rate of the job. If a frame is missing or bad it writes the reason to `jobs/<job id>/error.txt` and writes no video.
+`stitch` checks that every frame of the job is a complete PNG of the same size, then encodes them with ffmpeg into `jobs/<job id>/video/render.mp4` (H.264) at the frame rate of the job. If a frame is missing or bad it writes the reason to `jobs/<job id>/error.txt` and writes no video. It refuses a job that is cancelled, as `render-chunk` does: it starts no ffmpeg, writes nothing and exits 1, so a cancelled job gets no video from a stitch that is started after the cancel.
 
 Both print one line of JSON and exit 0 when they succeed, exit 1 with the reason on stderr when the job cannot run, and exit 2 for a command line they do not understand.
 
