@@ -483,6 +483,19 @@ The option wins over the variable. The tools of `bcloud mcp` have no argument fo
 - **A GPU without a price is refused.** `check` refuses a GPU that `modal_prices` does not list, because a job on it could not be limited.
 - **The local backend has no limits.** Its jobs are written with `max_workers` 1 and `max_cost` null: it renders one chunk at a time, on this machine.
 
+#### The worker containers of a job
+
+- **A job has no more worker containers at once than it has workers.** The job process has at most `max_workers` chunks out at a time, but Modal decides how many containers it starts for them, and it started more: for a job of 4 workers, 6 containers at once in one run of 27 November 2026 and 8 in another, two of which were never given a chunk. No chunk was called twice and none was tried again. So the job process sets the most containers of the job's worker to the job's workers. It can, because each job has a worker function of its own: the one that mounts the folder of the job.
+- **Measured on Modal**, a job of 96 small frames in 12 chunks on 4 workers, without a GPU, before and after:
+
+  | | Before | After |
+  | --- | --- | --- |
+  | Worker containers at once, at most | 6 | 4 |
+  | Worker containers in all | 8 | 5 |
+  | Of those, never given a chunk | 2, for 46 seconds | none |
+
+- **Modal still ends a worker between two chunks and starts another.** In the run after the change a worker that had been free for 1.5 seconds was ended, and the chunk that was called then waited 6 seconds for a new container: the fifth container above. And a worker stays some seconds after its last chunk, 13 and 28 seconds for two of them, although the worker function says 2. Modal bills both.
+
 #### A chunk that no worker starts on
 
 A worker that cannot start cannot say so: Modal refuses a cut-off container the call that reports a failed start, so the call of its chunk looks like one that still runs. Such a job would wait until its cost limit stopped it. Instead the job process stops it after the start limit, 10 minutes unless `bcloud submit --start-minutes` or `BLENDERCLOUD_START_MINUTES` says otherwise.

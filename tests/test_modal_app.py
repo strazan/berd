@@ -498,6 +498,32 @@ def test_gpu_of_a_job_is_asked_of_the_worker_for_that_job_only(
     assert worker.with_those_options.calls == [(storage, "job-a", 1, 2, None)]
 
 
+@pytest.mark.parametrize(
+    ("workers_of_the_job", "containers_at_most"),
+    [(1, 1), (4, 4), (MAX_WORKERS, MAX_WORKERS), (MAX_WORKERS + 5, MAX_WORKERS)],
+)
+def test_worker_of_a_job_gets_no_more_containers_than_the_job_has_workers(
+    workers_of_the_job: int,
+    containers_at_most: int,
+    volume_is_looked_up: list[modal.Volume],
+    copied_inside_the_volume: list[tuple[str, str]],
+) -> None:
+    worker = WorkerStandIn([[1, 2]])
+    spec = replace(WIDE_SPEC, max_workers=workers_of_the_job)
+
+    render_on_workers(
+        ModalVolumeStorage("renders"),
+        "job-a",
+        None,
+        spec,
+        [Chunk(1, 2)],
+        tasks={"5.2.5": worker},
+    )
+
+    (asked_for,) = worker.asked_for
+    assert asked_for["max_containers"] == containers_at_most
+
+
 @pytest.fixture
 def volume_is_looked_up(monkeypatch: pytest.MonkeyPatch) -> list[modal.Volume]:
     looked_up = []
@@ -545,6 +571,7 @@ def test_worker_mounts_the_folder_of_its_job_alone_and_is_handed_the_volume(
     assert results == [[1, 2]]
     (asked_for,) = worker.asked_for
     assert asked_for["gpu"] is None
+    assert asked_for["max_containers"] == WIDE_SPEC.max_workers
     assert {
         folder: (volume.name, synchronizer._translate_in(volume)._mount_options)
         for folder, volume in asked_for["volumes"].items()
