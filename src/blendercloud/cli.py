@@ -8,6 +8,8 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+import modal
+
 from blendercloud import (
     blender_executable,
     connect,
@@ -110,6 +112,7 @@ def report(name: str, verb: Verb, options: argparse.Namespace) -> int:
         InvalidKeyError,
         ObjectNotFoundError,
         OSError,
+        modal.exception.Error,
     ) as error:
         print(f"bcloud {name}: {error}", file=sys.stderr)
         return 1
@@ -177,14 +180,18 @@ def add_render_commands(commands: Any) -> None:
         "--blender",
         metavar="PATH",
         help=(
-            f"Blender executable (default: ${BLENDER_VARIABLE}, then the one "
-            "bcloud blender install installed, then blender)"
+            "Blender executable of this machine, for a job that renders here "
+            f"(default: ${BLENDER_VARIABLE}, then the one bcloud blender install "
+            "installed, then blender)"
         ),
     )
     command.add_argument(
         "--ffmpeg",
         metavar="PATH",
-        help=f"ffmpeg executable (default: ${FFMPEG_VARIABLE}, then ffmpeg)",
+        help=(
+            "ffmpeg executable of this machine, for a job that renders here "
+            f"(default: ${FFMPEG_VARIABLE}, then ffmpeg)"
+        ),
     )
     command = add("status", status, "show how far a job is")
     command.add_argument("job", help="job id")
