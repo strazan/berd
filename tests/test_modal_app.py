@@ -36,6 +36,7 @@ from blendercloud.backends import (
     modal_app,
     modal_backend,
     modal_deploy,
+    modal_rate_limit,
 )
 from blendercloud.backends.base import job_status
 from blendercloud.backends.chunk_start import mark_started, started_chunks
@@ -1838,7 +1839,7 @@ def test_wait_for_the_rate_limit_is_told_on_stderr_and_the_json_stays_alone_on_s
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     modal_refuses(TOO_FAST)
-    monkeypatch.setattr(modal_app, "wait_a_while", lambda seconds: None)
+    monkeypatch.setattr(modal_rate_limit, "wait_a_while", lambda seconds: None)
     monkeypatch.setattr(modal_deploy, "jobs_on_the_app", NotEnded)
 
     status = main(["deploy"])
@@ -1858,7 +1859,7 @@ def test_deploy_command_ends_in_one_line_when_the_limit_does_not_lift(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     modal_refuses(*[TOO_FAST] * 10)
-    monkeypatch.setattr(modal_app, "wait_a_while", lambda seconds: None)
+    monkeypatch.setattr(modal_rate_limit, "wait_a_while", lambda seconds: None)
     monkeypatch.setattr(modal_deploy, "jobs_on_the_app", NotEnded)
 
     status = main(["deploy"])
