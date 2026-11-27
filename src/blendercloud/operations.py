@@ -1,8 +1,4 @@
 import io
-import os
-import re
-import shutil
-import subprocess
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -13,8 +9,7 @@ from typing import Any
 
 from PIL import Image
 
-from blendercloud.backends.base import RenderBackend, job_status
-from blendercloud.backends.local import LocalBackend
+from blendercloud.backends.base import CannotRunJobError, RenderBackend, job_status
 from blendercloud.core.job import (
     RUNNING,
     JobSpec,
@@ -34,20 +29,14 @@ from blendercloud.core.snapshot import (
     save_snapshot,
 )
 from blendercloud.core.storage import InvalidKeyError, ObjectNotFoundError, Storage
-from blendercloud.worker.cli import BLENDER_VARIABLE
 
-FFMPEG_VARIABLE = "BLENDERCLOUD_FFMPEG"
 DEFAULT_LINK_LIFETIME = timedelta(hours=1)
 PREVIEW_SIZES = range(512, 1025)
 DEFAULT_PREVIEW_SIZE = PREVIEW_SIZES[-1]
 JPEG_QUALITY = 85
-VIDEO_ENCODER = "libx264"
 MAX_WAIT_SECONDS = 30
 WAITS = range(MAX_WAIT_SECONDS + 1)
 WAIT_POLL_SECONDS = 0.5
-TOOL_SECONDS = 60
-BLENDER_VERSION = re.compile(r"^Blender (\d+\.\d+\.\d+)", re.MULTILINE)
-LISTED_VIDEO_ENCODER = re.compile(rf"^\s*V\S*\s+{VIDEO_ENCODER}\s", re.MULTILINE)
 
 
 class OperationError(Exception):
@@ -61,18 +50,6 @@ class Preview:
     image: bytes
     width: int
     height: int
-
-
-def local_backend(
-    storage: Storage,
-    blender: Path | str | None = None,
-    ffmpeg: Path | str | None = None,
-) -> LocalBackend:
-    return LocalBackend(
-        storage,
-        blender=blender or os.environ.get(BLENDER_VARIABLE) or "blender",
-        ffmpeg=ffmpeg or os.environ.get(FFMPEG_VARIABLE) or "ffmpeg",
-    )
 
 
 def snapshot(
@@ -105,7 +82,9 @@ def not_ready(error: PreflightError, way_out: str) -> OperationError:
     return OperationError("\n".join(lines))
 
 
-def submit(storage: Storage, backend: LocalBackend, snapshot_id: str) -> dict[str, Any]:
+def submit(
+    storage: Storage, backend: RenderBackend, snapshot_id: str
+) -> dict[str, Any]:
     try:
         manifest = read_manifest(storage, snapshot_id)
     except (ObjectNotFoundError, InvalidKeyError) as error:
@@ -125,7 +104,10 @@ def submit(storage: Storage, backend: LocalBackend, snapshot_id: str) -> dict[st
         frame_end=manifest.frame_end,
         frame_rate=manifest.frame_rate,
     )
-    check_tools(backend, spec.blender_version)
+    try:
+        backend.check(spec)
+    except CannotRunJobError as error:
+        raise OperationError(str(error)) from error
     return {
         "job_id": backend.submit(spec),
         "snapshot_id": spec.snapshot_id,
@@ -133,53 +115,6 @@ def submit(storage: Storage, backend: LocalBackend, snapshot_id: str) -> dict[st
         "frame_end": spec.frame_end,
         "frame_rate": spec.frame_rate,
     }
-
-
-def check_tools(backend: LocalBackend, blender_version: str) -> None:
-    blender, ffmpeg = str(backend.blender), str(backend.ffmpeg)
-    if shutil.which(blender) is None:
-        raise OperationError(
-            f"Blender was not found as {blender!r}. "
-            f"Set {BLENDER_VARIABLE} to the Blender executable."
-        )
-    found = BLENDER_VERSION.search(answer_of(blender, "--version"))
-    if found is None:
-        raise OperationError(
-            f"{blender} did not report a Blender version. "
-            f"Set {BLENDER_VARIABLE} to the Blender executable."
-        )
-    if found[1] != blender_version:
-        raise OperationError(
-            f"{blender} is Blender {found[1]}, and the snapshot was saved with "
-            f"Blender {blender_version}. A snapshot renders with the version that "
-            f"saved it. Set {BLENDER_VARIABLE} to a Blender {blender_version}."
-        )
-    if shutil.which(ffmpeg) is None:
-        raise OperationError(
-            f"ffmpeg was not found as {ffmpeg!r}. "
-            f"Install ffmpeg, or set {FFMPEG_VARIABLE} to its executable."
-        )
-    if not LISTED_VIDEO_ENCODER.search(answer_of(ffmpeg, "-hide_banner", "-encoders")):
-        raise OperationError(
-            f"{ffmpeg} does not list the encoder {VIDEO_ENCODER}, "
-            "which the video is made with. "
-            f"Set {FFMPEG_VARIABLE} to an ffmpeg that has it."
-        )
-
-
-def answer_of(tool: str, *arguments: str) -> str:
-    try:
-        return subprocess.run(
-            [tool, *arguments],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            encoding="utf-8",
-            errors="replace",
-            timeout=TOOL_SECONDS,
-        ).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
 
 
 def status(storage: Storage, job_id: str, wait_seconds: int = 0) -> dict[str, Any]:

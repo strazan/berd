@@ -234,14 +234,21 @@ Both print one line of JSON and exit 0 when they succeed, exit 1 with the reason
 
 ## Backends
 
-A render backend takes a job, runs it somewhere and can be asked how far it is. `RenderBackend` in `blendercloud.backends.base` is the interface: `submit(job) -> job id`, `status(job id)` and `cancel(job id)`. The status is always computed from what storage holds for the job, the time the job has run included.
+A render backend takes a job, runs it somewhere and can be asked how far it is. `RenderBackend` in `blendercloud.backends.base` is the interface: `check(job)`, `submit(job) -> job id`, `status(job id)` and `cancel(job id)`. The status is always computed from what storage holds for the job, the time the job has run included.
+
+`check` tells whether the backend can run the job as things are. If it cannot, it raises `CannotRunJobError` with a message that says what is missing and what to do about it; it writes and starts nothing. `submit` does not check.
+
+The operations in `blendercloud.operations` take any backend and name none. `operations.submit` has the backend check the job before it submits it, and what the check refuses becomes the error of the operation with the same message, so `bcloud submit` and `submit_render` show it as it is. `operations.cancel` has the backend cancel the job and returns the status the backend gives.
 
 `blendercloud.backends.job_process` holds what a backend does to a job in storage, wherever the job runs: `open_job` writes a new job, `cancel_job` cancels it, and `run_job` is what the process of a job calls. It runs the render and the stitch it is given, then ends the job with the video or with the reason it failed. A job ends once, as cancelled or with its result, whichever claims it first.
 
 `LocalBackend` in `blendercloud.backends.local` runs a job on this machine. `submit` writes the job to storage, starts a separate process for it and returns at once; that process keeps going after the one that submitted the job exits. It renders the chunks one after another, then stitches the video.
 
+Its `check` looks at the two tools of this machine: the Blender executable must exist and be the version that saved the snapshot, and ffmpeg must exist and have the `libx264` encoder. `local_backend(storage, blender, ffmpeg)` gives a `LocalBackend` with the tools it is given, else the ones `BLENDERCLOUD_BLENDER` and `BLENDERCLOUD_FFMPEG` name, else `blender` and `ffmpeg` on `PATH`. `bcloud` and the tools of `bcloud mcp` get their backend from it.
+
 ```python
 backend = LocalBackend(storage, blender="/path/to/blender")
+backend.check(spec)
 job_id = backend.submit(spec)
 backend.status(job_id)
 backend.cancel(job_id)

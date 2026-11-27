@@ -16,6 +16,7 @@ import pytest
 from PIL import Image
 
 from blendercloud.backends.job_process import closed_key, open_key
+from blendercloud.backends.local import BLENDER_VARIABLE, FFMPEG_VARIABLE
 from blendercloud.cli import main
 from blendercloud.core.job import (
     JobSpec,
@@ -36,7 +37,6 @@ from blendercloud.core.snapshot import (
 )
 from blendercloud.core.storage import Storage
 from blendercloud.core.storage_setting import STORAGE_VARIABLE
-from blendercloud.operations import BLENDER_VARIABLE, FFMPEG_VARIABLE
 
 BCLOUD = Path(sys.executable).with_name("bcloud")
 BCLOUD_TIMEOUT_SECONDS = 120

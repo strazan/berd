@@ -13,7 +13,13 @@ from blendercloud.core.job import (
 from blendercloud.core.storage import Storage
 
 
+class CannotRunJobError(Exception):
+    pass
+
+
 class RenderBackend(Protocol):
+    def check(self, job: JobSpec) -> None: ...
+
     def submit(self, job: JobSpec) -> str: ...
 
     def status(self, job_id: str) -> JobStatus: ...

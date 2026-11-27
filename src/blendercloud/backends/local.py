@@ -1,5 +1,8 @@
 import multiprocessing
+import os
 import pickle
+import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -14,7 +17,7 @@ from multiprocessing.process import BaseProcess
 from pathlib import Path
 from types import FrameType
 
-from blendercloud.backends.base import job_status
+from blendercloud.backends.base import CannotRunJobError, job_status
 from blendercloud.backends.job_process import (
     JobCancelledError,
     JobFailedError,
@@ -29,6 +32,7 @@ from blendercloud.backends.job_process import (
 )
 from blendercloud.core.job import JobSpec, JobStatus, spec_key
 from blendercloud.core.storage import Storage
+from blendercloud.worker.cli import BLENDER_VARIABLE
 from blendercloud.worker.render_chunk import render_chunk
 
 RUN_JOB = """
@@ -41,6 +45,11 @@ backend.run(job_id)
 POLL_SECONDS = 0.25
 STOP_GRACE_SECONDS = 10
 STOPPED_BY_SIGNAL_STATUS = 128
+FFMPEG_VARIABLE = "BLENDERCLOUD_FFMPEG"
+VIDEO_ENCODER = "libx264"
+TOOL_SECONDS = 60
+BLENDER_VERSION = re.compile(r"^Blender (\d+\.\d+\.\d+)", re.MULTILINE)
+LISTED_VIDEO_ENCODER = re.compile(rf"^\s*V\S*\s+{VIDEO_ENCODER}\s", re.MULTILINE)
 
 
 def leave_on_signal(signal_number: int, frame: FrameType | None) -> None:
@@ -95,6 +104,21 @@ def attempt(
         result.close()
 
 
+def answer_of(tool: str, *arguments: str) -> str:
+    try:
+        return subprocess.run(
+            [tool, *arguments],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            encoding="utf-8",
+            errors="replace",
+            timeout=TOOL_SECONDS,
+        ).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
 @dataclass(frozen=True)
 class LocalBackend:
     storage: Storage
@@ -110,6 +134,39 @@ class LocalBackend:
         for name in ("frame_timeout", "stitch_timeout"):
             if getattr(self, name) <= timedelta(0):
                 raise ValueError(f"{name} must be positive, got {getattr(self, name)}")
+
+    def check(self, job: JobSpec) -> None:
+        blender, ffmpeg = str(self.blender), str(self.ffmpeg)
+        blender_version = job.blender_version
+        if shutil.which(blender) is None:
+            raise CannotRunJobError(
+                f"Blender was not found as {blender!r}. "
+                f"Set {BLENDER_VARIABLE} to the Blender executable."
+            )
+        found = BLENDER_VERSION.search(answer_of(blender, "--version"))
+        if found is None:
+            raise CannotRunJobError(
+                f"{blender} did not report a Blender version. "
+                f"Set {BLENDER_VARIABLE} to the Blender executable."
+            )
+        if found[1] != blender_version:
+            raise CannotRunJobError(
+                f"{blender} is Blender {found[1]}, and the snapshot was saved with "
+                f"Blender {blender_version}. A snapshot renders with the version that "
+                f"saved it. Set {BLENDER_VARIABLE} to a Blender {blender_version}."
+            )
+        if shutil.which(ffmpeg) is None:
+            raise CannotRunJobError(
+                f"ffmpeg was not found as {ffmpeg!r}. "
+                f"Install ffmpeg, or set {FFMPEG_VARIABLE} to its executable."
+            )
+        encoders = answer_of(ffmpeg, "-hide_banner", "-encoders")
+        if not LISTED_VIDEO_ENCODER.search(encoders):
+            raise CannotRunJobError(
+                f"{ffmpeg} does not list the encoder {VIDEO_ENCODER}, "
+                "which the video is made with. "
+                f"Set {FFMPEG_VARIABLE} to an ffmpeg that has it."
+            )
 
     def submit(self, job: JobSpec) -> str:
         job_id = open_job(self.storage, job)
@@ -168,3 +225,15 @@ class LocalBackend:
             if failure is None:
                 return
         raise failed(self.attempts, failure)
+
+
+def local_backend(
+    storage: Storage,
+    blender: Path | str | None = None,
+    ffmpeg: Path | str | None = None,
+) -> LocalBackend:
+    return LocalBackend(
+        storage,
+        blender=blender or os.environ.get(BLENDER_VARIABLE) or "blender",
+        ffmpeg=ffmpeg or os.environ.get(FFMPEG_VARIABLE) or "ffmpeg",
+    )
