@@ -123,7 +123,7 @@ The tests of `bcloud connect` run MCP sessions through an SSH server they start 
 
 ### Blender
 
-`src/blendercloud/locks/versions.toml` pins the Blender version and, per platform, the archive, its SHA256 and where to download it. The file is part of the package, so an installed `bcloud` has the same pins as the checkout it was built from.
+`src/blendercloud/locks/versions.toml` pins the Blender version and, per platform, the archive, its SHA256 and where to download it. The file is part of the package, so an installed `bcloud` has the same pins as the checkout it was built from. `blendercloud.core.blender_lock` reads it: `pinned_version()` is the Blender version, and `pinned_blenders(platform)` lists the builds pinned for a platform such as `linux-x86_64`, each with its version, archive, SHA256 and sources. A platform without a pinned build has an empty list.
 
 `scripts/fetch_blender.py` downloads the build pinned for the current platform, tries each source in order, keeps only an archive that matches the pinned SHA256, unpacks it under `.cache/blender/` and prints the path of the executable. A second run does nothing.
 

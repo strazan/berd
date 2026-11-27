@@ -2,13 +2,14 @@ import json
 import os
 import pickle
 import subprocess
+from dataclasses import asdict
 from importlib.metadata import requires, version
 from pathlib import Path
 
 import pytest
 
-import fetch_blender
 from blendercloud.core.azure_storage import AzureBlobStorage
+from blendercloud.core.blender_lock import pinned_blenders, pinned_version
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 INSTALL_SECONDS = 300
@@ -38,11 +39,13 @@ for module in pkgutil.walk_packages(blendercloud.__path__, "blendercloud."):
         print(module.name)
 """
 READ_THE_BLENDER_LOCK = """
-import tomllib
-from importlib.resources import files
+import json
+from dataclasses import asdict
 
-lock = tomllib.loads(files("blendercloud").joinpath("locks", "versions.toml").read_text())
-print(lock["blender"]["version"])
+from blendercloud.core.blender_lock import pinned_blenders, pinned_version
+
+pinned = [asdict(blender) for blender in pinned_blenders("linux-x86_64")]
+print(json.dumps({"version": pinned_version(), "linux-x86_64": pinned}))
 """
 IMPORT_THE_MODAL_CLIENT = """
 import modal
@@ -167,9 +170,16 @@ def test_command_of_a_plain_install_starts(
 def test_plain_install_carries_the_blender_lock_of_the_checkout(
     plain_install: Path, tmp_path: Path
 ) -> None:
-    answer = answer_of(plain_install, READ_THE_BLENDER_LOCK, cwd=tmp_path)
+    answer = json.loads(answer_of(plain_install, READ_THE_BLENDER_LOCK, cwd=tmp_path))
 
-    assert answer == f"{fetch_blender.pinned_version()}\n"
+    assert answer == {
+        "version": pinned_version(),
+        "linux-x86_64": [
+            {**asdict(blender), "urls": list(blender.urls)}
+            for blender in pinned_blenders("linux-x86_64")
+        ],
+    }
+    assert answer["linux-x86_64"]
 
 
 def test_modal_client_of_a_plain_install_imports_without_a_token(

@@ -1,19 +1,22 @@
 import hashlib
 import http.client
-import platform
 import shutil
 import sys
 import tarfile
 import tempfile
-import tomllib
 import urllib.request
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+
+from blendercloud.core.blender_lock import (
+    lock_file,
+    pinned_blenders,
+    pinned_version,
+    this_platform,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-LOCK_FILE = REPO_ROOT / "src" / "blendercloud" / "locks" / "versions.toml"
 INSTALL_ROOT = REPO_ROOT / ".cache" / "blender"
 ARCHIVE_SUFFIX = ".tar.xz"
 SOCKET_TIMEOUT_SECONDS = 60
@@ -38,24 +41,14 @@ class Build:
         return self.install_dir / "blender"
 
 
-def read_blender_lock() -> dict[str, Any]:
-    with LOCK_FILE.open("rb") as file:
-        return tomllib.load(file)["blender"]
-
-
-def pinned_version() -> str:
-    return read_blender_lock()["version"]
-
-
 def pinned_build() -> Build:
-    lock = read_blender_lock()
-    platform_name = f"{sys.platform}-{platform.machine()}"
-    if platform_name not in lock:
+    pinned = pinned_blenders(this_platform())
+    if not pinned:
         raise FetchError(
-            f"{LOCK_FILE} pins no Blender build for {platform_name}. "
-            f"Install Blender {lock['version']} and point BLENDERCLOUD_BLENDER at it."
+            f"{lock_file()} pins no Blender build for {this_platform()}. "
+            f"Install Blender {pinned_version()} and point BLENDERCLOUD_BLENDER at it."
         )
-    return Build(**lock[platform_name])
+    return Build(pinned[0].archive, pinned[0].sha256, pinned[0].urls)
 
 
 def sha256_of(path: Path) -> str:
