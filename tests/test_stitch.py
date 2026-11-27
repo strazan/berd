@@ -1,6 +1,6 @@
 import struct
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -9,9 +9,11 @@ import pytest
 
 from blendercloud.core.job import (
     MAX_FRAME,
+    JobError,
     JobSpec,
     JobState,
     JobStatus,
+    cancel_key,
     error_key,
     frame_key,
     frame_name,
@@ -219,6 +221,26 @@ def test_frames_with_odd_dimensions_are_padded_to_even_ones(
     video = probe_video(stitched())
 
     assert (video["width"], video["height"], video["nb_read_frames"]) == (64, 48, "6")
+
+
+@pytest.mark.parametrize("frames", [SPEC.frames, (1, 2, 4, 6)])
+def test_stitch_of_a_cancelled_job_is_refused_and_starts_no_ffmpeg(
+    storage: Storage, frames: Sequence[int]
+) -> None:
+    storage.put(spec_key(JOB_ID), SPEC.to_json().encode())
+    for frame in frames:
+        storage.put(frame_key(JOB_ID, frame), gray(SPEC, frame))
+    storage.put(cancel_key(JOB_ID), b"")
+    before = [stored.key for stored in storage.list()]
+
+    with pytest.raises(JobError) as refused:
+        stitch(storage, JOB_ID, ffmpeg=NO_FFMPEG)
+
+    assert str(refused.value) == (
+        f"Job {JOB_ID} is cancelled, and a cancelled job gets no video"
+    )
+    assert [stored.key for stored in storage.list()] == before
+    assert status(storage) == JobStatus(JobState.CANCELLED, len(frames), 6)
 
 
 def test_missing_frames_block_the_stitch(storage: Storage) -> None:
