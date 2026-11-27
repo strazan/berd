@@ -612,7 +612,7 @@ def machine_with_a_workstation(
     machine_name_file.write_text("ws-0a1b2c3d\n")
     looked = Looked()
     monkeypatch.setattr(workstation_blender, "running", looked.running)
-    monkeypatch.setattr(workstation_blender, "modal_token_found", lambda: True)
+    monkeypatch.setattr(workstation_blender, "token_found", lambda: True)
     monkeypatch.setenv(PORT_VARIABLE, str(unused_port))
     monkeypatch.delenv(WORKSTATION_VARIABLE, raising=False)
     yield looked
@@ -654,7 +654,7 @@ def test_machine_without_a_modal_token_asks_modal_for_no_workstation(
     unused_port: int,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(workstation_blender, "modal_token_found", lambda: False)
+    monkeypatch.setattr(workstation_blender, "token_found", lambda: False)
 
     assert chosen_blender() == LiveBlender(port=unused_port)
     assert machine_with_a_workstation.lookups == []
@@ -722,7 +722,7 @@ def workstation_of_this_machine_runs(
 ) -> SandboxOnThisMachine:
     machine_name_file.parent.mkdir(parents=True, exist_ok=True)
     machine_name_file.write_text("bert\n")
-    monkeypatch.setattr(workstation_blender, "modal_token_found", lambda: True)
+    monkeypatch.setattr(workstation_blender, "token_found", lambda: True)
     monkeypatch.setenv(PORT_VARIABLE, str(unused_port))
     monkeypatch.delenv(WORKSTATION_VARIABLE, raising=False)
     sandbox.port = unused_port
@@ -2054,7 +2054,7 @@ def test_snapshot_command_in_a_shell_finds_the_workstation_of_this_machine_by_it
 ) -> None:
     machine_name_file.parent.mkdir(parents=True, exist_ok=True)
     machine_name_file.write_text("bert\n")
-    monkeypatch.setattr(workstation_blender, "modal_token_found", lambda: True)
+    monkeypatch.setattr(workstation_blender, "token_found", lambda: True)
     monkeypatch.setenv(PORT_VARIABLE, "1")
     monkeypatch.delenv(WORKSTATION_VARIABLE, raising=False)
     monkeypatch.setattr(cli, "chosen_storage", lambda setting: volume)

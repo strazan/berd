@@ -32,7 +32,7 @@ from blendercloud.core.snapshot import (
     snapshot_prefix,
 )
 from blendercloud.core.storage import Storage
-from blendercloud.core.storage_setting import MODAL_VOLUME, modal_token_found
+from blendercloud.core.storage_setting import MODAL_VOLUME
 from blendercloud.scene_files import (
     Folder,
     Sent,
@@ -274,7 +274,7 @@ def open_scene(name: str, scene: Path, project: Path | None = None) -> dict[str,
 
 def workstation_of_this_machine() -> WorkstationBlender | None:
     name = kept_name()
-    if name is None or not modal_token_found():
+    if name is None or not token_found():
         return None
     try:
         found = asked(
