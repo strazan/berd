@@ -4,12 +4,13 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
+from importlib.resources import files
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 import modal
 
-from blendercloud import in_workstation
+from blendercloud import blender_scripts, in_workstation
 from blendercloud.core.live_blender import (
     DEFAULT_TIMEOUT,
     HANDSHAKE_TIMEOUT,
@@ -42,9 +43,11 @@ from blendercloud.workstation import (
 )
 
 PYTHON = "python"
+OPEN_SCENE = files(blender_scripts).joinpath("open_scene.py")
 PACKAGE_PARENT = str(PurePosixPath(SANDBOX.package).parent)
 RUN_SECONDS = DEFAULT_TIMEOUT + HANDSHAKE_TIMEOUT + ANSWER_SECONDS
 SNAPSHOT_SECONDS = 1800.0
+SCENE_SECONDS = 1800.0
 BYTES_SECONDS = 60.0
 LOOK_AGAIN_SECONDS = 1.0
 
@@ -108,6 +111,16 @@ class WorkstationBlender:
             partial(self._ask, "run", code),
         )
         return self._checked(answer)["result"]
+
+    def open_scene(self, scene: Path) -> dict[str, Any]:
+        there = f"{SANDBOX.scenes}/{scene.name}"
+        asked(
+            SCENE_SECONDS,
+            f"{scene} was sent to workstation {self.name}",
+            "What was open there is still open. Try again.",
+            partial(self._copy_into_the_workstation, scene, there),
+        )
+        return self.run(f"{OPEN_SCENE.read_text()}\n\nresult = open_scene({there!r})\n")
 
     def save_snapshot(
         self, storage: Storage, *, project: Path | None = None, force: bool = False
@@ -188,6 +201,9 @@ class WorkstationBlender:
             )
         return answer
 
+    def _copy_into_the_workstation(self, scene: Path, there: str) -> None:
+        self._sandbox().filesystem.copy_from_local(scene, there)
+
     def _read_file(self, path: str) -> bytes:
         process = self._sandbox().exec("cat", path, text=False)
         data = process.stdout.read()
@@ -238,6 +254,10 @@ OF_THIS_PROCESS = Choice()
 
 def use_workstation(name: str | None) -> None:
     OF_THIS_PROCESS.workstation = name
+
+
+def open_scene(name: str, scene: Path) -> dict[str, Any]:
+    return WorkstationBlender(name).open_scene(scene)
 
 
 def chosen_blender(workstation: str | None = None) -> LiveBlender | WorkstationBlender:
