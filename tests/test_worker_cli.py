@@ -21,6 +21,7 @@ from blendercloud.core.job import (
 from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.snapshot import files_key
 from blendercloud.core.storage import Storage
+from blendercloud.worker import cli
 from blendercloud.worker.cli import BLENDER_VARIABLE, STORAGE_VARIABLE, main
 from blendercloud.worker.render_chunk import scene_key
 
@@ -150,6 +151,33 @@ def test_storage_and_blender_come_from_the_environment_when_not_given(
 
     assert exit_status == 0
     assert json.loads(capsys.readouterr().out) == {"job": JOB_ID, "rendered": []}
+
+
+def test_worker_renders_with_the_named_blender_then_the_variable_then_the_installed(
+    storage: Storage,
+    storage_root: Path,
+    installed_stand_in: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started: list[Path | str] = []
+
+    def record(*arguments: object, blender: Path | str) -> list[int]:
+        started.append(blender)
+        return []
+
+    data_home, installed = installed_stand_in
+    monkeypatch.setattr(cli, "render_chunk", record)
+    monkeypatch.setenv(STORAGE_VARIABLE, str(storage_root))
+    monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+    render = ["render-chunk", "--job", JOB_ID, "--start", "1", "--end", "4"]
+
+    monkeypatch.delenv(BLENDER_VARIABLE, raising=False)
+    main(render)
+    monkeypatch.setenv(BLENDER_VARIABLE, "/opt/blender/blender")
+    main(render)
+    main([*render, "--blender", "/named/blender"])
+
+    assert started == [installed, "/opt/blender/blender", "/named/blender"]
 
 
 def test_tilde_at_the_start_of_the_storage_folder_is_the_home_directory(
