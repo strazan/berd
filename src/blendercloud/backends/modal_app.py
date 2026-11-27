@@ -44,7 +44,6 @@ from blendercloud.backends.job_process import (
 )
 from blendercloud.backends.modal_call import EndWatch, call_key, has_ended
 from blendercloud.backends.modal_expiry import (
-    STORAGES,
     expire_storages,
     start_expiry_if_due,
     storages_named,
@@ -52,9 +51,14 @@ from blendercloud.backends.modal_expiry import (
 from blendercloud.backends.modal_links import WsgiApplication, serve_links
 from blendercloud.backends.modal_log import of_chunk, say
 from blendercloud.backends.modal_prices import container_second
+from blendercloud.backends.modal_registers import (
+    APP_TAG,
+    named_by,
+    registers_for,
+    registers_of,
+)
 from blendercloud.backends.modal_schedule import sweep_then_expiry
 from blendercloud.backends.modal_sweep import (
-    REGISTER,
     STOPPED_ON_MODAL,
     register_named,
 )
@@ -495,6 +499,10 @@ def links() -> WsgiApplication:
     return serve_links()
 
 
+def registers_of_this_app() -> tuple[str, str]:
+    return registers_of(named_by(app.get_tags()))
+
+
 @app.function(
     name=SWEEP,
     image=links_image(),
@@ -505,7 +513,10 @@ def links() -> WsgiApplication:
     max_containers=1,
     schedule=modal.Period(minutes=SWEEP_MINUTES),
 )
-def sweep(register: str = REGISTER, storages: str = STORAGES) -> dict[str, list[str]]:
+def sweep(
+    register: str | None = None, storages: str | None = None
+) -> dict[str, list[str]]:
+    register, storages = registers_for(register, storages, registers_of_this_app)
     return sweep_then_expiry(
         lambda: sweep_jobs(register_named(register)),
         lambda: start_expiry_if_due(
@@ -523,7 +534,8 @@ def sweep(register: str = REGISTER, storages: str = STORAGES) -> dict[str, list[
     scaledown_window=IDLE_SECONDS,
     max_containers=1,
 )
-def expire(storages: str = STORAGES) -> dict[str, list[str]]:
+def expire(storages: str | None = None) -> dict[str, list[str]]:
+    storages = storages or registers_of_this_app()[1]
     return expire_storages(storages_named(storages))
 
 
@@ -620,7 +632,7 @@ def deploy(
                 pause(wait)
             else:
                 break
-    app.set_tags(stamped)
+    app.set_tags({**stamped, APP_TAG: name})
     return {
         "app": name,
         "version": stamped[VERSION_TAG],
