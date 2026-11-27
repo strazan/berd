@@ -319,7 +319,7 @@ Both are worked out from the times storage keeps for the objects of the job, so 
 
 - `scene_device` is what the render settings of the scene are set to: `CPU` or `GPU`, which Blender shows as GPU Compute.
 - `devices` are the devices Cycles says it path traced on. They are read from the report Cycles logs after a frame, not from a setting. `type` is `CPU`, `METAL`, `OPTIX`, `CUDA`, `HIP`, `HIPRT` or `ONEAPI`, and `name` is the name Cycles gives the device.
-- `note` is a sentence when the scene is set to GPU compute and only the CPU rendered. Otherwise it is `null`.
+- `note` is a sentence when the frames rendered on another kind of device than the scene is set to. Otherwise it is `null`. There are two: the one above, when the scene is set to GPU compute and only the CPU rendered, and "The scene is set to the CPU, and the job was given a GPU, so it rendered on the GPU."
 - A range appears once the first frame of its chunk is rendered. Frames that render with another engine than Cycles have no entry.
 
 The same operations are plain functions in `blendercloud.operations`: `snapshot`, `submit`, `status`, `cancel`, `fetch_preview` and `fetch_video`. `bcloud` only parses the command line, calls them and prints what they return.

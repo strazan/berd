@@ -1,3 +1,4 @@
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -6,6 +7,7 @@ import bpy
 
 FRAME_MARKER = "blendercloud-frame "
 GPU_BACKENDS = ("METAL", "OPTIX", "CUDA")
+GPU_COMPUTE = "GPU"
 
 Devices = list[bpy.types.PropertyGroup]
 
@@ -28,26 +30,57 @@ def enable_gpus(preferences: bpy.types.AddonPreferences) -> None:
             return
 
 
-def main() -> None:
-    blender_version, scene_file, output_directory, *frames = sys.argv[
-        sys.argv.index("--") + 1 :
-    ]
-    running_version = ".".join(map(str, bpy.app.version))
-    if running_version != blender_version:
+def listed_by(preferences: bpy.types.AddonPreferences, backend: str) -> str:
+    names = [f'"{gpu.name}"' for gpu in gpus_of(preferences, backend)]
+    return f"{backend} lists {', '.join(names) or 'no GPU'}"
+
+
+def take_the_gpus_of(preferences: bpy.types.AddonPreferences, backend: str) -> None:
+    gpus = gpus_of(preferences, backend)
+    if not gpus:
+        others = [other for other in GPU_BACKENDS if other != backend]
         sys.exit(
-            f"The job needs Blender {blender_version}, "
+            f"The job renders on a GPU with {backend}, and Blender finds no "
+            f"{backend} device on this worker, so it renders nothing here. "
+            f"{'; '.join(listed_by(preferences, other) for other in others)}."
+        )
+    preferences.compute_device_type = backend
+    for gpu in gpus:
+        gpu.use = True
+
+
+def options() -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--gpu-backend")
+    parser.add_argument("blender_version")
+    parser.add_argument("scene_file")
+    parser.add_argument("output_directory")
+    parser.add_argument("frames", nargs="*", type=int)
+    return parser.parse_args(sys.argv[sys.argv.index("--") + 1 :])
+
+
+def main() -> None:
+    asked = options()
+    running_version = ".".join(map(str, bpy.app.version))
+    if running_version != asked.blender_version:
+        sys.exit(
+            f"The job needs Blender {asked.blender_version}, "
             f"this worker runs Blender {running_version}"
         )
-    bpy.ops.wm.open_mainfile(filepath=scene_file, use_scripts=False)
+    bpy.ops.wm.open_mainfile(filepath=asked.scene_file, use_scripts=False)
     scene = bpy.context.scene
     scene_device = scene.cycles.device if scene.render.engine == "CYCLES" else None
-    if scene_device == "GPU":
-        enable_gpus(bpy.context.preferences.addons["cycles"].preferences)
+    preferences = bpy.context.preferences.addons["cycles"].preferences
+    if scene_device and asked.gpu_backend:
+        take_the_gpus_of(preferences, asked.gpu_backend)
+        scene.cycles.device = GPU_COMPUTE
+    elif scene_device == GPU_COMPUTE:
+        enable_gpus(preferences)
     scene.render.image_settings.media_type = "IMAGE"
     scene.render.image_settings.file_format = "PNG"
     scene.render.use_file_extension = False
-    for frame in map(int, frames):
-        path = str(Path(output_directory) / f"{frame}.png")
+    for frame in asked.frames:
+        path = str(Path(asked.output_directory) / f"{frame}.png")
         scene.frame_set(frame)
         scene.render.filepath = path
         bpy.ops.render.render(write_still=True)
