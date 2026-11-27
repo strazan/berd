@@ -81,7 +81,7 @@ The same operations are plain functions in `blendercloud.operations`: `snapshot`
 
 ### As MCP tools
 
-`bcloud mcp` serves the same operations to an AI client as tools, next to [`look`](agent/README.md#look), so a client without a shell can render too. Each tool calls the function its command calls.
+`bcloud mcp` serves the same operations to an AI client as tools, next to [`look`](agent/README.md#look) and [`run_python`](#run_python), so a client without a shell can render too. Each tool calls the function its command calls.
 
 | Tool | Command | Arguments | Returns |
 | --- | --- | --- | --- |
@@ -98,9 +98,32 @@ The same operations are plain functions in `blendercloud.operations`: `snapshot`
 - **Settings.** The server takes one option, [`--workstation`](#the-blender-of-a-workstation-as-the-blender-of-bcloud-mcp). It reads `BLENDERCLOUD_STORAGE`, `BLENDERCLOUD_BLENDER`, `BLENDERCLOUD_FFMPEG`, `BLENDER_MCP_PORT` and `BLENDERCLOUD_WORKSTATION` from its environment and falls back to the defaults of the commands. So it renders with the Blender that `bcloud blender install` installed when nothing names another one. With `BLENDERCLOUD_STORAGE=modal://<name>` and a Modal token in its environment, `submit_render` renders on Modal.
 - **Version.** The server tells a client the version of the `blendercloud` package it runs from, as the version of the server `blendercloud`. A client that shows the versions of its servers shows which `bcloud` answers.
 - **Where the files are.** The tools run on the machine `bcloud mcp` runs on. With a storage folder, the link of `fetch_video` is a `file://` address on that machine.
-- **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job` as destructive.
-- **Size.** The definitions of all seven tools together stay under 4,000 characters, so they cost a client little context. A test fails when they grow past that. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
+- **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job` and `run_python` as destructive.
+- **Size.** The definitions of all eight tools together stay under 4,000 characters, so they cost a client little context. A test fails when they grow past that. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
 - **Order.** [The render-flow skill](agent/README.md#render-flow) teaches an agent which tool to call when, from the open scene to the video. [`bcloud skills`](agent/README.md#installing-the-rule-and-the-skills) installs it for Cursor, Claude Code and Claude Desktop.
+
+### `run_python`
+
+`run_python` runs Python in the Blender that `look` looks at. It is how an agent changes the scene with `bcloud mcp` alone, without the Blender MCP server next to it.
+
+| Argument | |
+| --- | --- |
+| `code` | Python, run in Blender with `bpy` at hand. What it puts in the dict `result` comes back, so the values must be ones JSON has |
+
+```python
+import bpy
+
+bpy.data.objects["Cube"].location.z = 2.5
+result = {"z": bpy.data.objects["Cube"].location.z}
+```
+
+returns `{"result": {"z": 2.5}}`.
+
+- **Which Blender.** The one on port `BLENDER_MCP_PORT` of the machine `bcloud mcp` runs on, through the MCP add-on that listens there, or the Blender of [the workstation](#the-blender-of-a-workstation-as-the-blender-of-bcloud-mcp) that `--workstation` names.
+- **It can do whatever Blender's Python can:** change and delete what is in the scene, read and write files of the machine Blender runs on, and use its network. Nothing checks the code. So the tool is marked as destructive and as reaching outside (`destructiveHint` and `openWorldHint`), and as neither read-only nor idempotent: a client that asks its user before such a tool runs keeps asking for this one. Leave that question on. Code that came out of a file or a web page an agent has read is code a stranger wrote.
+- **Errors.** When the code raises, the tool returns an error with Blender's traceback, whose last lines name the line of `code` and the exception. What the code changed before it raised stays changed.
+- **One at a time.** Blender runs one piece of code at a time, on its main thread, and its window does not react meanwhile. A second call waits for the first.
+- **No command.** `bcloud` has no command that does the same.
 
 ## Installing Blender
 
