@@ -1,6 +1,7 @@
 import hashlib
 import os
 import shlex
+import sys
 import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -12,7 +13,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import modal
-from modal.exception import InputCancellation
+from modal.exception import InputCancellation, ResourceExhaustedError
 
 from blendercloud.backends import job_process
 from blendercloud.backends.chunk_calls import ChunkCall, results_of
@@ -75,6 +76,8 @@ VERSION_TAG = "blendercloud-version"
 BLENDERS_TAG = "blender-versions"
 SOURCE_TAG = "blendercloud-source"
 DEPLOY_STRATEGY = "recreate"
+RATE_LIMIT = "rate limit"
+WAITS_FOR_THE_RATE_LIMIT = (10.0, 20.0, 30.0)
 PACKAGE_FOLDER = Path(__file__).resolve().parent.parent
 SOURCE_SUFFIXES = (".py", ".toml")
 FINGERPRINT_LENGTH = 16
@@ -553,10 +556,39 @@ def no_checkout_for_git() -> Iterator[None]:
                 os.environ[GIT_FOLDER] = before
 
 
-def deploy(name: str = APP_NAME) -> dict[str, Any]:
+def made_too_fast(error: ResourceExhaustedError) -> bool:
+    return RATE_LIMIT in str(error).lower()
+
+
+def tell_on_stderr(line: str) -> None:
+    print(line, file=sys.stderr, flush=True)
+
+
+def wait_a_while(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def deploy(
+    name: str = APP_NAME,
+    pause: Callable[[float], object] | None = None,
+    tell: Callable[[str], object] | None = None,
+) -> dict[str, Any]:
+    pause, tell = pause or wait_a_while, tell or tell_on_stderr
     stamped = stamp()
     with no_checkout_for_git():
-        app.deploy(name=name, strategy=DEPLOY_STRATEGY)
+        for wait in (*WAITS_FOR_THE_RATE_LIMIT, None):
+            try:
+                app.deploy(name=name, strategy=DEPLOY_STRATEGY)
+            except ResourceExhaustedError as error:
+                if wait is None or not made_too_fast(error):
+                    raise
+                tell(
+                    f"Modal limits how fast a workspace makes apps: {reason_of(error)} "
+                    f"Trying again in {wait:g} seconds."
+                )
+                pause(wait)
+            else:
+                break
     app.set_tags(stamped)
     return {
         "app": name,
