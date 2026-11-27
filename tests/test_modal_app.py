@@ -633,6 +633,8 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
     assert in_worker[0] == MountOnlyStorage(
         handed, in_worker[0].files, writes_below="jobs/job-a"
     )
+    snapshots = tmp_path / "renders" / "snapshots"
+    assert snapshots.readlink() == tmp_path / "renders" / "jobs" / "job-a" / "snapshots"
     for storage in (in_job_process[0], given[-1]):
         assert storage == MountedVolumeStorage(renders, storage.files)
     for storage in (in_job_process[0], in_worker[0], given[-1]):
