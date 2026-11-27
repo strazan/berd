@@ -34,10 +34,12 @@ from blendercloud.backends.modal_app import (
     KERNEL_CACHE,
     REQUIREMENTS,
     WORKER_PLATFORM,
+    ChunkTimedOutError,
     chunk_task_name,
     fetch_blender,
     render_and_stitch,
     render_on_workers,
+    rendered_chunk,
     run_job_on_workers,
 )
 from blendercloud.cli import main
@@ -416,6 +418,24 @@ def test_cancelled_call_ends_the_work_as_a_cancelled_job() -> None:
             [Chunk(1, 2)],
             tasks={"5.2.5": CancelledWorker()},
         )
+
+
+def test_chunk_that_ends_with_a_timeout_of_its_own_is_not_taken_for_one_still_running(
+    storage: CountsListings,
+) -> None:
+    def times_out(*arguments: Any, **settings: Any) -> list[int]:
+        raise TimeoutError("The read operation timed out")
+
+    with pytest.raises(
+        ChunkTimedOutError, match="The read operation timed out"
+    ) as ended:
+        rendered_chunk(storage, "job-a", Chunk(1, 2), times_out)
+
+    assert not isinstance(ended.value, TimeoutError)
+    assert rendered_chunk(storage, "job-a", Chunk(1, 2), lambda *a, **b: [1, 2]) == [
+        1,
+        2,
+    ]
 
 
 def test_missing_worker_is_a_failure_of_the_job_not_an_unexpected_error() -> None:
