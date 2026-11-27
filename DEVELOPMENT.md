@@ -147,7 +147,7 @@ A snapshot that fails while it is stored leaves nothing: what it had written is 
 
 | Check | Severity | Found when |
 | --- | --- | --- |
-| `missing_file` | error | A file the scene uses is not on disk |
+| `missing_file` | error | A file the scene uses is not on disk. For an image sequence also: a file that a frame from the first to the last of the scene uses is not on disk. Each such sequence gets a finding of its own, which names the first ten files and says how many more there are |
 | `simulation` | error | Cloth, a soft body, particles, dynamic paint, rigid bodies or a fluid is not baked, or is baked to a disk cache next to the scene file. Workers render frames in any order, and a snapshot does not carry that cache |
 | `engine` | error | The render engine is not Cycles, EEVEE or Workbench, so it comes from an add-on |
 | `scripts` | warning | The scene has a driver that runs Python, or a script that registers itself. Workers do not run them |
@@ -156,6 +156,10 @@ A snapshot that fails while it is stored leaves nothing: what it had written is 
 An error stops the snapshot with `PreflightError`, which carries the findings, and nothing is stored. With `force=True` the snapshot is saved anyway and its manifest keeps the findings.
 
 Not checked: bakes of Geometry Nodes simulation zones, and add-ons other than the render engine.
+
+- **Which files of an image sequence count.** Those the frames of the scene use, worked out as Blender does from the frames, the start frame, the offset and the repeat of each use of the image. A file of the sequence that no frame of the scene uses may be missing. The uses that are read are the image texture and environment texture nodes of materials, worlds, lights, line styles and node groups, the image node of the compositor, and image textures with their nodes. A sequence that is used only otherwise is checked for the one path the scene holds: a frame that geometry nodes pick, a movie clip of numbered images, an image strip of the sequencer, a volume of numbered files.
+- **What goes into the snapshot of a sequence** is unchanged: every file of it that is on disk, also those no frame uses.
+- The rules for the frame and its file are in `blender_scripts/sequence_files.py`, which the workstation uses too when it [sends a scene's files](README.md#a-scene-file-in-a-workstation). `tests/test_open_scene.py` compares them with what the pinned Blender works out.
 
 ## Worker
 

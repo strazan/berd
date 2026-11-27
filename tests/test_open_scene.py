@@ -99,6 +99,27 @@ def test_files_of_a_sequence_are_the_ones_the_frames_of_the_scene_use(
     assert sequences["of_sequences"] == OF_SEQUENCES
 
 
+def test_files_of_each_sequence_are_listed_under_the_path_the_scene_holds_for_it(
+    sequences: Any,
+) -> None:
+    held = {
+        "library/plates/linked_01.png": "library/plates/linked_",
+        "plates/bump1.png": "plates/bump",
+        "plates/cloud_a1.png": "plates/cloud_a",
+        "plates/gobo_7.png": "plates/gobo_",
+        "plates/grain_01.png": "plates/grain_",
+        "plates/plate_0100.png": "plates/plate_",
+        "plates/sky.0010.exr": "plates/sky.",
+        "plates/stroke.01.png": "plates/stroke.",
+        "plates/wall_0001.png": "plates/wall_",
+    }
+
+    assert sequences["sequences"] == {
+        path: [file for file in OF_SEQUENCES if file.startswith(start)]
+        for path, start in held.items()
+    }
+
+
 def test_scene_names_the_files_of_its_sequences_that_are_not_there(
     sequences: Any,
 ) -> None:

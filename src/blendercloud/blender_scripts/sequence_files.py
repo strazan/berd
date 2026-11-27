@@ -50,14 +50,20 @@ def users_of_images() -> Iterator[tuple[bpy.types.Image, object]]:
             yield texture.image, texture.image_user
 
 
-def files_of_sequences(scene: bpy.types.Scene) -> set[str]:
+def sequences(scene: bpy.types.Scene) -> dict[str, set[str]]:
     frames = range(scene.frame_start, scene.frame_end + 1)
-    files = set()
+    found: dict[str, set[str]] = {}
     for image, user in users_of_images():
         named = image.source == "SEQUENCE" and image.filepath
         if not named or not hasattr(user, "frame_duration"):
             continue
+        held = bpy.path.abspath(image.filepath, library=image.library)
+        files = found.setdefault(held, set())
         for number in {frame_of_a_sequence(user, frame) for frame in frames}:
             path = file_of_a_sequence(image.filepath, number)
             files.add(bpy.path.abspath(path, library=image.library))
-    return files
+    return found
+
+
+def files_of_sequences(scene: bpy.types.Scene) -> set[str]:
+    return set().union(*sequences(scene).values())

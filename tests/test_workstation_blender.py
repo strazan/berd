@@ -1710,6 +1710,69 @@ def test_job_from_a_snapshot_of_a_scene_sent_with_the_folder_of_its_project_find
     )
 
 
+def test_snapshot_of_a_scene_with_a_file_of_a_sequence_missing_is_refused_in_a_workstation(
+    sandbox_for_scenes: SandboxOnThisMachine,
+    volume_for_scenes: "VolumeOnThisMachine",
+    film: Path,
+) -> None:
+    (film / "plates" / "screen_0003.png").unlink()
+    blender = WorkstationBlender("bert")
+    blender.open_scene(film / "shots" / "launch.blend", film)
+    finding = Finding(
+        severity="error",
+        check="missing_file",
+        message=(
+            f"Files of the image sequence {folder_there()}/plates/screen_0001.png "
+            "that the frames of the scene use are missing: "
+            f"{folder_there()}/plates/screen_0003.png."
+        ),
+    )
+
+    with pytest.raises(PreflightError) as refused:
+        blender.save_snapshot(volume_for_scenes)
+
+    assert refused.value.findings == (finding,)
+    assert [found.key for found in volume_for_scenes.list()] == []
+    assert blender.save_snapshot(volume_for_scenes, force=True).findings == (finding,)
+
+
+def test_snapshot_is_refused_when_the_frames_were_made_more_after_the_scene_was_sent(
+    sandbox_for_scenes: SandboxOnThisMachine,
+    volume_for_scenes: "VolumeOnThisMachine",
+    film: Path,
+    blender: Path,
+) -> None:
+    scene = film / "shots" / "launch.blend"
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            "--factory-startup",
+            scene,
+            "--python-exit-code",
+            "1",
+            "--python-expr",
+            SET_THE_RANGE.format(start=2, end=3) + "bpy.ops.wm.save_mainfile()",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=PROGRAM_SECONDS,
+    )
+    workstation_of_bert = WorkstationBlender("bert")
+    opened = workstation_of_bert.open_scene(scene, film)
+    workstation_of_bert.run(SET_THE_RANGE.format(start=1, end=4))
+
+    with pytest.raises(PreflightError) as refused:
+        workstation_of_bert.save_snapshot(volume_for_scenes)
+
+    assert opened["missing_files"] == []
+    assert [finding.message for finding in refused.value.findings] == [
+        f"Files of the image sequence {folder_there()}/plates/screen_0001.png that "
+        "the frames of the scene use are missing: "
+        f"{folder_there()}/plates/screen_0004.png."
+    ]
+
+
 def test_file_that_is_no_scene_leaves_open_what_was_open_and_says_what_blender_said(
     sandbox_for_scenes: SandboxOnThisMachine,
     scene_with_a_monkey: Path,
