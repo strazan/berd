@@ -163,19 +163,19 @@ class ModalVolumeStorage:
 
     def put(self, key: str, data: bytes) -> None:
         validate_key(key)
-        self._upload(key, StillReadByAnUpload(data), len(data))
+        self._upload(key, StillReadByAnUpload(data))
 
     def create(self, key: str, data: bytes) -> None:
         validate_key(key)
         self._volume_to_write()
         if self._has_file_where_one_can_be(key) or not self._decide(key, data):
             raise ObjectExistsError(f"There is already an object at {key!r}")
-        self._upload(key, StillReadByAnUpload(data), len(data))
+        self._upload(key, StillReadByAnUpload(data))
 
     def put_file(self, key: str, source: Path) -> None:
         validate_key(key)
         # By its path: an upload of an open file of 100 MiB never ended (modal 1.6.4).
-        self._upload(key, source, source.stat().st_size)
+        self._upload(key, source)
 
     def get(self, key: str) -> bytes:
         validate_key(key)
@@ -329,8 +329,12 @@ class ModalVolumeStorage:
                 f"Volume {self.volume}. Try again."
             ) from error
 
-    def _upload(self, key: str, source: IO[bytes] | Path, size: int) -> None:
+    def _upload(self, key: str, source: StillReadByAnUpload | Path) -> None:
         volume = self._volume_to_write()
+        if isinstance(source, Path):
+            size = source.stat().st_size
+        else:
+            size = source.getbuffer().nbytes
         moving = Moving()
         with writing(key):
             self._ask(
