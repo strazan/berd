@@ -526,6 +526,18 @@ def test_files_the_scene_takes_from_beside_it_are_named_and_packed_ones_are_not(
     assert opened["missing_files"] == [f"{workstation_blender.SANDBOX.scenes}/wood.png"]
 
 
+def test_file_that_is_in_the_workstation_where_the_scene_looks_is_not_named(
+    sandbox_for_scenes: SandboxOnThisMachine, scene_with_a_monkey: Path
+) -> None:
+    scenes = Path(workstation_blender.SANDBOX.scenes)
+    scenes.mkdir()
+    shutil.copyfile(scene_with_a_monkey.with_name("wood.png"), scenes / "wood.png")
+
+    opened = WorkstationBlender("bert").open_scene(scene_with_a_monkey)
+
+    assert opened["missing_files"] == []
+
+
 def test_file_that_is_no_scene_leaves_open_what_was_open_and_says_what_blender_said(
     sandbox_for_scenes: SandboxOnThisMachine,
     scene_with_a_monkey: Path,

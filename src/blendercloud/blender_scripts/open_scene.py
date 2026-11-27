@@ -6,8 +6,6 @@ import bpy
 def files_not_there() -> list[str]:
     missing = set()
     for user, paths in bpy.data.file_path_map().items():
-        if getattr(user, "packed_file", None) is not None:
-            continue
         for path in paths:
             found = bpy.path.abspath(path, library=user.library)
             if not Path(found).exists():
