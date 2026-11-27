@@ -233,7 +233,7 @@ def render_on_workers(
 
     try:
         workers = min(spec.max_workers, MAX_WORKERS)
-        return results_of(start, chunks, workers, meter.count)
+        return results_of(start, chunks, workers, each_round=meter.count)
     except InputCancellation as cancelled:
         raise JobCancelledError from cancelled
 

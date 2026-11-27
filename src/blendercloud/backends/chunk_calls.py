@@ -26,8 +26,8 @@ def results_of(
     start: Callable[[Chunk], ChunkCall],
     chunks: Sequence[Chunk],
     at_once: int,
-    each_round: Callable[[int], object] = lambda running: None,
     pause: Callable[[float], object] = time.sleep,
+    each_round: Callable[[int], object] = lambda running: None,
 ) -> list[object]:
     waiting = deque(enumerate(chunks))
     running: dict[int, ChunkCall] = {}

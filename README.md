@@ -17,7 +17,7 @@ bcloud video <job id>
 | Command | Does | Prints |
 | --- | --- | --- |
 | `bcloud snapshot` | Saves a packed copy of the open scene to storage, unsaved changes included. See [Snapshot](#snapshot) | The manifest without its list of files: `snapshot_id`, `size`, `sha256`, frame range, `frame_rate`, `engine`, `resolution`, `findings` |
-| `bcloud submit <snapshot id>` | Starts a job that renders every frame of the snapshot and encodes the video. Returns at once; the job keeps running in the background | `job_id`, `snapshot_id`, `frame_start`, `frame_end`, `frame_rate` |
+| `bcloud submit <snapshot id>` | Starts a job that renders every frame of the snapshot and encodes the video. Returns at once; the job keeps running in the background | `job_id`, `snapshot_id`, `frame_start`, `frame_end`, `frame_rate`, and the [limits of the job](#limits-of-a-job): `max_workers`, `max_cost` |
 | `bcloud status <job id>` | Shows how far the job is | `state` (`rendering`, `stitching`, `done`, `failed` or `cancelled`), `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left` |
 | `bcloud preview <job id>` | Writes one rendered frame as a JPEG, scaled down to at most 1024 pixels on its longer side | `frame`, `image` (the path of the JPEG), `width`, `height` |
 | `bcloud video <job id>` | Gives a link to the video of a job that is `done` | `link`, `size` in bytes, `duration` in seconds, `expires_at` |
@@ -32,6 +32,8 @@ Every command prints one JSON object and exits 0. When it cannot do its work it 
 | `--force` | `snapshot` | off | Saves the snapshot although the pre-flight check found an error |
 | `--blender PATH` | `submit` | `BLENDERCLOUD_BLENDER`, then the Blender that [`bcloud blender install`](#installing-blender) installed, then `blender` on `PATH` | Blender that renders a job on this machine. Not used for a job on Modal |
 | `--ffmpeg PATH` | `submit` | `BLENDERCLOUD_FFMPEG`, then `ffmpeg` on `PATH` | ffmpeg that encodes the video of a job on this machine. Not used for a job on Modal |
+| `--max-workers N` | `submit` | `BLENDERCLOUD_MAX_WORKERS`, then 4 | Most workers that render a job on Modal at once, 10 at most. See [limits of a job](#limits-of-a-job) |
+| `--max-cost DOLLARS` | `submit` | `BLENDERCLOUD_MAX_COST`, then 1 | Most a job on Modal may cost, in US dollars, before it is stopped |
 | `--wait SECONDS` | `status` | 0 | Answers when the state of the job changes, and otherwise after this many seconds, with the frames done as they are then. 0 to 30. A job that has ended is answered at once |
 | `--frame N` | `preview` | The last frame rendered so far | Frame to show |
 | `--size PIXELS` | `preview` | 1024 | Longer side of the image at most, 512 to 1024. A smaller frame is not enlarged |
@@ -76,7 +78,7 @@ The same operations are plain functions in `blendercloud.operations`: `snapshot`
 - **No tool waits for a render.** `submit_render` returns the job id, and the job goes on in the background, also after the client has closed the server. The client calls `job_status` to see how far it is.
 - **`job_status` can wait, for 30 seconds at most.** With `wait_seconds` it answers when the state of the job changes, and otherwise after that many seconds, with the frames done as they are then. A frame that gets done does not end the wait, so a client follows a job with one call per half minute, also a client without a shell. A job that has ended is answered at once. The most is 30 seconds because an AI client gives up on a tool call that takes too long: the shortest such limit found for Cursor, Claude Desktop and Claude Code is 60 seconds, and the wait stays at half of it. A longer wait is refused. Without `wait_seconds` the tool answers at once, as before.
 - **Errors.** A tool that cannot do its work returns an error with the reason its command prints, such as `Error executing tool submit_render: Blender was not found as 'blender'. Set BLENDERCLOUD_BLENDER to the Blender executable. Without that setting, bcloud takes the Blender that `bcloud blender install` installs.` When the pre-flight check finds an error, `save_snapshot` saves nothing and returns every finding on a line of its own. Its `force` argument saves the snapshot anyway.
-- **Settings.** The server takes no options. It reads `BLENDERCLOUD_STORAGE`, `BLENDERCLOUD_BLENDER`, `BLENDERCLOUD_FFMPEG` and `BLENDER_MCP_PORT` from its environment and falls back to the defaults of the commands. So it renders with the Blender that `bcloud blender install` installed when nothing names another one. With `BLENDERCLOUD_STORAGE=modal://<name>` and a Modal token in its environment, `submit_render` renders on Modal.
+- **Settings.** The server takes no options. It reads `BLENDERCLOUD_STORAGE`, `BLENDERCLOUD_BLENDER`, `BLENDERCLOUD_FFMPEG`, `BLENDERCLOUD_MAX_WORKERS`, `BLENDERCLOUD_MAX_COST` and `BLENDER_MCP_PORT` from its environment and falls back to the defaults of the commands. So it renders with the Blender that `bcloud blender install` installed when nothing names another one. With `BLENDERCLOUD_STORAGE=modal://<name>` and a Modal token in its environment, `submit_render` renders on Modal.
 - **Version.** The server tells a client the version of the `blendercloud` package it runs from, as the version of the server `blendercloud`. A client that shows the versions of its servers shows which `bcloud` answers.
 - **Where the files are.** The tools run on the machine `bcloud mcp` runs on. With a storage folder, the link of `fetch_video` is a `file://` address on that machine.
 - **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job` as destructive.
@@ -330,7 +332,7 @@ The first deploy builds the images on Modal, which took 45 s when it was tried. 
 
 | Function of the app | Arguments | Does |
 | --- | --- | --- |
-| `run_job` | `storage`, `job_id`, `gpu=None` | The process of one job. It hands the chunks of the job to the worker of the job's Blender version, at most 10 at a time, then stitches the video and ends the job through `job_process.run_job`. It returns nothing; the job's state is in storage |
+| `run_job` | `storage`, `job_id`, `gpu=None` | The process of one job. It hands the chunks of the job to the worker of the job's Blender version, as many at a time as the job has workers, then stitches the video and ends the job through `job_process.run_job`. It returns nothing; the job's state is in storage |
 | `render_chunk_blender_<version>`, one for each Blender version the lock pins for Linux | `storage`, `job_id`, `start`, `end` | One chunk: `render_chunk` with the Blender of its image. It returns the frames it stored |
 | `links` | A web address, not called by name | Serves one object of a [Modal Volume storage](#modal-volume) for each [link](#links-to-objects-in-a-modal-volume) that storage signed. `blendercloud.backends.modal_links` is the WSGI application behind it |
 
@@ -338,7 +340,7 @@ The first deploy builds the images on Modal, which took 45 s when it was tried. 
 - **A worker for each Blender version.** A job renders with the Blender that saved its snapshot. Each pinned version has its own image and its own worker function. A job for a version without a worker fails with `The job needs Blender 5.3.0, and this app has workers for Blender 5.2.5 only.` The lock pins one version today.
 - **Images.** Modal builds them from what `modal_app.py` says: Debian, the libraries Blender loads, and Blender from the sources of the lock, kept only when the archive has the pinned SHA256. An archive that differs is not unpacked, and an image for which no source delivers the pinned archive does not build. The image of the job process has ffmpeg instead of Blender. Both get the package as it is installed on the machine that deploys, and `zstandard` at the version installed there. A test fails when the worker or the job process imports a package the images lack.
 - **Attempts.** Modal runs a chunk that fails up to 3 times, each attempt for 2 hours at most. When a chunk has failed 3 times, the job process stops the chunks that still run and starts no further one. The stitch is tried 3 times inside the job process. After that the job is `failed`, with the same sentences as on the local backend. The job process itself may run for 24 hours, which is the longest Modal allows.
-- **Workers.** At most 10 containers of a worker function run at once, whatever the number of jobs. A container leaves 2 seconds after its last chunk. The job process starts each chunk as a call of its own and asks every half second which have ended (`blendercloud.backends.chunk_calls`). A call that has not ended answers with Python's `TimeoutError`, so a worker passes a `TimeoutError` of its own on as `ChunkTimedOutError`, which fails the chunk like any other error.
+- **Workers.** At most 10 containers of a worker function run at once, whatever the number of jobs, and each job keeps to [its own number](#limits-of-a-job). A worker may use 20 cores, which is the limit Modal sets for a function that asks for 4; `modal_app.py` writes it out because the cost of a job is counted with it. A container leaves 2 seconds after its last chunk. The job process starts each chunk as a call of its own and asks every half second which have ended (`blendercloud.backends.chunk_calls`). A call that has not ended answers with Python's `TimeoutError`, so a worker passes a `TimeoutError` of its own on as `ChunkTimedOutError`, which fails the chunk like any other error.
 - **Links.** The function `links` runs on a quarter of a core without Blender or ffmpeg. At most 2 containers serve 4 requests each at once, and a container leaves 60 seconds after its last request.
 - **Cancel.** When Modal cancels the call of `run_job`, the job process stops the chunks it started, since Modal does not stop them by itself. It then publishes nothing and writes `closed`, as on the local backend. A call that is cancelled before the process started, or whose container is killed, writes nothing; the Modal backend writes `closed` itself once Modal has taken the cancel, and the job is `cancelled` either way once `cancel_job` has run.
 
@@ -368,12 +370,12 @@ bcloud status <job id>
 - **`submit`** writes the job to storage, starts `run_job` of the app with the storage and the job id, and returns at once: 2 to 3 seconds when it was tried. It keeps the id of that call as `jobs/<job id>/modal-call`. If Modal does not start the call, the job is cancelled and the command says that nothing renders.
 - **`status`** is computed from storage, as for every backend, so `bcloud status` asks nothing of the app.
 - **`cancel`** marks the job cancelled in storage, which is final, then has Modal cancel the call, which stops its workers too, then writes `closed`. Frames that a worker was rendering can still arrive for a few seconds: when it was tried, the last one came 2 seconds later. A job that has its result is left alone. If Modal cannot be reached, the job is cancelled all the same, and the command says that the call may still render and to cancel again; cancelling again stops it.
-- **No GPU.** The backend has a `gpu` setting that it hands to `run_job`, and nothing sets it: `backend_for` gives a backend without one, so every job of `bcloud` renders on CPU containers. See [the Modal app](#the-modal-app) on what a GPU needs first.
+- **No GPU.** The backend has a `gpu` setting that it hands to `run_job`, and nothing sets it: `backend_for` gives a backend without one, so every job of `bcloud` renders on CPU containers. A GPU would be counted against the cost limit at its list price. See [the Modal app](#the-modal-app) on what a GPU needs first.
 - **The app has a fixed name**, `blendercloud`. `ModalBackend(storage, app=...)` names another, which the tests use. `MODAL_ENVIRONMENT` picks another environment of the workspace, for the app and for the Volume together.
 - **Errors.** `ModalBackendError` is an `OSError`. Whatever else the Modal client raises in a command is printed as one line as well: `bcloud submit: Could not connect to the Modal server.`
 - **Times in the status.** `seconds_left` counts the time from the submit as time spent on frames, so the start of the containers makes the first estimates too long. With 48 small frames it said 210 seconds after the first 3 frames, when about 30 were left.
 
-Four tests in `tests/test_modal_backend.py` carry the marker `modal`. Three deploy the app under a name of their own and stop it afterwards: one renders four small frames into a video, one cancels a job while it renders and expects the frames to stop, and one cancels a job before its process has started. They start CPU containers for a few seconds each, which together cost under a cent. The fourth asks about an app that was never deployed and starts nothing. The other tests of the file use a stand-in for Modal.
+Five tests in `tests/test_modal_backend.py` carry the marker `modal`. Four deploy the app under a name of their own and stop it afterwards: one renders four small frames into a video, one cancels a job while it renders and expects the frames to stop, one cancels a job before its process has started, and one gives a job one worker and a cost limit of $0.006 and expects it to be stopped there. They start CPU containers for a few seconds each, which together cost about a cent and a half. The fifth asks about an app that was never deployed and starts nothing. The other tests of the file use a stand-in for Modal.
 ## Workstation on Modal
 
 A workstation is a Blender with a window that runs in a [Modal](https://modal.com) sandbox, for a machine that has no Blender or no screen. Its window is seen in a browser tab.
@@ -420,6 +422,24 @@ bcloud down
 - **Not there yet:** the MCP servers of the workstation, a way to move a scene in or out, a GPU. The sandbox mounts no storage, so a scene made in it ends with it.
 
 The start command of the sandbox is tested on the machine of the tests: `tests/test_workstation.py` runs it with a real Xvfb and the pinned Blender, with stand-ins for `x11vnc` and `websockify`, so it needs `Xvfb` on `PATH` (`sudo apt-get install xvfb`) and runs on Linux only. `bcloud up` and `bcloud down` are tested with stand-ins for Modal. Two tests carry the marker `modal`: each starts a sandbox of half a core in an app named `blendercloud-test-` and 12 hex digits, for under half a minute, and stops the app afterwards.
+
+#### Limits of a job
+
+A job on Modal has two limits. Both are written into its `job.json`, and `bcloud submit` prints them.
+
+| Limit | Default | Option of `bcloud submit` | Variable | Does |
+| --- | --- | --- | --- | --- |
+| `max_workers` | 4 | `--max-workers` | `BLENDERCLOUD_MAX_WORKERS` | The job process has at most this many chunks rendering at once. More than 10, which is all the app runs, is refused |
+| `max_cost` | 1 US dollar | `--max-cost` | `BLENDERCLOUD_MAX_COST` | The job is stopped when it has cost this much |
+
+The option wins over the variable. The tools of `bcloud mcp` have no argument for a limit: they read the variables of the server, so a model cannot raise what a job may cost.
+
+- **How the cost is counted.** Modal tells no price while a job runs, so the job process counts it: every half second, the time since the last count, times the price of its own container plus the price of a worker for each chunk that is out. A worker is priced at the most it can use, 20 cores and its 8 GiB of memory, plus its GPU if the job has one: $0.00028 a second without a GPU, about $1 an hour. The prices are Modal's list prices in `blendercloud.backends.modal_prices`, read on 27 November 2026.
+- **When the limit is reached** the job process stops the chunks that render, starts no more, and the job is `failed` with `The job reached its cost limit of $1.00, and its workers were stopped.` and how to raise the limit. The frames it rendered stay. A new job starts at the first frame.
+- **The count is on the high side.** It runs from the moment a chunk is handed out, so the start of a container and a wait for a free worker count as rendering, and a worker that uses fewer than 20 cores is counted as if it used all. A job can so be stopped before Modal has billed its limit.
+- **What the count leaves out.** Memory a worker uses above 8 GiB, the cores ffmpeg uses for the stitch, storage and network. The frame a worker is on when it is stopped is not finished, and the last half second is not counted.
+- **A GPU without a price is refused.** `check` refuses a GPU that `modal_prices` does not list, because a job on it could not be limited.
+- **The local backend has no limits.** Its jobs are written with `max_workers` 1 and `max_cost` null: it renders one chunk at a time, on this machine.
 
 ## Storage
 

@@ -24,22 +24,32 @@ from blendercloud.backends.local import LocalBackend
 from blendercloud.backends.modal_app import (
     APP_NAME,
     JOB_PROCESS,
+    MAX_WORKERS,
     WORKER_PLATFORM,
     chunk_task_name,
 )
 from blendercloud.backends.modal_backend import (
+    DEFAULT_MAX_COST,
+    DEFAULT_MAX_WORKERS,
+    MAX_COST_VARIABLE,
+    MAX_WORKERS_VARIABLE,
     ModalBackend,
     ModalBackendError,
     call_key,
+    modal_backend,
 )
 from blendercloud.core.blender_lock import pinned_blenders, pinned_version
 from blendercloud.core.job import (
     RUNNING,
+    JobError,
     JobSpec,
     JobState,
     JobStatus,
     cancel_key,
+    frame_key,
+    frames_prefix,
     job_prefix,
+    spec_key,
     video_key,
 )
 from blendercloud.core.local_storage import LocalFolderStorage
@@ -238,6 +248,96 @@ def test_submit_starts_the_job_process_of_the_app_and_keeps_its_call(
     assert backend.status(job_id).state is JobState.RENDERING
 
 
+def test_job_is_written_with_the_limits_of_the_backend(
+    storage: LocalFolderStorage, on_modal: ModalStandIn, backend: ModalBackend
+) -> None:
+    cautious = on_modal.backend(storage, max_workers=2, max_cost=0.25)
+
+    by_default = JobSpec.from_json(storage.get(spec_key(backend.submit(job()))))
+    limited = JobSpec.from_json(storage.get(spec_key(cautious.submit(job()))))
+
+    assert (DEFAULT_MAX_WORKERS, DEFAULT_MAX_COST) == (4, 1.0)
+    assert by_default == job(max_workers=4, max_cost=1.0)
+    assert limited == job(max_workers=2, max_cost=0.25)
+
+
+def test_more_workers_than_the_app_runs_at_once_are_refused(
+    storage: LocalFolderStorage, on_modal: ModalStandIn
+) -> None:
+    on_modal.backend(storage, max_workers=MAX_WORKERS).check(job())
+
+    with pytest.raises(CannotRunJobError) as refused:
+        on_modal.backend(storage, max_workers=MAX_WORKERS + 1).check(job())
+
+    assert str(refused.value) == (
+        "A job on Modal renders on 10 workers at most, and 11 were asked for. "
+        "Ask for 10 or fewer."
+    )
+
+
+def test_gpu_whose_price_is_not_known_is_refused_because_its_cost_has_no_limit(
+    storage: LocalFolderStorage, on_modal: ModalStandIn
+) -> None:
+    with pytest.raises(CannotRunJobError, match="no price for the GPU 'RTX-9090'"):
+        on_modal.backend(storage, gpu="RTX-9090").check(job())
+
+    assert on_modal.spawned == []
+
+
+@pytest.mark.parametrize("limits", [{"max_workers": 0}, {"max_cost": 0}])
+def test_limit_that_is_none_is_refused_before_anything_is_written(
+    storage: LocalFolderStorage, on_modal: ModalStandIn, limits: dict[str, Any]
+) -> None:
+    with pytest.raises(JobError):
+        on_modal.backend(storage, **limits).submit(job())
+
+    assert storage.list() == []
+    assert on_modal.spawned == []
+
+
+def test_limits_come_from_what_is_given_then_the_variables_then_the_defaults(
+    storage: LocalFolderStorage,
+) -> None:
+    variables = {MAX_WORKERS_VARIABLE: "8", MAX_COST_VARIABLE: "12.5"}
+
+    assert modal_backend(storage, environment={}) == ModalBackend(
+        storage, max_workers=4, max_cost=1.0
+    )
+    assert modal_backend(storage, environment=variables) == ModalBackend(
+        storage, max_workers=8, max_cost=12.5
+    )
+    assert modal_backend(storage, 2, 0.5, variables) == ModalBackend(
+        storage, max_workers=2, max_cost=0.5
+    )
+    assert modal_backend(
+        storage, environment={MAX_WORKERS_VARIABLE: "", MAX_COST_VARIABLE: ""}
+    ) == ModalBackend(storage)
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        (MAX_WORKERS_VARIABLE, "many"),
+        (MAX_WORKERS_VARIABLE, "2.5"),
+        (MAX_WORKERS_VARIABLE, "0"),
+        (MAX_COST_VARIABLE, "a dollar"),
+        (MAX_COST_VARIABLE, "0"),
+        (MAX_COST_VARIABLE, "-1"),
+        (MAX_COST_VARIABLE, "inf"),
+        (MAX_COST_VARIABLE, "nan"),
+    ],
+)
+def test_variable_that_is_no_limit_is_named_with_what_it_holds(
+    storage: LocalFolderStorage, variable: str, value: str
+) -> None:
+    with pytest.raises(JobError) as refused:
+        modal_backend(storage, environment={variable: value})
+
+    assert str(refused.value) == (
+        f"{variable} is {value!r}, and must be a number above 0."
+    )
+
+
 def test_gpu_of_the_backend_goes_to_the_job_process(
     storage: LocalFolderStorage, on_modal: ModalStandIn
 ) -> None:
@@ -364,6 +464,9 @@ def test_jobs_of_a_modal_volume_render_on_modal_and_others_on_this_machine(
     assert backend_for(volume, "/named/blender", "/named/ffmpeg") == ModalBackend(
         volume
     )
+    assert backend_for(volume, max_workers=3, max_cost=2.5) == ModalBackend(
+        volume, max_workers=3, max_cost=2.5
+    )
     assert isinstance(backend_for(storage), LocalBackend)
 
 
@@ -468,6 +571,35 @@ def test_job_cancelled_on_modal_before_its_process_started_is_closed(
     has_ended(job_id, modal_volume_storage)
     time.sleep(LAST_FRAME_SECONDS)
     assert backend.status(job_id).frames_done == 0
+
+
+@pytest.mark.modal
+def test_job_on_modal_with_one_worker_is_stopped_when_it_has_cost_what_it_may(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    blender_version: str,
+    scene_file: Path,
+) -> None:
+    modal_volume_storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    backend = ModalBackend(
+        modal_volume_storage, app=deployed_app, max_workers=1, max_cost=0.006
+    )
+    job_id = backend.submit(replace(job(blender_version), frame_end=400, chunk_size=50))
+
+    stopped = wait_until(lambda status: status.state not in RUNNING, backend, job_id)
+
+    assert stopped.state is JobState.FAILED
+    assert stopped.last_error.startswith(
+        "The job reached its cost limit of $0.006, and its workers were stopped."
+    )
+    time.sleep(LAST_FRAME_SECONDS)
+    rendered = sorted(
+        stored.key for stored in modal_volume_storage.list(frames_prefix(job_id))
+    )
+    assert rendered == [frame_key(job_id, frame + 1) for frame in range(len(rendered))]
+    assert len(rendered) < 400
+    time.sleep(LAST_FRAME_SECONDS)
+    assert backend.status(job_id).frames_done == len(rendered)
 
 
 @pytest.mark.modal

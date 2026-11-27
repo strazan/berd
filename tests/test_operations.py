@@ -325,6 +325,8 @@ def test_submit_starts_a_job_with_the_frames_and_the_frame_rate_of_the_snapshot(
         "frame_start": 3,
         "frame_end": 10,
         "frame_rate": 24 / 1.001,
+        "max_workers": 1,
+        "max_cost": None,
     }
     spec = JobSpec.from_json(storage.get(spec_key(job_id)))
     assert spec == SPEC
@@ -450,11 +452,14 @@ def test_submit_has_the_backend_check_the_job_and_then_submit_it(
 ) -> None:
     store_snapshot(storage)
     backend = RecordingBackend()
+    limited = replace(SPEC, max_workers=4, max_cost=2.5)
+    storage.put(spec_key(JOB_ID), limited.to_json().encode())
 
     submitted = operations.submit(storage, backend, MANIFEST.snapshot_id)
 
     assert submitted["job_id"] == JOB_ID
     assert backend.asked == [("check", SPEC), ("submit", SPEC)]
+    assert (submitted["max_workers"], submitted["max_cost"]) == (4, 2.5)
 
 
 def test_job_the_backend_cannot_run_is_not_submitted_and_its_reason_is_the_error(
