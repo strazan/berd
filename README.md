@@ -50,15 +50,15 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
 
 4. **Have the tools, or use the commands.** An AI client starts its MCP servers when it starts itself.
    - **A client that starts after step 2** has the server `blendercloud` and its ten tools. So for an agent that is to have the tools, steps 1 to 3 belong in what builds its machine, before its client starts. `bcloud setup` registers the server with Cursor, Claude Desktop and Claude Code. Any other client takes it as a server on stdio: the command is the full path of `bcloud`, and its one argument is `mcp`.
-   - **A client that was running already**, such as an agent that did steps 1 to 3 itself, gets the tools only when it starts its servers again. Until then it has the commands in its shell. They do everything the tools do except two things: `look` and `run_python`, which see and change the scene, have no command. So from a shell an agent renders a scene file it was given, and cannot look at the scene or change it.
+   - **A client that was running already**, such as an agent that did steps 1 to 3 itself, gets the tools only when it starts its servers again. Until then it has the commands in its shell, which do everything the tools do.
 
 5. **From nothing to a video.** Each row is one step, with the tool or with the command.
 
    | Step | Tool | Command |
    | --- | --- | --- |
    | Start a Blender on Modal, here with a scene file | `start_workstation`, with `scene` | `bcloud up --scene FILE`, which prints the name of the workstation as `workstation` |
-   | See the scene, change it | `look`, `run_python` | None |
-   | Make the first job a short one | `run_python`, with the code below | None: a job renders the frames and the size the scene file has |
+   | See the scene, change it | `look`, `run_python` | `BLENDERCLOUD_WORKSTATION=<name> bcloud look` and `BLENDERCLOUD_WORKSTATION=<name> bcloud python -c CODE`, with that name |
+   | Make the first job a short one | `run_python`, with the code below | `BLENDERCLOUD_WORKSTATION=<name> bcloud python FILE`, with the code below in that file |
    | Save a snapshot of the scene | `save_snapshot` | `BLENDERCLOUD_WORKSTATION=<name> bcloud snapshot`, with that name |
    | Stop the workstation, which a job does not need | `stop_workstation` | `bcloud down` |
    | Start the job | `submit_render` | `bcloud submit <snapshot id>` |
@@ -76,7 +76,7 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
      scene.render.resolution_percentage = 50
      ```
 
-     No command changes a scene, so from a shell the job is as long as the scene file is. `estimated_cost` in the status of a job says, after its first three frames, what the whole job costs.
+     From a shell, `bcloud python` runs the same five lines, from a file or after `-c`. `estimated_cost` in the status of a job says, after its first three frames, what the whole job costs.
    - Without a scene file, `start_workstation` and `bcloud up` show the scene Blender starts with, and `run_python` builds a scene from there.
    - [The render-flow skill](agent/README.md#render-flow), which step 2 installed, says for each step what to read in the answer, what to tell the user and what to do when it fails.
    - The steps in detail: [Workstation on Modal](#workstation-on-modal), [Rendering a scene](#rendering-a-scene) and [As MCP tools](#as-mcp-tools).
@@ -324,7 +324,7 @@ returns `{"result": {"z": 2.5}}`.
 - **It can do whatever Blender's Python can:** change and delete what is in the scene, read and write files of the machine Blender runs on, and use its network. Nothing checks the code. So the tool is marked as destructive and as reaching outside (`destructiveHint` and `openWorldHint`), and as neither read-only nor idempotent: a client that asks its user before such a tool runs keeps asking for this one. Leave that question on. Code that came out of a file or a web page an agent has read is code a stranger wrote.
 - **Errors.** When the code raises, the tool returns an error with Blender's traceback, whose last lines name the line of `code` and the exception. What the code changed before it raised stays changed.
 - **One at a time.** Blender runs one piece of code at a time, on its main thread, and its window does not react meanwhile. A second call waits for the first.
-- **No command.** `bcloud` has no command that does the same.
+- **As a command:** `bcloud python`, see [Looking at a scene and changing it from a shell](#looking-at-a-scene-and-changing-it-from-a-shell).
 
 ## Installing Blender
 
@@ -492,6 +492,41 @@ A machine with no display has no Blender to open: a cloud machine an agent works
 - **Errors** of a start are one line. Without a Modal token for the server: `No Modal token reaches the tools on this machine, so they cannot use a workstation.` and how `bcloud setup --store-token` gives them one.
 - **`bcloud setup` on a machine with no display** (Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY`) ends with a line that says so and names the tool, where it otherwise says to open Blender.
 - **In code.** `blendercloud.workstation_tools` has `start` and `stop`. They call `workstation.started` and `workstation.down`, the functions of the two commands.
+
+### Looking at a scene and changing it from a shell
+
+The tools `look` and `run_python` each have a command, for an agent that has a shell and no AI client to register a server with, such as an agent on a cloud machine in the session that installed `bcloud`.
+
+```bash
+bcloud look --mode render
+bcloud python -c 'import bpy; bpy.data.objects["Cube"].location.z = 2.5; result = {"z": bpy.data.objects["Cube"].location.z}'
+```
+
+```json
+{
+  "image": "/tmp/blendercloud-looks/render-20261127-180512-482911.jpg",
+  "mode": "render",
+  "seconds": 0.61
+}
+```
+
+```json
+{
+  "result": {
+    "z": 2.5
+  }
+}
+```
+
+| Command | Does | Options |
+| --- | --- | --- |
+| `bcloud look` | What the tool [`look`](agent/README.md#look) does. Writes the JPEG to a file and prints its path as `image`: open that file to see the scene | `--mode viewport` or `render` (default `render`); `--output FILE` (default: a new file in `blendercloud-looks/` in the temporary directory, named after the mode and the time) |
+| `bcloud python` | What the tool [`run_python`](#run_python) does. Prints `result` | The Python once: `-c CODE`, or a file, or `-` to read it from the standard input |
+
+- **Which Blender.** As for the tools: the Blender that listens on the machine, or the workstation `BLENDERCLOUD_WORKSTATION` names.
+- **Errors** are one line on stderr and exit 1, as for the other commands. Code that raises prints Blender's traceback after `bcloud python:`. When no Blender listens on the machine, `look`, `python` and `snapshot` add that `bcloud up` starts one on Modal, which costs money while it runs. When the named workstation has ended, they say how to start it and that what was open in it is gone.
+- **`bcloud python` can do whatever Blender's Python can,** like the tool. Nothing asks before it runs: whoever types the command is the one who decided.
+- **Same code as the tools.** Each command calls the function its tool calls, `operations.look` and `operations.run_python`.
 
 ### The Blender of a workstation as the Blender of `bcloud mcp`
 
