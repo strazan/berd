@@ -23,8 +23,15 @@ from modal._utils.git_utils import get_git_commit_info
 from modal.client import _Client
 from modal.exception import ImageBuildError, InputCancellation, RemoteError
 
-from blendercloud.backends import chunk_calls, job_process, modal_app, modal_deploy
+from blendercloud.backends import (
+    chunk_calls,
+    chunk_start,
+    job_process,
+    modal_app,
+    modal_deploy,
+)
 from blendercloud.backends.base import job_status
+from blendercloud.backends.chunk_start import mark_started, started_chunks
 from blendercloud.backends.cost_limit import about
 from blendercloud.backends.job_estimate import first_frame_times, keep_frame_times
 from blendercloud.backends.job_process import (
@@ -49,6 +56,7 @@ from blendercloud.backends.modal_app import (
     JOB_SECOND,
     KERNEL_CACHE,
     MAX_WORKERS,
+    PYTHON_VERSION,
     REQUIREMENTS,
     SWEEP,
     WORKER_PLATFORM,
@@ -82,6 +90,7 @@ from blendercloud.core.job import (
     frames_prefix,
     job_prefix,
     spec_key,
+    started_key,
     video_key,
 )
 from blendercloud.core.local_storage import LocalFolderStorage
@@ -115,6 +124,9 @@ BRANCH = "branch-of-the-checkout"
 AUTHOR = "Author Of The Commit"
 AUTHOR_EMAIL = "author-of-the-commit@example.com"
 DEPLOY_SECONDS = 600
+NEVER_STARTS = "never_starts"
+CANNOT_START_SECONDS = 120
+HALF_A_MINUTE = 0.5
 TAG_MODAL_TAKES = re.compile(r"[A-Za-z0-9._-]{1,63}")
 IMPORTED = """
 import json
@@ -496,6 +508,8 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
     )
     monkeypatch.setattr(modal_storage, "commit", lambda volume: None)
     monkeypatch.setattr(modal_storage, "reload", lambda volume: None)
+    monkeypatch.setattr(modal.Volume, "commit", lambda volume: None)
+    monkeypatch.setattr(modal.Volume, "reload", lambda volume: None)
     renders = decides_here
     LocalFolderStorage(tmp_path / "renders").put(
         spec_key("job-a"), spec.to_json().encode()
@@ -543,6 +557,7 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
         assert storage.files.root == tmp_path / "renders"
     assert in_job_process[1] == "job-a"
     assert in_worker[1:] == ("job-a", Chunk(1, 2))
+    assert started_chunks(in_worker[0], "job-a") == {Chunk(1, 2)}
     assert worker.with_those_options.calls == [
         (renders, "job-a", 1, 2, handed),
         (renders, "job-a", 3, 4, handed),
@@ -667,6 +682,191 @@ def test_job_that_reaches_its_cost_limit_fails_and_its_chunks_are_stopped(
         (storage, "job-a", 2, 2, None),
     ]
     assert worker.stopped == worker.calls
+
+
+class SetClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class TakesTime(SlowWorker):
+    def __init__(self, rounds: int, clock: SetClock, seconds_a_round: float) -> None:
+        super().__init__(rounds)
+        self.clock = clock
+        self.seconds_a_round = seconds_a_round
+
+    def spawn(self, *arguments: Any, **settings: Any) -> SlowCall:
+        call = super().spawn(*arguments, **settings)
+        still_running = call.get
+
+        def get(timeout: float) -> object:
+            if call is self.running[0]:
+                self.clock.now += self.seconds_a_round
+            return still_running(timeout)
+
+        call.get = get
+        return call
+
+
+def test_job_whose_chunk_no_worker_takes_fails_at_the_start_limit_and_names_the_chunk(
+    storage: CountsListings, no_pause: None
+) -> None:
+    clock = SetClock()
+    worker = TakesTime(rounds=10_000, clock=clock, seconds_a_round=5)
+
+    with pytest.raises(JobFailedError) as failed:
+        render_on_workers(
+            storage,
+            "job-a",
+            None,
+            WIDE_SPEC,
+            WIDE_SPEC.chunks(),
+            tasks={"5.2.5": worker},
+            clock=clock,
+            started=lambda: {Chunk(1, 2)},
+            start_minutes=2,
+        )
+
+    assert str(failed.value).startswith(
+        "The worker for frames 3 to 4 never started: no worker took the chunk "
+        "within 2 minutes of its call, so the job was stopped."
+    )
+    assert 120 <= clock.now < 130
+    assert worker.calls == [
+        (storage, "job-a", 1, 2, None),
+        (storage, "job-a", 3, 4, None),
+    ]
+    assert worker.stopped == worker.calls
+
+
+def test_job_whose_workers_all_started_renders_past_the_start_limit(
+    storage: CountsListings, no_pause: None
+) -> None:
+    clock = SetClock()
+    worker = TakesTime(rounds=100, clock=clock, seconds_a_round=60)
+
+    results = render_on_workers(
+        storage,
+        "job-a",
+        None,
+        WIDE_SPEC,
+        WIDE_SPEC.chunks(),
+        tasks={"5.2.5": worker},
+        clock=clock,
+        started=lambda: set(WIDE_SPEC.chunks()),
+        start_minutes=2,
+    )
+
+    assert results == [[], []]
+    assert clock.now > 10 * 2 * 60
+    assert worker.stopped == []
+
+
+@pytest.mark.parametrize(
+    ("started", "reaches_the_limit"),
+    [
+        (None, True),
+        (lambda: {Chunk(1, 1), Chunk(2, 2), Chunk(3, 3)}, True),
+        (set, False),
+    ],
+    ids=["nobody tells", "all started", "none started"],
+)
+def test_worker_that_has_not_started_on_its_chunk_is_not_counted_as_cost(
+    storage: CountsListings,
+    no_pause: None,
+    started: Callable[[], set[Chunk]] | None,
+    reaches_the_limit: bool,
+) -> None:
+    spec = replace(WIDE_SPEC, frame_end=3, chunk_size=1, max_cost=0.1)
+    clock = SetClock()
+    worker = TakesTime(rounds=30, clock=clock, seconds_a_round=60)
+
+    def render() -> list[object]:
+        return render_on_workers(
+            storage,
+            "job-a",
+            None,
+            spec,
+            spec.chunks(),
+            tasks={"5.2.5": worker},
+            clock=clock,
+            started=started,
+        )
+
+    ten_minutes_of_two_workers = 600 * (JOB_SECOND + 2 * worker_second(None))
+    assert 4000 * JOB_SECOND < 0.1 < ten_minutes_of_two_workers
+    if reaches_the_limit:
+        with pytest.raises(JobFailedError, match="reached its cost limit"):
+            render()
+        assert clock.now < 600
+    else:
+        assert render() == [[], [], []]
+        assert 3000 < clock.now < 4000
+
+
+def test_job_process_fails_a_job_whose_chunks_no_worker_marks_as_started(
+    storage: CountsListings,
+    spec: JobSpec,
+    no_pause: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(chunk_start, "LOOK_SECONDS", 0)
+    worker = SlowWorker(rounds=1_000_000_000)
+    job_id = open_job(storage, spec)
+
+    run_job_on_workers(
+        storage, job_id, tasks={spec.blender_version: worker}, start_minutes=0.0005
+    )
+
+    failed = job_status(storage, job_id)
+    assert failed.state is JobState.FAILED
+    assert failed.last_error.startswith(
+        "The worker for frames 1 to 2 never started: no worker took the chunk "
+        "within 0.0005 minutes of its call, so the job was stopped."
+    )
+    assert worker.stopped == worker.calls == [(storage, job_id, 1, 2, None)]
+
+
+def test_job_process_takes_the_marks_in_storage_for_the_start_of_its_chunks(
+    storage: CountsListings,
+    spec: JobSpec,
+    no_pause: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(chunk_start, "LOOK_SECONDS", 0)
+    longer_than_the_limit = 0.2
+    job_id = open_job(storage, spec)
+
+    class StartsThenTakesItsTime(SlowWorker):
+        def spawn(self, storage: Storage, job_id: str, *frames: Any, **more: Any):
+            mark_started(storage, job_id, Chunk(*frames[:2]))
+            call = super().spawn(storage, job_id, *frames, **more)
+            ends = time.monotonic() + longer_than_the_limit
+            call.rounds_left = 1
+            still_running = call.get
+
+            def get(timeout: float) -> object:
+                call.rounds_left = time.monotonic() < ends
+                return still_running(timeout)
+
+            call.get = get
+            return call
+
+    worker = StartsThenTakesItsTime(rounds=1)
+
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={spec.blender_version: worker},
+        start_minutes=longer_than_the_limit / 60 / 4,
+    )
+
+    assert len(worker.calls) == 2
+    assert worker.stopped == []
+    assert "never started" not in job_status(storage, job_id).last_error
 
 
 def test_job_without_a_cost_limit_renders_however_long_it_takes(
@@ -965,6 +1165,7 @@ def test_worker_writes_a_line_to_the_log_at_each_step_of_a_chunk(
     assert lines_of(capsys.readouterr().out, "job-a") == [
         "frames 9 to 10: the chunk is received",
         f"frames 9 to 10: {about_the_volume}",
+        "frames 9 to 10: the start of the chunk is written to storage",
         "frames 9 to 10: the job is read from storage",
         "frames 9 to 10: the first frame is stored",
         "frames 9 to 10: 2 frames are stored, the chunk is done",
@@ -1042,7 +1243,10 @@ def test_worker_given_a_chunk_of_a_job_that_has_ended_starts_no_blender_and_fail
 
     assert rendered_chunk(storage, job_id, Chunk(3, 4)) == []
 
-    assert [stored.key for stored in storage.list()] == before
+    assert [stored.key for stored in storage.list()] == [
+        *before,
+        started_key(job_id, Chunk(3, 4)),
+    ]
     assert lines_of(capsys.readouterr().out, job_id)[-1] == (
         "frames 3 to 4: the job has ended, so the chunk stops after 0 frames"
     )
@@ -1085,6 +1289,20 @@ def test_worker_looks_for_the_end_of_its_job_after_a_frame_and_once_in_five_seco
     assert WATCH_SECONDS == 5
     assert stored == rendered == [1, 2, 3, 4]
     assert storage.read == [job_process.claim_key(job_id)] * 2
+
+
+def test_worker_writes_that_it_started_on_its_chunk_before_it_renders(
+    storage: CountsListings,
+) -> None:
+    started_when_it_renders = []
+
+    def render(storage: Storage, job_id: str, chunk: Chunk, **settings: Any) -> list:
+        started_when_it_renders.append(started_chunks(storage, job_id))
+        return []
+
+    rendered_chunk(storage, "job-a", Chunk(3, 4), render)
+
+    assert started_when_it_renders == [{Chunk(3, 4)}]
 
 
 def test_worker_hands_the_render_the_claim_as_what_ends_its_job(
@@ -1770,6 +1988,7 @@ def test_job_given_to_the_deployed_app_renders_on_its_workers_and_ends_with_a_vi
     assert job_status(modal_volume_storage, job_id) == JobStatus(JobState.DONE, 4, 4)
     stored = [found.key for found in modal_volume_storage.list(job_prefix(job_id))]
     assert closed_key(job_id) in stored
+    assert started_chunks(modal_volume_storage, job_id) == set(spec.chunks())
     modal_volume_storage.get_file(video_key(job_id), tmp_path / "render.mp4")
     assert probe_video(tmp_path / "render.mp4")["nb_read_frames"] == "4"
 
@@ -1883,6 +2102,47 @@ def test_job_on_modal_is_estimated_while_it_renders_and_stops_above_its_limit(
 
 
 @pytest.mark.modal
+def test_job_whose_cut_off_worker_on_modal_cannot_start_fails_at_the_start_limit(
+    modal_app_name: str, modal_volume_storage: ModalVolumeStorage, spec: JobSpec
+) -> None:
+    storage = modal_volume_storage
+    one_chunk = replace(spec, chunk_size=4)
+    job_id = open_job(storage, one_chunk)
+    broken = modal.App(modal_app_name, include_source=False)
+    without_the_package = modal.Image.debian_slim(python_version=PYTHON_VERSION)
+    broken.function(
+        name=NEVER_STARTS,
+        image=without_the_package,
+        cpu=0.25,
+        timeout=CANNOT_START_SECONDS,
+        restrict_modal_access=True,
+    )(modal_app.render_chunk_task)
+    with no_checkout_for_git():
+        broken.deploy(name=modal_app_name)
+    never_starts = modal.Function.from_name(modal_app_name, NEVER_STARTS)
+    began = time.monotonic()
+
+    with pytest.raises(JobFailedError) as failed:
+        render_on_workers(
+            storage,
+            job_id,
+            None,
+            one_chunk,
+            one_chunk.chunks(),
+            tasks={one_chunk.blender_version: never_starts},
+            started=partial(started_chunks, storage, job_id),
+            start_minutes=HALF_A_MINUTE,
+        )
+
+    assert str(failed.value).startswith(
+        "The worker for frames 1 to 4 never started: no worker took the chunk "
+        "within 0.5 minutes of its call, so the job was stopped."
+    )
+    assert 30 <= time.monotonic() - began < 60
+    assert started_chunks(storage, job_id) == set()
+
+
+@pytest.mark.modal
 def test_worker_on_modal_reaches_its_mounted_volume_and_nothing_else_of_the_workspace(
     deployed_app: str, modal_volume_storage: ModalVolumeStorage, spec: JobSpec
 ) -> None:
@@ -1897,6 +2157,9 @@ def test_worker_on_modal_reaches_its_mounted_volume_and_nothing_else_of_the_work
 
         def __init__(self, handed: modal.Volume) -> None:
             self.handed = handed
+
+        def put(self, key: str, data: bytes) -> None:
+            pass
 
         def get(self, key: str) -> bytes:
             (folder,) = Path("/mnt").glob("modal-volume-*")
