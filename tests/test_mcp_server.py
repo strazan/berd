@@ -226,6 +226,33 @@ def test_render_tools_are_listed_after_look_with_definitions_that_stay_small(
     assert all(tool.outputSchema is None for tool in listing.tools)
 
 
+def test_schemas_of_the_tools_carry_no_made_up_titles(unused_port: int) -> None:
+    listing = in_session(unused_port, lambda session: session.list_tools())
+
+    schemas = json.dumps([tool.inputSchema for tool in listing.tools])
+    assert '"title"' not in schemas
+    assert '"properties"' in schemas
+
+
+def test_an_argument_named_title_stays_in_a_schema_without_titles() -> None:
+    schema = {
+        "title": "renameArguments",
+        "properties": {
+            "title": {"title": "Title", "type": "string"},
+            "tags": {"items": {"title": "Tag", "type": "string"}, "type": "array"},
+        },
+        "required": ["title"],
+    }
+
+    assert mcp_server.without_titles(schema) == {
+        "properties": {
+            "title": {"type": "string"},
+            "tags": {"items": {"type": "string"}, "type": "array"},
+        },
+        "required": ["title"],
+    }
+
+
 def test_job_status_does_not_wait_unless_it_is_asked_to(unused_port: int) -> None:
     listing = in_session(unused_port, lambda session: session.list_tools())
 

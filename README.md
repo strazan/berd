@@ -45,7 +45,7 @@ Every command prints one JSON object and exits 0. When it cannot do its work it 
 - The snapshot must be complete in storage.
 - The scene must render every frame of its range. A frame step other than 1 is refused.
 - For a job on this machine: the Blender executable must exist and be the version that saved the snapshot, and ffmpeg must exist and have the `libx264` encoder.
-- For a job on Modal: the app must be deployed, and it must have a worker with the Blender version that saved the snapshot. See [the Modal backend](#the-modal-backend).
+- For a job on Modal: Modal must have a worker with the Blender version that saved the snapshot. `bcloud submit` deploys the app that renders when it is missing or older than this `bcloud`. See [the Modal backend](#the-modal-backend).
 
 The frame rate of the video is the one of the scene. Blender keeps the base of its frame rate as a 32-bit number, so 24 over 1.001 arrives as 24 over 1.0010000467; the snapshot rounds the base to six decimals, and the video plays at exactly 24000/1001.
 
@@ -80,7 +80,7 @@ The same operations are plain functions in `blendercloud.operations`: `snapshot`
 - **Version.** The server tells a client the version of the `blendercloud` package it runs from, as the version of the server `blendercloud`. A client that shows the versions of its servers shows which `bcloud` answers.
 - **Where the files are.** The tools run on the machine `bcloud mcp` runs on. With a storage folder, the link of `fetch_video` is a `file://` address on that machine.
 - **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job` as destructive.
-- **Size.** The definitions of all seven tools together stay under 4,000 characters, so they cost a client little context. A test fails when they grow past that.
+- **Size.** The definitions of all seven tools together stay under 4,000 characters, so they cost a client little context. A test fails when they grow past that. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
 - **Order.** [The render-flow skill](agent/README.md#render-flow) teaches an agent which tool to call when, from the open scene to the video. [`bcloud skills`](agent/README.md#installing-the-rule-and-the-skills) installs it for Cursor, Claude Code and Claude Desktop.
 
 ## Installing Blender
@@ -139,6 +139,7 @@ The tests of `bcloud connect` run MCP sessions through an SSH server they start 
 - **The Modal client is required, at one exact version.** Every install then runs the version of `modal` the code was checked with, and a newer client arrives only with a change of that line in `pyproject.toml`. The [Modal Volume storage](#modal-volume) calls it, and [the Modal app](#the-modal-app) is defined with it. Importing it needs no Modal token; using either does.
 - **The Azure packages are the extra `azure`.** A plain install leaves out `azure-identity`, `azure-storage-blob` and the packages only they need; see [Azure Blob](#azure-blob). `uv sync` installs them, because the `dev` group names `blendercloud[azure]`, so the tests of the Azure Blob storage run in every checkout and in CI.
 - **`certifi` is required by name.** The download of `bcloud blender install` trusts the certificate authorities of `certifi` on top of those of the system, so it also works on a machine that has none, such as a bare container. The Modal client installs `certifi` anyway, so this adds no package.
+- **`packaging` is required by name.** It compares the version of this `bcloud` with the one that deployed [the Modal app](#the-modal-backend). It is one small package without requirements of its own.
 - **A plain install is tested.** `tests/test_install.py` installs the package from `uv.lock` into a new environment, without the `dev` group and without the extra. There it checks that no Azure package is present, that every module imports, that `bcloud` and `bcloud-worker` start, that `bcloud blender install` finds its pins and the Blender it installed, that `modal` imports, and that making an `AzureBlobStorage` says what to install. `uv` takes the packages from its cache, where `uv sync` put them.
 
 ### Blender
@@ -335,6 +336,7 @@ The first deploy builds the images on Modal, which took 45 s when it was tried. 
   - A job that was submitted and has not started yet runs the new code.
   - For a while a worker of the old app takes inputs of new jobs too: until it has had nothing to do for 10 to 15 seconds.
   - **A deploy that no longer has the worker function of a running job fails that job.** Every input of it that is running or waiting fails at once, and trying again does not help. That is the case when the new `bcloud` no longer pins the Blender version the job renders with.
+  - The first point was tried with the app itself as well: a job of 16 frames, and a deploy of changed code when 3 frames were done. The job ended with its 16 frames and its video.
 
 | Function of the app | Arguments | Does |
 | --- | --- | --- |
@@ -365,16 +367,29 @@ The tests in `tests/test_modal_app.py` run the job process with stand-ins for th
 
 ```bash
 export MODAL_TOKEN_ID=... MODAL_TOKEN_SECRET=... BLENDERCLOUD_STORAGE=modal://renders
-bcloud deploy
 bcloud snapshot
 bcloud submit <snapshot id>
 bcloud status <job id>
 ```
 
-`bcloud deploy` is needed once for a workspace, and again after an upgrade of `bcloud`, so that the app runs the version that submits. The machine that submits needs neither Blender nor ffmpeg: `--blender`, `--ffmpeg` and their two variables are not used.
+The machine that submits needs neither Blender nor ffmpeg: `--blender`, `--ffmpeg` and their two variables are not used.
 
-- **`check`** asks Modal whether the app has the job process and a worker with the Blender version of the job. It starts no container. What it refuses says what to do: `The app blendercloud is not in the Modal workspace of the token. Run `bcloud deploy`, then submit again.`, or, for a snapshot of a Blender that Modal has no worker for, the versions it renders with.
-- **`submit`** writes the job to storage, starts `run_job` of the app with the storage and the job id, and returns at once: 2 to 3 seconds when it was tried. It keeps the id of that call as `jobs/<job id>/modal-call`. If Modal does not start the call, the job is cancelled and the command says that nothing renders.
+**`bcloud submit` deploys the app when it has to.** Before it submits, it reads the [stamp](#the-modal-app) of the app:
+
+| The app on Modal | `bcloud submit` |
+| --- | --- |
+| Is not there | Deploys it, then submits. The first deploy to a workspace builds the images and takes about a minute; after that a deploy takes a second or two |
+| Is from an older `bcloud`, or has no stamp | Deploys over it, then submits. Jobs that are rendering go on, as [measured](#the-modal-app) |
+| Is from an older `bcloud` and has a worker with a Blender version that this `bcloud` has none for | Refuses, and deploys nothing: a deploy would take that worker away and fail the jobs that render on it. Run `bcloud deploy` when no job is rendering |
+| Is from this `bcloud` or a newer one | Submits to it as it is. An older `bcloud` never replaces a newer app |
+
+- While it deploys, the command writes one line to stderr that says so. The JSON on stdout is the same.
+- Through `submit_render` the first deploy to a workspace can take longer than an AI client waits for a tool. `bcloud deploy` once from a shell avoids that.
+- Versions are compared, so a checkout whose code changed and whose version did not is not deployed by a submit. From a checkout, run `bcloud deploy` after a change to the app.
+- Two people with different versions of `bcloud` share one app: the newer one. Nothing checks that an older `bcloud` still fits a newer app.
+
+- **`check`** reads the stamp of the app, which starts no container, and deploys nothing. Where `submit` will deploy, the job can run if this `bcloud` pins the Blender version of the job. Otherwise `check` asks Modal whether the app has the job process and a worker with that version. What it refuses says what to do: for a snapshot of a Blender that Modal has no worker for, `Modal has no worker with Blender 4.5.0, which saved the snapshot. A snapshot renders with the version that saved it. Save the snapshot from a Blender that Modal renders with: 5.2.5.`
+- **`submit`** deploys the app if the table above says so, writes the job to storage, starts `run_job` of the app with the storage and the job id, and returns at once: 2 to 3 seconds when it was tried, without a deploy. If the deploy fails, no job is written. It keeps the id of that call as `jobs/<job id>/modal-call`. If Modal does not start the call, the job is cancelled and the command says that nothing renders.
 - **`status`** is computed from storage, as for every backend, so `bcloud status` asks nothing of the app.
 - **`cancel`** marks the job cancelled in storage, which is final, then has Modal cancel the call, which stops its workers too, then writes `closed`. Frames that a worker was rendering can still arrive for a few seconds: when it was tried, the last one came 2 seconds later. A job that has its result is left alone. If Modal cannot be reached, the job is cancelled all the same, and the command says that the call may still render and to cancel again; cancelling again stops it.
 - **No GPU.** The backend has a `gpu` setting that it hands to `run_job`, and nothing sets it: `backend_for` gives a backend without one, so every job of `bcloud` renders on CPU containers. See [the Modal app](#the-modal-app) on what a GPU needs first.
@@ -382,7 +397,8 @@ bcloud status <job id>
 - **Errors.** `ModalBackendError` is an `OSError`. Whatever else the Modal client raises in a command is printed as one line as well: `bcloud submit: Could not connect to the Modal server.`
 - **Times in the status.** `seconds_left` counts the time from the submit as time spent on frames, so the start of the containers makes the first estimates too long. With 48 small frames it said 210 seconds after the first 3 frames, when about 30 were left.
 
-Four tests in `tests/test_modal_backend.py` carry the marker `modal`. Three deploy the app under a name of their own and stop it afterwards: one renders four small frames into a video, one cancels a job while it renders and expects the frames to stop, and one cancels a job before its process has started. They start CPU containers for a few seconds each, which together cost under a cent. The fourth asks about an app that was never deployed and starts nothing. The other tests of the file use a stand-in for Modal.
+Four tests in `tests/test_modal_backend.py` carry the marker `modal`. Each has an app under a name of its own and stops it afterwards. One submits four small frames where no app is deployed, and expects the app and the video. One cancels a job while it renders and expects the frames to stop. One stamps the app as older, submits, expects a new deploy, and cancels the job before its process has started. They start CPU containers for a few seconds each, which together cost under a cent. The fourth stamps the app with a worker this `bcloud` has none for, expects a refusal and starts nothing. The other tests of the file use a stand-in for Modal.
+
 ## Workstation on Modal
 
 A workstation is a Blender with a window that runs in a [Modal](https://modal.com) sandbox, for a machine that has no Blender or no screen. Its window is seen in a browser tab.
