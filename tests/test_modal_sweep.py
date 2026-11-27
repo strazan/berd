@@ -23,9 +23,9 @@ from blendercloud.backends.job_process import (
     closed_key,
     open_job,
 )
-from blendercloud.backends.modal_app import SWEEP
+from blendercloud.backends.modal_app import SWEEP, chunk_task_name, with_its_volume
 from blendercloud.backends.modal_backend import ModalBackend
-from blendercloud.backends.modal_call import WATCH_SECONDS, call_key
+from blendercloud.backends.modal_call import call_key
 from blendercloud.backends.modal_sweep import (
     NEVER_STARTED,
     STARTING,
@@ -43,13 +43,14 @@ from blendercloud.core.job import (
     video_key,
 )
 from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.modal_storage import ModalVolumeStorage
+from blendercloud.core.modal_storage import ModalVolumeStorage, volume_to_hand_on
 from blendercloud.core.snapshot import scene_key
 from blendercloud.core.storage import Storage
 
 CALL_ID = "fc-01KSWEEPTEST"
 FRAMES = 400
 FIRST_FRAME_SECONDS = 90
+WORKER_STOPS_SECONDS = 30
 LAST_FRAME_SECONDS = 4
 SPEC = JobSpec(
     snapshot_id="launch-20261127",
@@ -340,35 +341,42 @@ def test_sweep_on_modal_ends_a_job_whose_call_was_cancelled_there_and_forgets_th
     one_long_chunk = replace(
         SPEC, blender_version=blender_version, frame_end=FRAMES, chunk_size=FRAMES
     )
+    worker = with_its_volume(
+        modal.Function.from_name(deployed_app, chunk_task_name(blender_version)),
+        storage,
+    )
 
     def rendered(job_id: str) -> int:
         return job_status(storage, job_id).frames_done
 
     try:
-        stopped_on_modal = backend.submit(one_long_chunk)
         cancelled = backend.submit(one_long_chunk)
         backend.cancel(cancelled)
+        process_is_gone = open_job(storage, one_long_chunk)
+        storage.put(call_key(process_is_gone), storage.get(call_key(cancelled)))
+        register_named(register)[process_is_gone] = storage
+        chunk = worker.spawn(
+            storage, process_is_gone, 1, FRAMES, volume_to_hand_on(storage)
+        )
         deadline = time.monotonic() + FIRST_FRAME_SECONDS
-        while not rendered(stopped_on_modal):
-            assert time.monotonic() < deadline, "The job stored no frame"
+        while not rendered(process_is_gone):
+            assert time.monotonic() < deadline, "The worker stored no frame"
             time.sleep(1)
-        call_id = storage.get(call_key(stopped_on_modal)).decode()
-        modal.FunctionCall.from_id(call_id).cancel()
         registered = sorted(register_named(register).keys())
 
         modal.Function.from_name(deployed_app, SWEEP).remote(register)
 
-        assert registered == sorted([stopped_on_modal, cancelled])
+        assert registered == sorted([process_is_gone, cancelled])
         assert list(register_named(register).keys()) == []
     finally:
         modal.Dict.objects.delete(register, allow_missing=True)
-    time.sleep(WATCH_SECONDS + LAST_FRAME_SECONDS)
-    frames = rendered(stopped_on_modal)
+    stored = chunk.get(timeout=WORKER_STOPS_SECONDS)
     time.sleep(LAST_FRAME_SECONDS)
-    assert job_status(storage, stopped_on_modal) == JobStatus(
-        JobState.FAILED, frames, FRAMES, STOPPED_ON_MODAL
+    assert stored == list(range(1, len(stored) + 1))
+    assert 0 < len(stored) < FRAMES
+    assert job_status(storage, process_is_gone) == JobStatus(
+        JobState.FAILED, len(stored), FRAMES, STOPPED_ON_MODAL
     )
-    assert 0 < frames < FRAMES
     assert job_status(storage, cancelled) == JobStatus(JobState.CANCELLED, 0, FRAMES)
-    for job_id in (stopped_on_modal, cancelled):
+    for job_id in (process_is_gone, cancelled):
         assert closed_key(job_id) in keys_of(storage, job_id)

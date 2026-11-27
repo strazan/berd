@@ -34,6 +34,7 @@ from blendercloud.worker.render_chunk import (
     FIRST_FRAME_STORED,
     JOB_READ,
     SCENE_FETCHED,
+    JobEndedError,
     RenderError,
     render_chunk,
     run_blender,
@@ -456,7 +457,7 @@ def test_chunk_of_a_job_that_one_of_the_given_keys_ends_is_refused_and_starts_no
     storage.put(f"{job_prefix(JOB_ID)}closed", b"")
     before = keys(storage.list())
 
-    with pytest.raises(JobError) as refused:
+    with pytest.raises(JobEndedError) as refused:
         render_chunk(
             storage,
             JOB_ID,

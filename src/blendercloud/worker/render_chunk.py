@@ -47,8 +47,12 @@ class RenderError(Exception):
     pass
 
 
-def has_ended(job_id: str) -> JobError:
-    return JobError(
+class JobEndedError(JobError):
+    pass
+
+
+def has_ended(job_id: str) -> JobEndedError:
+    return JobEndedError(
         f"Job {job_id} has ended, and a job that has ended renders no frames"
     )
 

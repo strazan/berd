@@ -60,8 +60,8 @@ from blendercloud.core.modal_storage import (
 )
 from blendercloud.core.storage import Storage
 from blendercloud.core.storage_setting import on_its_mount, on_its_mount_alone
+from blendercloud.worker.render_chunk import JobEndedError, render_chunk
 from blendercloud.worker.render_chunk import has_ended as job_has_ended
-from blendercloud.worker.render_chunk import render_chunk
 
 PACKAGE = "blendercloud"
 APP_NAME = LINKS_APP
@@ -230,6 +230,7 @@ def rendered_chunk(
 
     tell(CHUNK_RECEIVED)
     began = clock()
+    stored: list[int] = []
     stored_after: list[float] = []
     try:
         here = on_its_mount_alone(storage, volume)
@@ -237,11 +238,11 @@ def rendered_chunk(
         watch = EndWatch(here, job_id, clock)
 
         def on_frame(frame: int) -> None:
+            stored.append(frame)
             stored_after.append(clock() - began)
             if frame_times and len(stored_after) == TEST_FRAMES:
                 keep_frame_times(here, job_id, chunk, stored_after)
             if watch.sees_the_end():
-                tell(f"{JOB_HAS_ENDED} after {len(stored_after)} frames")
                 raise job_has_ended(job_id)
 
         frames = render(
@@ -253,6 +254,9 @@ def rendered_chunk(
             tell=tell,
             ended_by=[claim_key(job_id)],
         )
+    except JobEndedError:
+        tell(f"{JOB_HAS_ENDED} after {len(stored)} frames")
+        return stored
     except TimeoutError as error:
         raise ChunkTimedOutError(reason_of(error)) from error
     tell(f"{len(stored_after)} frames are stored, the chunk is done")

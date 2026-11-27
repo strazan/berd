@@ -995,15 +995,10 @@ class EndsWhenAFrameIsStored(CountsListings):
 
 
 @pytest.mark.parametrize(
-    ("end", "state", "reason", "refusal"),
+    ("end", "state", "reason"),
     [
-        (cancel_job, JobState.CANCELLED, None, "is cancelled"),
-        (
-            swept_after_its_process_was_stopped,
-            JobState.FAILED,
-            STOPPED_ON_MODAL,
-            "has ended",
-        ),
+        (cancel_job, JobState.CANCELLED, None),
+        (swept_after_its_process_was_stopped, JobState.FAILED, STOPPED_ON_MODAL),
     ],
     ids=["cancelled", "ended by the sweep"],
 )
@@ -1017,7 +1012,6 @@ def test_worker_stops_at_the_frame_after_which_it_sees_that_its_job_has_ended(
     end: Callable[..., None],
     state: JobState,
     reason: str | None,
-    refusal: str,
 ) -> None:
     storage = EndsWhenAFrameIsStored(tmp_path / "storage", 2, end)
     storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
@@ -1025,15 +1019,31 @@ def test_worker_stops_at_the_frame_after_which_it_sees_that_its_job_has_ended(
     monkeypatch.setattr(modal_app, "BLENDER", str(blender))
     longer_than_the_watch = JumpingClock(WATCH_SECONDS)
 
-    with pytest.raises(JobError, match=f"Job {job_id} has ended"):
-        rendered_chunk(storage, job_id, Chunk(1, 4), clock=longer_than_the_watch)
-    with pytest.raises(JobError, match=f"Job {job_id} {refusal}"):
-        rendered_chunk(storage, job_id, Chunk(3, 4), clock=longer_than_the_watch)
+    stored = rendered_chunk(storage, job_id, Chunk(1, 4), clock=longer_than_the_watch)
 
+    assert stored == [1, 2]
     assert job_status(storage, job_id) == JobStatus(state, 2, 4, reason)
-    assert (
+    assert lines_of(capsys.readouterr().out, job_id)[-1] == (
         "frames 1 to 4: the job has ended, so the chunk stops after 2 frames"
-        in lines_of(capsys.readouterr().out, job_id)
+    )
+
+
+@pytest.mark.parametrize("ending", [CANCEL, RESULT])
+def test_worker_given_a_chunk_of_a_job_that_has_ended_starts_no_blender_and_fails_no_call(
+    storage: CountsListings,
+    spec: JobSpec,
+    capsys: pytest.CaptureFixture[str],
+    ending: bytes,
+) -> None:
+    job_id = open_job(storage, spec)
+    assert claim(storage, job_id, ending)
+    before = [stored.key for stored in storage.list()]
+
+    assert rendered_chunk(storage, job_id, Chunk(3, 4)) == []
+
+    assert [stored.key for stored in storage.list()] == before
+    assert lines_of(capsys.readouterr().out, job_id)[-1] == (
+        "frames 3 to 4: the job has ended, so the chunk stops after 0 frames"
     )
 
 
@@ -1067,13 +1077,12 @@ def test_worker_looks_for_the_end_of_its_job_after_a_frame_and_once_in_five_seco
             settings["on_frame"](frame)
         return list(chunk.frames)
 
-    with pytest.raises(JobError, match=f"Job {job_id} has ended"):
-        rendered_chunk(
-            storage, job_id, Chunk(1, 40), two_seconds_a_frame, clock=lambda: now[0]
-        )
+    stored = rendered_chunk(
+        storage, job_id, Chunk(1, 40), two_seconds_a_frame, clock=lambda: now[0]
+    )
 
     assert WATCH_SECONDS == 5
-    assert rendered == [1, 2, 3, 4]
+    assert stored == rendered == [1, 2, 3, 4]
     assert storage.read == [job_process.claim_key(job_id)] * 2
 
 
