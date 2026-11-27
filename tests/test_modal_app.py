@@ -1732,7 +1732,7 @@ def test_wait_for_the_rate_limit_is_told_on_stderr_and_the_json_stays_alone_on_s
 ) -> None:
     modal_refuses(TOO_FAST)
     monkeypatch.setattr(modal_app, "wait_a_while", lambda seconds: None)
-    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", dict)
+    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", NotEnded)
 
     status = main(["deploy"])
 
@@ -1752,7 +1752,7 @@ def test_deploy_command_ends_in_one_line_when_the_limit_does_not_lift(
 ) -> None:
     modal_refuses(*[TOO_FAST] * 10)
     monkeypatch.setattr(modal_app, "wait_a_while", lambda seconds: None)
-    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", dict)
+    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", NotEnded)
 
     status = main(["deploy"])
 
