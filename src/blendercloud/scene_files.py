@@ -17,6 +17,12 @@ class Where(Enum):
     NOT_HERE = "not on this machine"
 
 
+@dataclass(frozen=True)
+class Folder:
+    here: Path
+    there: str
+
+
 @dataclass
 class Sent:
     files: int = 0
@@ -30,33 +36,33 @@ class Sent:
         self.bytes += size
 
 
-def on_this_machine(scene: Path, folder_there: str, there: str) -> tuple[Where, Path]:
+def on_this_machine(folder: Folder, there: str) -> tuple[Where, Path]:
     named = PurePosixPath(posixpath.normpath(there))
-    here = scene.parent
-    if not named.is_relative_to(folder_there) or named == PurePosixPath(folder_there):
+    here = folder.here
+    if not named.is_relative_to(folder.there) or named == PurePosixPath(folder.there):
         return Where.OUTSIDE, here
-    here = here.joinpath(*named.relative_to(folder_there).parts)
+    here = here.joinpath(*named.relative_to(folder.there).parts)
     if not here.is_file():
         return Where.NOT_HERE, here
-    if not here.resolve().is_relative_to(scene.parent.resolve()):
+    if not here.resolve().is_relative_to(folder.here.resolve()):
         return Where.OUTSIDE, here
     return Where.BESIDE, here
 
 
-def beside(scene: Path, folder_there: str, missing: Sequence[str]) -> dict[str, Path]:
+def beside(folder: Folder, missing: Sequence[str]) -> dict[str, Path]:
     found = {}
     for there in sorted(missing):
-        where, here = on_this_machine(scene, folder_there, there)
+        where, here = on_this_machine(folder, there)
         if where is Where.BESIDE:
             found[there] = here
     return found
 
 
 def to_send(
-    scene: Path, folder_there: str, missing: Sequence[str], sent: Sent
+    folder: Folder, missing: Sequence[str], sent: Sent
 ) -> list[tuple[Path, str]]:
     sending = []
-    for there, here in beside(scene, folder_there, missing).items():
+    for there, here in beside(folder, missing).items():
         size = here.stat().st_size
         if sent.fits(size):
             sent.add(size)
@@ -68,15 +74,13 @@ def limit() -> str:
     return f"{MAX_FILES:,} files and {MAX_BYTES / 2**30:g} GiB"
 
 
-def not_sent(
-    scene: Path, folder_there: str, missing: Sequence[str], sent: Sent
-) -> list[str]:
+def not_sent(folder: Folder, missing: Sequence[str], sent: Sent) -> list[str]:
     outside = [
         there
         for there in sorted(missing)
-        if on_this_machine(scene, folder_there, there)[0] is Where.OUTSIDE
+        if on_this_machine(folder, there)[0] is Where.OUTSIDE
     ]
-    held = beside(scene, folder_there, missing)
+    held = beside(folder, missing)
     too_much = [
         there for there, here in held.items() if not sent.fits(here.stat().st_size)
     ]
