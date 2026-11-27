@@ -25,7 +25,7 @@ import pytest
 from azure.core.credentials import AccessToken
 from modal.exception import NotFoundError
 
-from blendercloud import blender_executable, blender_scripts
+from blendercloud import blender_executable, blender_scripts, workstation
 from blendercloud.backends import modal_app
 from blendercloud.backends.modal_app import APP_NAME
 from blendercloud.backends.modal_expiry import STORAGES
@@ -627,6 +627,15 @@ def refuse_to_sign_in() -> None:
         "A test tried to sign in to Azure. Tests use the storage emulator; only "
         f"with {CLOUD_ACCOUNT_VARIABLE} set do they sign in to an account."
     )
+
+
+@pytest.fixture(autouse=True)
+def machine_name_file(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    kept = tmp_path_factory.mktemp("data-folder") / "blendercloud" / "workstation-name"
+    monkeypatch.setattr(workstation, "name_file", lambda: kept)
+    return kept
 
 
 @pytest.fixture(autouse=True)
