@@ -113,6 +113,29 @@ def test_job_whose_volume_modal_no_longer_has_has_ended_and_leaves_the_register(
     assert register == {"0a1b2c3d4e5f": kept}
 
 
+def test_job_stays_not_ended_when_the_question_about_its_volume_fails_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class LookupFails:
+        def hydrate(self) -> None:
+            raise ConnectionError("Could not connect to the Modal server.")
+
+    class VolumeCannotBeRead(ModalVolumeStorage):
+        def get(self, key: str) -> bytes:
+            raise PermissionDeniedError(READ_REFUSED)
+
+    monkeypatch.setattr(modal.Volume, "from_name", lambda name: LookupFails())
+    cannot_be_read = VolumeCannotBeRead("renders")
+    register = {"5f4e3d2c1b0a": cannot_be_read}
+
+    not_ended = jobs_not_ended(register)
+
+    assert not_ended.unreadable == {
+        "5f4e3d2c1b0a": Unreadable(cannot_be_read, READ_REFUSED)
+    }
+    assert register == {"5f4e3d2c1b0a": cannot_be_read}
+
+
 def test_error_without_words_is_told_by_its_name(tmp_path: Path) -> None:
     class Silent(LocalFolderStorage):
         def get(self, key: str) -> bytes:
@@ -149,8 +172,17 @@ def test_only_a_modal_volume_that_modal_does_not_find_is_gone(
         def hydrate(self) -> None:
             raise PermissionDeniedError(READ_REFUSED)
 
+    class NoAnswer:
+        def hydrate(self) -> None:
+            raise TimeoutError
+
     asked = []
-    answers = {"there": Found(), "deleted": NotFound(), "refused": Refused()}
+    answers = {
+        "there": Found(),
+        "deleted": NotFound(),
+        "refused": Refused(),
+        "no-answer": NoAnswer(),
+    }
 
     def from_name(name: str) -> object:
         asked.append(name)
@@ -161,8 +193,9 @@ def test_only_a_modal_volume_that_modal_does_not_find_is_gone(
     assert volume_is_gone(ModalVolumeStorage("deleted"))
     assert not volume_is_gone(ModalVolumeStorage("there"))
     assert not volume_is_gone(ModalVolumeStorage("refused"))
+    assert not volume_is_gone(ModalVolumeStorage("no-answer"))
     assert not volume_is_gone(LocalFolderStorage(tmp_path))
-    assert asked == ["deleted", "there", "refused"]
+    assert asked == ["deleted", "there", "refused", "no-answer"]
 
 
 @pytest.mark.parametrize(
