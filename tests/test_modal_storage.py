@@ -561,6 +561,30 @@ def test_file_of_several_blocks_is_stored_moved_and_read_whole(
 
 
 @pytest.mark.modal
+def test_file_copied_inside_the_volume_is_whole_under_both_keys(
+    modal_volume_storage: ModalVolumeStorage, tmp_path: Path
+) -> None:
+    storage = modal_volume_storage
+    source, destination = tmp_path / "source.bin", tmp_path / "destination.bin"
+    source.write_bytes(os.urandom(SEVERAL_BLOCKS_BYTES))
+    storage.put_file("snapshots/a/scene.blend", source)
+    storage.put("jobs/j/job.json", b"{}")
+
+    for _ in range(2):
+        storage.copy("snapshots/a/scene.blend", "jobs/j/snapshots/a/scene.blend")
+    storage.get_file("jobs/j/snapshots/a/scene.blend", destination)
+
+    assert destination.read_bytes() == source.read_bytes()
+    assert list(storage.list()) == [
+        StoredObject("jobs/j/job.json", 2),
+        StoredObject("jobs/j/snapshots/a/scene.blend", SEVERAL_BLOCKS_BYTES),
+        StoredObject("snapshots/a/scene.blend", SEVERAL_BLOCKS_BYTES),
+    ]
+    with pytest.raises(ObjectNotFoundError):
+        storage.copy("snapshots/b/scene.blend", "jobs/j/snapshots/b/scene.blend")
+
+
+@pytest.mark.modal
 def test_get_file_that_fails_keeps_the_file_that_was_there(
     modal_volume_storage: ModalVolumeStorage, tmp_path: Path
 ) -> None:

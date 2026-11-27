@@ -5,6 +5,8 @@ from pathlib import Path
 
 import modal
 import pytest
+from modal._utils.async_utils import synchronizer
+from modal.volume import _VolumeMountOptions
 
 from blendercloud.backends.job_process import open_job
 from blendercloud.core import modal_storage, storage_setting
@@ -17,6 +19,7 @@ from blendercloud.core.modal_storage import (
     MountedVolumeStorage,
     MountOnlyStorage,
     NoLinkError,
+    folder_to_mount,
     mount_folder,
     volume_to_hand_on,
     volumes_to_mount,
@@ -33,6 +36,14 @@ from blendercloud.worker.stitch import stitch
 
 COMMIT = "commit"
 RELOAD = "reload"
+
+
+def files_under(folder: Path) -> list[str]:
+    return [
+        path.relative_to(folder).as_posix()
+        for path in folder.rglob("*")
+        if path.is_file()
+    ]
 
 
 def files_in(folder: Path) -> set[str]:
@@ -679,6 +690,114 @@ def test_frame_renamed_to_its_key_is_whole_outside_before_the_rename_is_committe
     worker.rename("jobs/a/incoming/frame_0001.png", frame)
 
     assert worker.volume.outside_at_each_commit == [None, None, NEW]
+
+
+def test_container_that_may_write_below_one_folder_writes_nothing_outside_it(
+    tmp_path: Path,
+) -> None:
+    volume = MountedCopy(tmp_path / "view", tmp_path / "volume")
+    files = LocalFolderStorage(tmp_path / "view")
+    files.put("jobs/b/job.json", b"of another job")
+    files.put("snapshots/s/scene.blend", b"scene")
+    storage = MountOnlyStorage(volume, files, writes_below="jobs/a")
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"data")
+    storage.put("jobs/a/job.json", b"{}")
+    volume.did.clear()
+
+    for write in (
+        lambda: storage.put("jobs/b/job.json", b"changed"),
+        lambda: storage.put("jobs/ab/job.json", b"{}"),
+        lambda: storage.put("jobs/a", b"{}"),
+        lambda: storage.put_file("snapshots/s/scene.blend", source),
+        lambda: storage.rename("jobs/a/job.json", "jobs/b/job.json"),
+        lambda: storage.rename("jobs/b/job.json", "jobs/a/taken.json"),
+        lambda: storage.delete("snapshots/s/scene.blend"),
+    ):
+        with pytest.raises(ModalStorageError, match="may write below 'jobs/a' only"):
+            write()
+
+    assert volume.did == []
+    assert storage.get("jobs/b/job.json") == b"of another job"
+    assert storage.get("snapshots/s/scene.blend") == b"scene"
+    assert storage.get("jobs/a/job.json") == b"{}"
+
+
+def test_container_with_the_folder_of_a_job_stages_its_writes_in_that_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        storage_setting, "mount_folder", lambda volume: str(tmp_path / volume)
+    )
+    (tmp_path / "renders" / "jobs" / "a").mkdir(parents=True)
+    handed = MountedCopy(tmp_path / "renders", tmp_path / "volume")
+    renders = ModalVolumeStorage("renders")
+    staged = []
+    handed.watched.append("jobs/a/frames/frame_0001.png")
+    commit = handed.commit
+
+    def look_then_commit() -> None:
+        staged.append(sorted(files_under(tmp_path / "renders")))
+        commit()
+
+    handed.commit = look_then_commit
+
+    alone = on_its_mount_alone(renders, handed, "jobs/a")
+    alone.put("jobs/a/frames/frame_0001.png", NEW)
+
+    assert alone == MountOnlyStorage(handed, alone.files, writes_below="jobs/a")
+    assert [[name.rpartition("/")[0] for name in names] for names in staged] == [
+        ["jobs/a/.staging"],
+        ["jobs/a/frames"],
+    ]
+    assert handed.outside_at_each_commit == [None, NEW]
+    with pytest.raises(ModalStorageError, match="It is not mounted there"):
+        on_its_mount_alone(renders, handed, "jobs/b")
+
+
+def test_container_with_the_folder_of_a_job_reads_a_snapshot_from_its_copy_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        storage_setting, "mount_folder", lambda volume: str(tmp_path / volume)
+    )
+    handed = MountedCopy(tmp_path / "renders", tmp_path / "volume")
+    renders = ModalVolumeStorage("renders")
+    in_the_job = LocalFolderStorage(tmp_path / "renders" / "jobs" / "a")
+    in_the_job.put("snapshots/s/scene.blend", b"scene")
+    in_the_job.put("snapshots/s/manifest.json", b"{}")
+    handed.commit()
+
+    for _ in range(2):
+        alone = on_its_mount_alone(renders, handed, "jobs/a", ["snapshots"])
+
+    assert alone.get("snapshots/s/scene.blend") == b"scene"
+    assert [stored.key for stored in alone.list("snapshots/s/")] == [
+        "snapshots/s/manifest.json",
+        "snapshots/s/scene.blend",
+    ]
+    alone.get_file("snapshots/s/scene.blend", tmp_path / "fetched")
+    assert (tmp_path / "fetched").read_bytes() == b"scene"
+    with pytest.raises(ModalStorageError, match="may write below 'jobs/a' only"):
+        alone.put("snapshots/s/scene.blend", b"changed")
+    assert in_the_job.get("snapshots/s/scene.blend") == b"scene"
+
+
+def test_folder_to_mount_is_one_folder_of_the_volume_where_its_keys_lie(
+    tmp_path: Path,
+) -> None:
+    mounts = folder_to_mount(ModalVolumeStorage("renders"), "jobs/a")
+
+    assert {
+        folder: (volume.name, synchronizer._translate_in(volume)._mount_options)
+        for folder, volume in mounts.items()
+    } == {
+        "/mnt/modal-volume-renders/jobs/a": (
+            "renders",
+            _VolumeMountOptions(read_only=False, sub_path="/jobs/a"),
+        ),
+    }
+    assert folder_to_mount(LocalFolderStorage(tmp_path), "jobs/a") == {}
 
 
 def test_container_handed_its_volume_works_on_the_mount_alone(
