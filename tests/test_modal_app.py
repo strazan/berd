@@ -2343,6 +2343,10 @@ def test_job_given_to_the_deployed_app_renders_on_its_workers_and_ends_with_a_vi
     assert job_status(modal_volume_storage, job_id) == JobStatus(JobState.DONE, 4, 4)
     stored = [found.key for found in modal_volume_storage.list(job_prefix(job_id))]
     assert closed_key(job_id) in stored
+    assert job_prefix(job_id) + scene_key(SNAPSHOT_ID) in stored
+    assert [found.key for found in modal_volume_storage.list("snapshots/")] == [
+        scene_key(SNAPSHOT_ID)
+    ]
     assert set(started_chunks(modal_volume_storage, job_id)) == set(spec.chunks())
     modal_volume_storage.get_file(video_key(job_id), tmp_path / "render.mp4")
     assert probe_video(tmp_path / "render.mp4")["nb_read_frames"] == "4"
