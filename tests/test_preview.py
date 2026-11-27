@@ -6,7 +6,6 @@ import runpy
 import subprocess
 import sys
 import time
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,7 +25,6 @@ JPEG_MAGIC = b"\xff\xd8\xff"
 PREVIOUS_PREVIEW = b"previous preview"
 FAST = {"samples": 1, "percent": 10}
 STATE_FOLDER = Path("blendercloud") / "gpu-warm-up"
-SECOND_BLENDER_SECONDS = 60
 LIMIT_SECONDS = 0.5
 MOTION_BLUR = "scene.render.use_motion_blur = True"
 # A state file as PR #26 wrote it on an Apple M5 Max, before kernel sets were told apart.
@@ -190,7 +188,7 @@ def test_preview_is_a_half_resolution_jpeg_of_the_scene(
     report = render(blender, tmp_path, target)
 
     assert report["result"]["path"] == str(target)
-    assert report["result"]["device"] in {"CPU", "OPTIX", "CUDA", "METAL"}
+    assert report["result"]["device"] == "CPU"
     assert report["result"]["seconds"] > 0
     assert target.read_bytes().startswith(JPEG_MAGIC)
     assert report["image"]["size"] == [320, 180]
@@ -608,14 +606,6 @@ class FirstPreview:
         return {name: told[name] for name in told if name != "state"}
 
 
-def eventually[T](find: Callable[[], T | None]) -> T:
-    deadline = time.monotonic() + SECOND_BLENDER_SECONDS
-    while not (found := find()):
-        assert time.monotonic() < deadline, "The second Blender did not get there."
-        time.sleep(0.05)
-    return found
-
-
 def state_files(cache: Path) -> list[Path]:
     return sorted((cache / STATE_FOLDER).glob("*.json"))
 
@@ -656,7 +646,23 @@ def preview_with_a_gpu(
     }
     at_startup = GPU_IN_EVERY_BLENDER if gpu == "listed_at_startup" else None
     script = "warm_up_scenario.py"
-    return run_in_blender(blender, script, case, tmp_path, cache, at_startup, backend)
+    report = run_in_blender(blender, script, case, tmp_path, cache, at_startup, backend)
+    assert all(report["ended"]), "A second Blender did not end and was stopped."
+    return report
+
+
+def on_a_machine_with_a_gpu(
+    blender: Path, tmp_path: Path, hidden: bool, look: bool
+) -> dict[str, Any]:
+    case = {
+        "source": str(PREVIEW_SOURCE),
+        "target": str(tmp_path / "previews" / "latest.jpg"),
+        "arguments": {**FAST, "warm_up_script": str(WARM_UP_SCRIPT)},
+        "look": look,
+    }
+    script, cache = "machine_with_a_gpu_scenario.py", tmp_path / "cache"
+    nothing_at_startup = None if hidden else tmp_path
+    return run_in_blender(blender, script, case, tmp_path, cache, nothing_at_startup)
 
 
 def second_blender(report: dict[str, Any], script: Path, state_file: Path) -> list[str]:
@@ -710,7 +716,6 @@ def first_preview(
     report = preview_with_a_gpu(blender, folder, cache, backend=backend)
     [state_file] = state_files(cache)
     start_file = state_file.with_suffix(".start")
-    eventually(start_file.is_file)
     return FirstPreview(report, cache, state_file, json.loads(start_file.read_text()))
 
 
@@ -865,6 +870,30 @@ def test_warm_up_that_did_not_get_ready_is_tried_again_after_a_quarter_of_an_hou
     assert report["started"] == (again if started else [])
 
 
+def test_blender_of_the_tests_takes_no_gpu_of_the_machine_it_runs_on(
+    blender: Path, tmp_path: Path
+) -> None:
+    report = on_a_machine_with_a_gpu(blender, tmp_path, hidden=True, look=True)
+
+    listed = [device for devices in report["listed"].values() for device in devices]
+    assert report["hidden"] is True
+    assert listed == []
+    assert report["picked"] == "CPU"
+    assert report["device"] == "CPU"
+    assert report["started"] == []
+    assert state_files(tmp_path / "cache") == []
+
+
+def test_blender_that_is_not_of_the_tests_would_take_the_gpu_of_that_machine(
+    blender: Path, tmp_path: Path
+) -> None:
+    report = on_a_machine_with_a_gpu(blender, tmp_path, hidden=False, look=False)
+
+    assert report["hidden"] is False
+    assert ["METAL GPU of this machine", "METAL", True] in report["listed"]["METAL"]
+    assert report["picked"] in {"OPTIX", "CUDA", "METAL"}
+
+
 def test_preview_without_a_gpu_starts_no_second_blender(
     blender: Path, tmp_path: Path
 ) -> None:
@@ -920,11 +949,7 @@ def test_second_blender_says_when_it_cannot_render_on_the_gpu(
 
     report = preview_with_a_gpu(blender, tmp_path, cache, WARM_UP_SCRIPT, change=change)
 
-    def outcome() -> list[dict[str, Any]] | None:
-        found = states(cache)
-        return found if all(state["state"] != "warming" for state in found) else None
-
-    found = eventually(outcome)
+    found = states(cache)
     backend = report["backend"]
     [started] = report["started"]
     assert report["result"]["device"] == "CPU"
@@ -958,12 +983,8 @@ def test_look_takes_the_gpu_after_the_second_blender_it_started_has_rendered_on_
             blender, tmp_path, cache, WARM_UP_SCRIPT, gpu, change, backend
         )
 
-    def warm() -> list[dict[str, Any]] | None:
-        found = states(cache)
-        return found if all(state["state"] != "warming" for state in found) else None
-
     first = look()
-    found = eventually(warm)
+    found = states(cache)
     second = look()
 
     set_before = second["before"]["preferences"]["metalrt"]
