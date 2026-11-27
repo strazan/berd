@@ -81,6 +81,7 @@ from blendercloud.backends.modal_app import (
 )
 from blendercloud.backends.modal_call import WATCH_SECONDS, EndWatch, call_key
 from blendercloud.backends.modal_jobs import NotEnded
+from blendercloud.backends.modal_registers import APP_TAG
 from blendercloud.backends.modal_sweep import STOPPED_ON_MODAL
 from blendercloud.backends.modal_sweep import sweep as sweep_jobs
 from blendercloud.cli import main
@@ -1786,7 +1787,7 @@ def test_deploy_puts_the_app_under_the_given_name_and_tells_what_is_in_it(
 
     assert done == [
         ("deploy", "render-farm", "recreate"),
-        ("stamp", modal_app.stamp()),
+        ("stamp", {**modal_app.stamp(), "blendercloud-app": "render-farm"}),
     ]
     assert deployed == {
         "app": "render-farm",
@@ -2140,7 +2141,10 @@ def test_deploy_leaves_the_job_process_and_a_worker_for_each_pinned_blender(
 ) -> None:
     deployed = modal_app.deploy(deployed_app)
 
-    assert modal.App.lookup(deployed_app).get_tags() == modal_app.stamp()
+    assert modal.App.lookup(deployed_app).get_tags() == {
+        **modal_app.stamp(),
+        APP_TAG: deployed_app,
+    }
     links = modal.Function.from_name(deployed_app, LINKS_FUNCTION).get_web_url()
     assert deployed == {
         "app": deployed_app,
