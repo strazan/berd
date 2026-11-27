@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import modal
+from modal.exception import AuthError
 
 from blendercloud import blender_scripts, in_workstation, scene_files
 from blendercloud.core.live_blender import (
@@ -19,6 +20,7 @@ from blendercloud.core.live_blender import (
     BlenderUnreachableError,
     LiveBlender,
 )
+from blendercloud.core.modal_sign_in import no_token, token_found
 from blendercloud.core.modal_storage import ModalVolumeStorage
 from blendercloud.core.snapshot import (
     MANIFEST_NAME,
@@ -31,7 +33,14 @@ from blendercloud.core.snapshot import (
 )
 from blendercloud.core.storage import Storage
 from blendercloud.core.storage_setting import MODAL_VOLUME
-from blendercloud.scene_files import Sent, not_sent, to_send
+from blendercloud.scene_files import (
+    Folder,
+    Sent,
+    no_project_for,
+    not_sent,
+    path_in,
+    to_send,
+)
 from blendercloud.workstation import (
     ANSWER_SECONDS,
     APP_NAME,
@@ -39,6 +48,7 @@ from blendercloud.workstation import (
     WORKSTATION_VARIABLE,
     WorkstationError,
     asked,
+    kept_name,
     running,
     staging_prefix,
 )
@@ -46,6 +56,7 @@ from blendercloud.workstation import (
 PYTHON = "python"
 NO_WORKSTATION = "No workstation named"
 OPEN_SCENE = files(blender_scripts).joinpath("open_scene.py")
+SEQUENCE_FILES = files(blender_scripts).joinpath("sequence_files.py")
 PACKAGE_PARENT = str(PurePosixPath(SANDBOX.package).parent)
 RUN_SECONDS = DEFAULT_TIMEOUT + HANDSHAKE_TIMEOUT + ANSWER_SECONDS
 SNAPSHOT_SECONDS = 1800.0
@@ -79,38 +90,52 @@ class WorkstationBlender:
         )
         return self._checked(answer)["result"]
 
-    def open_scene(self, scene: Path) -> dict[str, Any]:
-        folder = f"{SANDBOX.scenes}/{secrets.token_hex(SCENE_FOLDER_HEX_BYTES)}"
-        there = f"{folder}/{scene.name}"
+    def open_scene(self, scene: Path, project: Path | None = None) -> dict[str, Any]:
+        refusal = None if project is None else no_project_for(scene, project)
+        if refusal:
+            raise WorkstationError(refusal)
+        folder = Folder(
+            here=scene.parent if project is None else project,
+            there=f"{SANDBOX.scenes}/{secrets.token_hex(SCENE_FOLDER_HEX_BYTES)}",
+            of_a_project=project is not None,
+        )
+        there = f"{folder.there}/{path_in(folder.here, scene)}"
+        files = f"beside {scene}" if project is None else f"{scene} uses from {project}"
         asked(
             SCENE_SECONDS,
             f"{scene} was sent to workstation {self.name}",
             "What was open there is still open. Try again.",
             partial(self._copy_into_the_workstation, [(scene, there)]),
         )
-        open_it = f"{OPEN_SCENE.read_text()}\n\nresult = open_scene({there!r})\n"
+        open_it = (
+            f"{SEQUENCE_FILES.read_text()}\n\n{OPEN_SCENE.read_text()}\n\n"
+            f"result = open_scene({there!r}, files_of_sequences)\n"
+        )
         opened = self.run(open_it)
         sent = Sent()
         for _ in range(scene_files.MAX_ROUNDS):
-            sending = to_send(scene, folder, opened["missing_files"], sent)
+            sending = to_send(folder, opened["missing_files"], sent)
             if not sending:
                 break
             asked(
                 SCENE_SECONDS,
-                f"the files beside {scene} were sent to workstation {self.name}",
+                f"the files {files} were sent to workstation {self.name}",
                 "The scene is open there without them. Try again.",
                 partial(self._copy_into_the_workstation, sending),
             )
             opened = self.run(open_it)
-        return opened | {
+        opened |= {
             "files_sent": sent.files,
-            "not_sent": not_sent(scene, folder, opened["missing_files"], sent),
+            "not_sent": not_sent(folder, opened["missing_files"], sent),
         }
+        return opened if project is None else opened | {"project": folder.there}
 
     def save_snapshot(
         self, storage: Storage, *, project: Path | None = None, force: bool = False
     ) -> Manifest:
         if not isinstance(storage, ModalVolumeStorage):
+            if not token_found():
+                raise SnapshotError(no_token())
             raise SnapshotError(
                 f"A snapshot of workstation {self.name} is saved in a Modal Volume, "
                 "which the workstation mounts. Set BLENDERCLOUD_STORAGE to "
@@ -247,8 +272,24 @@ def workstation_of_this_process() -> str | None:
     return OF_THIS_PROCESS.workstation
 
 
-def open_scene(name: str, scene: Path) -> dict[str, Any]:
-    return WorkstationBlender(name).open_scene(scene)
+def open_scene(name: str, scene: Path, project: Path | None = None) -> dict[str, Any]:
+    return WorkstationBlender(name).open_scene(scene, project)
+
+
+def workstation_of_this_machine() -> WorkstationBlender | None:
+    name = kept_name()
+    if name is None or not token_found():
+        return None
+    try:
+        found = asked(
+            ANSWER_SECONDS,
+            f"workstation {name} of this machine was looked for",
+            "Try again.",
+            partial(running, APP_NAME, name),
+        )
+    except AuthError:
+        return None
+    return WorkstationBlender(name) if found is not None else None
 
 
 def chosen_blender(workstation: str | None = None) -> LiveBlender | WorkstationBlender:
@@ -259,4 +300,7 @@ def chosen_blender(workstation: str | None = None) -> LiveBlender | WorkstationB
     )
     if name:
         return WorkstationBlender(name)
-    return LiveBlender.from_environment()
+    on_this_machine = LiveBlender.from_environment()
+    if on_this_machine.listens():
+        return on_this_machine
+    return workstation_of_this_machine() or on_this_machine

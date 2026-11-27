@@ -104,6 +104,7 @@ from blendercloud.core.job import (
     video_key,
 )
 from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.modal_sign_in import NO_TOKEN
 from blendercloud.core.modal_storage import (
     LINKS_FUNCTION,
     ModalStorageError,
@@ -2131,11 +2132,7 @@ def test_deploy_without_a_modal_token_exits_1_and_names_the_variables_to_set(
 
     assert completed.returncode == 1
     assert completed.stdout == ""
-    assert completed.stderr.startswith(
-        "bcloud deploy: Modal took no token from this machine. Set MODAL_TOKEN_ID "
-        "and MODAL_TOKEN_SECRET to a token of the workspace the app is to run in. "
-        "Modal said: Token missing."
-    )
+    assert completed.stderr == f"bcloud deploy: {NO_TOKEN}\n"
 
 
 @pytest.mark.modal

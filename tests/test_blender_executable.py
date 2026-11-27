@@ -1,6 +1,8 @@
 import json
+import os
 import re
 import shutil
+import subprocess
 import sys
 import tarfile
 import urllib.request
@@ -12,12 +14,15 @@ import certifi
 import pytest
 
 from blendercloud import blender_executable
+from blendercloud.backends.modal_app import BLENDER_LIBRARIES
 from blendercloud.blender_executable import (
     BLENDER_VARIABLE,
+    LINUX_LIBRARIES,
     Format,
     InstallError,
     chosen_blender,
     executable_of,
+    why_it_cannot_draw,
 )
 from blendercloud.cli import main
 from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
@@ -28,8 +33,8 @@ FOLDER = "blender-test"
 MAC_EXECUTABLE = "Blender.app/Contents/MacOS/Blender"
 LIBRARIES = (
     "\nBlender loads libraries of the system. On Debian and Ubuntu, as root: "
-    "apt-get install --yes --no-install-recommends libgl1 libice6 libsm6 libx11-6 "
-    "libxext6 libxfixes3 libxi6 libxkbcommon0 libxrender1\n"
+    "apt-get install --yes --no-install-recommends libegl1 libgl1 libice6 libsm6 "
+    "libx11-6 libxext6 libxfixes3 libxi6 libxkbcommon0 libxrender1\n"
     "Then run this command again."
 )
 BLENDER = f"""#!{sys.executable}
@@ -39,6 +44,39 @@ if sys.argv[1:] == ["--version"]:
     print("Blender VERSION LTS")
     print("\\tbuild date: 2026-11-24")
 """
+BLENDER_THAT_DRAWS = f"""#!{sys.executable}
+import json
+import os
+import sys
+from pathlib import Path
+
+started = {{"arguments": sys.argv[1:], "display": os.environ.get("DISPLAY")}}
+Path(__file__).with_name("started").write_text(json.dumps(started))
+"""
+BLENDER_WITH_NOTHING_TO_DRAW_WITH = f"""#!{sys.executable}
+import os
+
+print("Blender VERSION LTS", flush=True)
+print("Couldn't open libEGL.so.1: libEGL.so.1: cannot open shared object file", flush=True)
+os.abort()
+"""
+BLENDER_THAT_LEAVES_WITHOUT_A_WORD = "#!/bin/sh\nexit 3\n"
+RENDERS_A_FRAME_WITH_EEVEE = """
+import sys
+
+import bpy
+
+scene = bpy.context.scene
+scene.render.engine = "BLENDER_EEVEE"
+scene.render.resolution_x = 32
+scene.render.resolution_y = 18
+scene.render.resolution_percentage = 100
+scene.render.image_settings.file_format = "PNG"
+scene.render.filepath = sys.argv[-1]
+bpy.ops.render.render(write_still=True)
+"""
+RENDER_SECONDS = 300
+DISPLAYS = ("DISPLAY", "WAYLAND_DISPLAY")
 BLENDER_WITHOUT_ITS_LIBRARIES = f"""#!{sys.executable}
 import sys
 
@@ -692,3 +730,97 @@ def test_command_exits_1_on_a_platform_without_a_pinned_build(
         "bcloud blender install: blendercloud pins no Blender build for sunos5-sparc"
     )
     assert not data_home.exists()
+
+
+def stand_in(folder: Path, script: str) -> Path:
+    path = folder / "blender"
+    path.write_text(script.replace("VERSION", VERSION))
+    path.chmod(0o755)
+    return path
+
+
+def test_blender_that_gets_something_to_draw_with_in_the_background_can_draw(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    blender = stand_in(tmp_path, BLENDER_THAT_DRAWS)
+    monkeypatch.setenv("DISPLAY", ":0")
+
+    as_the_caller = why_it_cannot_draw(blender)
+    started_by_the_caller = json.loads(blender.with_name("started").read_text())
+    as_a_client = why_it_cannot_draw(blender, {"HOME": str(tmp_path)})
+    started_by_a_client = json.loads(blender.with_name("started").read_text())
+
+    assert (as_the_caller, as_a_client) == (None, None)
+    assert started_by_the_caller == {
+        "arguments": [
+            "--background",
+            "--python-exit-code",
+            "1",
+            "--python-expr",
+            "import gpu; init = getattr(gpu, 'init', None); init and init()",
+        ],
+        "display": ":0",
+    }
+    assert started_by_a_client["display"] is None
+
+
+def test_blender_that_gets_nothing_to_draw_with_says_why_in_its_last_line(
+    tmp_path: Path,
+) -> None:
+    blender = stand_in(tmp_path, BLENDER_WITH_NOTHING_TO_DRAW_WITH)
+
+    assert why_it_cannot_draw(blender) == (
+        "Couldn't open libEGL.so.1: libEGL.so.1: cannot open shared object file"
+    )
+
+
+def test_blender_that_says_nothing_and_one_that_is_not_there_are_named_as_such(
+    tmp_path: Path,
+) -> None:
+    silent = stand_in(tmp_path, BLENDER_THAT_LEAVES_WITHOUT_A_WORD)
+    absent = tmp_path / "absent" / "blender"
+
+    assert why_it_cannot_draw(silent) == "Blender exited with status 3"
+    assert str(absent) in why_it_cannot_draw(absent)
+
+
+def test_every_library_named_for_a_machine_is_in_the_worker_image_with_egl() -> None:
+    named = LINUX_LIBRARIES.split()
+
+    assert "libegl1" in named
+    assert set(named) <= set(BLENDER_LIBRARIES)
+    assert named == sorted(named)
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="Only Linux is asked whether Blender draws."
+)
+def test_what_the_check_says_is_what_an_eevee_render_without_a_display_does(
+    blender: Path, tmp_path: Path
+) -> None:
+    without_a_display = {
+        name: value for name, value in os.environ.items() if name not in DISPLAYS
+    }
+    image = tmp_path / "frame.png"
+
+    said = why_it_cannot_draw(blender, without_a_display)
+    rendered = subprocess.run(
+        [
+            blender,
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python-expr",
+            RENDERS_A_FRAME_WITH_EEVEE,
+            "--",
+            image,
+        ],
+        env=without_a_display,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=RENDER_SECONDS,
+    )
+
+    assert (said is None, said) == (rendered.returncode == 0, said)
+    assert image.is_file() == (said is None)

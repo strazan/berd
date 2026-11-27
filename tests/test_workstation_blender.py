@@ -4,12 +4,14 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path, PurePosixPath
@@ -18,7 +20,7 @@ from typing import Any
 import modal
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
-from modal.exception import NotFoundError
+from modal.exception import AuthError, NotFoundError
 
 from blendercloud import (
     cli,
@@ -30,6 +32,7 @@ from blendercloud import (
     workstation_blender,
 )
 from blendercloud.cli import main
+from blendercloud.core.job import Chunk, JobSpec, frame_key, spec_key
 from blendercloud.core.live_blender import (
     PORT_VARIABLE,
     BlenderError,
@@ -46,7 +49,16 @@ from blendercloud.core.snapshot import (
     read_manifest,
 )
 from blendercloud.core.storage import InvalidKeyError, StoredObject
-from blendercloud.scene_files import Sent, Where, not_sent, on_this_machine, to_send
+from blendercloud.scene_files import (
+    Folder,
+    Sent,
+    Where,
+    not_sent,
+    on_this_machine,
+    path_in,
+    to_send,
+)
+from blendercloud.worker.render_chunk import RENDER_SCRIPT, render_chunk
 from blendercloud.workstation import (
     APP_NAME,
     SANDBOX,
@@ -101,6 +113,26 @@ import bpy
 
 bpy.data.images.remove(bpy.data.images["gone"])
 """
+USE_FILES = """
+import sys
+
+import bpy
+
+for path in sys.argv[sys.argv.index("--") + 1 :]:
+    image = bpy.data.images.new(path, 4, 4)
+    image.source = "FILE"
+    image.filepath = path
+    image.use_fake_user = True
+bpy.ops.wm.save_mainfile()
+"""
+JOB_ID = "5c07d2e9a1b4"
+PLATES = [f"plates/screen_{frame:04d}.png" for frame in (1, 2, 3, 4)]
+FILES_OF_THE_FILM = [
+    "library/props.blend",
+    "library/textures/metal.png",
+    *PLATES,
+    "textures/wood.png",
+]
 SMALL = {"cpu": 0.5, "memory": 2048}
 PATIENCE = 0.3
 HANG_SECONDS = 20
@@ -109,6 +141,10 @@ START_OF_THE_COMMAND = "start of the command"
 OUTPUT_OF_THE_COMMAND = "output of the command"
 COPY_OF_THE_FILE = "copy of the file"
 NO_ANSWER = "Modal did not answer within 0.3 seconds when"
+UNLESS_A_PROJECT_IS_NAMED = (
+    "unless the folder of the project is named: --project of `bcloud up`, project "
+    "of the tool start_workstation."
+)
 
 
 def asked_in_the_workstation(port: int, code: str) -> dict[str, Any]:
@@ -553,6 +589,190 @@ def test_workstation_a_process_takes_wins_over_the_variable_until_it_is_let_go(
     assert chosen_blender() == LiveBlender(port=9001)
 
 
+@dataclass
+class Looked:
+    runs: bool = True
+    refuses: Exception | None = None
+    never_answers: threading.Event | None = None
+    lookups: list[tuple[str, str]] = field(default_factory=list)
+
+    def running(self, app: str, name: str) -> object | None:
+        self.lookups.append((app, name))
+        if self.never_answers is not None:
+            self.never_answers.wait(HANG_SECONDS)
+        if self.refuses is not None:
+            raise self.refuses
+        return object() if self.runs else None
+
+
+@pytest.fixture
+def machine_with_a_workstation(
+    machine_name_file: Path, unused_port: int, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Looked]:
+    machine_name_file.parent.mkdir(parents=True, exist_ok=True)
+    machine_name_file.write_text("ws-0a1b2c3d\n")
+    looked = Looked()
+    monkeypatch.setattr(workstation_blender, "running", looked.running)
+    monkeypatch.setattr(workstation_blender, "token_found", lambda: True)
+    monkeypatch.setenv(PORT_VARIABLE, str(unused_port))
+    monkeypatch.delenv(WORKSTATION_VARIABLE, raising=False)
+    yield looked
+    if looked.never_answers is not None:
+        looked.never_answers.set()
+
+
+def test_blender_that_listens_on_the_machine_wins_and_no_request_goes_to_modal(
+    machine_with_a_workstation: Looked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as listening:
+        port = listening.getsockname()[1]
+        monkeypatch.setenv(PORT_VARIABLE, str(port))
+
+        chosen = chosen_blender()
+
+    assert chosen == LiveBlender(port=port)
+    assert machine_with_a_workstation.lookups == []
+
+
+def test_without_a_blender_on_the_machine_its_own_running_workstation_is_taken(
+    machine_with_a_workstation: Looked,
+) -> None:
+    assert chosen_blender() == WorkstationBlender("ws-0a1b2c3d", APP_NAME)
+    assert machine_with_a_workstation.lookups == [(APP_NAME, "ws-0a1b2c3d")]
+
+
+def test_without_a_blender_and_without_a_running_workstation_the_machine_is_asked(
+    machine_with_a_workstation: Looked, unused_port: int
+) -> None:
+    machine_with_a_workstation.runs = False
+
+    assert chosen_blender() == LiveBlender(port=unused_port)
+    assert machine_with_a_workstation.lookups == [(APP_NAME, "ws-0a1b2c3d")]
+
+
+def test_machine_without_a_modal_token_asks_modal_for_no_workstation(
+    machine_with_a_workstation: Looked,
+    unused_port: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(workstation_blender, "token_found", lambda: False)
+
+    assert chosen_blender() == LiveBlender(port=unused_port)
+    assert machine_with_a_workstation.lookups == []
+
+
+@pytest.mark.parametrize("kept", [None, "", "not a name", "../elsewhere"])
+def test_machine_that_never_named_a_workstation_asks_modal_for_none_and_names_none(
+    machine_with_a_workstation: Looked,
+    machine_name_file: Path,
+    unused_port: int,
+    kept: str | None,
+) -> None:
+    machine_name_file.unlink()
+    if kept is not None:
+        machine_name_file.write_text(kept)
+
+    assert chosen_blender() == LiveBlender(port=unused_port)
+    assert machine_with_a_workstation.lookups == []
+    assert machine_name_file.exists() == (kept is not None)
+
+
+def test_workstation_the_setting_names_is_taken_without_a_look_at_the_machine(
+    machine_with_a_workstation: Looked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(WORKSTATION_VARIABLE, "of-the-setting")
+    monkeypatch.setattr(
+        LiveBlender, "listens", lambda blender: pytest.fail("It looked.")
+    )
+
+    assert chosen_blender() == WorkstationBlender("of-the-setting", APP_NAME)
+    assert machine_with_a_workstation.lookups == []
+
+
+def test_token_that_modal_refuses_leaves_the_blender_of_the_machine(
+    machine_with_a_workstation: Looked, unused_port: int
+) -> None:
+    machine_with_a_workstation.refuses = AuthError("Token ID is malformed.")
+
+    assert chosen_blender() == LiveBlender(port=unused_port)
+
+
+def test_modal_that_never_answers_about_the_workstation_fails_in_time_with_one_line(
+    machine_with_a_workstation: Looked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    machine_with_a_workstation.never_answers = threading.Event()
+    monkeypatch.setattr(workstation_blender, "ANSWER_SECONDS", PATIENCE)
+    began = time.monotonic()
+
+    with pytest.raises(WorkstationError) as failure:
+        chosen_blender()
+
+    assert time.monotonic() - began < HANG_SECONDS / 2
+    assert str(failure.value) == (
+        f"{NO_ANSWER} workstation ws-0a1b2c3d of this machine was looked for. "
+        "Try again."
+    )
+
+
+@pytest.fixture
+def workstation_of_this_machine_runs(
+    sandbox: SandboxOnThisMachine,
+    machine_name_file: Path,
+    unused_port: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> SandboxOnThisMachine:
+    machine_name_file.parent.mkdir(parents=True, exist_ok=True)
+    machine_name_file.write_text("bert\n")
+    monkeypatch.setattr(workstation_blender, "token_found", lambda: True)
+    monkeypatch.setenv(PORT_VARIABLE, str(unused_port))
+    monkeypatch.delenv(WORKSTATION_VARIABLE, raising=False)
+    sandbox.port = unused_port
+    return sandbox
+
+
+def test_tool_of_a_server_that_was_started_again_finds_the_workstation_by_itself(
+    workstation_of_this_machine_runs: SandboxOnThisMachine,
+    windowed_blender_on_its_port: LiveBlender,
+) -> None:
+    workstation_of_this_machine_runs.port = windowed_blender_on_its_port.port
+    assert workstation_blender.workstation_of_this_process() is None
+
+    [content] = asyncio.run(
+        mcp_server.server.call_tool("run_python", {"code": MOVE_THE_CUBE})
+    )
+
+    assert json.loads(content.text) == {"result": {"z": 2.5}}
+    assert [command[0] for command, _ in workstation_of_this_machine_runs.asked] == [
+        "python"
+    ]
+
+
+@pytest.mark.parametrize(
+    "command", [["python", "-c", MOVE_THE_CUBE], ["look", "--mode", "viewport"]]
+)
+def test_command_in_a_shell_finds_the_workstation_of_this_machine_by_itself(
+    workstation_of_this_machine_runs: SandboxOnThisMachine,
+    windowed_blender_on_its_port: LiveBlender,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: list[str],
+) -> None:
+    workstation_of_this_machine_runs.port = windowed_blender_on_its_port.port
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+    status = main(command)
+
+    printed = json.loads(capsys.readouterr().out)
+    assert status == 0
+    assert list(printed) in (["result"], ["image", "mode", "seconds"])
+    assert workstation_of_this_machine_runs.asked[0][0][:3] == (
+        "python",
+        "-m",
+        "blendercloud.in_workstation",
+    )
+
+
 def test_look_of_the_server_takes_the_blender_of_the_named_workstation(
     sandbox: SandboxOnThisMachine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -751,7 +971,7 @@ def test_scene_is_opened_again_with_the_files_it_named_until_it_names_no_more_it
     assert opened["not_sent"] == [
         f"Outside the folder of the scene, and so not sent: {folder_there()}/"
         "../outside.png. Only files in the folder the scene is in, and in folders "
-        "below it, are sent."
+        f"below it, are sent, {UNLESS_A_PROJECT_IS_NAMED}"
     ]
     assert WorkstationBlender("bert").run(OBJECTS_AND_FILE)["objects"] == [
         "Camera",
@@ -872,6 +1092,306 @@ def test_files_that_modal_never_takes_fail_in_time_and_the_scene_stays_open_with
     )
 
 
+@pytest.fixture
+def film(project_template: Path, tmp_path: Path) -> Path:
+    return shutil.copytree(project_template, tmp_path / "film")
+
+
+def there_of_the_film(names: Sequence[str] = FILES_OF_THE_FILM) -> str:
+    return ", ".join(f"{folder_there()}/shots/../{name}" for name in names)
+
+
+def test_scene_is_sent_with_the_files_it_uses_from_the_folder_of_its_project(
+    sandbox_for_scenes: SandboxOnThisMachine, film: Path, scene_size: tuple[int, int]
+) -> None:
+    scene = film / "shots" / "launch.blend"
+
+    opened = WorkstationBlender("bert").open_scene(scene, film)
+
+    assert sent_to(sandbox_for_scenes, film) == [
+        "shots/launch.blend -> shots/launch.blend",
+        "library/props.blend -> library/props.blend",
+        *(f"{plate} -> {plate}" for plate in PLATES),
+        "textures/wood.png -> textures/wood.png",
+        "library/textures/metal.png -> library/textures/metal.png",
+    ]
+    assert opened == {
+        "file": f"{folder_there()}/shots/launch.blend",
+        "engine": "CYCLES",
+        "frame_start": 1,
+        "frame_end": 4,
+        "resolution": list(scene_size),
+        "missing_files": [],
+        "files_sent": 7,
+        "not_sent": [],
+        "project": folder_there(),
+    }
+    assert WorkstationBlender("bert").run(OBJECTS_AND_FILE) == {
+        "objects": ["Camera", "Cube", "Light", "Plane", "Prop"],
+        "file": f"{folder_there()}/shots/launch.blend",
+    }
+    for name in FILES_OF_THE_FILM:
+        assert Path(folder_there(), name).read_bytes() == (film / name).read_bytes()
+
+
+def test_file_of_a_sequence_that_is_on_neither_machine_is_named_as_missing(
+    sandbox_for_scenes: SandboxOnThisMachine, film: Path
+) -> None:
+    (film / "plates" / "screen_0003.png").unlink()
+
+    opened = WorkstationBlender("bert").open_scene(
+        film / "shots" / "launch.blend", film
+    )
+
+    assert opened["missing_files"] == [there_of_the_film(["plates/screen_0003.png"])]
+    assert (opened["files_sent"], opened["not_sent"]) == (6, [])
+    assert not Path(folder_there(), "plates", "screen_0003.png").exists()
+    assert Path(folder_there(), "plates", "screen_0004.png").is_file()
+
+
+def test_files_of_a_sequence_in_the_folder_of_the_scene_are_sent_without_a_project(
+    sandbox_for_scenes: SandboxOnThisMachine, film: Path, blender: Path
+) -> None:
+    scene = film / "launch.blend"
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            "--factory-startup",
+            film / "shots" / "launch.blend",
+            "--python-exit-code",
+            "1",
+            "--python-expr",
+            f"import bpy; bpy.ops.wm.save_as_mainfile(filepath={str(scene)!r})",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=PROGRAM_SECONDS,
+    )
+
+    opened = WorkstationBlender("bert").open_scene(scene)
+
+    assert sent_to(sandbox_for_scenes, film) == [
+        "launch.blend -> launch.blend",
+        "library/props.blend -> library/props.blend",
+        *(f"{plate} -> {plate}" for plate in PLATES),
+        "textures/wood.png -> textures/wood.png",
+        "library/textures/metal.png -> library/textures/metal.png",
+    ]
+    assert (opened["missing_files"], opened["files_sent"]) == ([], 7)
+    assert "project" not in opened
+
+
+def test_files_of_a_sequence_are_sent_for_the_frames_of_the_scene_and_no_others(
+    sandbox_for_scenes: SandboxOnThisMachine, film: Path, blender: Path
+) -> None:
+    scene = film / "shots" / "launch.blend"
+    shutil.copyfile(
+        film / "plates" / "screen_0004.png", film / "plates" / "screen_0005.png"
+    )
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            "--factory-startup",
+            scene,
+            "--python-exit-code",
+            "1",
+            "--python-expr",
+            SET_THE_RANGE.format(start=2, end=3) + "bpy.ops.wm.save_mainfile()",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=PROGRAM_SECONDS,
+    )
+
+    opened = WorkstationBlender("bert").open_scene(scene, film)
+
+    assert (opened["missing_files"], opened["files_sent"]) == ([], 6)
+    assert sorted(path.name for path in Path(folder_there(), "plates").iterdir()) == [
+        "screen_0001.png",
+        "screen_0002.png",
+        "screen_0003.png",
+    ]
+
+
+def test_scene_whose_project_is_not_named_gets_the_files_of_its_own_folder_only(
+    sandbox_for_scenes: SandboxOnThisMachine, film: Path
+) -> None:
+    scene = film / "shots" / "launch.blend"
+    named = [
+        f"{folder_there()}/../{name}"
+        for name in ("library/props.blend", *PLATES, "textures/wood.png")
+    ]
+
+    opened = WorkstationBlender("bert").open_scene(scene)
+
+    assert sent_to(sandbox_for_scenes, film) == ["shots/launch.blend -> launch.blend"]
+    assert opened["file"] == f"{folder_there()}/launch.blend"
+    assert (opened["missing_files"], opened["files_sent"]) == (named, 0)
+    assert opened["not_sent"] == [
+        f"Outside the folder of the scene, and so not sent: {', '.join(named)}. Only "
+        "files in the folder the scene is in, and in folders below it, are sent, "
+        f"{UNLESS_A_PROJECT_IS_NAMED}"
+    ]
+    assert "project" not in opened
+
+
+def test_scene_gets_no_file_from_outside_the_folder_that_was_named_as_its_project(
+    sandbox_for_scenes: SandboxOnThisMachine,
+    film: Path,
+    blender: Path,
+    tmp_path: Path,
+) -> None:
+    scene = film / "shots" / "launch.blend"
+    key = tmp_path / ".ssh" / "id_rsa"
+    key.parent.mkdir()
+    key.write_text("a key of the user")
+    (film / "textures" / "link.png").symlink_to(key)
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            "--factory-startup",
+            scene,
+            "--python-exit-code",
+            "1",
+            "--python-expr",
+            USE_FILES,
+            "--",
+            "//../../.ssh/id_rsa",
+            "//../textures/link.png",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=PROGRAM_SECONDS,
+    )
+    held_back = [
+        f"{folder_there()}/shots/../../.ssh/id_rsa",
+        f"{folder_there()}/shots/../textures/link.png",
+    ]
+
+    opened = WorkstationBlender("bert").open_scene(scene, film)
+
+    assert opened["missing_files"] == held_back
+    assert opened["files_sent"] == 7
+    assert opened["not_sent"] == [
+        f"Outside the project folder {film}, and so not sent: "
+        f"{', '.join(held_back)}. Only files in that folder, and in folders below "
+        "it, are sent."
+    ]
+    assert all(
+        here.is_relative_to(film) for here, _ in sandbox_for_scenes.filesystem.copied
+    )
+    assert not any(
+        path.is_file() and path.read_bytes() == key.read_bytes()
+        for path in Path(workstation_blender.SANDBOX.scenes).rglob("*")
+    )
+
+
+def test_files_of_a_project_that_are_too_many_stay_missing_and_the_answer_names_them(
+    sandbox_for_scenes: SandboxOnThisMachine,
+    film: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(scene_files, "MAX_FILES", 1)
+
+    opened = WorkstationBlender("bert").open_scene(
+        film / "shots" / "launch.blend", film
+    )
+
+    assert sent_to(sandbox_for_scenes, film) == [
+        "shots/launch.blend -> shots/launch.blend",
+        "library/props.blend -> library/props.blend",
+    ]
+    assert opened["not_sent"] == [
+        f"In the project folder, and not sent: {there_of_the_film(FILES_OF_THE_FILM[1:])}. "
+        "The files sent with a scene may be 1 files and 1 GiB together."
+    ]
+
+
+def test_scene_of_a_project_that_still_names_files_after_the_last_round_says_which(
+    sandbox_for_scenes: SandboxOnThisMachine,
+    film: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(scene_files, "MAX_ROUNDS", 1)
+
+    opened = WorkstationBlender("bert").open_scene(
+        film / "shots" / "launch.blend", film
+    )
+
+    assert opened["files_sent"] == 6
+    assert opened["not_sent"] == [
+        f"In the project folder, and not sent: {there_of_the_film(['library/textures/metal.png'])}. "
+        "The scene was opened 1 times, each time with the files it had named, and "
+        "still named more."
+    ]
+
+
+def test_files_of_a_project_that_modal_never_takes_fail_in_time_with_a_line_that_names_it(
+    sandbox_for_scenes: SandboxOnThisMachine,
+    film: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scene = film / "shots" / "launch.blend"
+    taken_after_all = threading.Event()
+    copy = sandbox_for_scenes.filesystem.copy_from_local
+
+    def never_takes_a_texture(local_path: Path, remote_path: str) -> None:
+        if local_path.suffix == ".png":
+            taken_after_all.wait(HANG_SECONDS)
+        copy(local_path, remote_path)
+
+    monkeypatch.setattr(
+        sandbox_for_scenes.filesystem, "copy_from_local", never_takes_a_texture
+    )
+    monkeypatch.setattr(workstation_blender, "SCENE_SECONDS", 2.0)
+
+    with pytest.raises(WorkstationError) as failure:
+        WorkstationBlender("bert").open_scene(scene, film)
+
+    taken_after_all.set()
+    assert str(failure.value) == (
+        f"Modal did not answer within 2 seconds when the files {scene} uses from "
+        f"{film} were sent to workstation bert. The scene is open there without "
+        "them. Try again."
+    )
+
+
+@pytest.mark.parametrize(
+    ("project", "refusal"),
+    [
+        (
+            "film/textures",
+            "{root}/film/shots/launch.blend is not in the project folder "
+            "{root}/film/textures. The project folder is the folder the scene file "
+            "is in, or a folder above that one.",
+        ),
+        (
+            "film/shots/launch.blend",
+            "{root}/film/shots/launch.blend is not a folder on this machine, so it "
+            "names no project.",
+        ),
+    ],
+)
+def test_scene_is_not_sent_for_a_project_folder_it_is_not_in(
+    sandbox_for_scenes: SandboxOnThisMachine,
+    film: Path,
+    project: str,
+    refusal: str,
+) -> None:
+    root = film.parent
+
+    with pytest.raises(WorkstationError) as failure:
+        WorkstationBlender("bert").open_scene(
+            film / "shots" / "launch.blend", root / project
+        )
+
+    assert str(failure.value) == refusal.format(root=root)
+    assert sandbox_for_scenes.filesystem.copied == []
+
+
 def test_limits_of_the_files_sent_with_a_scene() -> None:
     assert (scene_files.MAX_FILES, scene_files.MAX_BYTES, scene_files.MAX_ROUNDS) == (
         1000,
@@ -894,10 +1414,10 @@ def folder_of_a_scene(tmp_path: Path) -> Path:
 @pytest.mark.parametrize(
     ("there", "where", "here"),
     [
-        ("/root/scenes/ab/textures/wood.png", Where.BESIDE, "textures/wood.png"),
+        ("/root/scenes/ab/textures/wood.png", Where.WITHIN, "textures/wood.png"),
         (
             "/root/scenes/ab/textures/../textures/wood.png",
-            Where.BESIDE,
+            Where.WITHIN,
             "textures/wood.png",
         ),
         ("/root/scenes/ab/textures/gone.png", Where.NOT_HERE, "textures/gone.png"),
@@ -915,9 +1435,9 @@ def folder_of_a_scene(tmp_path: Path) -> Path:
 def test_file_the_scene_names_is_looked_for_in_the_folder_of_the_scene_and_nowhere_else(
     folder_of_a_scene: Path, there: str, where: Where, here: str
 ) -> None:
-    scene = folder_of_a_scene / "launch.blend"
+    folder = Folder(folder_of_a_scene, "/root/scenes/ab")
 
-    found = on_this_machine(scene, "/root/scenes/ab", there)
+    found = on_this_machine(folder, there)
 
     assert found == (where, folder_of_a_scene / here)
 
@@ -925,7 +1445,7 @@ def test_file_the_scene_names_is_looked_for_in_the_folder_of_the_scene_and_nowhe
 def test_link_that_leads_out_of_the_folder_of_the_scene_is_not_followed(
     folder_of_a_scene: Path,
 ) -> None:
-    scene = folder_of_a_scene / "launch.blend"
+    folder = Folder(folder_of_a_scene, "/root/scenes/ab")
     (folder_of_a_scene / "textures" / "out.png").symlink_to(
         folder_of_a_scene.parent / "secret.txt"
     )
@@ -937,29 +1457,142 @@ def test_link_that_leads_out_of_the_folder_of_the_scene_is_not_followed(
         "/root/scenes/ab/textures/within.png",
     ]
 
-    sending = to_send(scene, "/root/scenes/ab", missing, Sent())
+    sending = to_send(folder, missing, Sent())
 
     assert sending == [
         (folder_of_a_scene / "textures" / "within.png", missing[1]),
     ]
-    assert not_sent(scene, "/root/scenes/ab", missing[:1], Sent()) == [
+    assert not_sent(folder, missing[:1], Sent()) == [
         "Outside the folder of the scene, and so not sent: /root/scenes/ab/textures/"
         "out.png. Only files in the folder the scene is in, and in folders below "
-        "it, are sent."
+        f"it, are sent, {UNLESS_A_PROJECT_IS_NAMED}"
     ]
+
+
+@pytest.mark.parametrize(
+    ("there", "where", "here"),
+    [
+        (
+            "/root/scenes/ab/shots/textures/wood.png",
+            Where.WITHIN,
+            "shots/textures/wood.png",
+        ),
+        ("/root/scenes/ab/shots/../secret.txt", Where.WITHIN, "secret.txt"),
+        ("/root/scenes/ab/shots/../shots/../secret.txt", Where.WITHIN, "secret.txt"),
+        ("/root/scenes/ab/shots/../gone.png", Where.NOT_HERE, "gone.png"),
+        ("/root/scenes/ab/shots", Where.NOT_HERE, "shots"),
+        ("/root/scenes/ab/shots/../../.ssh/id_rsa", Where.OUTSIDE, ""),
+        ("/root/scenes/ab/shots/../../../../home/alice/.ssh/id_rsa", Where.OUTSIDE, ""),
+        ("/root/scenes/ab/../.ssh/id_rsa", Where.OUTSIDE, ""),
+        ("/root/scenes/abc/secret.txt", Where.OUTSIDE, ""),
+        ("/root/scenes/ab", Where.OUTSIDE, ""),
+        ("/root/.ssh/id_rsa", Where.OUTSIDE, ""),
+        ("shots/textures/wood.png", Where.OUTSIDE, ""),
+    ],
+)
+def test_file_the_scene_names_is_looked_for_in_the_folder_of_the_project_when_one_is_named(
+    folder_of_a_scene: Path, there: str, where: Where, here: str
+) -> None:
+    project = folder_of_a_scene.parent
+    (project.parent / ".ssh").mkdir()
+    (project.parent / ".ssh" / "id_rsa").write_text("a key of the user")
+    folder = Folder(project, "/root/scenes/ab", of_a_project=True)
+
+    found = on_this_machine(folder, there)
+
+    assert found == (where, project / here)
+
+
+def test_link_that_leads_out_of_the_folder_of_the_project_is_not_followed(
+    folder_of_a_scene: Path,
+) -> None:
+    project = folder_of_a_scene.parent
+    outside = project.parent / "key"
+    outside.write_text("a key of the user")
+    (project / "out.png").symlink_to(outside)
+    (project / "linked").symlink_to(project.parent, target_is_directory=True)
+    (project / "within.png").symlink_to(project / "secret.txt")
+    folder = Folder(project, "/root/scenes/ab", of_a_project=True)
+    missing = [
+        "/root/scenes/ab/linked/key",
+        "/root/scenes/ab/out.png",
+        "/root/scenes/ab/within.png",
+    ]
+
+    sending = to_send(folder, missing, Sent())
+
+    assert sending == [(project / "within.png", missing[2])]
+    assert not_sent(folder, missing[:2], Sent()) == [
+        f"Outside the project folder {project}, and so not sent: /root/scenes/ab/"
+        "linked/key, /root/scenes/ab/out.png. Only files in that folder, and in "
+        "folders below it, are sent."
+    ]
+
+
+def test_file_the_scene_names_in_two_ways_is_sent_once_to_the_path_without_its_dots(
+    folder_of_a_scene: Path,
+) -> None:
+    project = folder_of_a_scene.parent
+    folder = Folder(project, "/root/scenes/ab", of_a_project=True)
+    sent = Sent()
+    missing = [
+        "/root/scenes/ab/secret.txt",
+        "/root/scenes/ab/shots/../secret.txt",
+        "/root/scenes/ab/shots/../shots/textures/wood.png",
+    ]
+
+    sending = to_send(folder, missing, sent)
+
+    assert sending == [
+        (project / "secret.txt", "/root/scenes/ab/secret.txt"),
+        (
+            project / "shots" / "textures" / "wood.png",
+            "/root/scenes/ab/shots/textures/wood.png",
+        ),
+    ]
+    assert (sent.files, sent.bytes) == (2, len("not of the scene") + len("wood"))
+
+
+@pytest.mark.parametrize(
+    ("folder", "file", "path"),
+    [
+        ("film", "film/launch.blend", "launch.blend"),
+        ("film", "film/shots/launch.blend", "shots/launch.blend"),
+        ("film/shots/..", "film/shots/launch.blend", "shots/launch.blend"),
+        ("film", "film/shots/../shots/launch.blend", "shots/launch.blend"),
+        ("film/", "film/shots/launch.blend", "shots/launch.blend"),
+        ("film/shots", "film/launch.blend", None),
+        ("film", "films/launch.blend", None),
+        ("film", "film/../launch.blend", None),
+        ("film/textures", "film/shots/launch.blend", None),
+    ],
+)
+def test_place_of_a_scene_in_its_project_is_its_path_below_the_folder_of_the_project(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    folder: str,
+    file: str,
+    path: str | None,
+) -> None:
+    expected = None if path is None else PurePosixPath(path)
+
+    assert path_in(tmp_path / folder, tmp_path / file) == expected
+    monkeypatch.chdir(tmp_path)
+    assert path_in(Path(folder), tmp_path / file) == expected
+    assert path_in(tmp_path / folder, Path(file)) == expected
 
 
 def test_files_are_counted_and_taken_in_the_order_of_their_paths_while_they_fit(
     folder_of_a_scene: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    scene = folder_of_a_scene / "launch.blend"
+    folder = Folder(folder_of_a_scene, "/root/scenes/ab")
     for name, size in (("a.png", 6), ("b.png", 6), ("c.png", 3)):
         (folder_of_a_scene / name).write_bytes(b"x" * size)
     monkeypatch.setattr(scene_files, "MAX_BYTES", 10)
     sent = Sent()
     missing = [f"/root/scenes/ab/{name}" for name in ("c.png", "b.png", "a.png")]
 
-    sending = to_send(scene, "/root/scenes/ab", missing, sent)
+    sending = to_send(folder, missing, sent)
 
     assert [there for _, there in sending] == [
         "/root/scenes/ab/a.png",
@@ -1013,6 +1646,133 @@ def test_snapshot_of_a_scene_that_was_sent_with_its_files_holds_those_files(
     assert manifest.findings == ()
 
 
+def test_job_from_a_snapshot_of_a_scene_sent_with_the_folder_of_its_project_finds_its_files(
+    sandbox_for_scenes: SandboxOnThisMachine,
+    volume_for_scenes: "VolumeOnThisMachine",
+    film: Path,
+    blender: Path,
+    blender_version: str,
+    read_pixels: Callable[[Path], bytes],
+    tmp_path: Path,
+) -> None:
+    scene = film / "shots" / "launch.blend"
+    frames = [1, 2, 3, 4]
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            "--python-exit-code",
+            "1",
+            "--python",
+            RENDER_SCRIPT,
+            "--",
+            blender_version,
+            scene,
+            tmp_path / "on this machine",
+            *map(str, frames),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=PROGRAM_SECONDS,
+    )
+    workstation_of_bert = WorkstationBlender("bert")
+    opened = workstation_of_bert.open_scene(scene, film)
+
+    manifest = workstation_of_bert.save_snapshot(
+        volume_for_scenes, project=Path(opened["project"])
+    )
+
+    shutil.rmtree(film)
+    shutil.rmtree(opened["project"])
+    storage = volume_for_scenes.folder
+    spec = JobSpec(
+        snapshot_id=manifest.snapshot_id,
+        blender_version=manifest.blender_version,
+        frame_start=manifest.frame_start,
+        frame_end=manifest.frame_end,
+        frame_rate=manifest.frame_rate,
+    )
+    storage.put(spec_key(JOB_ID), spec.to_json().encode())
+    assert render_chunk(storage, JOB_ID, Chunk(1, 4), blender=blender) == frames
+    from_the_snapshot = []
+    for frame in frames:
+        rendered = tmp_path / f"from the snapshot {frame}.png"
+        storage.get_file(frame_key(JOB_ID, frame), rendered)
+        from_the_snapshot.append(read_pixels(rendered))
+    on_this_machine = [
+        read_pixels(tmp_path / "on this machine" / f"{frame}.png") for frame in frames
+    ]
+    assert from_the_snapshot == on_this_machine
+    assert len(set(on_this_machine)) == len(frames)
+    assert manifest.findings == ()
+    assert sorted(file.path for file in manifest.files) == sorted(
+        ["scene.blend", *(f"files/00000001/{name}" for name in FILES_OF_THE_FILM)]
+    )
+
+
+def test_snapshot_of_a_scene_with_a_file_of_a_sequence_missing_is_refused_in_a_workstation(
+    sandbox_for_scenes: SandboxOnThisMachine,
+    volume_for_scenes: "VolumeOnThisMachine",
+    film: Path,
+) -> None:
+    (film / "plates" / "screen_0003.png").unlink()
+    blender = WorkstationBlender("bert")
+    blender.open_scene(film / "shots" / "launch.blend", film)
+    finding = Finding(
+        severity="error",
+        check="missing_file",
+        message=(
+            f"Files of the image sequence {folder_there()}/plates/screen_0001.png "
+            "that the frames of the scene use are missing: "
+            f"{folder_there()}/plates/screen_0003.png."
+        ),
+    )
+
+    with pytest.raises(PreflightError) as refused:
+        blender.save_snapshot(volume_for_scenes)
+
+    assert refused.value.findings == (finding,)
+    assert [found.key for found in volume_for_scenes.list()] == []
+    assert blender.save_snapshot(volume_for_scenes, force=True).findings == (finding,)
+
+
+def test_snapshot_is_refused_when_the_frames_were_made_more_after_the_scene_was_sent(
+    sandbox_for_scenes: SandboxOnThisMachine,
+    volume_for_scenes: "VolumeOnThisMachine",
+    film: Path,
+    blender: Path,
+) -> None:
+    scene = film / "shots" / "launch.blend"
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            "--factory-startup",
+            scene,
+            "--python-exit-code",
+            "1",
+            "--python-expr",
+            SET_THE_RANGE.format(start=2, end=3) + "bpy.ops.wm.save_mainfile()",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=PROGRAM_SECONDS,
+    )
+    workstation_of_bert = WorkstationBlender("bert")
+    opened = workstation_of_bert.open_scene(scene, film)
+    workstation_of_bert.run(SET_THE_RANGE.format(start=1, end=4))
+
+    with pytest.raises(PreflightError) as refused:
+        workstation_of_bert.save_snapshot(volume_for_scenes)
+
+    assert opened["missing_files"] == []
+    assert [finding.message for finding in refused.value.findings] == [
+        f"Files of the image sequence {folder_there()}/plates/screen_0001.png that "
+        "the frames of the scene use are missing: "
+        f"{folder_there()}/plates/screen_0004.png."
+    ]
+
+
 def test_file_that_is_no_scene_leaves_open_what_was_open_and_says_what_blender_said(
     sandbox_for_scenes: SandboxOnThisMachine,
     scene_with_a_monkey: Path,
@@ -1056,6 +1816,73 @@ def test_up_command_with_a_scene_opens_it_in_the_workstation_it_started(
     assert printed["scene"]["files_sent"] == 1
     assert {key: printed[key] for key in started} == started
     assert list(printed) == [*started, "scene"]
+
+
+def test_up_command_with_a_scene_and_a_project_sends_the_files_of_the_project(
+    sandbox_for_scenes: SandboxOnThisMachine,
+    film: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    started = {"workstation": "bert", "state": "running"}
+    monkeypatch.setattr(workstation, "up", lambda name, volume: dict(started))
+    monkeypatch.chdir(film / "shots")
+
+    status = main(
+        ["up", "--name", "bert", "--scene", "launch.blend", "--project", ".."]
+    )
+
+    assert status == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["scene"]["file"] == f"{folder_there()}/shots/launch.blend"
+    assert printed["scene"]["project"] == folder_there()
+    assert (printed["scene"]["files_sent"], printed["scene"]["missing_files"]) == (
+        7,
+        [],
+    )
+    assert list(printed) == [*started, "scene"]
+
+
+def test_up_command_starts_no_workstation_for_a_project_without_a_scene(
+    sandbox_for_scenes: SandboxOnThisMachine,
+    film: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(workstation, "up", lambda name, volume: pytest.fail("It ran."))
+
+    status = main(["up", "--name", "bert", "--project", str(film)])
+
+    captured = capsys.readouterr()
+    assert status == 1
+    assert captured.out == ""
+    assert captured.err == (
+        f"bcloud up: {film} was named as the folder of a project, and no scene file "
+        "of that project to open. No workstation was started.\n"
+    )
+
+
+def test_up_command_starts_no_workstation_for_a_scene_outside_the_project_it_names(
+    sandbox_for_scenes: SandboxOnThisMachine,
+    film: Path,
+    scene_with_a_monkey: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(workstation, "up", lambda name, volume: pytest.fail("It ran."))
+    arguments = ["--scene", str(scene_with_a_monkey), "--project", str(film)]
+
+    status = main(["up", "--name", "bert", *arguments])
+
+    captured = capsys.readouterr()
+    assert status == 1
+    assert captured.out == ""
+    assert captured.err == (
+        f"bcloud up: {scene_with_a_monkey} is not in the project folder {film}. The "
+        "project folder is the folder the scene file is in, or a folder above that "
+        "one. No workstation was started.\n"
+    )
+    assert sandbox_for_scenes.filesystem.copied == []
 
 
 def test_up_command_without_a_scene_opens_none(
@@ -1277,8 +2104,11 @@ def test_workstation_that_was_started_without_a_volume_says_how_to_get_one(
 
 
 def test_snapshot_of_a_workstation_goes_into_no_storage_but_a_modal_volume(
-    sandbox: SandboxOnThisMachine, tmp_path: Path
+    sandbox: SandboxOnThisMachine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("MODAL_TOKEN_ID", "ak-of-this-machine")
+    monkeypatch.setenv("MODAL_TOKEN_SECRET", "as-of-this-machine")
+
     with pytest.raises(SnapshotError) as failure:
         WorkstationBlender("bert").save_snapshot(LocalFolderStorage(tmp_path))
 
@@ -1361,6 +2191,30 @@ def test_snapshot_command_prints_the_snapshot_of_the_workstation(
     assert status == 0
     printed = json.loads(capsys.readouterr().out)
     assert read_manifest(volume, printed["snapshot_id"]).engine == printed["engine"]
+
+
+def test_snapshot_command_in_a_shell_finds_the_workstation_of_this_machine_by_itself(
+    sandbox: SandboxOnThisMachine,
+    volume: VolumeOnThisMachine,
+    machine_name_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    machine_name_file.parent.mkdir(parents=True, exist_ok=True)
+    machine_name_file.write_text("bert\n")
+    monkeypatch.setattr(workstation_blender, "token_found", lambda: True)
+    monkeypatch.setenv(PORT_VARIABLE, "1")
+    monkeypatch.delenv(WORKSTATION_VARIABLE, raising=False)
+    monkeypatch.setattr(cli, "chosen_storage", lambda setting: volume)
+
+    status = main(["snapshot"])
+
+    assert status == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert keys_of(volume) == [
+        f"snapshots/{printed['snapshot_id']}/manifest.json",
+        f"snapshots/{printed['snapshot_id']}/scene.blend",
+    ]
 
 
 def test_snapshot_command_says_on_one_line_what_went_wrong_in_the_workstation(
@@ -1472,3 +2326,43 @@ def test_blender_of_a_workstation_on_modal_opens_a_scene_takes_python_shows_and_
     assert workstation.down("bert", test_app)["state"] == "stopped"
     with pytest.raises(BlenderUnreachableError, match="No workstation named bert"):
         blender.run("result = {}")
+
+
+@pytest.mark.modal
+def test_workstation_on_modal_takes_a_scene_with_the_folder_of_its_project_and_saves_it(
+    test_app: str, modal_volume_storage: ModalVolumeStorage, film: Path
+) -> None:
+    storage = modal_volume_storage
+    workstation.up(
+        "bert", test_app, **SMALL, idle=timedelta(minutes=2), volume=storage.volume
+    )
+    blender = WorkstationBlender("bert", test_app)
+
+    opened = blender.open_scene(film / "shots" / "launch.blend", film)
+    objects = blender.run(OBJECTS_AND_FILE)
+    manifest = blender.save_snapshot(storage, project=Path(opened["project"]))
+
+    assert re.fullmatch(r"/root/scenes/[0-9a-f]{8}", opened["project"])
+    assert opened["file"] == f"{opened['project']}/shots/launch.blend"
+    assert (opened["missing_files"], opened["files_sent"], opened["not_sent"]) == (
+        [],
+        7,
+        [],
+    )
+    assert objects == {
+        "objects": ["Camera", "Cube", "Light", "Plane", "Prop"],
+        "file": opened["file"],
+    }
+    assert manifest.findings == ()
+    assert sorted(Path(file.path).name for file in manifest.files) == [
+        "metal.png",
+        "props.blend",
+        "scene.blend",
+        "screen_0001.png",
+        "screen_0002.png",
+        "screen_0003.png",
+        "screen_0004.png",
+        "wood.png",
+    ]
+    assert read_manifest(storage, manifest.snapshot_id) == manifest
+    assert workstation.down("bert", test_app)["state"] == "stopped"

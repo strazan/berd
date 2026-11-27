@@ -12,13 +12,7 @@ from mcp.types import Tool, ToolAnnotations
 
 from blendercloud import operations, workstation_tools
 from blendercloud.backends.backend_choice import backend_for
-from blendercloud.core.live_blender import (
-    NOTHING_LISTENS,
-    BlenderError,
-    BlenderUnreachableError,
-)
 from blendercloud.core.look import Mode
-from blendercloud.core.look import look as look_at_blender
 from blendercloud.core.snapshot import PreflightError
 from blendercloud.core.storage_setting import chosen_storage
 from blendercloud.operations import (
@@ -26,9 +20,7 @@ from blendercloud.operations import (
     DEFAULT_PREVIEW_SIZE,
     MAX_WAIT_SECONDS,
     PREVIEW_SIZES,
-    OperationError,
 )
-from blendercloud.workstation_blender import NO_WORKSTATION, chosen_blender
 
 LOOK_DESCRIPTION = (
     "Image of the scene that is open in Blender. Changes nothing in the scene.\n"
@@ -44,15 +36,15 @@ RUN_PYTHON_DESCRIPTION = (
     "Returns result. An error of the code comes back with its traceback."
 )
 SAVE_SNAPSHOT_DESCRIPTION = (
-    "Saves a snapshot: a packed copy of the scene that is open in Blender, "
+    "Saves a snapshot: a packed copy of the scene open in Blender, "
     "unsaved changes included. Changes nothing in the scene. Returns snapshot_id, "
     "frame range, resolution and the findings of a check of the scene.\n"
-    "When the check finds an error, nothing is saved and the error lists the "
-    "findings. force saves the snapshot anyway.\n"
+    "When it finds an error, nothing is saved and the error lists the "
+    "findings. force saves anyway.\n"
     "project: a folder. Files the scene uses from outside it are listed as warnings."
 )
 SUBMIT_RENDER_DESCRIPTION = (
-    "Starts a job that renders every frame of a snapshot and encodes the video. "
+    "Starts a job that renders every frame of a snapshot into a video. "
     "Returns job_id at once: the job runs in the background. "
     "Call job_status to follow it."
 )
@@ -60,30 +52,31 @@ JOB_STATUS_DESCRIPTION = (
     "How far a job is: state (rendering, stitching, done, failed or cancelled), "
     "frames_done, frames_total, last_error, seconds_running, seconds_left, "
     "rendered_on (devices per frame range), estimated_seconds and estimated_cost "
-    "(whole job, dollars). Estimates are null if unknown.\n"
-    "wait_seconds: answers when state changes, or after that many seconds "
-    f"with the progress as it is then. {MAX_WAIT_SECONDS} at most."
+    "(whole job, dollars). Estimates: null if unknown.\n"
+    "wait_seconds: waits up to that many seconds for state to change. "
+    f"{MAX_WAIT_SECONDS} at most."
 )
 FETCH_PREVIEW_FRAME_DESCRIPTION = (
-    "One rendered frame of a job as an image, also while the job is rendering.\n"
-    "frame: the last frame rendered so far, unless given.\n"
-    f"size: longer side of the image at most, {PREVIEW_SIZES[0]} to "
+    "One rendered frame of a job as an image, also while it renders.\n"
+    "frame: the last one rendered, unless given.\n"
+    f"size: its longer side at most, {PREVIEW_SIZES[0]} to "
     f"{PREVIEW_SIZES[-1]} pixels."
 )
 FETCH_VIDEO_DESCRIPTION = (
     "Link to the video of a job that is done, with its size in bytes, "
-    "its duration in seconds and when the link expires."
+    "duration in seconds and when the link expires."
 )
 CANCEL_JOB_DESCRIPTION = (
-    "Stops a job for good and returns its state. A job that has ended stays as it is."
+    "Stops a job for good and returns its state. An ended job stays as it is."
 )
 START_WORKSTATION_DESCRIPTION = (
-    "Starts a Blender on Modal for a machine that has none, or finds the one it "
+    "Starts a Blender on Modal for a machine with none, or finds the one it "
     "started. look, run_python and save_snapshot then use it. Costs "
     f"about ${workstation_tools.dollars_an_hour():.2f} an hour until "
     f"stop_workstation; ends after {workstation_tools.idle_minutes()} idle "
     "minutes.\n"
     "scene: a .blend file on this machine to open in it.\n"
+    "project: its project's folder. Files the scene uses in it are sent too.\n"
     'While state is "starting", call again.'
 )
 STOP_WORKSTATION_DESCRIPTION = (
@@ -141,27 +134,16 @@ def on_a_thread[**P, T](work: Callable[P, T]) -> Callable[P, Awaitable[T]]:
     return tool
 
 
-def with_a_way_to_a_blender[**P, T](work: Callable[P, T]) -> Callable[P, T]:
-    @functools.wraps(work)
-    def tool(*arguments: P.args, **options: P.kwargs) -> T:
-        try:
-            return work(*arguments, **options)
-        except BlenderUnreachableError as error:
-            told = str(error)
-            if told.startswith(NOTHING_LISTENS):
-                raise OperationError(told + NO_BLENDER_ON_THIS_MACHINE) from error
-            if told.startswith(NO_WORKSTATION):
-                raise OperationError(told + NO_WORKSTATION_ANY_MORE) from error
-            raise
-
-    return tool
+with_a_way_to_a_blender = operations.naming_a_way_to_a_blender(
+    NO_BLENDER_ON_THIS_MACHINE, NO_WORKSTATION_ANY_MORE
+)
 
 
 @server.tool(description=LOOK_DESCRIPTION, annotations=READS)
 @on_a_thread
 @with_a_way_to_a_blender
 def look(mode: Mode) -> Image:
-    return Image(data=look_at_blender(mode, chosen_blender()).image, format="jpeg")
+    return Image(data=operations.look(mode).image, format="jpeg")
 
 
 @server.tool(
@@ -170,11 +152,7 @@ def look(mode: Mode) -> Image:
 @on_a_thread
 @with_a_way_to_a_blender
 def run_python(code: str) -> dict[str, Any]:
-    try:
-        return {"result": chosen_blender().run(code)}
-    except BlenderError as error:
-        traceback = "\n".join(getattr(error, "__notes__", [])).strip()
-        raise OperationError(traceback or str(error)) from error
+    return operations.run_python(code)
 
 
 @server.tool(
@@ -251,8 +229,9 @@ def cancel_job(job_id: str) -> dict[str, Any]:
     structured_output=False,
 )
 @on_a_thread
-def start_workstation(scene: str = "") -> dict[str, Any]:
-    return workstation_tools.start(Path(scene).expanduser() if scene else None)
+def start_workstation(scene: str = "", project: str = "") -> dict[str, Any]:
+    here = [Path(path).expanduser() if path else None for path in (scene, project)]
+    return workstation_tools.start(*here)
 
 
 @server.tool(

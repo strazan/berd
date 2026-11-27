@@ -35,6 +35,7 @@ from blendercloud.core.job import (
     job_prefix,
     video_key,
 )
+from blendercloud.core.modal_sign_in import NO_TOKEN, TOKEN_REFUSED
 from blendercloud.core.modal_storage import (
     LINKS_FUNCTION,
     SIGNING_KEY,
@@ -114,13 +115,6 @@ for work in (
         print(error)
 sys.exit(main(["status", "abc", "--storage", "modal://renders"]))
 """
-NEEDS_A_TOKEN = (
-    "Modal did not accept the request: Token missing. Could not authenticate client. "
-    "If you have token credentials, see modal.com/docs/sdk/py/latest/config for setup "
-    "help. If you are a new user, register an account at modal.com, then run "
-    "`modal token new`. A storage in a Modal Volume needs a token of Modal: set "
-    "MODAL_TOKEN_ID and MODAL_TOKEN_SECRET, or run `modal token new`."
-)
 
 
 def gray_png() -> bytes:
@@ -322,8 +316,10 @@ def test_file_to_put_is_looked_at_only_after_modal_took_the_token(
     monkeypatch.setenv("HOME", str(tmp_path))
     storage = ModalVolumeStorage("renders")
 
-    with pytest.raises(ModalStorageError, match="needs a token of Modal"):
+    with pytest.raises(ModalStorageError) as refused:
         storage.put_file("jobs/a/video/render.mp4", tmp_path / "not-there.mp4")
+
+    assert str(refused.value) == NO_TOKEN
 
 
 def test_without_a_token_each_operation_and_a_command_say_how_to_give_one(
@@ -345,8 +341,8 @@ def test_without_a_token_each_operation_and_a_command_say_how_to_give_one(
         timeout=WAIT_SECONDS,
     )
 
-    assert completed.stdout.splitlines() == [NEEDS_A_TOKEN] * 7
-    assert completed.stderr == f"bcloud status: {NEEDS_A_TOKEN}\n"
+    assert completed.stdout.splitlines() == [NO_TOKEN] * 7
+    assert completed.stderr == f"bcloud status: {NO_TOKEN}\n"
     assert completed.returncode == 1
     assert sorted(path.name for path in tmp_path.iterdir()) == ["source.bin"]
 
@@ -366,11 +362,9 @@ def test_token_that_modal_does_not_know_is_told_in_one_line(tmp_path: Path) -> N
         timeout=WAIT_SECONDS,
     )
 
-    assert completed.stderr == (
-        "bcloud status: Modal did not accept the request: Token not found. "
-        "A storage in a Modal Volume needs a token of Modal: set MODAL_TOKEN_ID and "
-        "MODAL_TOKEN_SECRET, or run `modal token new`.\n"
-    )
+    refused = f"bcloud status: {TOKEN_REFUSED} Modal said: Token not found"
+    assert completed.stderr.startswith(refused)
+    assert completed.stderr.count("\n") == 1
     assert completed.returncode == 1
 
 
