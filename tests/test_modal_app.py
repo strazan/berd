@@ -1062,6 +1062,7 @@ def test_stamp_of_the_app_is_the_version_of_the_package_and_the_blenders_it_rend
         "blender-versions": "_".join(
             sorted(blender.version for blender in pinned_blenders(WORKER_PLATFORM))
         ),
+        "blendercloud-source": modal_app.source_fingerprint(),
     }
 
     monkeypatch.setattr(modal_app, "version", lambda package: "0.2.0rc1+checkout.7")
@@ -1072,10 +1073,79 @@ def test_stamp_of_the_app_is_the_version_of_the_package_and_the_blenders_it_rend
     assert stamped == {
         "blendercloud-version": "0.2.0rc1",
         "blender-versions": "5.2.5_5.3.0",
+        "blendercloud-source": modal_app.source_fingerprint(),
     }
     assert all(
         TAG_MODAL_TAKES.fullmatch(text) for tag in stamped.items() for text in tag
     )
+
+
+def package_in(folder: Path, files: dict[str, str]) -> Path:
+    for name, content in files.items():
+        path = folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    return folder
+
+
+SOURCE = {"cli.py": "print(1)", "locks/versions.toml": "[blender]", "core/job.py": ""}
+
+
+def test_fingerprint_of_the_source_is_the_same_for_the_same_code_and_pins(
+    tmp_path: Path,
+) -> None:
+    here = package_in(tmp_path / "here", SOURCE)
+    there = package_in(tmp_path / "there", dict(reversed(SOURCE.items())))
+    package_in(
+        there,
+        {
+            "__pycache__/cli.cpython-313.pyc": "compiled",
+            "core/__pycache__/job.py": "left by a tool",
+            "agent/skill.md": "text",
+            ".DS_Store": "of a Mac",
+        },
+    )
+
+    assert modal_app.source_fingerprint(here) == modal_app.source_fingerprint(there)
+    assert TAG_MODAL_TAKES.fullmatch(modal_app.source_fingerprint(here))
+    assert len(modal_app.source_fingerprint()) == 16
+    assert modal_app.source_fingerprint() == modal_app.source_fingerprint()
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"cli.py": "print(2)"},
+        {"locks/versions.toml": "[blender]\nversion = 1"},
+        {"core/new.py": ""},
+    ],
+    ids=["code", "pins", "new module"],
+)
+def test_fingerprint_of_the_source_changes_with_the_code_and_with_the_pins(
+    tmp_path: Path, changed: dict[str, str]
+) -> None:
+    before = package_in(tmp_path / "before", SOURCE)
+    after = package_in(tmp_path / "after", {**SOURCE, **changed})
+
+    assert modal_app.source_fingerprint(before) != modal_app.source_fingerprint(after)
+
+
+def test_fingerprint_of_the_source_changes_with_a_requirement_of_the_images(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = package_in(tmp_path / "package", SOURCE)
+    before = modal_app.source_fingerprint(package)
+
+    monkeypatch.setattr(modal_app, "version", lambda name: "99.0")
+
+    assert modal_app.source_fingerprint(package) != before
+
+
+def test_moving_a_file_of_the_source_changes_the_fingerprint(tmp_path: Path) -> None:
+    before = package_in(tmp_path / "before", {"a.py": "one", "b.py": ""})
+    after = package_in(tmp_path / "after", {"a.py": "", "b.py": "one"})
+
+    assert modal_app.source_fingerprint(before) != modal_app.source_fingerprint(after)
 
 
 def git(*arguments: str, folder: Path | None = None) -> subprocess.CompletedProcess:
