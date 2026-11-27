@@ -3,8 +3,10 @@ import re
 import shutil
 import sys
 import tarfile
+import urllib.request
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import certifi
 import pytest
@@ -187,6 +189,20 @@ def test_pinned_build_is_the_one_of_this_platform_with_more_than_one_source(
     assert len(build.urls) > 1
 
 
+def test_pinned_build_is_the_first_one_the_lock_has_for_this_platform(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first, second = (
+        PinnedBlender(version, f"blender-{version}.tar.xz", WRONG_SHA256, ())
+        for version in ("5.2.5", "5.1.0")
+    )
+    monkeypatch.setattr(
+        blender_executable, "pinned_blenders", lambda _: [first, second]
+    )
+
+    assert blender_executable.pinned_build() == first
+
+
 def test_platform_without_a_pinned_build_is_told_to_bring_its_own_blender(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -217,12 +233,27 @@ def test_blender_is_installed_under_the_data_folder_of_the_user(
     assert unset == empty
 
 
-def test_downloads_trust_the_certificate_authorities_of_certifi() -> None:
+def test_downloads_trust_the_certificate_authorities_of_certifi(
+    tmp_path: Path, source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     shipped = Path(certifi.where()).read_text().count("BEGIN CERTIFICATE")
+    trusted: list[int] = []
+    open_address = urllib.request.urlopen
 
-    trusted = blender_executable.certificate_authorities().cert_store_stats()
+    def recording(url: str, **options: Any) -> Any:
+        trusted.append(options["context"].cert_store_stats()["x509_ca"])
+        return open_address(url, **options)
 
-    assert trusted["x509_ca"] >= shipped > 0
+    monkeypatch.setattr(urllib.request, "urlopen", recording)
+
+    blender_executable.download(
+        [source.as_uri()],
+        blender_executable.sha256_of(source),
+        tmp_path / "downloaded.bin",
+    )
+
+    assert len(trusted) == 1
+    assert trusted[0] >= shipped > 0
 
 
 def test_download_skips_sources_that_fail_or_differ_from_the_pin(
