@@ -14,6 +14,7 @@ import pytest
 
 from blendercloud.core.job import (
     NO_GPU,
+    SET_TO_THE_GPU,
     Chunk,
     Device,
     JobError,
@@ -93,10 +94,14 @@ import json
 import sys
 from pathlib import Path
 
-output, *frames = sys.argv[sys.argv.index("--") + 3 :]
+arguments = sys.argv[sys.argv.index("--") + 1 :]
+if arguments[0] == "--gpu-backend":
+    del arguments[:2]
+output, *frames = arguments[2:]
 Path(output).mkdir()
-for frame in frames:
-    sys.stdout.write({{log!r}})
+logs = {{logs!r}}
+for index, frame in enumerate(frames):
+    sys.stdout.write(logs[min(index, len(logs) - 1)])
     image = Path(output) / f"{{{{frame}}}}.png"
     image.write_bytes(bytes.fromhex("{ONE_PIXEL_PNG.hex()}"))
     rendered = {{{{
@@ -124,6 +129,26 @@ GPU_AND_CPU = """\
                             | Denoising on: NVIDIA RTX PRO 6000 (OptiX) [CUDA_NVIDIA RTX PRO 6000_0000:01:00_OptiX]
                             |                   Hardware Ray-Tracing: On
 """
+MODAL_ON_OPTIX = """\
+00:02.811  cycles           | Rendering in main loop is done in 1.79681 seconds.
+00:02.811  cycles           | Full path tracing report:
+                            |
+                            | Path tracing on: NVIDIA RTX PRO 6000 Blackwell Server Edition (OptiX) [CUDA_NVIDIA RTX PRO 6000 Blackwell Server Edition_0000:0a:00_OptiX]
+                            |                      Hardware Ray-Tracing: Off
+                            |
+                            | Denoising on: NVIDIA RTX PRO 6000 Blackwell Server Edition (OptiX) [CUDA_NVIDIA RTX PRO 6000 Blackwell Server Edition_0000:0a:00_OptiX]
+                            |                   Hardware Ray-Tracing: Off
+                            |
+                            | Render Scheduler Summary
+"""
+ON_CUDA = """\
+00:02.811  cycles           | Full path tracing report:
+                            |
+                            | Path tracing on: NVIDIA RTX PRO 6000 Blackwell Server Edition (CUDA) [CUDA_NVIDIA RTX PRO 6000 Blackwell Server Edition_0000:0a:00]
+                            |                      Hardware Ray-Tracing: Off
+"""
+NO_DEVICE_REPORTED = "00:02.811  cycles           | Total render time: 2.46766\n"
+MODAL_GPU = Device("OPTIX", "NVIDIA RTX PRO 6000 Blackwell Server Edition")
 METAL_GPU = Device("METAL", "Apple M5 Max (GPU - 32 cores)")
 RENDERS_ON_THE_GPU_AND_THEN_ON_THE_CPU = f"""#!{sys.executable}
 import json
@@ -217,11 +242,12 @@ def renders_until_its_frame_is_stored(
 
 
 @pytest.fixture
-def stand_in_that_prints(tmp_path: Path) -> Callable[[str, str | None], Path]:
-    def stand_in(log: str, scene_device: str | None) -> Path:
+def stand_in_that_prints(tmp_path: Path) -> Callable[..., Path]:
+    def stand_in(*logs: str) -> Path:
+        *logs, scene_device = logs
         path = tmp_path / "blender-that-prints"
         path.write_text(
-            PRINTS_A_LOG_FOR_EACH_FRAME.format(log=log, scene_device=scene_device)
+            PRINTS_A_LOG_FOR_EACH_FRAME.format(logs=logs, scene_device=scene_device)
         )
         path.chmod(0o755)
         return path
@@ -663,7 +689,7 @@ def test_chunk_records_the_device_cycles_rendered_its_frames_on(
 
 
 def test_record_names_the_gpu_as_cycles_reports_it_on_a_mac(
-    storage: Storage, stand_in_that_prints: Callable[[str, str | None], Path]
+    storage: Storage, stand_in_that_prints: Callable[..., Path]
 ) -> None:
     mac = stand_in_that_prints(MAC_ON_METAL, "GPU")
 
@@ -673,7 +699,7 @@ def test_record_names_the_gpu_as_cycles_reports_it_on_a_mac(
 
 
 def test_record_tells_the_cpu_render_of_a_gpu_scene_as_the_mac_logged_it(
-    storage: Storage, stand_in_that_prints: Callable[[str, str | None], Path]
+    storage: Storage, stand_in_that_prints: Callable[..., Path]
 ) -> None:
     mac = stand_in_that_prints(MAC_ON_THE_CPU, "GPU")
 
@@ -685,7 +711,7 @@ def test_record_tells_the_cpu_render_of_a_gpu_scene_as_the_mac_logged_it(
 
 
 def test_record_names_every_device_that_path_traced_and_not_the_denoiser(
-    storage: Storage, stand_in_that_prints: Callable[[str, str | None], Path]
+    storage: Storage, stand_in_that_prints: Callable[..., Path]
 ) -> None:
     render_chunk(
         storage, JOB_ID, Chunk(1, 2), blender=stand_in_that_prints(GPU_AND_CPU, "GPU")
@@ -698,7 +724,7 @@ def test_record_names_every_device_that_path_traced_and_not_the_denoiser(
 def test_record_is_stored_once_and_before_the_first_frame(
     storage_root: Path,
     storage: Storage,
-    stand_in_that_prints: Callable[[str, str | None], Path],
+    stand_in_that_prints: Callable[..., Path],
 ) -> None:
     telling = TellsWhatItWrites(storage_root)
 
@@ -712,7 +738,7 @@ def test_record_is_stored_once_and_before_the_first_frame(
 
 
 def test_chunk_whose_blender_reports_no_cycles_device_gets_no_record(
-    storage: Storage, stand_in_that_prints: Callable[[str, str | None], Path]
+    storage: Storage, stand_in_that_prints: Callable[..., Path]
 ) -> None:
     other_engine = stand_in_that_prints("Fra:1 Mem:9.63M | Rendering\n", None)
 
@@ -735,3 +761,95 @@ def test_each_frame_is_reported_with_the_devices_of_its_own_render(
         (1, Path("1.png"), "GPU", [METAL_GPU]),
         (2, Path("2.png"), "GPU", [Device("CPU", "Apple M5 Max")]),
     ]
+
+
+def test_job_with_a_gpu_stores_the_frames_optix_rendered_as_modal_logged_them(
+    storage: Storage, stand_in_that_prints: Callable[..., Path]
+) -> None:
+    on_modal = stand_in_that_prints(MODAL_ON_OPTIX, "GPU")
+
+    rendered = render_chunk(
+        storage, JOB_ID, Chunk(1, 4), blender=on_modal, gpu_backend="OPTIX"
+    )
+
+    assert rendered == [1, 2, 3, 4]
+    assert device_records(storage) == [RenderedOn(1, 4, "GPU", [MODAL_GPU], None)]
+
+
+def test_record_of_a_job_with_a_gpu_says_that_a_scene_on_the_cpu_rendered_on_the_gpu(
+    storage: Storage, stand_in_that_prints: Callable[..., Path]
+) -> None:
+    on_modal = stand_in_that_prints(MODAL_ON_OPTIX, "CPU")
+
+    render_chunk(storage, JOB_ID, Chunk(1, 4), blender=on_modal, gpu_backend="OPTIX")
+
+    assert device_records(storage) == [
+        RenderedOn(1, 4, "CPU", [MODAL_GPU], SET_TO_THE_GPU)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("log", "rendered_on"),
+    [
+        (ON_CUDA, 'CUDA "NVIDIA RTX PRO 6000 Blackwell Server Edition"'),
+        (MAC_ON_THE_CPU, 'CPU "Apple M5 Max"'),
+        (NO_DEVICE_REPORTED, "a device it did not report"),
+    ],
+    ids=["cuda", "cpu", "no-report"],
+)
+def test_job_with_a_gpu_stores_no_frame_that_optix_did_not_render(
+    storage: Storage,
+    stand_in_that_prints: Callable[..., Path],
+    log: str,
+    rendered_on: str,
+) -> None:
+    without_optix = stand_in_that_prints(log, "GPU")
+
+    with pytest.raises(RenderError) as refusal:
+        render_chunk(
+            storage, JOB_ID, Chunk(1, 4), blender=without_optix, gpu_backend="OPTIX"
+        )
+
+    assert str(refusal.value) == (
+        "The job renders on a GPU with OPTIX, and Cycles rendered frame 1 on "
+        f"{rendered_on}. The frame is not stored."
+    )
+    assert keys(storage.list(job_prefix(JOB_ID))) == [spec_key(JOB_ID)]
+
+
+def test_job_without_a_gpu_stores_what_any_device_rendered(
+    storage: Storage, stand_in_that_prints: Callable[..., Path]
+) -> None:
+    on_cuda = stand_in_that_prints(ON_CUDA, "GPU")
+
+    assert render_chunk(storage, JOB_ID, Chunk(1, 2), blender=on_cuda) == [1, 2]
+
+    (record,) = device_records(storage)
+    assert [device.type for device in record.devices] == ["CUDA"]
+
+
+def test_job_with_a_gpu_stores_the_frames_of_another_engine_than_cycles(
+    storage: Storage, stand_in_that_prints: Callable[..., Path]
+) -> None:
+    other_engine = stand_in_that_prints("Fra:1 Mem:9.63M | Rendering\n", None)
+
+    rendered = render_chunk(
+        storage, JOB_ID, Chunk(1, 2), blender=other_engine, gpu_backend="OPTIX"
+    )
+
+    assert rendered == [1, 2]
+    assert keys(storage.list(devices_prefix(JOB_ID))) == []
+
+
+def test_job_with_a_gpu_stops_at_the_first_frame_that_optix_did_not_render(
+    storage: Storage, stand_in_that_prints: Callable[..., Path]
+) -> None:
+    loses_its_gpu = stand_in_that_prints(MODAL_ON_OPTIX, MAC_ON_THE_CPU, "GPU")
+
+    with pytest.raises(RenderError, match="Cycles rendered frame 2 on CPU"):
+        render_chunk(
+            storage, JOB_ID, Chunk(1, 4), blender=loses_its_gpu, gpu_backend="OPTIX"
+        )
+
+    assert keys(storage.list(frames_prefix(JOB_ID))) == [frame_key(JOB_ID, 1)]
+    assert device_records(storage) == [RenderedOn(1, 4, "GPU", [MODAL_GPU], None)]

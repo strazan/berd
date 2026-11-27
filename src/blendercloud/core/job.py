@@ -21,6 +21,10 @@ NO_GPU = (
     "The scene is set to GPU compute, but Cycles had no GPU to use "
     "and rendered on the CPU."
 )
+SET_TO_THE_GPU = (
+    "The scene is set to the CPU, and the job was given a GPU, "
+    "so it rendered on the GPU."
+)
 NO_TIME = timedelta()
 
 
@@ -234,13 +238,21 @@ def devices_prefix(job_id: str) -> str:
 
 
 def device_record(scene_device: str, devices: Sequence[Device]) -> bytes:
-    on_the_cpu = all(device.type == CPU for device in devices)
     record = {
         "scene_device": scene_device,
         "devices": [asdict(device) for device in devices],
-        "note": NO_GPU if scene_device == GPU_COMPUTE and on_the_cpu else None,
+        "note": device_note(scene_device, devices),
     }
     return (json.dumps(record, indent=2) + "\n").encode()
+
+
+def device_note(scene_device: str, devices: Sequence[Device]) -> str | None:
+    on_the_cpu = all(device.type == CPU for device in devices)
+    if scene_device == GPU_COMPUTE and on_the_cpu:
+        return NO_GPU
+    if scene_device == CPU and not on_the_cpu:
+        return SET_TO_THE_GPU
+    return None
 
 
 def device_record_key(job_id: str, chunk: Chunk, record: bytes) -> str:

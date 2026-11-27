@@ -72,6 +72,7 @@ def render_chunk(
     ended_by: Collection[str] = (),
     on_clock: Callable[[], object] | None = None,
     every: float = CLOCK_SECONDS,
+    gpu_backend: str | None = None,
 ) -> list[int]:
     spec = JobSpec.from_json(storage.get(spec_key(job_id)))
     if not (
@@ -101,6 +102,8 @@ def render_chunk(
     def store(
         frame: int, image: Path, scene_device: str | None, devices: Sequence[Device]
     ) -> None:
+        if gpu_backend and scene_device:
+            require_backend(gpu_backend, frame, devices)
         if not stored and devices:
             record = device_record(scene_device, devices)
             storage.put(device_record_key(job_id, chunk, record), record)
@@ -127,6 +130,7 @@ def render_chunk(
                 "--python",
                 str(RENDER_SCRIPT),
                 "--",
+                *(["--gpu-backend", gpu_backend] if gpu_backend else []),
                 spec.blender_version,
                 str(scene),
                 str(Path(directory) / "frames"),
@@ -141,6 +145,16 @@ def render_chunk(
             f"Blender finished after frames {stored}, it was asked for {frames}"
         )
     return stored
+
+
+def require_backend(backend: str, frame: int, devices: Sequence[Device]) -> None:
+    if any(device.type == backend for device in devices):
+        return
+    rendered_on = ", ".join(f'{device.type} "{device.name}"' for device in devices)
+    raise RenderError(
+        f"The job renders on a GPU with {backend}, and Cycles rendered frame {frame} "
+        f"on {rendered_on or 'a device it did not report'}. The frame is not stored."
+    )
 
 
 class Tick:
