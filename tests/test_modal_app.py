@@ -689,6 +689,18 @@ def test_job_process_given_a_gpu_asks_the_worker_for_it(
     assert len(worker.with_those_options.calls) == 2
 
 
+def test_job_process_takes_the_gpu_of_the_job_when_it_is_given_none(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    worker = WorkerStandIn([[], []])
+    job_id = open_job(storage, replace(spec, gpu=GPU))
+
+    run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+
+    assert worker.asked_for == [{"gpu": GPU, "volumes": {}}]
+    assert worker.with_those_options.told_gpu_backends == ["OPTIX", "OPTIX"]
+
+
 def test_chunks_of_a_job_with_a_gpu_are_told_to_render_with_optix_and_others_nothing(
     storage: CountsListings, spec: JobSpec
 ) -> None:

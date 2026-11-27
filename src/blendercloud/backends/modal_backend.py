@@ -280,7 +280,9 @@ class ModalBackend:
         return storages_named(registers_of(self.app)[1])
 
     def _with_limits(self, job: JobSpec) -> JobSpec:
-        return replace(job, max_workers=self.max_workers, max_cost=self.max_cost)
+        return replace(
+            job, max_workers=self.max_workers, max_cost=self.max_cost, gpu=self.gpu
+        )
 
     def _look_up(self, function: str, missing: str) -> None:
         try:
