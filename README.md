@@ -79,7 +79,7 @@ The storage decides it, and nothing else does.
 
 ### As MCP tools
 
-`bcloud mcp` serves the same operations to an AI client as tools, next to [`look`](agent/README.md#look), so a client without a shell can render too. Each tool calls the function its command calls.
+`bcloud mcp` serves the same operations to an AI client as tools, next to [`look`](agent/README.md#look) and [`run_python`](#run_python), so a client without a shell can render too. Each tool calls the function its command calls.
 
 | Tool | Command | Arguments | Returns |
 | --- | --- | --- | --- |
@@ -93,12 +93,35 @@ The storage decides it, and nothing else does.
 - **No tool waits for a render.** `submit_render` returns the job id, and the job goes on in the background, also after the client has closed the server. The client calls `job_status` to see how far it is.
 - **`job_status` can wait, for 30 seconds at most.** With `wait_seconds` it answers when the state of the job changes, and otherwise after that many seconds, with the frames done as they are then. A frame that gets done does not end the wait, so a client follows a job with one call per half minute, also a client without a shell. A job that has ended is answered at once. The most is 30 seconds because an AI client gives up on a tool call that takes too long: the shortest such limit found for Cursor, Claude Desktop and Claude Code is 60 seconds, and the wait stays at half of it. A longer wait is refused. Without `wait_seconds` the tool answers at once, as before.
 - **Errors.** A tool that cannot do its work returns an error with the reason its command prints, such as `Error executing tool submit_render: Blender was not found as 'blender'. Set BLENDERCLOUD_BLENDER to the Blender executable. Without that setting, bcloud takes the Blender that `bcloud blender install` installs.` When the pre-flight check finds an error, `save_snapshot` saves nothing and returns every finding on a line of its own. Its `force` argument saves the snapshot anyway.
-- **Settings.** The server takes no options. It reads `BLENDERCLOUD_STORAGE`, `BLENDERCLOUD_BLENDER`, `BLENDERCLOUD_FFMPEG` and `BLENDER_MCP_PORT` from its environment and falls back to the defaults of the commands. So it renders with the Blender that `bcloud blender install` installed when nothing names another one. With a Modal token it keeps the files on Modal and `submit_render` renders there, unless `BLENDERCLOUD_STORAGE` names a folder; see [Where a job renders](#where-a-job-renders). An AI client starts the server with the environment its configuration gives it, which is not the one of a shell: the token has to be in the env block of the server there, or in `~/.modal.toml`.
+- **Settings.** The server takes one option, [`--workstation`](#the-blender-of-a-workstation-as-the-blender-of-bcloud-mcp). It reads `BLENDERCLOUD_STORAGE`, `BLENDERCLOUD_BLENDER`, `BLENDERCLOUD_FFMPEG`, `BLENDER_MCP_PORT` and `BLENDERCLOUD_WORKSTATION` from its environment and falls back to the defaults of the commands. So it renders with the Blender that `bcloud blender install` installed when nothing names another one. With a Modal token it keeps the files on Modal and `submit_render` renders there, unless `BLENDERCLOUD_STORAGE` names a folder; see [Where a job renders](#where-a-job-renders). An AI client starts the server with the environment its configuration gives it, which is not the one of a shell: the token has to be in the env block of the server there, or in `~/.modal.toml`.
 - **Version.** The server tells a client the version of the `blendercloud` package it runs from, as the version of the server `blendercloud`. A client that shows the versions of its servers shows which `bcloud` answers.
 - **Where the files are.** The tools run on the machine `bcloud mcp` runs on. With a storage folder, the link of `fetch_video` is a `file://` address on that machine. With a Modal Volume it is an `https://` address that opens anywhere.
-- **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job` as destructive.
-- **Size.** The definitions of all seven tools together stay under 4,000 characters, so they cost a client little context. A test fails when they grow past that. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
+- **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job` and `run_python` as destructive.
+- **Size.** The definitions of all eight tools together stay under 4,000 characters, so they cost a client little context. A test fails when they grow past that. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
 - **Order.** [The render-flow skill](agent/README.md#render-flow) teaches an agent which tool to call when, from the open scene to the video. [`bcloud skills`](agent/README.md#installing-the-rule-and-the-skills) installs it for Cursor, Claude Code and Claude Desktop.
+
+### `run_python`
+
+`run_python` runs Python in the Blender that `look` looks at. It is how an agent changes the scene with `bcloud mcp` alone, without the Blender MCP server next to it.
+
+| Argument | |
+| --- | --- |
+| `code` | Python, run in Blender with `bpy` at hand. What it puts in the dict `result` comes back, so the values must be ones JSON has |
+
+```python
+import bpy
+
+bpy.data.objects["Cube"].location.z = 2.5
+result = {"z": bpy.data.objects["Cube"].location.z}
+```
+
+returns `{"result": {"z": 2.5}}`.
+
+- **Which Blender.** The one on port `BLENDER_MCP_PORT` of the machine `bcloud mcp` runs on, through the MCP add-on that listens there, or the Blender of [the workstation](#the-blender-of-a-workstation-as-the-blender-of-bcloud-mcp) that `--workstation` names.
+- **It can do whatever Blender's Python can:** change and delete what is in the scene, read and write files of the machine Blender runs on, and use its network. Nothing checks the code. So the tool is marked as destructive and as reaching outside (`destructiveHint` and `openWorldHint`), and as neither read-only nor idempotent: a client that asks its user before such a tool runs keeps asking for this one. Leave that question on. Code that came out of a file or a web page an agent has read is code a stranger wrote.
+- **Errors.** When the code raises, the tool returns an error with Blender's traceback, whose last lines name the line of `code` and the exception. What the code changed before it raised stays changed.
+- **One at a time.** Blender runs one piece of code at a time, on its main thread, and its window does not react meanwhile. A second call waits for the first.
+- **No command.** `bcloud` has no command that does the same.
 
 ## Installing Blender
 
@@ -285,7 +308,7 @@ bcloud-worker render-chunk --job <job id> --start 1 --end 8
 bcloud-worker stitch --job <job id>
 ```
 
-`render-chunk` renders the frames of the range that storage does not hold yet, in one Blender process, and stores each as `jobs/<job id>/frames/frame_0001.png` as soon as it is rendered. Running it again, or twice at once, is harmless. It refuses a Blender other than the version the job names, and it does not run scripts embedded in the scene.
+`render-chunk` renders the frames of the range that storage does not hold yet, in one Blender process, and stores each as `jobs/<job id>/frames/frame_0001.png` as soon as it is rendered. Running it again, or twice at once, is harmless. It refuses a Blender other than the version the job names, and it does not run scripts embedded in the scene. It refuses a job that is cancelled, one that has `jobs/<job id>/cancelled` in storage: it starts no Blender then and exits 1. A cancel that comes while it renders does not stop it; stopping work in progress is up to the backend that started it.
 
 `stitch` checks that every frame of the job is a complete PNG of the same size, then encodes them with ffmpeg into `jobs/<job id>/video/render.mp4` (H.264) at the frame rate of the job. If a frame is missing or bad it writes the reason to `jobs/<job id>/error.txt` and writes no video.
 
@@ -320,7 +343,7 @@ backend.cancel(job_id)
 ```
 
 - A chunk or a stitch that fails or takes too long is stopped and tried again, `attempts` times in all (default 3). After that the reason is written to `jobs/<job id>/error.txt` and the job is `failed`. The time allowed is `frame_timeout` for each frame of a chunk and `stitch_timeout` for the stitch (default one hour each).
-- `cancel` takes effect at once and for good: a cancelled job never becomes `done`. The work in progress is stopped within about a second.
+- `cancel` takes effect at once and for good: a cancelled job never becomes `done`. The work in progress is stopped within about a second, and a chunk that starts after the cancel renders nothing.
 - Jobs do not queue. Two jobs submitted together render at the same time.
 
 ### The Modal app
@@ -459,7 +482,22 @@ bcloud down
   - A link cannot be withdrawn while the workstation runs. `bcloud down` ends every link; the next workstation has a new address and new passwords.
 - **Errors.** Without a token, or when Modal refuses, the commands print `bcloud up: <reason>` on one line and exit 1. When Blender does not open its window within 120 seconds, `bcloud up` stops the workstation and says where Modal keeps its output.
 - **What runs in it.** The pinned Blender of the [worker image](#the-modal-app) on a virtual display of 1920x1080 (Xvfb), `x11vnc` showing that display to the machine itself, and `websockify` serving the noVNC page and the screen on port 6080. Blender draws with the CPU. It runs `python_socket.py` of the package, which takes Python on port 9876 of the machine itself and runs it in Blender, in the wire format of the Blender Lab add-on, so `LiveBlender` talks to it inside the workstation. `bcloud up` returns once the window is laid out and both ports answer. The package is in the image as on a worker. The first `bcloud up` builds the image on Modal; with the worker image already built that took 34 s, and a start after that 9 s.
-- **Not there yet:** a way for `bcloud mcp` to reach that Blender from outside, a way to move a scene in or out, a GPU. The sandbox mounts no storage, so a scene made in it ends with it.
+- **Not there yet:** a way to move a scene in or out, a GPU. The sandbox mounts no storage, so a scene made in it ends with it.
+
+### The Blender of a workstation as the Blender of `bcloud mcp`
+
+```bash
+bcloud mcp --workstation workstation
+```
+
+With `--workstation NAME`, or with `BLENDERCLOUD_WORKSTATION=NAME` in its environment, `bcloud mcp` talks to the Blender of that workstation instead of a Blender on its own machine. [`look`](agent/README.md#look) then shows the scene that is open in the workstation. `bcloud up` and `bcloud down` take the same variable as the default of `--name`, so one setting names the workstation for all three.
+
+- **How it gets there.** `bcloud mcp` stays on the user's machine, with the Modal token. For each call it runs a command in the sandbox through Modal (`Sandbox.exec`): `python -m blendercloud.in_workstation`, which hands the Python to Blender on port 9876 of the sandbox and prints the answer as one line of JSON. The image of a look is read back with `cat`. The sandbox opens no port for this and never gets the token.
+- **It counts as use.** A command that runs in the workstation keeps it from ending as idle. The 10 minutes start again after the last call.
+- **Errors.** When no workstation of that name runs, a tool returns `No workstation named <name> is running. Start it with `bcloud up --name <name>`.` An error of the Python in Blender comes back as on a local Blender, with Blender's traceback.
+- **In code.** `chosen_blender()` in `blendercloud.workstation_blender` is the one place that picks between a `WorkstationBlender` and a `LiveBlender`. Both have `run`, `script` and `read_file`, which is all `look` uses.
+
+`tests/test_workstation_blender.py` runs `WorkstationBlender` against the pinned Blender with a window on the machine of the tests, with a stand-in for the sandbox that runs each command on that machine. One test with the marker `modal` does the same against a sandbox of half a core.
 
 The start command of the sandbox is tested on the machine of the tests: `tests/test_workstation.py` runs it with a real Xvfb and the pinned Blender, with stand-ins for `x11vnc` and `websockify`, so it needs `Xvfb` on `PATH` (`sudo apt-get install xvfb`) and runs on Linux only. `bcloud up` and `bcloud down` are tested with stand-ins for Modal. Two tests carry the marker `modal`: each starts a sandbox of half a core in an app named `blendercloud-test-` and 12 hex digits, for under half a minute, and stops the app afterwards.
 

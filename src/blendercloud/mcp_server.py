@@ -12,6 +12,7 @@ from mcp.types import Tool, ToolAnnotations
 
 from blendercloud import operations
 from blendercloud.backends.backend_choice import backend_for
+from blendercloud.core.live_blender import BlenderError
 from blendercloud.core.look import Mode
 from blendercloud.core.look import look as look_at_blender
 from blendercloud.core.snapshot import PreflightError
@@ -21,7 +22,9 @@ from blendercloud.operations import (
     DEFAULT_PREVIEW_SIZE,
     MAX_WAIT_SECONDS,
     PREVIEW_SIZES,
+    OperationError,
 )
+from blendercloud.workstation_blender import chosen_blender
 
 LOOK_DESCRIPTION = (
     "Image of the scene that is open in Blender. Changes nothing in the scene.\n"
@@ -29,6 +32,12 @@ LOOK_DESCRIPTION = (
     "For layout and geometry. Needs a Blender with a window.\n"
     'mode "render": a preview render through the scene camera with Cycles, '
     "at half resolution and few samples. Takes seconds. For lighting and materials."
+)
+RUN_PYTHON_DESCRIPTION = (
+    "Runs Python in the Blender that is open, with bpy. The way to change the "
+    "scene. The code can do whatever Blender can.\n"
+    "code: puts what it has to tell in the dict result, as JSON values. "
+    "Returns result. An error of the code comes back with its traceback."
 )
 SAVE_SNAPSHOT_DESCRIPTION = (
     "Saves a snapshot: a packed copy of the scene that is open in Blender, "
@@ -71,6 +80,7 @@ DEFAULT_LINK_MINUTES = DEFAULT_LINK_LIFETIME // timedelta(minutes=1)
 READS = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 ADDS = ToolAnnotations(destructiveHint=False, openWorldHint=False)
 STOPS = ToolAnnotations(destructiveHint=True, idempotentHint=True, openWorldHint=False)
+RUNS_CODE = ToolAnnotations(destructiveHint=True, openWorldHint=True)
 
 
 class Server(FastMCP):
@@ -107,7 +117,19 @@ def on_a_thread[**P, T](work: Callable[P, T]) -> Callable[P, Awaitable[T]]:
 @server.tool(description=LOOK_DESCRIPTION, annotations=READS)
 @on_a_thread
 def look(mode: Mode) -> Image:
-    return Image(data=look_at_blender(mode).image, format="jpeg")
+    return Image(data=look_at_blender(mode, chosen_blender()).image, format="jpeg")
+
+
+@server.tool(
+    description=RUN_PYTHON_DESCRIPTION, annotations=RUNS_CODE, structured_output=False
+)
+@on_a_thread
+def run_python(code: str) -> dict[str, Any]:
+    try:
+        return {"result": chosen_blender().run(code)}
+    except BlenderError as error:
+        traceback = "\n".join(getattr(error, "__notes__", [])).strip()
+        raise OperationError(traceback or str(error)) from error
 
 
 @server.tool(

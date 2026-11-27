@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 import sys
 import tempfile
 from collections.abc import Callable, Sequence
@@ -39,6 +40,7 @@ from blendercloud.operations import (
     WAITS,
     OperationError,
 )
+from blendercloud.workstation import WORKSTATION_VARIABLE, workstation_name
 
 PREVIEW_FOLDER = "blendercloud-previews"
 WHERE_A_JOB_RENDERS = (
@@ -54,6 +56,8 @@ Verb = Callable[[argparse.Namespace], dict[str, Any]]
 
 
 def serve_mcp(options: argparse.Namespace) -> int:
+    if options.workstation:
+        os.environ[WORKSTATION_VARIABLE] = options.workstation
     mcp_server.run()
     return 0
 
@@ -263,9 +267,19 @@ def command_line() -> argparse.ArgumentParser:
         description="Render Blender scenes on cloud GPUs, driven from an AI client.",
     )
     commands = parser.add_subparsers(metavar="command", required=True)
-    commands.add_parser(
+    served = commands.add_parser(
         "mcp", help="serve the tools to an AI client as an MCP server on stdio"
-    ).set_defaults(run=serve_mcp)
+    )
+    served.add_argument(
+        "--workstation",
+        type=workstation_name,
+        metavar="NAME",
+        help=(
+            "take the Blender of this workstation on Modal instead of a Blender "
+            f"on this machine (default: ${WORKSTATION_VARIABLE})"
+        ),
+    )
+    served.set_defaults(run=serve_mcp)
     connect.add_command(commands)
     skills.add_command(commands)
     blender_executable.add_command(commands)
