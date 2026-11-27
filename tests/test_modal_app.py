@@ -43,6 +43,7 @@ from blendercloud.backends.modal_app import (
     ATTEMPTS,
     CHUNK_CPU_LIMIT,
     CHUNK_TASKS,
+    EXPIRY,
     FRAME_TIMES_LOOK_SECONDS,
     JOB_PROCESS,
     JOB_SECOND,
@@ -1201,6 +1202,7 @@ def test_workers_are_declared_cut_off_from_modal_and_the_job_process_is_not(
         JOB_PROCESS: False,
         LINKS_FUNCTION: False,
         SWEEP: False,
+        EXPIRY: False,
     }
 
 
@@ -1567,7 +1569,7 @@ def test_deploy_leaves_the_job_process_and_a_worker_for_each_pinned_blender(
     }
     assert links.startswith("https://")
     assert deployed_app in links
-    for function in (JOB_PROCESS, SWEEP, *deployed["workers"].values()):
+    for function in (JOB_PROCESS, SWEEP, EXPIRY, *deployed["workers"].values()):
         modal.Function.from_name(deployed_app, function).hydrate()
         assert not modal.Function.from_name(deployed_app, function).get_web_url()
 

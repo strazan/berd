@@ -13,7 +13,8 @@ def backend_for(
     ffmpeg: Path | str | None = None,
     max_workers: int | None = None,
     max_cost: float | None = None,
+    keep_days: float | None = None,
 ) -> RenderBackend:
     if isinstance(storage, ModalVolumeStorage):
-        return modal_backend(storage, max_workers, max_cost)
+        return modal_backend(storage, max_workers, max_cost, keep_days)
     return local_backend(storage, blender, ffmpeg)

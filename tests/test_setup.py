@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import json
 import os
+import shutil
 import signal
 import stat
 import subprocess
@@ -21,7 +22,7 @@ from mcp.types import ImageContent
 from modal.exception import AuthError
 
 from blendercloud import blender_addon, blender_executable, modal_token, setup
-from blendercloud.ai_clients import claude_desktop_config
+from blendercloud.ai_clients import backed_up, claude_desktop_config
 from blendercloud.blender_executable import executable_of, pinned_build
 from blendercloud.cli import main
 from blendercloud.core.blender_lock import PinnedBlender
@@ -457,6 +458,31 @@ def test_other_servers_and_settings_of_a_client_stay_and_the_file_is_backed_up(
     assert stat.S_IMODE(machine.cursor_config.stat().st_mode) == 0o640
     assert f"Backed up {machine.cursor_config} as {backup}\n" in capsys.readouterr().out
     assert backups_of(machine.desktop_config) == []
+
+
+def test_copy_of_a_file_is_readable_by_its_owner_alone_until_it_has_the_files_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "config.json"
+    config.write_text('{"key": "kept to its owner"}')
+    config.chmod(0o640)
+    modes_before = []
+    copystat = shutil.copystat
+
+    def copy_the_mode(source: Path, copy: Path) -> None:
+        modes_before.append(stat.S_IMODE(copy.stat().st_mode))
+        copystat(source, copy)
+
+    monkeypatch.setattr(shutil, "copystat", copy_the_mode)
+    before = os.umask(0)
+    try:
+        backup = backed_up(config)
+    finally:
+        os.umask(before)
+
+    assert modes_before == [0o600]
+    assert stat.S_IMODE(backup.stat().st_mode) == 0o640
+    assert backup.read_text() == '{"key": "kept to its owner"}'
 
 
 def test_variables_someone_gave_the_server_stay_and_the_two_of_setup_are_set_anew(

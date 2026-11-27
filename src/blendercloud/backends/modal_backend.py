@@ -35,6 +35,11 @@ from blendercloud.backends.modal_app import (
     with_its_volume,
 )
 from blendercloud.backends.modal_call import call_key
+from blendercloud.backends.modal_expiry import (
+    DEFAULT_KEEP_DAYS,
+    Storages,
+    storages_named,
+)
 from blendercloud.backends.modal_prices import NoPriceError, gpu_second
 from blendercloud.backends.modal_sweep import Register, register_named
 from blendercloud.core.blender_lock import pinned_blenders
@@ -48,6 +53,7 @@ ANSWER_SECONDS = 60.0
 DEPLOY_SECONDS = 900.0
 DEFAULT_MAX_WORKERS = 4
 DEFAULT_MAX_COST = 1.0
+KEEP_DAYS_VARIABLE = "BLENDERCLOUD_KEEP_DAYS"
 MAX_WORKERS_VARIABLE = "BLENDERCLOUD_MAX_WORKERS"
 MAX_COST_VARIABLE = "BLENDERCLOUD_MAX_COST"
 
@@ -116,7 +122,9 @@ class ModalBackend:
     deploy: Callable[[str], Any] = modal_app.deploy
     answer_seconds: float = ANSWER_SECONDS
     deploy_seconds: float = DEPLOY_SECONDS
+    keep_days: float = DEFAULT_KEEP_DAYS
     open_register: Callable[[], Register] = register_named
+    open_storages: Callable[[], Storages] = storages_named
 
     def check(self, job: JobSpec) -> None:
         self._with_limits(job)
@@ -231,6 +239,7 @@ class ModalBackend:
 
     def _start(self, job_id: str) -> Any:
         self.open_register()[job_id] = self.storage
+        self.open_storages()[self.storage] = self.keep_days
         job_process = self.find_function(self.app, JOB_PROCESS)
         return with_its_volume(job_process, self.storage).spawn(
             self.storage, job_id, self.gpu
@@ -375,6 +384,7 @@ def modal_backend(
     storage: Storage,
     max_workers: int | None = None,
     max_cost: float | None = None,
+    keep_days: float | None = None,
     environment: Mapping[str, str] = os.environ,
 ) -> ModalBackend:
     return ModalBackend(
@@ -384,5 +394,8 @@ def modal_backend(
         ),
         max_cost=limit_setting(
             max_cost, MAX_COST_VARIABLE, float, DEFAULT_MAX_COST, environment
+        ),
+        keep_days=limit_setting(
+            keep_days, KEEP_DAYS_VARIABLE, float, DEFAULT_KEEP_DAYS, environment
         ),
     )
