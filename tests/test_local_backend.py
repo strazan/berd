@@ -997,6 +997,25 @@ def test_check_asks_nothing_about_drawing_on_another_system_than_linux(
     backend.check(SPEC)
 
 
+def test_check_refuses_a_gpu_for_a_job_on_this_machine_before_it_looks_for_blender(
+    storage: Storage,
+) -> None:
+    backend = LocalBackend(
+        storage, blender="no-such-blender", ffmpeg="no-such-ffmpeg", gpu_asked_for=True
+    )
+
+    with pytest.raises(CannotRunJobError) as refusal:
+        backend.check(SPEC)
+
+    assert str(refusal.value) == (
+        "A job is given a GPU where it renders on Modal, and this job would render "
+        "on this machine, because its storage is a folder. Submit it without a GPU: "
+        "on this machine a scene that is set to GPU compute renders on the GPU of "
+        "the machine by itself. Or name a Modal Volume as the storage."
+    )
+    assert storage.list("jobs/") == []
+
+
 def test_check_takes_a_scene_that_is_drawn_where_blender_draws_in_the_background(
     storage: Storage, stand_in: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:

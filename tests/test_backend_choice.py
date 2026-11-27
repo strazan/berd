@@ -14,6 +14,7 @@ from blendercloud.backends.local import (
 )
 from blendercloud.backends.modal_backend import ModalBackend, modal_backend
 from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.modal_storage import ModalVolumeStorage
 
 PACKAGE = Path(__file__).resolve().parent.parent / "src" / "blendercloud"
 MAKERS_OF_A_BACKEND = {local_backend.__name__, modal_backend.__name__}
@@ -36,6 +37,23 @@ def test_storage_folder_gets_the_local_backend_with_the_tools_of_this_machine(
     assert backend_for(storage, "/named/blender", "/named/ffmpeg") == LocalBackend(
         storage, blender="/named/blender", ffmpeg="/named/ffmpeg"
     )
+
+
+def test_gpu_is_given_to_a_job_on_modal_only_when_it_is_asked_for() -> None:
+    renders = ModalVolumeStorage("renders")
+
+    assert backend_for(renders).gpu is None
+    assert backend_for(renders, gpu=False).gpu is None
+    assert backend_for(renders, gpu=True).gpu == "RTX-PRO-6000"
+
+
+def test_gpu_that_is_asked_for_a_job_on_this_machine_reaches_the_backend_that_refuses_it(
+    tmp_path: Path,
+) -> None:
+    storage = LocalFolderStorage(tmp_path / "storage")
+
+    assert backend_for(storage).gpu_asked_for is False
+    assert backend_for(storage, gpu=True).gpu_asked_for is True
 
 
 def test_only_one_module_picks_the_backend_of_a_storage() -> None:

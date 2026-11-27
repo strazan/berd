@@ -594,6 +594,16 @@ def test_status_tells_what_each_range_of_frames_rendered_on(storage: Storage) ->
     assert json.loads(json.dumps(found)) == found
 
 
+def test_status_tells_the_gpu_of_a_job_from_its_job_json(storage: Storage) -> None:
+    store_job(storage)
+    without = operations.status(storage, JOB_ID)
+    storage.put(spec_key(JOB_ID), replace(SPEC, gpu="RTX-PRO-6000").to_json().encode())
+
+    with_a_gpu = operations.status(storage, JOB_ID)
+
+    assert (without["gpu"], with_a_gpu["gpu"]) == (None, "RTX-PRO-6000")
+
+
 def test_status_tells_how_long_a_job_has_run_and_about_how_long_the_rest_takes(
     storage: Storage, tmp_path: Path
 ) -> None:

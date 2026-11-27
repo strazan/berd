@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import version
 from pathlib import Path
@@ -19,7 +20,11 @@ from PIL import Image
 
 from blendercloud import cli, operations, workstation_blender
 from blendercloud.backends.job_process import closed_key, open_key
-from blendercloud.backends.local import BLENDER_VARIABLE, FFMPEG_VARIABLE
+from blendercloud.backends.local import (
+    BLENDER_VARIABLE,
+    FFMPEG_VARIABLE,
+    NO_GPU_TO_GIVE_HERE,
+)
 from blendercloud.backends.modal_app import SOURCE_TAG, VERSION_TAG, stamp
 from blendercloud.cli import main
 from blendercloud.core.job import (
@@ -880,6 +885,30 @@ def test_submit_without_blender_or_ffmpeg_exits_1_and_starts_no_job(
     assert (exit_status, out) == (1, "")
     assert error.startswith("bcloud submit: " + message.replace("MISSING", missing))
     assert storage.list("jobs/") == []
+
+
+def test_submit_with_a_gpu_of_a_job_that_would_render_here_exits_1_and_starts_no_job(
+    storage: Storage, bcloud: Bcloud, blender_version: str
+) -> None:
+    store_snapshot(storage, blender_version)
+
+    exit_status, out, error = bcloud("submit", SNAPSHOT_ID, "--gpu")
+
+    assert (exit_status, out) == (1, "")
+    assert error == f"bcloud submit: {NO_GPU_TO_GIVE_HERE}\n"
+    assert error.count("\n") == 1
+    assert storage.list("jobs/") == []
+
+
+def test_status_prints_the_gpu_of_a_job_that_has_one_and_null_for_one_without(
+    storage: Storage, bcloud: Bcloud
+) -> None:
+    storage.put(spec_key(JOB_ID), replace(SPEC, gpu="RTX-PRO-6000").to_json().encode())
+    with_a_gpu = json.loads(bcloud("status", JOB_ID)[1])
+    store_job(storage)
+    without = json.loads(bcloud("status", JOB_ID)[1])
+
+    assert (with_a_gpu["gpu"], without["gpu"]) == ("RTX-PRO-6000", None)
 
 
 def test_submit_without_a_blender_setting_takes_the_blender_that_bcloud_installed(
