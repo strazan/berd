@@ -498,9 +498,9 @@ The option wins over the variable. The tools of `bcloud mcp` have no argument fo
     | 48 frames at 1080p on four RTX PRO 6000 workers, the first GPU job | $0.207, 225 seconds of GPU | $0.159, 173 seconds | $0.316, 345 seconds |
     | The same job twice more, for the kernel caches | $0.207 and $0.201 | about $0.17 and $0.15 | about $0.33 and $0.30 |
     | 12 frames at 320x180 on two CPU workers, twice | $0.0045 each | $0.0060 and $0.0073 | $0.030 and $0.031 |
-    | Nine jobs of six chunks whose frames were all there, so that their CPU workers started and rendered nothing | $0.084 together | about $0.01 together | at least $0.25 together: the logs show 20 containers at the least, 54 at the most |
+    | Nine jobs of six chunks whose frames were all there, so that their CPU workers started and rendered nothing | $0.084 together | about $0.01 together | at least $0.24 together: the logs show 20 containers at the least, 54 at the most |
 
-    The nine jobs are nearly all start and stay, and the count before was far below their bill. Without a GPU the allowance is well above what a start and a stay were billed there, $0.0014 to $0.0038 for a container: the allowance takes a container at 20 cores, and one that does not render is billed fewer.
+    The counts are worked out from the logs of the jobs at today's prices; no job was run again. The nine jobs are nearly all start and stay, and the count before was far below their bill. Without a GPU the allowance is well above what a start and a stay were billed there, $0.0014 to $0.0038 for a container: the allowance takes a container at 20 cores, and one that does not render is billed fewer.
   - **It can shrink.** A change that stops a worker's container after its last chunk is being built; containers so stopped were gone 9 to 11 seconds after. When it is there, the 30 seconds of the stay can come down.
 - **When the limit is reached** the job process stops the chunks that render, starts no more, and the job is `failed` with `The job reached its cost limit of $1.00, and its workers were stopped.` and how to raise the limit. The frames it rendered stay. A new job starts at the first frame.
 - **Without a GPU the count is on the high side.** A worker that uses fewer than 20 cores is counted as if it used all, so a job can be stopped before Modal has billed its limit.
