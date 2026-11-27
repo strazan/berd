@@ -87,6 +87,25 @@ NO_DISPLAY = (
     "look` and `bcloud python` see and change its scene: they find the "
     "workstation of this machine by themselves."
 )
+OPEN_BLENDER = (
+    "Open Blender ({way}) and start Cursor or Claude again. The AI client then {does}"
+)
+RENDERS = "sees and renders the scene that is open."
+WAITS_FOR_MODAL = "for Modal to be set up"
+RENDERS_HERE = (
+    "sees the scene that is open and renders it on this machine. A render on "
+    f"Modal waits {WAITS_FOR_MODAL}."
+)
+RENDERS_CYCLES_HERE = (
+    "sees the scene that is open and renders it on this machine when its render "
+    "engine is Cycles. A scene that renders with EEVEE or Workbench waits for "
+    f"what the line {DRAWING} names, and a render on Modal {WAITS_FOR_MODAL}."
+)
+RENDERS_NO_VIDEO = (
+    "sees the scene that is open, as its viewport and as a quick preview render. "
+    f"It renders no video yet: on Modal that waits {WAITS_FOR_MODAL}, and on "
+    "this machine for ffmpeg."
+)
 START = "Start"
 START_WITH_A_TOKEN = "Once Modal has a token, start"
 ONLY_MODAL = "this machine has no display and renders on Modal"
@@ -558,16 +577,24 @@ def not_set_up(names: Sequence[str]) -> str:
     return f"Not set up yet: {', '.join(names)}. {lines} what to do."
 
 
-def next_step(blender: Path | None, modal_is_missing: bool) -> str | None:
+def what_the_client_does(states: Mapping[str, str]) -> str:
+    if states["Modal"] != MISSING:
+        return RENDERS
+    if states["ffmpeg"] != OK:
+        return RENDERS_NO_VIDEO
+    return RENDERS_CYCLES_HERE if states.get(DRAWING) == SKIPPED else RENDERS_HERE
+
+
+def next_step(blender: Path | None, parts: Sequence[Part]) -> str | None:
+    states = {part.name: part.state for part in parts}
     if not has_a_display():
         return NO_DISPLAY.format(
-            start=START_WITH_A_TOKEN if modal_is_missing else START
+            start=START_WITH_A_TOKEN if states["Modal"] == MISSING else START
         )
     if blender is None:
         return None
-    return (
-        f"Open Blender ({way_to_open(blender)}) and start Cursor or Claude "
-        "again. The AI client then sees and renders the scene that is open."
+    return OPEN_BLENDER.format(
+        way=way_to_open(blender), does=what_the_client_does(states)
     )
 
 
@@ -609,7 +636,7 @@ def run(options: argparse.Namespace) -> int:
     missing = [part.name for part in parts if part.state == MISSING]
     closing = [
         not_set_up(missing) if missing else None,
-        next_step(blender, "Modal" in missing),
+        next_step(blender, parts),
     ]
     say("")
     for line in filter(None, closing):
