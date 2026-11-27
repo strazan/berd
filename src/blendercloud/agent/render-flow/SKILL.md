@@ -11,11 +11,12 @@ Never render final frames another way, such as a render inside Blender: it freez
 
 ## Tools
 
-The tools are on the MCP server `blendercloud`. Each one except `look` is also a `bcloud` command that prints the same JSON.
+The tools are on the MCP server `blendercloud`. Each one except `look` and `run_python` is also a `bcloud` command that prints the same JSON.
 
 | Step | Tool | Arguments | Command | Returns |
 | --- | --- | --- | --- | --- |
 | Look at the scene | `look` | `mode` | none | An image |
+| Change the scene | `run_python` | `code` | none | `result` |
 | Save a snapshot | `save_snapshot` | `project` (optional), `force` (optional) | `bcloud snapshot` | `snapshot_id`, `frame_start`, `frame_end`, `frame_step`, `frame_rate`, `resolution`, `engine`, `findings` |
 | Submit the render | `submit_render` | `snapshot_id` | `bcloud submit <snapshot id>` | `job_id` |
 | Follow the job | `job_status` | `job_id`, `wait_seconds` (optional) | `bcloud status <job id>` | `state`, `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left` |
@@ -29,7 +30,7 @@ The last column names the fields the steps below use. A result holds more.
 - **Use the commands only in a shell on the machine Blender runs on.** An optional argument is an option there: `bcloud snapshot --project <folder> --force`, `bcloud status <job id> --wait <seconds>`, `bcloud preview <job id> --frame <frame> --size <pixels>`, `bcloud video <job id> --expires-in <minutes>`. Each command explains its options with --help.
 - **Tools and commands share one storage** when they run on one machine and `BLENDERCLOUD_STORAGE` is the same for both. A job that was submitted one way can then be followed the other way.
 - **With neither, stop.** Tell the user that the `blendercloud` MCP server is not connected.
-- **None of them changes the scene.** A change to the scene goes through the Blender MCP server, `blender`. Without that server, the user makes the change in Blender.
+- **Only `run_python` changes the scene.** It runs the Python in `code` in Blender, with the Python API of Blender, and returns as `result` what the code put in the dict `result`. Use it for a change the user asked for. No step below needs it. When the Blender MCP server, `blender`, is connected too, either one can make the change.
 
 ## Steps
 
