@@ -963,12 +963,16 @@ def test_second_blender_leaves_out_a_combination_that_is_warm(
 def test_second_blender_ends_itself_when_the_warm_up_takes_too_long(
     blender: Path, tmp_path: Path, first_preview: FirstPreview
 ) -> None:
-    told = first_preview.settings
+    settings = first_preview.settings
+    told = with_features(settings, "motion_blur")
 
-    completed, state_file = warm_up_in_a_second_blender(
+    completed, _ = warm_up_in_a_second_blender(
         blender, tmp_path, told, limit_seconds=LIMIT_SECONDS
     )
 
     assert completed.returncode == 1
     assert not (tmp_path / "report.json").exists()
-    assert json.loads(state_file.read_text()) == {**told, "state": "warming"}
+    assert states(tmp_path / "cache") == [
+        {**settings, "state": "warming"},
+        {**told, "state": "warming"},
+    ]
