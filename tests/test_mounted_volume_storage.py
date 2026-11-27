@@ -6,6 +6,7 @@ from pathlib import Path
 import modal
 import pytest
 from modal._utils.async_utils import synchronizer
+from modal.exception import InvalidError, NotFoundError
 from modal.volume import _VolumeMountOptions
 
 from blendercloud.backends.job_process import open_job
@@ -21,6 +22,7 @@ from blendercloud.core.modal_storage import (
     NoLinkError,
     folder_to_mount,
     mount_folder,
+    remove_staged,
     volume_to_hand_on,
     volumes_to_mount,
 )
@@ -858,6 +860,63 @@ def test_folder_to_mount_is_one_folder_of_the_volume_where_its_keys_lie(
         ),
     }
     assert folder_to_mount(LocalFolderStorage(tmp_path), "jobs/a") == {}
+
+
+class TakesRemovals:
+    def __init__(self, refuses: Exception | None = None) -> None:
+        self.refuses = refuses
+        self.removed: list[tuple[str, bool]] = []
+
+    def remove_file(self, path: str, recursive: bool = False) -> None:
+        self.removed.append((path, recursive))
+        if self.refuses:
+            raise self.refuses
+
+
+def test_what_was_left_aside_in_a_folder_of_a_modal_volume_is_removed_through_modal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    volume = TakesRemovals()
+    monkeypatch.setattr(ModalVolumeStorage, "_volume", volume)
+    renders = ModalVolumeStorage("renders")
+    in_a_container = MountedVolumeStorage(
+        renders, LocalFolderStorage(tmp_path / "mount")
+    )
+    folder = LocalFolderStorage(tmp_path / "folder")
+    folder.put("jobs/c/job.json", b"{}")
+
+    remove_staged(renders, "jobs/a")
+    remove_staged(in_a_container, "jobs/b")
+    remove_staged(folder, "jobs/c")
+
+    assert volume.removed == [("jobs/a/.staging", True), ("jobs/b/.staging", True)]
+    assert files_under(tmp_path) == ["folder/jobs/c/job.json"]
+    with pytest.raises(InvalidKeyError):
+        remove_staged(renders, "jobs/a/.staging")
+
+
+@pytest.mark.parametrize(
+    "nothing_there", [FileNotFoundError("No such file"), NotFoundError("Not found")]
+)
+def test_folder_where_nothing_was_left_aside_is_left_as_it_is(
+    monkeypatch: pytest.MonkeyPatch, nothing_there: Exception
+) -> None:
+    volume = TakesRemovals(refuses=nothing_there)
+    monkeypatch.setattr(ModalVolumeStorage, "_volume", volume)
+
+    remove_staged(ModalVolumeStorage("renders"), "jobs/a")
+
+    assert volume.removed == [("jobs/a/.staging", True)]
+
+
+def test_removal_that_modal_refuses_is_passed_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    volume = TakesRemovals(refuses=InvalidError("The Volume is of version 1"))
+    monkeypatch.setattr(ModalVolumeStorage, "_volume", volume)
+
+    with pytest.raises(InvalidError, match="version 1"):
+        remove_staged(ModalVolumeStorage("renders"), "jobs/a")
 
 
 def test_container_handed_its_volume_works_on_the_mount_alone(

@@ -43,6 +43,7 @@ from blendercloud.core.modal_storage import (
     ModalStorageError,
     ModalVolumeStorage,
     NoLinkError,
+    remove_staged,
     signature,
 )
 from blendercloud.core.storage import (
@@ -582,6 +583,31 @@ def test_file_copied_inside_the_volume_is_whole_under_both_keys(
     ]
     with pytest.raises(ObjectNotFoundError):
         storage.copy("snapshots/b/scene.blend", "jobs/j/snapshots/b/scene.blend")
+
+
+@pytest.mark.modal
+def test_what_was_left_aside_in_a_folder_is_removed_and_its_objects_stay(
+    modal_volume_storage: ModalVolumeStorage,
+    leave_aside: Callable[[ModalVolumeStorage, str], str],
+    left_aside: Callable[[ModalVolumeStorage, str], list[str]],
+) -> None:
+    storage = modal_volume_storage
+    storage.put("jobs/a/job.json", b"{}")
+    storage.put("jobs/a/frames/frame_0001.png", b"a frame")
+    leave_aside(storage, "jobs/a")
+    leave_aside(storage, "jobs/a")
+    of_another_job = leave_aside(storage, "jobs/b")
+
+    for _ in range(2):
+        remove_staged(storage, "jobs/a")
+    remove_staged(storage, "jobs/none")
+
+    assert left_aside(storage, "jobs/a") == []
+    assert left_aside(storage, "jobs/b") == [of_another_job]
+    assert [stored.key for stored in storage.list()] == [
+        "jobs/a/frames/frame_0001.png",
+        "jobs/a/job.json",
+    ]
 
 
 @pytest.mark.modal
