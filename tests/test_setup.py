@@ -54,6 +54,15 @@ IN_THE_ENVIRONMENT = Token(
 )
 IN_THE_CONFIG = Token(where="Modal's config /home/alice/.modal.toml", accepted=True)
 NO_TOKEN = Token(where=None)
+DRAWS = (
+    "Blender draws in the background, for a render with EEVEE or Workbench on this "
+    "machine"
+)
+DRAWING_ON_THIS_SYSTEM = {"EEVEE": ("ok", DRAWS)} if sys.platform == "linux" else {}
+NO_EGL = (
+    "Couldn't open libEGL.so.1: libEGL.so.1: cannot open shared object file: "
+    "No such file or directory"
+)
 SIGN_IN_FIX = "`bcloud setup` in a terminal signs in to Modal with the browser"
 ACCEPTED = (
     "token from the environment (MODAL_TOKEN_ID and MODAL_TOKEN_SECRET), "
@@ -105,6 +114,15 @@ import zipfile
 from pathlib import Path
 
 arguments = sys.argv[1:]
+if "--python-expr" in arguments:
+    drew_with = Path(__file__).with_name("drew-with")
+    if not drew_with.exists():
+        drew_with.write_text(json.dumps(sorted(os.environ)))
+    nothing_to_draw_with = Path(__file__).with_name("nothing-to-draw-with")
+    if nothing_to_draw_with.exists():
+        print(nothing_to_draw_with.read_text(), flush=True)
+        os.abort()
+    sys.exit()
 settings = Path(os.environ["BLENDER_USER_RESOURCES"])
 addon = settings / "extensions" / "user_default" / "blendercloud"
 enabled = settings / "enabled"
@@ -129,6 +147,8 @@ if sys.argv[1:] == ["--version"]:
     print("Blender VERSION LTS")
 elif "--command" in sys.argv:
     print("Blender cannot write its preferences")
+elif "--python-expr" in sys.argv:
+    sys.exit()
 else:
     Path(sys.argv[-1]).write_text(json.dumps({{"enabled": False, "folder": None}}))
 """
@@ -354,6 +374,7 @@ def test_setup_with_a_token_in_the_environment_sets_everything_up_and_asks_nothi
             "not found. Only a render on this machine needs it. Once it is "
             "installed: bcloud setup",
         ),
+        **DRAWING_ON_THIS_SYSTEM,
     }
     assert output.endswith(
         f"\n\nOpen Blender ({setup.way_to_open(machine.blender)}) and start Cursor "
@@ -1209,6 +1230,78 @@ def test_ffmpeg_of_this_machine_is_named_to_the_server(
         "ok",
         f"{ffmpeg}, for a render on this machine",
     )
+
+
+def test_blender_with_nothing_to_draw_with_is_named_with_the_libraries_and_fails_nothing(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    machine.blender.with_name("nothing-to-draw-with").write_text(
+        f"Blender 5.2.5 LTS\n{NO_EGL}"
+    )
+
+    assert bcloud_setup() == 0
+
+    check = check_of(capsys.readouterr().out)
+    assert check["Blender"] == ("ok", f"5.2.5, {machine.blender}")
+    assert check["EEVEE"] == (
+        "skipped",
+        f"Blender in the background got nothing to draw with: {NO_EGL}. Only a "
+        "render with EEVEE or Workbench on this machine needs it. On Debian and "
+        "Ubuntu, as root: apt-get install --yes --no-install-recommends libegl1 "
+        "libgl1 libice6 libsm6 libx11-6 libxext6 libxfixes3 libxi6 libxkbcommon0 "
+        "libxrender1. Then: bcloud setup",
+    )
+
+
+def test_drawing_is_tried_as_a_client_that_passes_no_display_on_starts_blender(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert os.environ["DISPLAY"] == ":0"
+
+    assert bcloud_setup() == 0
+
+    passed_on = json.loads(machine.blender.with_name("drew-with").read_text())
+    assert check_of(capsys.readouterr().out)["EEVEE"] == ("ok", DRAWS)
+    assert "HOME" in passed_on
+    assert "DISPLAY" not in passed_on
+
+
+def test_another_system_than_linux_is_not_asked_whether_blender_draws(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    machine.blender.unlink()
+    app = machine.home / "Applications" / "Blender.app"
+    in_the_app = program(app / "Contents" / "MacOS" / "Blender", BLENDER)
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+    assert bcloud_setup() == 0
+
+    check = check_of(capsys.readouterr().out)
+    assert check["Blender"] == ("ok", f"5.2.5, {in_the_app}")
+    assert "EEVEE" not in check
+    assert not in_the_app.with_name("drew-with").exists()
+
+
+def test_machine_without_a_blender_has_no_line_about_drawing(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    machine.blender.unlink()
+    monkeypatch.setattr(blender_executable, "pinned_blenders", lambda platform: [])
+
+    assert bcloud_setup() == 1
+
+    assert "EEVEE" not in check_of(capsys.readouterr().out)
 
 
 def test_skill_someone_changed_is_kept_and_named_with_the_command_that_replaces_it(
