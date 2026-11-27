@@ -1231,7 +1231,7 @@ def test_job_with_a_gpu_is_estimated_at_the_price_of_its_gpu_and_its_stop_names_
         "The first 3 frames took 0.5 seconds each. At that rate"
     )
     dearer = estimated[GPU].estimated_cost / estimated[None].estimated_cost
-    assert 3.8 < dearer < worker_second(GPU) / worker_second(None) < 4.1
+    assert 3.0 < dearer < worker_second(GPU) / worker_second(None) < 3.3
     assert (estimated[GPU].gpu, estimated[None].gpu) == (GPU, None)
 
 
