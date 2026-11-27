@@ -28,6 +28,8 @@ from modal.exception import NotFoundError
 from blendercloud import blender_executable, blender_scripts, workstation
 from blendercloud.backends import modal_app
 from blendercloud.backends.modal_app import APP_NAME
+from blendercloud.backends.modal_expiry import STORAGES
+from blendercloud.backends.modal_sweep import REGISTER
 from blendercloud.core import azure_storage, modal_storage
 from blendercloud.core.azure_storage import AzureBlobStorage
 from blendercloud.core.blender_lock import pinned_version
@@ -227,6 +229,31 @@ def modal_token_only_for_marked_tests(
             monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv(MODAL_CONFIG_VARIABLE, NO_MODAL_CONFIG)
         monkeypatch.setattr(modal.config, "_user_config", {})
+
+
+@pytest.fixture(autouse=True)
+def registers_of_its_own_for_a_marked_test(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    if request.node.get_closest_marker(MODAL_MARKER) is None:
+        yield
+        return
+    own = f"{MODAL_TEST_NAME}{uuid.uuid4().hex[:12]}"
+    instead = {REGISTER: f"{own}-jobs", STORAGES: f"{own}-storages"}
+    opened = set()
+    dict_named = modal.Dict.from_name
+
+    def not_a_register_of_the_workspace(name: str, **settings: Any) -> modal.Dict:
+        if name in instead:
+            opened.add(instead[name])
+        return dict_named(instead.get(name, name), **settings)
+
+    monkeypatch.setattr(modal.Dict, "from_name", not_a_register_of_the_workspace)
+    try:
+        yield
+    finally:
+        for name in opened:
+            modal.Dict.objects.delete(name, allow_missing=True)
 
 
 def media_tool(name: str) -> Path:

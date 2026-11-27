@@ -612,24 +612,31 @@ def test_status_tells_how_long_a_job_has_run_and_about_how_long_the_rest_takes(
 def test_status_tells_the_times_from_what_any_storage_keeps(
     each_storage: Storage,
 ) -> None:
+    clock = time.monotonic
+    submitted = clock()
     each_storage.put(spec_key(JOB_ID), SPEC.to_json().encode())
+    began = {}
     for frame in (3, 4):
         time.sleep(FRAME_SECONDS)
+        began[frame] = clock()
         each_storage.put(f"jobs/{JOB_ID}/incoming/5f2c/frame.png", png())
         each_storage.rename(
             f"jobs/{JOB_ID}/incoming/5f2c/frame.png", frame_key(JOB_ID, frame)
         )
+    both_stored = clock()
 
     rendering = operations.status(each_storage, JOB_ID)
+    told = clock()
     time.sleep(FRAME_SECONDS)
     each_storage.put(error_key(JOB_ID), b"Rendering frames 3 to 10 failed")
+    error_stored = clock()
     failed = operations.status(each_storage, JOB_ID)
     time.sleep(FRAME_SECONDS)
 
-    assert 2 <= rendering["seconds_running"] <= 2 + 2 * SOON_SECONDS
-    assert rendering["seconds_left"] >= 6 * 1 - SOON_SECONDS
-    assert rendering["seconds_left"] <= 6 * (1 + 2 * SOON_SECONDS)
-    assert 3 <= failed["seconds_running"] <= 3 + 2 * SOON_SECONDS
+    assert 2 <= rendering["seconds_running"] <= told - submitted + SOON_SECONDS
+    assert rendering["seconds_left"] >= 6 * 1 - (told - began[4]) - SOON_SECONDS
+    assert rendering["seconds_left"] <= 6 * (both_stored - began[3] + SOON_SECONDS)
+    assert 3 <= failed["seconds_running"] <= error_stored - submitted + SOON_SECONDS
     assert failed["seconds_left"] is None
     assert operations.status(each_storage, JOB_ID) == failed
 
