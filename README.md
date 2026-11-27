@@ -198,8 +198,8 @@ MODAL_TOKEN_ID=... MODAL_TOKEN_SECRET=... uv run pytest -m modal
 The tests in `tests/test_storage.py` carry the marker for the [Modal Volume storage](#modal-volume), as `[modal]`, and `tests/test_modal_storage.py` holds the tests of that storage alone.
 
 - Each test gets a Volume named `blendercloud-test-` and 12 hex digits, and removes it and the Dict of that name afterwards. Before the first of them, a run removes such Volumes and Dicts that are older than an hour: what a run that was stopped left behind.
-- They start no container, so they cost time and no money: about two minutes for all of them. The tests that do start containers are in `tests/test_modal_app.py` and `tests/test_modal_backend.py`; see [the Modal app](#the-modal-app) and [the Modal backend](#the-modal-backend).
-- `test_link_serves_the_object[modal]` is an expected failure while the storage gives no links. It turns into a failure the day `link` works, so that the mark is taken out then.
+- Apart from the tests of links they start no container, so they cost time and no money. The tests that start render workers are in `tests/test_modal_app.py` and `tests/test_modal_backend.py`; see [the Modal app](#the-modal-app) and [the Modal backend](#the-modal-backend).
+- The tests that fetch a link take the fixture `links_are_served`. It deploys the app once in a run, under a name of its own, points `link` at that app and stops it after the last test. Each fetch starts or uses a small container of the function `links`, without Blender and without a GPU: a fraction of a cent for a run.
 
 ## Snapshot
 
@@ -319,6 +319,7 @@ bcloud deploy
 {
   "app": "blendercloud",
   "job_process": "run_job",
+  "links": "https://<workspace>--blendercloud-links.us-east.modal.run",
   "workers": {
     "5.2.5": "render_chunk_blender_5_2_5"
   }
@@ -331,12 +332,14 @@ The first deploy builds the images on Modal, which took 45 s when it was tried. 
 | --- | --- | --- |
 | `run_job` | `storage`, `job_id`, `gpu=None` | The process of one job. It hands every chunk of the job to the worker of the job's Blender version, all at once, then stitches the video and ends the job through `job_process.run_job`. It returns nothing; the job's state is in storage |
 | `render_chunk_blender_<version>`, one for each Blender version the lock pins for Linux | `storage`, `job_id`, `start`, `end` | One chunk: `render_chunk` with the Blender of its image. It returns the frames it stored |
+| `links` | A web address, not called by name | Serves one object of a [Modal Volume storage](#modal-volume) for each [link](#links-to-objects-in-a-modal-volume) that storage signed. `blendercloud.backends.modal_links` is the WSGI application behind it |
 
 - **The storage is an argument.** The app builds no storage and mounts none. Whoever starts `run_job` passes a `Storage`, and `run_job` passes it on to the workers. So the storage must pickle, and must work inside a Modal container, which holds no token of its own but may use the workspace. The [Modal Volume storage](#modal-volume) does both.
 - **A worker for each Blender version.** A job renders with the Blender that saved its snapshot. Each pinned version has its own image and its own worker function. A job for a version without a worker fails with `The job needs Blender 5.3.0, and this app has workers for Blender 5.2.5 only.` The lock pins one version today.
 - **Images.** Modal builds them from what `modal_app.py` says: Debian, the libraries Blender loads, and Blender from the sources of the lock, kept only when the archive has the pinned SHA256. An archive that differs is not unpacked, and an image for which no source delivers the pinned archive does not build. The image of the job process has ffmpeg instead of Blender. Both get the package as it is installed on the machine that deploys, and `zstandard` at the version installed there. A test fails when the worker or the job process imports a package the images lack.
 - **Attempts.** Modal runs a chunk that fails up to 3 times, each attempt for 2 hours at most. The stitch is tried 3 times inside the job process. After that the job is `failed`, with the same sentences as on the local backend. The job process itself may run for 24 hours, which is the longest Modal allows.
 - **Workers.** At most 10 containers of a worker function run at once, whatever the number of jobs. A container leaves 2 seconds after its last chunk.
+- **Links.** The function `links` runs on a quarter of a core without Blender or ffmpeg. At most 2 containers serve 4 requests each at once, and a container leaves 60 seconds after its last request.
 - **Cancel.** When Modal cancels the call of `run_job`, it stops the workers of that call too. The job process then publishes nothing and writes `closed`, as on the local backend. A call that is cancelled before the process started, or whose container is killed, writes nothing; the Modal backend writes `closed` itself once Modal has taken the cancel, and the job is `cancelled` either way once `cancel_job` has run.
 
 **The GPU is a setting of each job.** The workers are deployed without a GPU. `run_job(storage, job_id, gpu="RTX-PRO-6000")` runs the chunks of that one job on containers with that GPU, and `gpu=None`, the default, on CPU containers. Nothing is deployed again to switch.
@@ -417,7 +420,7 @@ bcloud snapshot --storage modal://renders
 BLENDERCLOUD_STORAGE=modal://renders bcloud submit <snapshot id>
 ```
 
-A job whose storage is a Modal Volume renders on Modal as well: see [the Modal backend](#the-modal-backend). Modal is not the default: without the setting `bcloud` uses the folder and renders on this machine.
+A job whose storage is a Modal Volume renders on Modal as well: see [the Modal backend](#the-modal-backend). Modal is not the default: without the setting `bcloud` uses the folder and renders on this machine. `bcloud video` gives a link to the video of such a job; see [Links](#links-to-objects-in-a-modal-volume).
 
 - **The name** is that of the Volume: 1 to 64 letters, digits, dots, dashes and underscores. Anything else is refused when the storage is made.
 - **Token.** Every call goes through the Modal client, which signs in with `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, or with the token `modal token new` wrote. `MODAL_ENVIRONMENT` picks another environment of the workspace than its default. Inside a Modal container the client signs in as the container, with no token in the environment.
@@ -425,11 +428,33 @@ A job whose storage is a Modal Volume renders on Modal as well: see [the Modal b
 - **`create` is decided by a Dict.** A Volume cannot write a file only where there is none: of several writers at the same moment, several succeed. So a Modal Dict with the name of the Volume takes each created key with a write that only one caller wins, and keeps the data. The winner then writes the file. `get` and `get_file` read the file, and where there is none yet, what the Dict keeps, so an object is there for every reader from the moment `create` is decided, also when its creator stops before the file is written. The first `create` makes the Dict.
 - **What the Dict costs.** A created object is held twice, and Modal keeps a Dict entry for 7 days after its last read or write, so `create` is for small objects such as the claim of a job. `list` shows a created object once its file is written. `rename` takes the key out of the Dict, and the key can then be created again. An object that was created and is deleted in the Volume by other means stays readable until its entry expires.
 - **`rename` copies, then removes.** In between, both keys hold the object, and two renames of one object at the same time can both succeed. Where only one of two may win, use `create`.
-- **No links yet.** Modal has no address that serves one file of a Volume. `link` checks the lifetime and that the object is there, and then raises `NoLinkError`, whose message is the line that fetches the object with Modal's own command: `modal volume get <name> <key>`. So `bcloud video` and the tool `fetch_video` end with that message.
+- **Links come from the Modal app.** Modal has no address that serves one file of a Volume, so a function of [the Modal app](#the-modal-app) serves them, and `bcloud deploy` has to have run once in the workspace. `link` finds the address of that function by the name of the app. Without the app it raises `NoLinkError`, an `OSError` that says to deploy. See [Links](#links-to-objects-in-a-modal-volume).
 - **A key cannot be both an object and the start of other keys**, as in a folder. Writing one raises `ModalStorageError`.
-- **Other processes.** A storage is the name of its Volume and nothing else. It can be pickled and handed to another process or to a Modal function, which signs in for itself.
+- **Other processes.** A storage is the name of its Volume and nothing else. It can be pickled and handed to another process or to a Modal function, which signs in for itself. The key that signs its links is not part of it.
 - **Errors.** `ModalStorageError` is an `OSError`, so `bcloud` and `bcloud-worker` print it as one line: a token that is missing or refused, a name that is not one, a Volume of version 1. Whatever else Modal refuses, and a network that fails, arrive as the exceptions of `modal.exception`; `bcloud` prints those as one line too, with what Modal said.
 - **Where the data is.** Modal keeps Volumes and Dicts in the United States.
+
+#### Links to objects in a Modal Volume
+
+```
+https://<workspace>--blendercloud-links.us-east.modal.run/<volume>/<key>?expires=<time>&signature=<signature>
+```
+
+| What a link does | How |
+| --- | --- |
+| Opens without a Modal login | The function is a public web address of the app. Whoever has the link has the object, until the link expires |
+| Stops after its lifetime | `expires` is the time, in seconds since 1970, from which the function answers 410. It is at least the lifetime that was asked for and less than a second more. The longest lifetime is 24 hours; a longer one raises `LinkLifetimeError`, a `ValueError` and an `OSError` |
+| Cannot be changed to reach another object, another Volume or a later time | `signature` is an HMAC-SHA256 over the name of the Volume, the key and `expires`. The function works it out again and answers 403 when it differs |
+| Only reads | `GET` and `HEAD`. Anything else is answered 405. There is no listing |
+| Plays in a browser | The answer carries the content type of the extension (`video/mp4` for the video) and takes a `Range` of bytes, which a browser needs to seek |
+
+- **The signing key** is 32 random bytes, made by the first `link` of a Volume and kept in the Dict of that Volume, under a name that cannot be a storage key. It is in no file, no setting and no link, and it never leaves Modal except to the process that signs. Whoever has the token of the workspace can read it, as they can read every object.
+- **Each Volume has its own key**, so a link signed for one Volume opens nothing in another. Deleting the Dict entry `.key-that-signs-links` ends every link of that Volume at once; the next `link` makes a new key. Modal drops a Dict entry 7 days after its last use, which is longer than any link lives.
+- **The function finds everything from the address**: the Volume and its Dict by the name in the path. It serves any Volume of the workspace that has a signing key, and it holds no state.
+- **A part is read from the start.** Modal's client reads a file from its beginning only, so for a `Range` the function reads up to the first byte asked for and throws that away. Seeking far into a large video is slow.
+- **An object that only the Dict holds**, because its creator stopped before the file was written, is served like any other.
+- **Time.** The first request after a minute without one starts a container: 3 to 6 s until the first byte when it was tried. A request right after takes 0.5 to 2 s for a small file, most of it the function asking Modal for the signing key and the file. Making a link takes 0.2 to 0.4 s. The container costs nothing once it has left.
+- **Modal's log of the app** has one line for each request: the method, the path, which names the Volume and the key, and the status. It leaves out the query, so no signature is logged, and the function writes nothing of its own.
 
 ### Which storage a command uses
 
