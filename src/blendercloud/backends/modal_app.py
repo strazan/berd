@@ -13,6 +13,7 @@ import modal
 from modal.exception import AuthError, InputCancellation
 
 from blendercloud.backends import job_process
+from blendercloud.backends.chunk_calls import ChunkCall, results_of
 from blendercloud.backends.job_process import (
     JobCancelledError,
     JobFailedError,
@@ -184,9 +185,12 @@ def render_on_workers(
     task = tasks[blender_version]
     if gpu:
         task = task.with_options(gpu=gpu)
-    inputs = [(storage, job_id, chunk.start, chunk.end) for chunk in chunks]
+
+    def start(chunk: Chunk) -> ChunkCall:
+        return task.spawn(storage, job_id, chunk.start, chunk.end)
+
     try:
-        return list(task.starmap(inputs, return_exceptions=True))
+        return results_of(start, chunks, MAX_WORKERS)
     except InputCancellation as cancelled:
         raise JobCancelledError from cancelled
 
