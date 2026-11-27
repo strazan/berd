@@ -124,10 +124,11 @@ for path in sys.argv[sys.argv.index("--") + 1 :]:
 bpy.ops.wm.save_mainfile()
 """
 JOB_ID = "5c07d2e9a1b4"
+PLATES = [f"plates/screen_{frame:04d}.png" for frame in (1, 2, 3, 4)]
 FILES_OF_THE_FILM = [
     "library/props.blend",
     "library/textures/metal.png",
-    "plates/screen_0001.png",
+    *PLATES,
     "textures/wood.png",
 ]
 SMALL = {"cpu": 0.5, "memory": 2048}
@@ -924,7 +925,7 @@ def test_scene_is_sent_with_the_files_it_uses_from_the_folder_of_its_project(
     assert sent_to(sandbox_for_scenes, film) == [
         "shots/launch.blend -> shots/launch.blend",
         "library/props.blend -> library/props.blend",
-        "plates/screen_0001.png -> plates/screen_0001.png",
+        *(f"{plate} -> {plate}" for plate in PLATES),
         "textures/wood.png -> textures/wood.png",
         "library/textures/metal.png -> library/textures/metal.png",
     ]
@@ -935,7 +936,7 @@ def test_scene_is_sent_with_the_files_it_uses_from_the_folder_of_its_project(
         "frame_end": 4,
         "resolution": list(scene_size),
         "missing_files": [],
-        "files_sent": 4,
+        "files_sent": 7,
         "not_sent": [],
         "project": folder_there(),
     }
@@ -947,17 +948,94 @@ def test_scene_is_sent_with_the_files_it_uses_from_the_folder_of_its_project(
         assert Path(folder_there(), name).read_bytes() == (film / name).read_bytes()
 
 
+def test_file_of_a_sequence_that_is_on_neither_machine_is_named_as_missing(
+    sandbox_for_scenes: SandboxOnThisMachine, film: Path
+) -> None:
+    (film / "plates" / "screen_0003.png").unlink()
+
+    opened = WorkstationBlender("bert").open_scene(
+        film / "shots" / "launch.blend", film
+    )
+
+    assert opened["missing_files"] == [there_of_the_film(["plates/screen_0003.png"])]
+    assert (opened["files_sent"], opened["not_sent"]) == (6, [])
+    assert not Path(folder_there(), "plates", "screen_0003.png").exists()
+    assert Path(folder_there(), "plates", "screen_0004.png").is_file()
+
+
+def test_files_of_a_sequence_in_the_folder_of_the_scene_are_sent_without_a_project(
+    sandbox_for_scenes: SandboxOnThisMachine, film: Path, blender: Path
+) -> None:
+    scene = film / "launch.blend"
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            "--factory-startup",
+            film / "shots" / "launch.blend",
+            "--python-exit-code",
+            "1",
+            "--python-expr",
+            f"import bpy; bpy.ops.wm.save_as_mainfile(filepath={str(scene)!r})",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=PROGRAM_SECONDS,
+    )
+
+    opened = WorkstationBlender("bert").open_scene(scene)
+
+    assert sent_to(sandbox_for_scenes, film) == [
+        "launch.blend -> launch.blend",
+        "library/props.blend -> library/props.blend",
+        *(f"{plate} -> {plate}" for plate in PLATES),
+        "textures/wood.png -> textures/wood.png",
+        "library/textures/metal.png -> library/textures/metal.png",
+    ]
+    assert (opened["missing_files"], opened["files_sent"]) == ([], 7)
+    assert "project" not in opened
+
+
+def test_files_of_a_sequence_are_sent_for_the_frames_of_the_scene_and_no_others(
+    sandbox_for_scenes: SandboxOnThisMachine, film: Path, blender: Path
+) -> None:
+    scene = film / "shots" / "launch.blend"
+    shutil.copyfile(
+        film / "plates" / "screen_0004.png", film / "plates" / "screen_0005.png"
+    )
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            "--factory-startup",
+            scene,
+            "--python-exit-code",
+            "1",
+            "--python-expr",
+            SET_THE_RANGE.format(start=2, end=3) + "bpy.ops.wm.save_mainfile()",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=PROGRAM_SECONDS,
+    )
+
+    opened = WorkstationBlender("bert").open_scene(scene, film)
+
+    assert (opened["missing_files"], opened["files_sent"]) == ([], 6)
+    assert sorted(path.name for path in Path(folder_there(), "plates").iterdir()) == [
+        "screen_0001.png",
+        "screen_0002.png",
+        "screen_0003.png",
+    ]
+
+
 def test_scene_whose_project_is_not_named_gets_the_files_of_its_own_folder_only(
     sandbox_for_scenes: SandboxOnThisMachine, film: Path
 ) -> None:
     scene = film / "shots" / "launch.blend"
     named = [
         f"{folder_there()}/../{name}"
-        for name in (
-            "library/props.blend",
-            "plates/screen_0001.png",
-            "textures/wood.png",
-        )
+        for name in ("library/props.blend", *PLATES, "textures/wood.png")
     ]
 
     opened = WorkstationBlender("bert").open_scene(scene)
@@ -1010,7 +1088,7 @@ def test_scene_gets_no_file_from_outside_the_folder_that_was_named_as_its_projec
     opened = WorkstationBlender("bert").open_scene(scene, film)
 
     assert opened["missing_files"] == held_back
-    assert opened["files_sent"] == 4
+    assert opened["files_sent"] == 7
     assert opened["not_sent"] == [
         f"Outside the project folder {film}, and so not sent: "
         f"{', '.join(held_back)}. Only files in that folder, and in folders below "
@@ -1057,7 +1135,7 @@ def test_scene_of_a_project_that_still_names_files_after_the_last_round_says_whi
         film / "shots" / "launch.blend", film
     )
 
-    assert opened["files_sent"] == 3
+    assert opened["files_sent"] == 6
     assert opened["not_sent"] == [
         f"In the project folder, and not sent: {there_of_the_film(['library/textures/metal.png'])}. "
         "The scene was opened 1 times, each time with the files it had named, and "
@@ -1392,6 +1470,7 @@ def test_job_from_a_snapshot_of_a_scene_sent_with_the_folder_of_its_project_find
     tmp_path: Path,
 ) -> None:
     scene = film / "shots" / "launch.blend"
+    frames = [1, 2, 3, 4]
     subprocess.run(
         [
             blender,
@@ -1404,8 +1483,7 @@ def test_job_from_a_snapshot_of_a_scene_sent_with_the_folder_of_its_project_find
             blender_version,
             scene,
             tmp_path / "on this machine",
-            "1",
-            "1",
+            *map(str, frames),
         ],
         check=True,
         capture_output=True,
@@ -1429,10 +1507,17 @@ def test_job_from_a_snapshot_of_a_scene_sent_with_the_folder_of_its_project_find
         frame_rate=manifest.frame_rate,
     )
     storage.put(spec_key(JOB_ID), spec.to_json().encode())
-    assert render_chunk(storage, JOB_ID, Chunk(1, 1), blender=blender) == [1]
-    rendered = tmp_path / "from the snapshot.png"
-    storage.get_file(frame_key(JOB_ID, 1), rendered)
-    assert read_pixels(rendered) == read_pixels(tmp_path / "on this machine" / "1.png")
+    assert render_chunk(storage, JOB_ID, Chunk(1, 4), blender=blender) == frames
+    from_the_snapshot = []
+    for frame in frames:
+        rendered = tmp_path / f"from the snapshot {frame}.png"
+        storage.get_file(frame_key(JOB_ID, frame), rendered)
+        from_the_snapshot.append(read_pixels(rendered))
+    on_this_machine = [
+        read_pixels(tmp_path / "on this machine" / f"{frame}.png") for frame in frames
+    ]
+    assert from_the_snapshot == on_this_machine
+    assert len(set(on_this_machine)) == len(frames)
     assert manifest.findings == ()
     assert sorted(file.path for file in manifest.files) == sorted(
         ["scene.blend", *(f"files/00000001/{name}" for name in FILES_OF_THE_FILM)]
@@ -1503,7 +1588,7 @@ def test_up_command_with_a_scene_and_a_project_sends_the_files_of_the_project(
     assert printed["scene"]["file"] == f"{folder_there()}/shots/launch.blend"
     assert printed["scene"]["project"] == folder_there()
     assert (printed["scene"]["files_sent"], printed["scene"]["missing_files"]) == (
-        4,
+        7,
         [],
     )
     assert list(printed) == [*started, "scene"]
@@ -1988,7 +2073,7 @@ def test_workstation_on_modal_takes_a_scene_with_the_folder_of_its_project_and_s
     assert opened["file"] == f"{opened['project']}/shots/launch.blend"
     assert (opened["missing_files"], opened["files_sent"], opened["not_sent"]) == (
         [],
-        4,
+        7,
         [],
     )
     assert objects == {
@@ -2001,6 +2086,9 @@ def test_workstation_on_modal_takes_a_scene_with_the_folder_of_its_project_and_s
         "props.blend",
         "scene.blend",
         "screen_0001.png",
+        "screen_0002.png",
+        "screen_0003.png",
+        "screen_0004.png",
         "wood.png",
     ]
     assert read_manifest(storage, manifest.snapshot_id) == manifest
