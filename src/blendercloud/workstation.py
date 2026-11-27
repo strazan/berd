@@ -24,13 +24,16 @@ from blendercloud.backends.modal_app import (
     blender_image,
     with_the_package,
 )
+from blendercloud.backends.modal_prices import sandbox_hour
 from blendercloud.blender_executable import DATA_HOME_VARIABLE, data_folder
 from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
 from blendercloud.core.live_blender import PORT_VARIABLE
+from blendercloud.core.modal_sign_in import not_signed_in
 from blendercloud.core.modal_storage import ModalVolumeStorage, volume_named
 from blendercloud.core.storage import SEGMENT
 from blendercloud.core.storage_setting import MODAL_VOLUME, chosen_storage
 from blendercloud.core.time_limit import TookTooLongError, within
+from blendercloud.scene_files import no_project_for
 
 APP_NAME = "blendercloud-workstations"
 DEFAULT_NAME = "workstation"
@@ -61,6 +64,9 @@ class WorkstationError(Exception):
     pass
 
 
+OpenScene = Callable[[str, Path, Path | None], dict[str, Any]]
+
+
 def workstation_image(blender: PinnedBlender) -> modal.Image:
     pinned = [f"{name}=={version(name)}" for name in SNAPSHOT_TOOLS]
     return with_the_package(
@@ -81,6 +87,7 @@ class Machine:
     viewer_port: int = 6080
     blender_port: int = 9876
     storage: str = "/mnt/blendercloud"
+    scenes: str = "/root/scenes"
 
     @property
     def passwords_file(self) -> str:
@@ -104,13 +111,16 @@ def start_command(
     machine: Machine = SANDBOX,
     *,
     volume: str | None = None,
+    cpu: float = CPU_CORES,
+    memory: int = MEMORY_MIB,
 ) -> str:
     display = f":{machine.display}"
     passwords = shlex.quote(machine.passwords_file)
     ends_at = f"$(( $(date +%s) + {int(lifetime.total_seconds())} ))"
     session = (
         '{"control": "%s", "watch": "%s", "ends_at": %d, "idle_seconds": %d, '
-        f'"volume": {json.dumps(volume)}}}\\n'
+        f'"volume": {json.dumps(volume)}, "cpu": {json.dumps(float(cpu))}, '
+        f'"memory_mib": {int(memory)}}}\\n'
     )
     scripts = f"{machine.package}/blender_scripts"
     blender = shlex.join(
@@ -192,7 +202,7 @@ def start(
         return modal.Sandbox.create(
             "bash",
             "-c",
-            start_command(lifetime, idle, volume=volume),
+            start_command(lifetime, idle, volume=volume, cpu=cpu, memory=memory),
             app=modal.App.lookup(app_name, create_if_missing=True),
             name=name,
             image=workstation_image(blender),
@@ -313,7 +323,15 @@ def up(
         "ends_at": ends_at.isoformat(timespec="seconds"),
         "idle_minutes": session["idle_seconds"] // 60,
         "storage": session["volume"] and MODAL_VOLUME + session["volume"],
+        "dollars_per_hour": dollars_per_hour(session),
+        "stop": f"bcloud down --name {name}",
     }
+
+
+def dollars_per_hour(session: dict[str, Any]) -> float | None:
+    if "cpu" not in session or "memory_mib" not in session:
+        return None
+    return round(sandbox_hour(session["cpu"], session["memory_mib"]), 2)
 
 
 def down(name: str = DEFAULT_NAME, app_name: str = APP_NAME) -> dict[str, Any]:
@@ -342,11 +360,7 @@ def report(command: str, work: Callable[[], dict[str, Any]]) -> int:
     try:
         result = work()
     except AuthError as error:
-        reason = (
-            "Modal took no token from this machine. Set MODAL_TOKEN_ID and "
-            "MODAL_TOKEN_SECRET to a token of the workspace the workstation is to "
-            f"run in. Modal said: {one_line(error)}"
-        )
+        reason = not_signed_in(error)
     except (WorkstationError, modal.exception.Error, OSError) as error:
         reason = one_line(error)
     else:
@@ -396,6 +410,14 @@ def name_of_this_machine() -> str:
     return name
 
 
+def kept_name() -> str | None:
+    try:
+        name = name_file().read_text().strip()
+    except OSError:
+        return None
+    return name if NAME.fullmatch(name) else None
+
+
 def default_name() -> str:
     return os.environ.get(WORKSTATION_VARIABLE) or name_of_this_machine()
 
@@ -405,10 +427,37 @@ def volume_of_the_storage() -> str | None:
     return storage.volume if isinstance(storage, ModalVolumeStorage) else None
 
 
-def run_up(options: argparse.Namespace) -> int:
+def nothing_to_open(scene: Path | None, project: Path | None) -> str | None:
+    if scene is None and project is None:
+        return None
+    if scene is None:
+        return (
+            f"{project} was named as the folder of a project, and no scene file "
+            "of that project to open."
+        )
+    if not scene.is_file():
+        return f"{scene} is not a file on this machine, so there is no scene to open."
+    return None if project is None else no_project_for(scene, project)
+
+
+def started(
+    name: str, scene: Path | None, project: Path | None, open_scene: OpenScene
+) -> dict[str, Any]:
+    refusal = nothing_to_open(scene, project)
+    if refusal:
+        raise WorkstationError(f"{refusal} No workstation was started.")
+    result = up(name, volume=volume_of_the_storage())
+    if scene is not None:
+        result["scene"] = open_scene(name, scene, project)
+    return result
+
+
+def run_up(open_scene: OpenScene, options: argparse.Namespace) -> int:
     return report(
         "up",
-        lambda: up(options.name or default_name(), volume=volume_of_the_storage()),
+        lambda: started(
+            options.name or default_name(), options.scene, options.project, open_scene
+        ),
     )
 
 
@@ -416,10 +465,10 @@ def run_down(options: argparse.Namespace) -> int:
     return report("down", lambda: down(options.name or default_name()))
 
 
-def add_commands(commands: Any) -> None:
+def add_commands(commands: Any, open_scene: OpenScene) -> None:
     idle_minutes = IDLE // timedelta(minutes=1)
     lifetime_hours = LIFETIME // timedelta(hours=1)
-    started = commands.add_parser(
+    up_command = commands.add_parser(
         "up",
         help="start a workstation on Modal: Blender with a window, seen in a browser",
         description=(
@@ -433,8 +482,30 @@ def add_commands(commands: Any) -> None:
             "Blender quits, and with bcloud down. It costs while it runs."
         ),
     )
-    started.set_defaults(run=run_up)
-    stopped = commands.add_parser(
+    up_command.set_defaults(run=partial(run_up, open_scene))
+    up_command.add_argument(
+        "--scene",
+        type=Path,
+        metavar="FILE",
+        help=(
+            "a .blend file on this machine to open in the workstation, in place of "
+            "what is open there. Files it uses from its own folder and the folders "
+            "below it, such as textures and linked libraries, are sent with it; "
+            "files from anywhere else are not, and the answer names them"
+        ),
+    )
+    up_command.add_argument(
+        "--project",
+        type=Path,
+        metavar="FOLDER",
+        help=(
+            "the folder of the project the scene of --scene belongs to: the folder "
+            "the scene file is in, or one above it. Files the scene uses from that "
+            "folder and the folders below it are sent, in place of those from the "
+            "scene's own folder only. Nothing from outside it is sent"
+        ),
+    )
+    down_command = commands.add_parser(
         "down",
         help="stop a workstation on Modal",
         description=(
@@ -442,8 +513,8 @@ def add_commands(commands: Any) -> None:
             "outside it is lost."
         ),
     )
-    stopped.set_defaults(run=run_down)
-    for command in (started, stopped):
+    down_command.set_defaults(run=run_down)
+    for command in (up_command, down_command):
         command.add_argument(
             "--name",
             type=workstation_name,

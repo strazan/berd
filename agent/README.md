@@ -47,15 +47,15 @@ Mode `render`:
 
 ### The first render on a GPU
 
-The first time Cycles renders on a GPU, it compiles its kernels, and Blender answers nothing meanwhile. It compiles again the first time a scene needs kernels it has not compiled. Measured on an Apple M5 Max with Metal, without MetalRT: about 160 seconds for the first render, 49 for the first with an ambient occlusion node, 64 for the first with caustics. An AI client gives up on a tool call after about one minute, so `look` waits for none of it:
+The first time Cycles renders on a GPU, it compiles its kernels, and Blender answers nothing meanwhile. It compiles again the first time a scene needs kernels it has not compiled. Measured on an Apple M5 Max with Metal, without MetalRT: 137 to 159 seconds for the first render, 49 to 59 for the first with an ambient occlusion node, 61 to 68 for the first with caustics. An AI client gives up on a tool call after about one minute, so `look` waits for none of it:
 
 - **Until the GPU has rendered with the kernels the open scene needs, a look renders on the CPU.** The first such look also starts a second Blender in the background, which renders 32-pixel images on the GPU and so compiles the kernels.
 - **Once those renders have succeeded, looks use the GPU.** Cycles keeps the compiled kernels on disk, so this holds after Blender is restarted.
 - **The second Blender** is the same executable, started with `--background --factory-startup` and given the Cycles preferences the look renders with. It has a scene of its own and changes nothing in the first: no setting, no file, not the latest image. It goes on when the first Blender is closed, and ends itself after an hour at the latest.
 - **On Metal a look renders without hardware ray tracing.** It switches MetalRT off for its render and puts the preference back afterwards. The reason is what the open Blender can take over from the second one:
-  - Without MetalRT, Cycles keeps every kernel it compiles as a file. The open Blender reads the files the second Blender wrote. On the M5 Max its first look on Metal then took about a second.
+  - Without MetalRT, Cycles keeps every kernel it compiles as a file. The open Blender reads the files the second Blender wrote. On the M5 Max its first look on Metal after a second Blender then took 0.9 to 1.7 seconds, also where that Blender had compiled for a minute. The one exception is the first look on Metal of all, see below.
   - With MetalRT, Cycles keeps seven kernels out of its files and leaves them to a cache of macOS. What the second Blender compiled of those did not reach the Blender that was already open: its first look on Metal compiled them again and took 19 to 65 seconds, however long it waited before.
-  - Cycles traces the same paths either way; only the search for what a ray hits is its own code in place of Apple's. The two images have not been compared on a Mac. A heavy scene may render slower than with MetalRT; how much is not measured. Final renders are not affected: a job renders with the preferences as they are.
+  - Cycles traces the same paths either way; only the search for what a ray hits is its own code in place of Apple's. Measured on the M5 Max with the test scene made heavier, every mesh subdivided four more levels at 1920 by 1080: a look took 2.15 seconds without MetalRT against 1.76 with it, 1.2 times as long, and of the values of the two images 0.007 % were more than 2 of 255 apart, the furthest 5. A real heavy scene has not been measured. Final renders are not affected: a job renders with the preferences as they are.
 
 These features of a file count, on Metal and on OptiX:
 
@@ -67,20 +67,23 @@ These features of a file count, on Metal and on OptiX:
 | `thick_hair`, `ribbon_hair` | There are hair curves or hair particles. Thick: the curve shape of the scene is not Rounded Ribbons, or there are hair curves, which Cycles renders thick when they are of the poly type. Ribbons: the curve shape is Rounded Ribbons |
 | `point_clouds` | There is a point cloud |
 
-- **Which of them compile.** By the source of Cycles, OptiX compiles for each of them. Metal without MetalRT compiles for `ray_tracing` and `caustics` only. The others count on Metal all the same, so that no look takes the GPU for a kind of scene the second Blender has not rendered; where nothing compiles, that render takes about a second.
+- **Which of them compile.** By the source of Cycles, OptiX compiles for each of them. Metal without MetalRT compiles for `ray_tracing` and `caustics` only, by the source and as measured: with kernels the M5 Max had never compiled, the second Blender needed 0.6 to 1.0 seconds for motion blur, for hair and for a point cloud. They count on Metal all the same, so that no look takes the GPU for a kind of scene the second Blender has not rendered.
 - **A feature counts when the file has it, used or not.** A node that is linked to nothing counts, and so does a hair object that is hidden. So a look never takes the GPU for kernels it has not seen compiled, and sometimes waits for kernels the render does not use.
 - **Every combination is rendered.** For the features of the open scene, the second Blender renders a scene with each combination of them, the smallest first: four renders for motion blur with an occlusion node. A look takes the GPU once all of them have succeeded. A combination that has succeeded before is not rendered again.
 - **What is known about a GPU** is kept in `blendercloud/gpu-warm-up/` under `XDG_CACHE_HOME`, or under `~/.cache` when that is not set. Cycles keeps its kernels under the same folder, in `cycles/kernels/`. There is one JSON file per GPU setup and combination of features, with the `features`, a `state` of `warming`, `ready` or `failed`, the `seconds` its render took and the `error` of one that failed.
 - **A warm-up counts for one setup:** one build of Blender, one version of the system and of the NVIDIA driver, and one state of the Cycles preferences and their devices, with MetalRT off on Metal. When any of them changes, looks render on the CPU until a second Blender has rendered again. With the kernels still on disk that takes seconds.
 - **A warm-up that failed or was cut off** is started again by the first look that comes 15 minutes later. Until one succeeds, looks stay on the CPU.
 - **Other GPU backends.** CUDA and HIP ship their kernels compiled. For them and for oneAPI only the first render is warmed up.
-- **One slower look remains on a Mac.** The first look on Metal after the very first warm-up loads all the kernel files at once. That took 10 seconds on the M5 Max, once.
+- **One slower look remains on a Mac: about 9 seconds.** It is the first look on Metal of a Blender, and it does not come every time:
+  - Measured on the M5 Max: 9.0, 9.4 and 10.1 seconds in three Blenders, each on a new cache folder. After a restart on the same folder that look took 1.4 seconds. On a fourth new cache folder it took 0.9 seconds, so the folder alone does not decide it.
+  - The wait was the same whether the second Blender had compiled for 137 seconds or was done in one.
+  - The likely cause, not proven: before Cycles loads any kernel, Metal turns the kernel source into a library. Cycles keeps no file of that library, so only a cache of macOS can spare the step, and what the second Blender did there did not reach the open one.
 
 Not covered, so compiled inside the look: OSL shaders; with OptiX, hair and point clouds that geometry nodes make. What OptiX compiles is taken from the source of Cycles and has not been run on a GPU.
 
 ### How it reaches Blender
 
-`bcloud mcp` runs on the machine Blender runs on, as the same user. It sends its own code straight to the socket of the MCP add-on in Blender and reads the image file Blender writes. No Blender MCP server is involved, so `look` works with or without one running.
+`bcloud mcp` runs on the machine Blender runs on, as the same user. It sends its own code straight to the socket of the MCP add-on in Blender and reads the image file Blender writes. The one exception is a [workstation on Modal](../README.md#a-workstation-from-the-tools): there Blender runs on Modal, `bcloud mcp` stays on the machine of the agent, and each call goes to that Blender through Modal. No Blender MCP server is involved, so `look` works with or without one running.
 
 It works with three add-ons, and nothing has to be set to say which one Blender has:
 
@@ -108,14 +111,13 @@ It works with three add-ons, and nothing has to be set to say which one Blender 
 
 [`bcloud setup`](../README.md#setting-up-a-machine) does everything in this section, and installs the add-on, the rule and the skills as well. By hand it goes like this.
 
-Install `bcloud` from a checkout of this repository:
+Install `bcloud` as [Installing](../README.md#installing) says. Then:
 
 ```bash
-uv tool install .
 uv tool dir --bin
 ```
 
-The second command prints the folder that now holds `bcloud`. Use the full path in the configuration: an app that is not started from a shell does not search the shell's `PATH`.
+It prints the folder that now holds `bcloud`. Use the full path in the configuration: an app that is not started from a shell does not search the shell's `PATH`.
 
 Cursor (`~/.cursor/mcp.json`) and Claude Desktop (`claude_desktop_config.json`) take the same block:
 
@@ -144,9 +146,19 @@ That block is for a Blender on the same machine as the AI client. For a Blender 
 
 ## Render tools
 
-`bcloud mcp` also has the tools that take the open scene to a video: `save_snapshot`, `submit_render`, `job_status`, `fetch_preview_frame`, `fetch_video` and `cancel_job`. [As MCP tools](../README.md#as-mcp-tools) describes them. The fast-preview rule names `submit_render` as the way to render final frames.
+`bcloud mcp` has ten tools. Next to `look` there are:
 
-`submit_render` starts Blender and ffmpeg on the machine the server runs on. It finds the Blender that [`bcloud blender install`](../README.md#installing-blender) installed without a setting. An app that is not started from a shell does not search the shell's `PATH` for any other Blender, or for ffmpeg. When `submit_render` reports that one was not found, or to render with another Blender than the installed one, name them in the entry of the server:
+| Tools | For |
+| --- | --- |
+| `save_snapshot`, `submit_render`, `job_status`, `fetch_preview_frame`, `fetch_video`, `cancel_job` | Taking the open scene to a video. [As MCP tools](../README.md#as-mcp-tools) describes them |
+| [`run_python`](../README.md#run_python) | Changing the scene |
+| `start_workstation`, `stop_workstation` | A Blender on Modal, for a machine that has none to open. See [A workstation from the tools](../README.md#a-workstation-from-the-tools) |
+
+The fast-preview rule names `submit_render` as the way to render final frames.
+
+Where `submit_render` renders is decided by the storage of the server: see [Where a job renders](../README.md#where-a-job-renders). With a Modal token and no storage setting the job renders on Modal, and the machine needs neither Blender nor ffmpeg for it. The rest of this section is for a job that renders on the machine the server runs on.
+
+There `submit_render` starts Blender and ffmpeg on that machine. It finds the Blender that [`bcloud blender install`](../README.md#installing-blender) installed without a setting. An app that is not started from a shell does not search the shell's `PATH` for any other Blender, or for ffmpeg. When `submit_render` reports that one was not found, or to render with another Blender than the installed one, name them in the entry of the server:
 
 ```json
 {
@@ -163,11 +175,11 @@ That block is for a Blender on the same machine as the AI client. For a Blender 
 }
 ```
 
-`BLENDERCLOUD_STORAGE` in the same place names the storage for snapshots, frames and videos: a folder, or `modal://<name>` for a [Modal Volume](../README.md#modal-volume). Without it they go to the Modal Volume `blendercloud` when the server has a Modal token, and the job renders on Modal; without a token they go to the folder `blendercloud` in the home directory, and the job renders on the machine. See [Where a job renders](../README.md#where-a-job-renders).
+`BLENDERCLOUD_STORAGE` in the same place names the storage for snapshots, frames and videos: a folder, or `modal://<name>` for a [Modal Volume](../DEVELOPMENT.md#modal-volume). Without it they go to the Modal Volume `blendercloud` when the server has a Modal token, and the job renders on Modal; without a token they go to the folder `blendercloud` in the home directory, and the job renders on the machine. See [Where a job renders](../README.md#where-a-job-renders).
 
 ## Render flow
 
-`src/blendercloud/agent/render-flow/` is a skill. It teaches an agent the way from the open scene to a video: look at the scene, save a snapshot, submit the render, follow the job, look at a frame of it, fetch the video, cancel. It also says what to ask the user and what to do when a step fails.
+`src/blendercloud/agent/render-flow/` is a skill. It teaches an agent the way from the open scene to a video: look at the scene, save a snapshot, submit the render, follow the job, look at a frame of it, fetch the video, cancel. It also says what to ask the user and what to do when a step fails, to render a short job first when a long scene renders on Modal and the user named no frames and no size, and when and how to start a workstation on Modal for a machine that has no Blender to open: what it costs, how a scene file gets into it, and when to stop it.
 
 The fast-preview rule is always in the context of the agent. The skill is not: a client shows the agent its name and description, and the agent reads the rest when the user asks for final frames or a video.
 
@@ -217,8 +229,9 @@ Claude Desktop reads no folder. Upload the zip files in /Users/alice/blenderclou
 - **One folder for each client.** Each client gets the skills in its own folder, once.
 - **Claude Code only where it is.** Its files are written when `claude` is on `PATH` or `~/.claude` exists. Otherwise the command says that it skipped Claude Code. A machine with only Cursor then holds each skill once.
 - **Cursor reads Claude's folder too.** Cursor also loads skills from `~/.claude/skills/`, unless "Include third-party Plugins, Skills, and other configs" is switched off in its settings. On a machine with both clients it finds each skill in both folders, with the same text. If it lists a skill twice, switch that setting off: Cursor then reads only its own folder.
-- **Claude Desktop.** Upload each zip file under Customize, Skills, with the + button. Skills there need code execution switched on. After a line that says `Updated` for a zip file, upload it again.
-- **The skills match the `bcloud` that installed them.** Run `bcloud skills` again after an update of `bcloud`. With [`bcloud connect`](#blender-on-another-machine) the tools are those of the `bcloud` on the Blender host, so keep both machines on one version.
+- **Claude Desktop only where it is, for the upload.** The zip files are written on every machine. The last line says to upload them only where Claude Desktop is found, by the check [`bcloud setup`](../README.md#setting-up-a-machine) makes for its line `Claude Desktop`. On another machine it reads `No Claude Desktop was found on this machine: the zip files in /home/agent/blendercloud-skills are for one that is installed later.`
+- **Uploading.** Upload each zip file under Customize, Skills, with the + button. Skills there need code execution switched on. After a line that says `Updated` for a zip file, upload it again.
+- **The skills match the `bcloud` that installed them.** Run `bcloud skills` again after an update of `bcloud`. With [`bcloud connect`](#blender-on-another-machine) the tools are those of the `bcloud` on the Blender host, so keep both machines on one version: [`bcloud --version`](../README.md#updating-and-which-bcloud-is-installed) prints the same line on both when they match.
 - **`bcloud connect` installs no rule and no skill.** A Blender on this machine needs them as well, and there `bcloud connect` never runs.
 
 ### What happens to a file that is already there
@@ -261,7 +274,7 @@ Wrote /Users/alice/.cursor/mcp.json
 Wrote /Users/alice/Library/Application Support/Claude/claude_desktop_config.json
 Registered blender and blendercloud with Claude Code
 blender answers over SSH with 26 tools
-blendercloud answers over SSH with 7 tools
+blendercloud answers over SSH with 10 tools
 ```
 
 `ws-alice` is the host name or the IP address of the Blender host.

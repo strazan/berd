@@ -23,9 +23,16 @@ from blendercloud.backends.job_process import (
     closed_key,
     open_job,
 )
-from blendercloud.backends.modal_app import SWEEP, chunk_task_name, with_its_volume
+from blendercloud.backends.modal_app import (
+    APP_NAME,
+    SWEEP,
+    chunk_task_name,
+    with_its_volume,
+)
 from blendercloud.backends.modal_backend import ModalBackend
 from blendercloud.backends.modal_call import call_key
+from blendercloud.backends.modal_expiry import EXPIRY_STARTED, storages_named
+from blendercloud.backends.modal_registers import registers_of
 from blendercloud.backends.modal_sweep import (
     NEVER_STARTED,
     STARTING,
@@ -50,6 +57,7 @@ from blendercloud.core.storage import Storage
 CALL_ID = "fc-01KSWEEPTEST"
 FRAMES = 400
 FIRST_FRAME_SECONDS = 90
+EXPIRY_SECONDS = 60
 WORKER_STOPS_SECONDS = 30
 LAST_FRAME_SECONDS = 4
 SPEC = JobSpec(
@@ -299,11 +307,26 @@ def test_job_that_cannot_be_swept_does_not_keep_the_others_from_being_swept(
     cancel_job(storage, cancelled)
     register = {"5c07d2e9a1b4": Unreadable(tmp_path / "other"), cancelled: storage}
 
-    found = sweep(register, calls.find)
+    found = sweep(register, calls.find, gone=lambda storage: False)
 
     assert found["left"] == ["5c07d2e9a1b4"]
     assert found["stopped"] == [cancelled]
     assert list(register) == ["5c07d2e9a1b4"]
+
+
+def test_job_that_cannot_be_swept_is_forgotten_when_modal_no_longer_has_its_volume(
+    calls: Calls, tmp_path: Path
+) -> None:
+    deleted = Unreadable(tmp_path / "deleted")
+    kept = Unreadable(tmp_path / "kept")
+    register = {"5c07d2e9a1b4": deleted, "0a1b2c3d4e5f": kept}
+
+    found = sweep(register, calls.find, gone=lambda storage: storage is deleted)
+
+    assert found["forgotten"] == ["5c07d2e9a1b4"]
+    assert found["left"] == ["0a1b2c3d4e5f"]
+    assert register == {"0a1b2c3d4e5f": kept}
+    assert calls.asked == []
 
 
 @pytest.mark.parametrize(
@@ -322,6 +345,37 @@ def test_call_runs_is_gone_or_cannot_be_told(
 
 
 @pytest.mark.modal
+def test_sweep_on_modal_called_as_its_schedule_calls_it_sweeps_the_registers_of_its_own_app(
+    deployed_app: str, modal_volume_storage: ModalVolumeStorage
+) -> None:
+    storage = modal_volume_storage
+    closed = open_job(storage, SPEC)
+    storage.put(closed_key(closed), b"")
+    jobs, storages = registers_of(deployed_app)
+    register_named(jobs)[closed] = storage
+    storages_named(storages)[storage] = 0
+
+    def of_the_workspace() -> set[str]:
+        real = set(registers_of(APP_NAME))
+        return {found.name for found in modal.Dict.objects.list()} & real
+
+    before = of_the_workspace()
+
+    swept = modal.Function.from_name(deployed_app, SWEEP).remote()
+
+    assert (jobs, storages) == (f"{deployed_app}-jobs", f"{deployed_app}-storages")
+    assert swept["forgotten"] == [closed]
+    assert list(register_named(jobs).keys()) == []
+    deadline = time.monotonic() + EXPIRY_SECONDS
+    while storage.list(job_prefix(closed)):
+        assert time.monotonic() < deadline, "The expiry of the app removed nothing"
+        time.sleep(1)
+    started = storages_named(storages).get(EXPIRY_STARTED)
+    assert abs(datetime.now(UTC) - started) < timedelta(minutes=5)
+    assert of_the_workspace() == before
+
+
+@pytest.mark.modal
 def test_sweep_on_modal_ends_a_job_whose_call_was_cancelled_there_and_forgets_the_closed(
     deployed_app: str,
     modal_volume_storage: ModalVolumeStorage,
@@ -330,7 +384,7 @@ def test_sweep_on_modal_ends_a_job_whose_call_was_cancelled_there_and_forgets_th
 ) -> None:
     storage = modal_volume_storage
     storage.put_file(scene_key(SPEC.snapshot_id), scene_file)
-    register = f"{deployed_app}-jobs"
+    register, storages = f"{deployed_app}-jobs", f"{deployed_app}-storages"
     backend = ModalBackend(
         storage,
         app=deployed_app,
@@ -350,6 +404,7 @@ def test_sweep_on_modal_ends_a_job_whose_call_was_cancelled_there_and_forgets_th
         return job_status(storage, job_id).frames_done
 
     try:
+        storages_named(storages)[EXPIRY_STARTED] = datetime.now(UTC)
         cancelled = backend.submit(one_long_chunk)
         backend.cancel(cancelled)
         process_is_gone = open_job(storage, one_long_chunk)
@@ -364,12 +419,13 @@ def test_sweep_on_modal_ends_a_job_whose_call_was_cancelled_there_and_forgets_th
             time.sleep(1)
         registered = sorted(register_named(register).keys())
 
-        modal.Function.from_name(deployed_app, SWEEP).remote(register)
+        modal.Function.from_name(deployed_app, SWEEP).remote(register, storages)
 
         assert registered == sorted([process_is_gone, cancelled])
         assert list(register_named(register).keys()) == []
     finally:
-        modal.Dict.objects.delete(register, allow_missing=True)
+        for made in (register, storages):
+            modal.Dict.objects.delete(made, allow_missing=True)
     stored = chunk.get(timeout=WORKER_STOPS_SECONDS)
     time.sleep(LAST_FRAME_SECONDS)
     assert stored == list(range(1, len(stored) + 1))

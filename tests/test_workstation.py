@@ -35,9 +35,14 @@ from modal.exception import (
 from blendercloud import workstation
 from blendercloud.backends import modal_app
 from blendercloud.backends.modal_app import BLENDER, WORKER_PLATFORM
+from blendercloud.backends.modal_prices import (
+    SANDBOX_CPU_CORE_HOUR,
+    SANDBOX_MEMORY_GIB_HOUR,
+)
 from blendercloud.cli import main
 from blendercloud.core.blender_lock import pinned_blenders
 from blendercloud.core.live_blender import LiveBlender
+from blendercloud.core.modal_sign_in import NO_TOKEN
 from blendercloud.core.storage_setting import STORAGE_VARIABLE
 from blendercloud.workstation import (
     APP_NAME,
@@ -71,6 +76,8 @@ SESSION = {
     "ends_at": 1795810517,
     "idle_seconds": 600,
     "volume": None,
+    "cpu": 2.0,
+    "memory_mib": 4096,
 }
 RECORDS_ITS_ARGUMENTS = """#!/bin/sh
 printf '%s\\n' "$@" > "$0.arguments"
@@ -184,7 +191,10 @@ def start(tmp_path: Path) -> Iterator[Start]:
     started: list[Started] = []
 
     def start_on_this_machine(
-        blender: Path | str, screen_status: int = 0, volume: str | None = None
+        blender: Path | str,
+        screen_status: int = 0,
+        volume: str | None = None,
+        **size: Any,
     ) -> Started:
         programs = tmp_path / "programs"
         programs.mkdir()
@@ -200,7 +210,11 @@ def start(tmp_path: Path) -> Iterator[Start]:
         )
         lifetime, idle = timedelta(hours=3), timedelta(minutes=7)
         process = subprocess.Popen(
-            ["bash", "-c", start_command(lifetime, idle, machine, volume=volume)],
+            [
+                "bash",
+                "-c",
+                start_command(lifetime, idle, machine, volume=volume, **size),
+            ],
             env={**os.environ, "PATH": f"{programs}{os.pathsep}{os.environ['PATH']}"},
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -286,7 +300,27 @@ def test_start_command_writes_the_volume_the_workstation_saves_snapshots_in(
         "ends_at",
         "idle_seconds",
         "volume",
+        "cpu",
+        "memory_mib",
     ]
+
+
+@pytest.mark.parametrize(
+    ("size", "written"),
+    [
+        ({}, {"cpu": 2.0, "memory_mib": 4096}),
+        ({"cpu": 0.5, "memory": 1024}, {"cpu": 0.5, "memory_mib": 1024}),
+        ({"cpu": 8, "memory": 32768}, {"cpu": 8.0, "memory_mib": 32768}),
+    ],
+)
+def test_start_command_writes_the_size_the_workstation_is_made_with(
+    start: Start, tmp_path: Path, size: dict[str, Any], written: dict[str, Any]
+) -> None:
+    started = start(stand_in(tmp_path, "blender", RECORDS_ITS_DISPLAY), **size)
+
+    assert started.process.wait(timeout=PROGRAM_SECONDS) == 0
+    session = started.session
+    assert {key: session[key] for key in written} == written
 
 
 def test_start_command_shows_the_screen_to_the_machine_itself_only_and_asks_a_password(
@@ -680,6 +714,61 @@ def test_up_with_a_volume_mounts_the_folder_of_the_workstation_in_it_and_nothing
     assert started["storage"] is None
 
 
+def test_up_writes_the_size_it_asks_modal_for_into_the_workstation(
+    workspace: WorkspaceStandIn,
+) -> None:
+    up("bert", cpu=0.5, memory=1024)
+
+    ((command, options),) = workspace.created
+    assert (options["cpu"], options["memory"]) == (0.5, 1024)
+    assert command == (
+        "bash",
+        "-c",
+        start_command(LIFETIME, IDLE, cpu=0.5, memory=1024),
+    )
+    assert command != ("bash", "-c", start_command(LIFETIME, IDLE))
+
+
+@pytest.mark.parametrize(
+    ("size", "dollars"),
+    [
+        ({"cpu": 2.0, "memory_mib": 4096}, 0.38),
+        ({"cpu": 0.5, "memory_mib": 1024}, 0.09),
+        ({"cpu": 8.0, "memory_mib": 32768}, 1.9),
+    ],
+)
+def test_up_tells_what_an_hour_costs_from_the_size_the_workstation_was_made_with(
+    workspace: WorkspaceStandIn, size: dict[str, Any], dollars: float
+) -> None:
+    session = json.dumps(SESSION | size)
+    workspace.running[APP_NAME, "bert"] = SandboxStandIn(session=session)
+
+    started = up("bert", cpu=64, memory=65536)
+
+    assert started["dollars_per_hour"] == dollars
+    assert dollars == round(
+        size["cpu"] * SANDBOX_CPU_CORE_HOUR
+        + size["memory_mib"] / 1024 * SANDBOX_MEMORY_GIB_HOUR,
+        2,
+    )
+    assert (SANDBOX_CPU_CORE_HOUR, SANDBOX_MEMORY_GIB_HOUR) == (0.1419, 0.024)
+
+
+def test_up_tells_no_cost_for_a_workstation_that_does_not_say_its_size(
+    workspace: WorkspaceStandIn,
+) -> None:
+    session = {key: SESSION[key] for key in SESSION if key not in {"cpu", "memory_mib"}}
+    workspace.running[APP_NAME, "bert"] = SandboxStandIn(session=json.dumps(session))
+
+    assert up("bert")["dollars_per_hour"] is None
+
+
+def test_up_tells_the_command_that_stops_this_workstation(
+    workspace: WorkspaceStandIn,
+) -> None:
+    assert up("agent-1.scene_2")["stop"] == "bcloud down --name agent-1.scene_2"
+
+
 def test_up_tells_the_storage_the_running_workstation_was_started_with(
     workspace: WorkspaceStandIn,
 ) -> None:
@@ -719,6 +808,8 @@ def test_up_tells_the_links_to_control_and_to_watch_and_when_the_workstation_end
         "ends_at": "2026-11-27T20:15:17+00:00",
         "idle_minutes": 10,
         "storage": None,
+        "dollars_per_hour": 0.38,
+        "stop": "bcloud down --name bert",
     }
 
 
@@ -1367,12 +1458,7 @@ def test_command_without_a_modal_token_exits_1_and_names_the_variables_to_set(
 
     assert completed.returncode == 1
     assert completed.stdout == ""
-    assert completed.stderr.startswith(
-        f"bcloud {command}: Modal took no token from this machine. Set "
-        "MODAL_TOKEN_ID and MODAL_TOKEN_SECRET to a token of the workspace the "
-        "workstation is to run in. Modal said: Token missing."
-    )
-    assert completed.stderr.count("\n") == 1
+    assert completed.stderr == f"bcloud {command}: {NO_TOKEN}\n"
 
 
 SMALL = {"cpu": 0.5, "memory": 1024}
@@ -1411,8 +1497,10 @@ def test_workstation_on_modal_shows_its_viewer_to_who_has_the_link_until_it_is_s
     started = up("bert", test_app, **SMALL, idle=timedelta(minutes=2))
     sandbox = modal.Sandbox.from_name(test_app, "bert")
 
-    again = up("bert", test_app, **SMALL, idle=timedelta(minutes=2))
+    again = up("bert", test_app, idle=timedelta(minutes=2))
 
+    assert started["dollars_per_hour"] == again["dollars_per_hour"] == 0.09
+    assert started["stop"] == "bcloud down --name bert"
     app = modal.App.lookup(test_app)
     assert [found.object_id for found in modal.Sandbox.list(app_id=app.app_id)] == [
         sandbox.object_id

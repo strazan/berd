@@ -18,10 +18,13 @@ from blendercloud import blender_addon, skills
 from blendercloud.ai_clients import (
     ClientError,
     Server,
+    app_folders,
     backed_up,
     claude_code_config,
     claude_code_servers,
     claude_desktop_config,
+    has_claude_desktop,
+    has_cursor,
     register_with_claude_code,
     replace_text,
     servers_in,
@@ -35,6 +38,7 @@ from blendercloud.blender_executable import (
     BLENDER_ON_PATH,
     BLENDER_VARIABLE,
     FORMATS,
+    LIBRARIES_STEP,
     REPORTED_VERSION,
     START_SECONDS,
     InstallError,
@@ -42,9 +46,13 @@ from blendercloud.blender_executable import (
     install,
     install_root,
     installed_blender,
+    is_asked_whether_it_draws,
     pinned_build,
+    why_it_cannot_draw,
 )
 from blendercloud.core.blender_lock import pinned_version
+from blendercloud.core.modal_sign_in import variables_in_the_way
+from blendercloud.core.storage_setting import MODAL_VOLUME, STORAGE_VARIABLE
 from blendercloud.modal_token import KEPT, NOT_KEPT, SAME, STORE, VARIABLES
 
 COMMAND = "bcloud setup"
@@ -58,8 +66,8 @@ STORE_STEP = f"`{COMMAND} {STORE_OPTION}`"
 ONLY_IN_THE_SHELL = ("MODAL_CONFIG_PATH", "MODAL_PROFILE")
 NO_ANSWER = (OSError, subprocess.TimeoutExpired, ValueError, IndexError, TypeError)
 MAC_APP = FORMATS[".dmg"].executable
-MAC_APP_FOLDERS = (Path("/Applications"), Path("~/Applications"))
 FFMPEG_ON_PATH = "ffmpeg"
+DRAWING = "EEVEE"
 OK = "ok"
 MISSING = "missing"
 UNCHECKED = "unchecked"
@@ -69,6 +77,41 @@ NOT_PASSED_ON = "an AI client that does not pass its environment on to its MCP s
 ONLY_IN_THE_ENVIRONMENT = (
     f"It is only in the environment: {NOT_PASSED_ON} has no token then. "
     f"{STORE_STEP} stores it in Modal's config, where every client finds it."
+)
+DISPLAY_VARIABLES = ("DISPLAY", "WAYLAND_DISPLAY")
+NO_DISPLAY = (
+    "This machine has no display, so nobody can open Blender on it. {start} Cursor "
+    "or Claude again. The AI client then gets a Blender on Modal with the tool "
+    "start_workstation, which costs money while it runs; the render-flow skill says "
+    "when and how. In a shell, `bcloud up` starts the same Blender, and `bcloud "
+    "look` and `bcloud python` see and change its scene: they find the "
+    "workstation of this machine by themselves."
+)
+OPEN_BLENDER = (
+    "Open Blender ({way}) and start Cursor or Claude again. The AI client then {does}"
+)
+RENDERS = "sees and renders the scene that is open."
+WAITS_FOR_MODAL = "for Modal to be set up"
+RENDERS_HERE = (
+    "sees the scene that is open and renders it on this machine. A render on "
+    f"Modal waits {WAITS_FOR_MODAL}."
+)
+RENDERS_CYCLES_HERE = (
+    "sees the scene that is open and renders it on this machine when its render "
+    "engine is Cycles. A scene that renders with EEVEE or Workbench waits for "
+    f"what the line {DRAWING} names, and a render on Modal {WAITS_FOR_MODAL}."
+)
+RENDERS_NO_VIDEO = (
+    "sees the scene that is open, as its viewport and as a quick preview render. "
+    f"It renders no video yet: on Modal that waits {WAITS_FOR_MODAL}, and on "
+    "this machine for ffmpeg."
+)
+START = "Start"
+START_WITH_A_TOKEN = "Once Modal has a token, start"
+ONLY_MODAL = "this machine has no display and renders on Modal"
+NOT_FOUND = (
+    "No {client} was found on this machine: the entry is for one that is "
+    "installed later."
 )
 
 
@@ -213,6 +256,9 @@ def token_of_the_environment(detail: str, store: bool) -> Part:
 
 def modal_part(store: bool) -> Part:
     token = token_state()
+    in_the_way = variables_in_the_way()
+    if token.where is None and in_the_way:
+        return Part("Modal", MISSING, in_the_way)
     refused = token.accepted is False and not token.from_environment
     if (token.where is None or refused) and at_a_terminal():
         say("Signing in to Modal in the browser")
@@ -276,11 +322,7 @@ def version_of(blender: Path) -> str | None:
 def blenders_of_this_machine() -> list[Path]:
     named = os.environ.get(BLENDER_VARIABLE)
     on_path = shutil.which(BLENDER_ON_PATH)
-    apps = (
-        [folder.expanduser() / MAC_APP for folder in MAC_APP_FOLDERS]
-        if sys.platform == "darwin"
-        else []
-    )
+    apps = [folder / MAC_APP for folder in app_folders(sys.platform)]
     found = [named, installed_blender(), *apps, on_path]
     return list(dict.fromkeys(Path(blender) for blender in found if blender))
 
@@ -299,9 +341,56 @@ def blender_with_the_pinned_version() -> Path | None:
     return None
 
 
-def blender_part() -> tuple[Part, Path | None]:
+def client_files(home: Path) -> dict[str, Path]:
+    return {
+        "Cursor": home / ".cursor" / "mcp.json",
+        "Claude Desktop": claude_desktop_config(home, sys.platform),
+    }
+
+
+def storage_of(entry: Any) -> str | None:
+    environment = entry.get("env") if isinstance(entry, dict) else None
+    return environment.get(STORAGE_VARIABLE) if isinstance(environment, dict) else None
+
+
+def keeps_files_in_a_folder(home: Path) -> bool:
+    try:
+        entries = [
+            servers_in(path, text_of(path), COMMAND).get(SERVER)
+            for path in client_files(home).values()
+        ]
+    except (ClientError, OSError):
+        return True
+    entries.append(claude_code_servers(claude_code_config(home)).get(SERVER))
+    settings = [os.environ.get(STORAGE_VARIABLE), *map(storage_of, entries)]
+    return any(
+        setting and not str(setting).startswith(MODAL_VOLUME) for setting in settings
+    )
+
+
+def uses_no_blender(modal: Part, home: Path) -> bool:
+    return (
+        not has_a_display()
+        and modal.state == OK
+        and not keeps_files_in_a_folder(home)
+        and kept_for_clients().in_config != NOT_KEPT
+    )
+
+
+def blender_part(modal: Part, home: Path) -> tuple[Part, Path | None]:
     try:
         blender = blender_with_the_pinned_version()
+        if blender is None and uses_no_blender(modal, home):
+            say(f"Skipped Blender: {ONLY_MODAL}")
+            return (
+                Part(
+                    "Blender",
+                    SKIPPED,
+                    f"not installed: {ONLY_MODAL}. For a render on this machine: "
+                    "bcloud blender install",
+                ),
+                None,
+            )
         if blender is None:
             build = pinned_build()
             say(f"Installing Blender {build.version}")
@@ -348,7 +437,9 @@ def entry_with(existing: Any, variables: Mapping[str, str | None]) -> Server:
     return {**entry, "env": environment} if environment else entry
 
 
-def file_part(client: str, path: Path, variables: Mapping[str, str | None]) -> Part:
+def file_part(
+    client: str, path: Path, variables: Mapping[str, str | None], found: bool
+) -> Part:
     try:
         current = text_of(path)
         existing = servers_in(path, current, COMMAND).get(SERVER)
@@ -363,7 +454,10 @@ def file_part(client: str, path: Path, variables: Mapping[str, str | None]) -> P
             say(f"Wrote {path}")
     except (ClientError, OSError) as error:
         return Part(client, MISSING, str(error))
-    return Part(client, OK, f"{SERVER} in {path}")
+    entry = f"{SERVER} in {path}"
+    if found:
+        return Part(client, OK, entry)
+    return Part(client, OK, f"{entry}. {NOT_FOUND.format(client=client)}")
 
 
 def claude_code_part(home: Path, variables: Mapping[str, str | None]) -> Part:
@@ -398,7 +492,7 @@ def server_part(variables: Mapping[str, str | None]) -> Part:
     return Part("MCP server", OK, f"{started} answers with {len(tools)} tools")
 
 
-def skills_part(home: Path) -> Part:
+def skills_part(home: Path, claude_desktop: bool) -> Part:
     claude_code = skills.has_claude_code(home)
     kept = 0
     try:
@@ -416,11 +510,18 @@ def skills_part(home: Path) -> Part:
             "now. Fix: bcloud skills --force",
         )
     clients = "Cursor and Claude Code" if claude_code else "Cursor"
+    folder = home / skills.ZIP_FOLDER
+    if claude_desktop:
+        return Part(
+            "Skills",
+            OK,
+            f"for {clients}. Claude Desktop takes them as an upload: the zip files "
+            f"in {folder}, under Customize, Skills",
+        )
     return Part(
         "Skills",
         OK,
-        f"for {clients}. Claude Desktop takes them as an upload: the zip files "
-        f"in {home / skills.ZIP_FOLDER}, under Customize, Skills",
+        f"for {clients}. {skills.NO_CLAUDE_DESKTOP.format(folder=folder)}",
     )
 
 
@@ -436,42 +537,105 @@ def ffmpeg_part(variables: Mapping[str, str | None]) -> Part:
     return Part("ffmpeg", OK, f"{ffmpeg}, for a render on this machine")
 
 
+def drawing_part(blender: Path) -> Part:
+    said = why_it_cannot_draw(blender, get_default_environment())
+    if said is None:
+        return Part(
+            DRAWING,
+            OK,
+            "Blender draws in the background, for a render with EEVEE or Workbench "
+            "on this machine",
+        )
+    return Part(
+        DRAWING,
+        SKIPPED,
+        f"Blender in the background got nothing to draw with: {ended(said)} Only a "
+        "render with EEVEE or Workbench on this machine needs it. "
+        f"{LIBRARIES_STEP}. Then: {COMMAND}",
+    )
+
+
 def way_to_open(blender: Path) -> str:
     if blender.as_posix().endswith(MAC_APP):
         return shlex.join(["open", str(blender.parents[2])])
     return shlex.quote(str(blender))
 
 
+def has_a_display() -> bool:
+    return sys.platform != "linux" or any(
+        os.environ.get(name) for name in DISPLAY_VARIABLES
+    )
+
+
+def not_set_up(names: Sequence[str]) -> str:
+    lines = "Its line above says" if len(names) == 1 else "Their lines above say"
+    return f"Not set up yet: {', '.join(names)}. {lines} what to do."
+
+
+def what_the_client_does(states: Mapping[str, str]) -> str:
+    if states["Modal"] != MISSING:
+        return RENDERS
+    if states["ffmpeg"] != OK:
+        return RENDERS_NO_VIDEO
+    return RENDERS_CYCLES_HERE if states.get(DRAWING) == SKIPPED else RENDERS_HERE
+
+
+def next_step(blender: Path | None, parts: Sequence[Part]) -> str | None:
+    states = {part.name: part.state for part in parts}
+    if not has_a_display():
+        return NO_DISPLAY.format(
+            start=START_WITH_A_TOKEN if states["Modal"] == MISSING else START
+        )
+    if blender is None:
+        return None
+    return OPEN_BLENDER.format(
+        way=way_to_open(blender), does=what_the_client_does(states)
+    )
+
+
 def run(options: argparse.Namespace) -> int:
     home = Path.home()
+    claude_desktop = has_claude_desktop(home, sys.platform)
+    files = client_files(home)
     parts = [modal_part(options.store_token)]
-    blender_state, blender = blender_part()
+    blender_state, blender = blender_part(parts[0], home)
     parts.append(blender_state)
     if blender is not None:
         parts.append(addon_part(blender))
     variables = variables_for(blender)
     parts += [
         server_part(variables),
-        file_part("Cursor", home / ".cursor" / "mcp.json", variables),
         file_part(
-            "Claude Desktop", claude_desktop_config(home, sys.platform), variables
+            "Cursor",
+            files["Cursor"],
+            variables,
+            has_cursor(home, sys.platform),
+        ),
+        file_part(
+            "Claude Desktop",
+            files["Claude Desktop"],
+            variables,
+            claude_desktop,
         ),
         claude_code_part(home, variables),
-        skills_part(home),
+        skills_part(home, claude_desktop),
         ffmpeg_part(variables),
     ]
+    if blender is not None and is_asked_whether_it_draws():
+        parts.append(drawing_part(blender))
     width = max(len(part.name) for part in parts)
     say("")
     for part in parts:
         say(f"{part.state:<{len(UNCHECKED)}}  {part.name:<{width}}  {part.detail}")
-    if any(part.state == MISSING for part in parts):
-        return 1
+    missing = [part.name for part in parts if part.state == MISSING]
+    closing = [
+        not_set_up(missing) if missing else None,
+        next_step(blender, parts),
+    ]
     say("")
-    say(
-        f"Open Blender ({way_to_open(blender)}) and start Cursor or Claude again. "
-        "The AI client then sees and renders the scene that is open."
-    )
-    return 0
+    for line in filter(None, closing):
+        say(line)
+    return 1 if missing else 0
 
 
 def add_command(commands: Any) -> None:
@@ -483,7 +647,8 @@ def add_command(commands: Any) -> None:
             "browser when the machine has no Modal token, registers bcloud mcp "
             "with Cursor, Claude Desktop and Claude Code, installs the rule and "
             "the skills, finds the pinned Blender or installs it, and puts the "
-            "add-on of bcloud into it. Ends with a line per part that says "
+            "add-on of bcloud into it. A machine with no display that renders on "
+            "Modal gets no Blender. Ends with a line per part that says "
             "whether it works. With a Modal token it asks nothing, and a second "
             "run changes nothing."
         ),

@@ -26,11 +26,11 @@ def cycles_preferences() -> bpy.types.AddonPreferences:
 
 
 @bpy.app.handlers.persistent
-def load_saved_preferences(*_: object) -> None:
-    preferences, saved = cycles_preferences(), MACHINE["saved"]
-    if saved and not preferences.devices:
-        preferences.compute_device_type = saved["compute_device_type"]
-        for name, kind, device_id, use in saved["devices"]:
+def start_from_the_preferences_of_the_test(*_: object) -> None:
+    preferences, held = cycles_preferences(), MACHINE["preferences"]
+    if not preferences.devices:
+        preferences.compute_device_type = held["compute_device_type"]
+        for name, kind, device_id, use in held["devices"]:
             entry = preferences.devices.add()
             entry.name, entry.type, entry.id, entry.use = name, kind, device_id, use
 
@@ -52,5 +52,5 @@ def tell_what_cycles_is_given(*_: object) -> None:
 def register() -> None:
     _cycles.available_devices = available_devices
     _cycles.get_device_types = lambda: EVERY_BACKEND
-    bpy.app.handlers.load_post.append(load_saved_preferences)
+    bpy.app.handlers.load_post.append(start_from_the_preferences_of_the_test)
     bpy.app.handlers.render_pre.append(tell_what_cycles_is_given)

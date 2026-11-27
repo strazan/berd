@@ -22,7 +22,13 @@ import pytest
 from modal._utils.async_utils import synchronizer
 from modal._utils.git_utils import get_git_commit_info
 from modal.client import _Client
-from modal.exception import ImageBuildError, InputCancellation, RemoteError
+from modal.exception import (
+    ImageBuildError,
+    InputCancellation,
+    InvalidError,
+    RemoteError,
+    ResourceExhaustedError,
+)
 from modal.volume import _VolumeMountOptions
 
 from blendercloud.backends import (
@@ -30,6 +36,7 @@ from blendercloud.backends import (
     chunk_start,
     job_process,
     modal_app,
+    modal_backend,
     modal_deploy,
 )
 from blendercloud.backends.base import job_status
@@ -63,6 +70,7 @@ from blendercloud.backends.modal_app import (
     SWEEP,
     WORKER_PLATFORM,
     ChunkTimedOutError,
+    ScheduleLimitError,
     chunk_task_name,
     fetch_blender,
     no_checkout_for_git,
@@ -74,6 +82,8 @@ from blendercloud.backends.modal_app import (
     worker_second,
 )
 from blendercloud.backends.modal_call import WATCH_SECONDS, EndWatch, call_key
+from blendercloud.backends.modal_jobs import NotEnded
+from blendercloud.backends.modal_registers import APP_TAG
 from blendercloud.backends.modal_sweep import STOPPED_ON_MODAL
 from blendercloud.backends.modal_sweep import sweep as sweep_jobs
 from blendercloud.cli import main
@@ -96,6 +106,7 @@ from blendercloud.core.job import (
     video_key,
 )
 from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.modal_sign_in import NO_TOKEN
 from blendercloud.core.modal_storage import (
     LINKS_FUNCTION,
     ModalStorageError,
@@ -126,6 +137,13 @@ BRANCH = "branch-of-the-checkout"
 AUTHOR = "Author Of The Commit"
 AUTHOR_EMAIL = "author-of-the-commit@example.com"
 DEPLOY_SECONDS = 600
+A_MOMENT = 0.05
+SCHEDULE_LIMIT_OF_MODAL = (
+    "Deployment failed: reached limit of 5 scheduled functions "
+    "(# already deployed => 4, # in this app => 2).\n"
+    "Please upgrade your workspace plan and re-deploy: "
+    "https://modal.com/settings/studio/plans"
+)
 NEVER_STARTS = "never_starts"
 CANNOT_START_SECONDS = 120
 HALF_A_MINUTE = 0.5
@@ -148,10 +166,7 @@ declare = modal.App.function
 
 
 def recorded(app, *arguments, **settings):
-    cut_off[settings["name"]] = [
-        settings.get("restrict_modal_access", False),
-        settings.get("block_network", False),
-    ]
+    cut_off[settings["name"]] = settings.get("{setting}", False)
     return declare(app, *arguments, **settings)
 
 
@@ -159,7 +174,7 @@ modal.App.function = recorded
 
 from blendercloud.backends import modal_app
 
-print(json.dumps(cut_off))
+print(json.dumps(cut_off, default=lambda schedule: str(schedule.proto_message)))
 """
 DEPLOY = """
 import sys
@@ -548,6 +563,8 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
         on_frame: object,
         tell: object,
         ended_by: object,
+        on_clock: object,
+        every: float,
     ) -> None:
         given.append((storage, job_id, chunk))
 
@@ -572,7 +589,7 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
         assert storage.files.root == tmp_path / "renders"
     assert in_job_process[1] == "job-a"
     assert in_worker[1:] == ("job-a", Chunk(1, 2))
-    assert started_chunks(in_worker[0], "job-a") == {Chunk(1, 2)}
+    assert set(started_chunks(in_worker[0], "job-a")) == {Chunk(1, 2)}
     assert worker.with_those_options.calls == [
         (renders, "job-a", 1, 2, handed),
         (renders, "job-a", 3, 4, handed),
@@ -741,7 +758,7 @@ def test_job_whose_chunk_no_worker_takes_fails_at_the_start_limit_and_names_the_
             WIDE_SPEC.chunks(),
             tasks={"5.2.5": worker},
             clock=clock,
-            started=lambda: {Chunk(1, 2)},
+            started=lambda: {Chunk(1, 2): 0.0},
             start_minutes=2,
         )
 
@@ -771,7 +788,7 @@ def test_job_whose_workers_all_started_renders_past_the_start_limit(
         WIDE_SPEC.chunks(),
         tasks={"5.2.5": worker},
         clock=clock,
-        started=lambda: set(WIDE_SPEC.chunks()),
+        started=lambda: dict.fromkeys(WIDE_SPEC.chunks(), 0.0),
         start_minutes=2,
     )
 
@@ -784,15 +801,15 @@ def test_job_whose_workers_all_started_renders_past_the_start_limit(
     ("started", "reaches_the_limit"),
     [
         (None, True),
-        (lambda: {Chunk(1, 1), Chunk(2, 2), Chunk(3, 3)}, True),
-        (set, False),
+        (lambda: {Chunk(1, 1): 0.0, Chunk(2, 2): 0.0, Chunk(3, 3): 0.0}, True),
+        (dict, False),
     ],
     ids=["nobody tells", "all started", "none started"],
 )
 def test_worker_that_has_not_started_on_its_chunk_is_not_counted_as_cost(
     storage: CountsListings,
     no_pause: None,
-    started: Callable[[], set[Chunk]] | None,
+    started: Callable[[], dict[Chunk, float]] | None,
     reaches_the_limit: bool,
 ) -> None:
     spec = replace(WIDE_SPEC, frame_end=3, chunk_size=1, max_cost=0.1)
@@ -820,6 +837,40 @@ def test_worker_that_has_not_started_on_its_chunk_is_not_counted_as_cost(
     else:
         assert render() == [[], [], []]
         assert 3000 < clock.now < 4000
+
+
+def test_chunks_that_end_before_the_job_process_sees_their_start_are_counted_as_cost(
+    storage: CountsListings, no_pause: None
+) -> None:
+    spec = replace(WIDE_SPEC, frame_end=400, chunk_size=1, max_workers=1, max_cost=0.01)
+    clock = SetClock()
+    a_second_each = TakesTime(rounds=1, clock=clock, seconds_a_round=1)
+
+    def seen_only_once_they_have_ended() -> dict[Chunk, float]:
+        still_running = [call.arguments for call in a_second_each.running]
+        return {
+            Chunk(*call[2:4]): 0.9
+            for call in a_second_each.calls
+            if call not in still_running
+        }
+
+    with pytest.raises(
+        JobFailedError, match=re.escape("reached its cost limit of $0.01")
+    ):
+        render_on_workers(
+            storage,
+            "job-a",
+            None,
+            spec,
+            spec.chunks(),
+            tasks={"5.2.5": a_second_each},
+            clock=clock,
+            started=seen_only_once_they_have_ended,
+        )
+
+    assert chunk_start.LOOK_SECONDS > 1
+    assert 400 * JOB_SECOND < 0.01 < 400 * (JOB_SECOND + 0.9 * worker_second(None))
+    assert 30 < len(a_second_each.calls) < 60
 
 
 def test_job_process_fails_a_job_whose_chunks_no_worker_marks_as_started(
@@ -1166,6 +1217,8 @@ def test_worker_writes_a_line_to_the_log_at_each_step_of_a_chunk(
         on_frame: Any,
         tell: Any,
         ended_by: Any,
+        on_clock: Any,
+        every: float,
     ) -> list[int]:
         rendered_with.append(storage)
         tell("the job is read from storage")
@@ -1219,7 +1272,7 @@ class EndsWhenAFrameIsStored(CountsListings):
     ],
     ids=["cancelled", "ended by the sweep"],
 )
-def test_worker_stops_at_the_frame_after_which_it_sees_that_its_job_has_ended(
+def test_worker_stops_within_a_look_of_the_end_of_its_job_and_keeps_its_frames(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -1232,17 +1285,57 @@ def test_worker_stops_at_the_frame_after_which_it_sees_that_its_job_has_ended(
 ) -> None:
     storage = EndsWhenAFrameIsStored(tmp_path / "storage", 2, end)
     storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
-    job_id = open_job(storage, spec)
+    job_id = open_job(storage, replace(spec, frame_end=40))
     monkeypatch.setattr(modal_app, "BLENDER", str(blender))
-    longer_than_the_watch = JumpingClock(WATCH_SECONDS)
 
-    stored = rendered_chunk(storage, job_id, Chunk(1, 4), clock=longer_than_the_watch)
+    stored = rendered_chunk(storage, job_id, Chunk(1, 40), every=A_MOMENT)
 
-    assert stored == [1, 2]
-    assert job_status(storage, job_id) == JobStatus(state, 2, 4, reason)
+    assert stored[:2] == [1, 2]
+    assert len(stored) < 40
+    assert job_status(storage, job_id) == JobStatus(state, len(stored), 40, reason)
     assert lines_of(capsys.readouterr().out, job_id)[-1] == (
-        "frames 1 to 4: the job has ended, so the chunk stops after 2 frames"
+        f"frames 1 to 40: the job has ended, so the chunk stops after {len(stored)} "
+        "frames"
     )
+
+
+HANGS = f"""#!{sys.executable}
+import time
+
+time.sleep({PROGRAM_SECONDS})
+"""
+
+
+@pytest.mark.parametrize("ending", [CANCEL, RESULT])
+def test_worker_whose_blender_stores_no_frame_stops_when_its_job_has_ended(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    spec: JobSpec,
+    scene_file: Path,
+    ending: bytes,
+) -> None:
+    storage = CountsListings(tmp_path / "storage")
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    job_id = open_job(storage, spec)
+    hangs = tmp_path / "blender-that-hangs"
+    hangs.write_text(HANGS)
+    hangs.chmod(0o755)
+    monkeypatch.setattr(modal_app, "BLENDER", str(hangs))
+    ends_the_job = threading.Timer(0.3, claim, [storage, job_id, ending])
+    ends_the_job.start()
+    began = time.monotonic()
+
+    stored = rendered_chunk(storage, job_id, Chunk(1, 4), every=A_MOMENT)
+
+    ends_the_job.join()
+    assert stored == []
+    assert 0.3 <= time.monotonic() - began < PROGRAM_SECONDS / 4
+    lines = lines_of(capsys.readouterr().out, job_id)
+    assert lines[-1] == (
+        "frames 1 to 4: the job has ended, so the chunk stops after 0 frames"
+    )
+    assert storage.list(frames_prefix(job_id)) == []
 
 
 @pytest.mark.parametrize("ending", [CANCEL, RESULT])
@@ -1278,32 +1371,36 @@ class CountsReads(LocalFolderStorage):
 
 
 @pytest.mark.parametrize("ending", [CANCEL, RESULT])
-def test_worker_looks_for_the_end_of_its_job_after_a_frame_and_once_in_five_seconds(
-    tmp_path: Path, ending: bytes
+def test_worker_has_the_render_look_for_the_end_of_its_job_every_five_seconds(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], ending: bytes
 ) -> None:
     storage = CountsReads(tmp_path / "storage")
     job_id = open_job(storage, WIDE_SPEC)
-    now = [0.0]
-    rendered = []
+    handed = []
 
-    def two_seconds_a_frame(
+    def looks_three_times(
         storage: Storage, job_id: str, chunk: Chunk, **settings: Any
     ) -> list[int]:
-        for frame in chunk.frames:
-            now[0] += 2
-            rendered.append(frame)
-            if frame == 2:
-                assert claim(storage, job_id, ending)
-            settings["on_frame"](frame)
-        return list(chunk.frames)
+        handed.append(settings["every"])
+        settings["on_frame"](1)
+        settings["on_clock"]()
+        settings["on_clock"]()
+        assert claim(storage, job_id, ending)
+        settings["on_clock"]()
+        raise AssertionError("The render went on after its job had ended")
 
-    stored = rendered_chunk(
-        storage, job_id, Chunk(1, 40), two_seconds_a_frame, clock=lambda: now[0]
+    stored = rendered_chunk(storage, job_id, Chunk(1, 40), looks_three_times)
+
+    assert handed == [WATCH_SECONDS] == [5]
+    assert stored == [1]
+    assert storage.read == [job_process.claim_key(job_id)] * 3
+    told = lines_of(capsys.readouterr().out, job_id)
+    took = [line for line in told if "the first look for the end of the job" in line]
+    assert len(took) == 1
+    assert re.fullmatch(
+        r"frames 1 to 40: the first look for the end of the job took 0\.\d\d seconds",
+        took[0],
     )
-
-    assert WATCH_SECONDS == 5
-    assert stored == rendered == [1, 2, 3, 4]
-    assert storage.read == [job_process.claim_key(job_id)] * 2
 
 
 def test_worker_writes_that_it_started_on_its_chunk_before_it_renders(
@@ -1312,7 +1409,7 @@ def test_worker_writes_that_it_started_on_its_chunk_before_it_renders(
     started_when_it_renders = []
 
     def render(storage: Storage, job_id: str, chunk: Chunk, **settings: Any) -> list:
-        started_when_it_renders.append(started_chunks(storage, job_id))
+        started_when_it_renders.append(set(started_chunks(storage, job_id)))
         return []
 
     rendered_chunk(storage, "job-a", Chunk(3, 4), render)
@@ -1552,25 +1649,53 @@ def modules_after(program: str, folder: Path) -> set[str]:
     return set(json.loads(listed.stdout))
 
 
-def test_workers_are_declared_cut_off_from_modal_and_the_network_and_no_other_is(
-    tmp_path: Path,
-) -> None:
+def declared_with(setting: str, folder: Path) -> dict[str, Any]:
     declared = subprocess.run(
-        [sys.executable, "-I", "-c", DECLARED],
-        cwd=tmp_path,
+        [sys.executable, "-I", "-c", DECLARED.replace("{setting}", setting)],
+        cwd=folder,
         capture_output=True,
         text=True,
         timeout=PROGRAM_SECONDS,
         check=True,
     )
+    return json.loads(declared.stdout)
 
-    assert json.loads(declared.stdout) == {
-        **{chunk_task_name(version): [True, True] for version in CHUNK_TASKS},
-        JOB_PROCESS: [False, False],
-        LINKS_FUNCTION: [False, False],
-        SWEEP: [False, False],
-        EXPIRY: [False, False],
+
+def test_workers_are_declared_cut_off_from_modal_and_the_job_process_is_not(
+    tmp_path: Path,
+) -> None:
+    assert declared_with("restrict_modal_access", tmp_path) == {
+        **{chunk_task_name(version): True for version in CHUNK_TASKS},
+        JOB_PROCESS: False,
+        LINKS_FUNCTION: False,
+        SWEEP: False,
+        EXPIRY: False,
     }
+
+
+def test_workers_are_declared_without_network_and_no_other_function_is(
+    tmp_path: Path,
+) -> None:
+    assert declared_with("block_network", tmp_path) == {
+        **{chunk_task_name(version): True for version in CHUNK_TASKS},
+        JOB_PROCESS: False,
+        LINKS_FUNCTION: False,
+        SWEEP: False,
+        EXPIRY: False,
+    }
+
+
+def test_app_has_one_scheduled_function_and_it_is_the_sweep(tmp_path: Path) -> None:
+    scheduled = {
+        function: schedule
+        for function, schedule in declared_with("schedule", tmp_path).items()
+        if schedule
+    }
+
+    assert list(scheduled) == [SWEEP]
+    assert scheduled[SWEEP].split() == ["period", "{", "minutes:", "5", "}"]
+    time_limits = declared_with("timeout", tmp_path)
+    assert (time_limits[SWEEP], time_limits[EXPIRY]) == (4 * 60, 6 * 60 * 60)
 
 
 def test_worker_and_job_process_import_only_what_their_images_have(
@@ -1601,6 +1726,120 @@ def test_help_names_the_deploy_command(capsys: pytest.CaptureFixture[str]) -> No
     assert "deploy" in capsys.readouterr().out
 
 
+TOO_FAST = "App create rate limit exceeded. Please wait and retry."
+OUT_OF_CREDIT = "The workspace has used all of its credit."
+
+
+class RefusesAtFirst:
+    def __init__(self, *refusals: str) -> None:
+        self.refusals = list(refusals)
+        self.asked = 0
+
+    def __call__(self, *, name: str, strategy: str) -> None:
+        self.asked += 1
+        if self.refusals:
+            raise ResourceExhaustedError(self.refusals.pop(0))
+
+
+@pytest.fixture
+def modal_refuses(monkeypatch: pytest.MonkeyPatch) -> Callable[..., RefusesAtFirst]:
+    def refusing(*refusals: str) -> RefusesAtFirst:
+        deploys = RefusesAtFirst(*refusals)
+        monkeypatch.setattr(modal_app.app, "deploy", deploys)
+        monkeypatch.setattr(modal_app.app, "set_tags", lambda tags: None)
+        monkeypatch.setattr(modal_app.links, "get_web_url", lambda: "")
+        return deploys
+
+    return refusing
+
+
+def test_deploy_waits_and_tries_again_while_modal_says_apps_are_made_too_fast(
+    modal_refuses: Callable[..., RefusesAtFirst],
+) -> None:
+    deploys = modal_refuses(TOO_FAST, TOO_FAST)
+    waited: list[float] = []
+    told: list[str] = []
+
+    deployed = modal_app.deploy("render-farm", pause=waited.append, tell=told.append)
+
+    assert deployed["app"] == "render-farm"
+    assert deploys.asked == 3
+    assert waited == [10, 20]
+    assert told == [
+        "Modal limits how fast a workspace makes apps: App create rate limit "
+        "exceeded. Please wait and retry. Trying again in 10 seconds.",
+        "Modal limits how fast a workspace makes apps: App create rate limit "
+        "exceeded. Please wait and retry. Trying again in 20 seconds.",
+    ]
+
+
+def test_deploy_gives_up_with_what_modal_said_when_the_limit_does_not_lift(
+    modal_refuses: Callable[..., RefusesAtFirst],
+) -> None:
+    deploys = modal_refuses(*[TOO_FAST] * 10)
+    waited: list[float] = []
+
+    with pytest.raises(ResourceExhaustedError, match="App create rate limit exceeded"):
+        modal_app.deploy("render-farm", pause=waited.append, tell=lambda line: None)
+
+    assert deploys.asked == 4
+    assert waited == [10, 20, 30]
+    assert sum(waited) < modal_backend.DEPLOY_SECONDS
+
+
+def test_deploy_does_not_wait_for_a_limit_that_waiting_does_not_lift(
+    modal_refuses: Callable[..., RefusesAtFirst],
+) -> None:
+    deploys = modal_refuses(OUT_OF_CREDIT)
+    waited: list[float] = []
+
+    with pytest.raises(ResourceExhaustedError, match="used all of its credit"):
+        modal_app.deploy("render-farm", pause=waited.append, tell=lambda line: None)
+
+    assert deploys.asked == 1
+    assert waited == []
+
+
+def test_wait_for_the_rate_limit_is_told_on_stderr_and_the_json_stays_alone_on_stdout(
+    modal_refuses: Callable[..., RefusesAtFirst],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    modal_refuses(TOO_FAST)
+    monkeypatch.setattr(modal_app, "wait_a_while", lambda seconds: None)
+    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", NotEnded)
+
+    status = main(["deploy"])
+
+    captured = capsys.readouterr()
+    assert status == 0
+    assert json.loads(captured.out)["app"] == APP_NAME
+    assert captured.err == (
+        "Modal limits how fast a workspace makes apps: App create rate limit "
+        "exceeded. Please wait and retry. Trying again in 10 seconds.\n"
+    )
+
+
+def test_deploy_command_ends_in_one_line_when_the_limit_does_not_lift(
+    modal_refuses: Callable[..., RefusesAtFirst],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    modal_refuses(*[TOO_FAST] * 10)
+    monkeypatch.setattr(modal_app, "wait_a_while", lambda seconds: None)
+    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", NotEnded)
+
+    status = main(["deploy"])
+
+    captured = capsys.readouterr()
+    assert status == 1
+    assert captured.out == ""
+    assert captured.err.splitlines()[-1] == (
+        "bcloud deploy: App create rate limit exceeded. Please wait and retry."
+    )
+    assert len(captured.err.splitlines()) == 4
+
+
 def test_deploy_puts_the_app_under_the_given_name_and_tells_what_is_in_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1621,7 +1860,7 @@ def test_deploy_puts_the_app_under_the_given_name_and_tells_what_is_in_it(
 
     assert done == [
         ("deploy", "render-farm", "recreate"),
-        ("stamp", modal_app.stamp()),
+        ("stamp", {**modal_app.stamp(), "blendercloud-app": "render-farm"}),
     ]
     assert deployed == {
         "app": "render-farm",
@@ -1848,7 +2087,7 @@ def test_deploy_prints_what_it_deployed(
 ) -> None:
     deployed = {"app": APP_NAME, "job_process": JOB_PROCESS, "workers": {}}
     monkeypatch.setattr(modal_app, "deploy", lambda: deployed)
-    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", dict)
+    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", NotEnded)
 
     status = main(["deploy"])
 
@@ -1863,7 +2102,7 @@ def test_deploy_that_modal_refuses_exits_1_with_what_modal_said(
         raise ImageBuildError("Image build for im-1 failed.", "im-1")
 
     monkeypatch.setattr(modal_app, "deploy", image_does_not_build)
-    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", dict)
+    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", NotEnded)
 
     status = main(["deploy"])
 
@@ -1873,12 +2112,60 @@ def test_deploy_that_modal_refuses_exits_1_with_what_modal_said(
     assert captured.err == "bcloud deploy: Image build for im-1 failed.\n"
 
 
+def test_deploy_over_the_limit_of_scheduled_functions_says_so_and_what_to_do_in_one_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def no_room(*, name: str, strategy: str) -> None:
+        raise InvalidError(SCHEDULE_LIMIT_OF_MODAL)
+
+    monkeypatch.setattr(modal_app.app, "deploy", no_room)
+    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", NotEnded)
+
+    with pytest.raises(ScheduleLimitError) as refused:
+        modal_app.deploy("render-farm")
+    status = main(["deploy"])
+
+    assert str(refused.value) == (
+        "The Modal workspace may have 5 functions with a schedule over all its "
+        "apps, and with the app render-farm it would have more, so the app was not "
+        "deployed. Stop an app that is not needed (`modal app list`, then `modal "
+        "app stop <app>`), or move the workspace to a plan that allows more. Modal "
+        "said: Deployment failed: reached limit of 5 scheduled functions "
+        "(# already deployed => 4, # in this app => 2)."
+    )
+    captured = capsys.readouterr()
+    assert status == 1
+    assert captured.out == ""
+    assert (
+        captured.err
+        == "bcloud deploy: "
+        + str(refused.value).replace("render-farm", APP_NAME)
+        + "\n"
+    )
+
+
+def test_deploy_that_modal_refuses_for_another_reason_fails_with_what_modal_said(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    refusal = InvalidError("Cannot use `recreate` with a staged deployment")
+
+    def refuse(*, name: str, strategy: str) -> None:
+        raise refusal
+
+    monkeypatch.setattr(modal_app.app, "deploy", refuse)
+
+    with pytest.raises(InvalidError) as refused:
+        modal_app.deploy("render-farm")
+
+    assert refused.value is refusal
+
+
 def test_deploy_that_modal_never_answers_exits_1_in_time_and_says_to_deploy_again(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     answers_after_all = threading.Event()
     monkeypatch.setattr(modal_app, "deploy", lambda: answers_after_all.wait(20))
-    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", dict)
+    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", NotEnded)
     monkeypatch.setattr(modal_deploy, "DEPLOY_SECONDS", 0.3)
     began = time.monotonic()
 
@@ -1918,11 +2205,7 @@ def test_deploy_without_a_modal_token_exits_1_and_names_the_variables_to_set(
 
     assert completed.returncode == 1
     assert completed.stdout == ""
-    assert completed.stderr.startswith(
-        "bcloud deploy: Modal took no token from this machine. Set MODAL_TOKEN_ID "
-        "and MODAL_TOKEN_SECRET to a token of the workspace the app is to run in. "
-        "Modal said: Token missing."
-    )
+    assert completed.stderr == f"bcloud deploy: {NO_TOKEN}\n"
 
 
 @pytest.mark.modal
@@ -1931,7 +2214,10 @@ def test_deploy_leaves_the_job_process_and_a_worker_for_each_pinned_blender(
 ) -> None:
     deployed = modal_app.deploy(deployed_app)
 
-    assert modal.App.lookup(deployed_app).get_tags() == modal_app.stamp()
+    assert modal.App.lookup(deployed_app).get_tags() == {
+        **modal_app.stamp(),
+        APP_TAG: deployed_app,
+    }
     links = modal.Function.from_name(deployed_app, LINKS_FUNCTION).get_web_url()
     assert deployed == {
         "app": deployed_app,
@@ -2003,7 +2289,7 @@ def test_job_given_to_the_deployed_app_renders_on_its_workers_and_ends_with_a_vi
     assert job_status(modal_volume_storage, job_id) == JobStatus(JobState.DONE, 4, 4)
     stored = [found.key for found in modal_volume_storage.list(job_prefix(job_id))]
     assert closed_key(job_id) in stored
-    assert started_chunks(modal_volume_storage, job_id) == set(spec.chunks())
+    assert set(started_chunks(modal_volume_storage, job_id)) == set(spec.chunks())
     modal_volume_storage.get_file(video_key(job_id), tmp_path / "render.mp4")
     assert probe_video(tmp_path / "render.mp4")["nb_read_frames"] == "4"
 
@@ -2154,7 +2440,7 @@ def test_job_whose_cut_off_worker_on_modal_cannot_start_fails_at_the_start_limit
         "within 0.5 minutes of its call, so the job was stopped."
     )
     assert 30 <= time.monotonic() - began < 60
-    assert started_chunks(storage, job_id) == set()
+    assert started_chunks(storage, job_id) == {}
 
 
 @pytest.mark.modal

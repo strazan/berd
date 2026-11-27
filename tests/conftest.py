@@ -29,6 +29,7 @@ from blendercloud import blender_executable, blender_scripts, workstation
 from blendercloud.backends import modal_app
 from blendercloud.backends.modal_app import APP_NAME
 from blendercloud.backends.modal_expiry import STORAGES
+from blendercloud.backends.modal_registers import registers_of
 from blendercloud.backends.modal_sweep import REGISTER
 from blendercloud.core import azure_storage, modal_storage
 from blendercloud.core.azure_storage import AzureBlobStorage
@@ -49,6 +50,7 @@ from blendercloud.workstation_blender import use_workstation
 BLENDER_OVERRIDE_VARIABLE = "BLENDERCLOUD_BLENDER"
 BLENDER_TIMEOUT_SECONDS = 120
 BLENDER_SCRIPTS = Path(__file__).resolve().parent / "blender_scripts"
+NO_GPU_OF_THIS_MACHINE = BLENDER_SCRIPTS / "no_gpu_of_this_machine"
 PYTHON_SOCKET = Path(blender_scripts.__file__).with_name("python_socket.py")
 XVFB_SCREEN = "-screen 0 1280x800x24"
 HELLO_REQUEST = OFFICIAL.request(HELLO)
@@ -220,6 +222,13 @@ def pytest_runtest_teardown(item: pytest.Item) -> Iterator[None]:
         return (yield)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def no_blender_of_the_tests_lists_a_gpu_of_this_machine() -> Iterator[None]:
+    with pytest.MonkeyPatch.context() as environment:
+        environment.setenv("BLENDER_SYSTEM_SCRIPTS", str(NO_GPU_OF_THIS_MACHINE))
+        yield
+
+
 @pytest.fixture(autouse=True)
 def modal_token_only_for_marked_tests(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
@@ -349,6 +358,31 @@ def scene_file(blender: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
     return build_scene(
         blender, tmp_path_factory.mktemp("scene") / "scene.blend", SCENE_SIZE
     )
+
+
+@pytest.fixture(scope="session")
+def project_template(
+    blender: Path, scene_size: tuple[int, int], tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    project = tmp_path_factory.mktemp("project-template") / "project"
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+            BLENDER_SCRIPTS / "build_project.py",
+            "--",
+            project,
+            *map(str, scene_size),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=BLENDER_TIMEOUT_SECONDS,
+    )
+    return project
 
 
 @pytest.fixture(scope="session")
@@ -868,6 +902,8 @@ def mounted_volume_storage(
 def stop_modal_app(name: str) -> None:
     with contextlib.suppress(NotFoundError):
         modal.App.lookup(name).stop()
+    for register in registers_of(name):
+        modal.Dict.objects.delete(register, allow_missing=True)
 
 
 @pytest.fixture
@@ -951,3 +987,57 @@ def windowed_blender_on_its_port(
 ) -> Iterator[LiveBlender]:
     folder = tmp_path_factory.mktemp("python-socket-window")
     yield from serve_python_socket(on_a_display(blender), folder)
+
+
+@pytest.fixture(scope="session")
+def blender_that_opens_scenes(
+    blender: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[LiveBlender]:
+    folder = tmp_path_factory.mktemp("python-socket-scenes")
+    yield from serve_python_socket(on_a_display(blender), folder)
+
+
+@pytest.fixture(scope="session")
+def scene_with_a_monkey(
+    blender: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    folder = tmp_path_factory.mktemp("scene-with-a-monkey")
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+            BLENDER_SCRIPTS / "build_scene_with_a_monkey.py",
+            "--",
+            folder,
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return folder / "monkey.blend"
+
+
+@pytest.fixture(scope="session")
+def scene_with_files(blender: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    folder = tmp_path_factory.mktemp("scene-with-files")
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+            BLENDER_SCRIPTS / "build_scene_with_files.py",
+            "--",
+            folder,
+        ],
+        check=True,
+        capture_output=True,
+    )
+    for backup in folder.rglob("*.blend1"):
+        backup.unlink()
+    return folder / "project" / "launch.blend"

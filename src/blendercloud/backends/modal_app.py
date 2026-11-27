@@ -1,8 +1,10 @@
 import hashlib
 import os
+import re
 import shlex
+import sys
 import time
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import timedelta
 from functools import partial
@@ -12,7 +14,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import modal
-from modal.exception import InputCancellation
+from modal.exception import InputCancellation, InvalidError, ResourceExhaustedError
 
 from blendercloud.backends import job_process
 from blendercloud.backends.chunk_calls import ChunkCall, results_of
@@ -40,17 +42,28 @@ from blendercloud.backends.job_process import (
     stitch_failed,
     stitch_staged,
 )
-from blendercloud.backends.modal_call import EndWatch, call_key, has_ended
+from blendercloud.backends.modal_call import (
+    WATCH_SECONDS,
+    EndWatch,
+    call_key,
+    has_ended,
+)
 from blendercloud.backends.modal_expiry import (
-    STORAGES,
     expire_storages,
+    start_expiry_if_due,
     storages_named,
 )
 from blendercloud.backends.modal_links import WsgiApplication, serve_links
 from blendercloud.backends.modal_log import of_chunk, say
 from blendercloud.backends.modal_prices import container_second
+from blendercloud.backends.modal_registers import (
+    APP_TAG,
+    named_by,
+    registers_for,
+    registers_of,
+)
+from blendercloud.backends.modal_schedule import sweep_then_expiry
 from blendercloud.backends.modal_sweep import (
-    REGISTER,
     STOPPED_ON_MODAL,
     register_named,
 )
@@ -84,6 +97,9 @@ VERSION_TAG = "blendercloud-version"
 BLENDERS_TAG = "blender-versions"
 SOURCE_TAG = "blendercloud-source"
 DEPLOY_STRATEGY = "recreate"
+RATE_LIMIT = "rate limit"
+WAITS_FOR_THE_RATE_LIMIT = (10.0, 20.0, 30.0)
+SCHEDULE_LIMIT = re.compile(r"reached limit of (\d+) scheduled functions")
 PACKAGE_FOLDER = Path(__file__).resolve().parent.parent
 SOURCE_SUFFIXES = (".py", ".toml")
 FINGERPRINT_LENGTH = 16
@@ -153,6 +169,7 @@ class ChunkTimedOutError(Exception):
 
 CHUNK_RECEIVED = "the chunk is received"
 JOB_HAS_ENDED = "the job has ended, so the chunk stops"
+FIRST_LOOK = "the first look for the end of the job took"
 VOLUME_MOUNTED = "the Volume is mounted"
 NO_VOLUME_MOUNTED = "no Volume is mounted, storage goes through requests"
 START_WRITTEN = "the start of the chunk is written to storage"
@@ -240,6 +257,7 @@ def rendered_chunk(
     volume: MountedVolume | None = None,
     frame_times: bool = False,
     clock: Callable[[], float] = time.monotonic,
+    every: float = WATCH_SECONDS,
 ) -> list[int]:
     def tell(what: str) -> None:
         say(job_id, of_chunk(chunk, what))
@@ -253,14 +271,21 @@ def rendered_chunk(
         tell(VOLUME_MOUNTED if here is not storage else NO_VOLUME_MOUNTED)
         mark_started(here, job_id, chunk)
         tell(START_WRITTEN)
-        watch = EndWatch(here, job_id, clock)
+        looks: list[float] = []
 
         def on_frame(frame: int) -> None:
             stored.append(frame)
             stored_after.append(clock() - began)
             if frame_times and len(stored_after) == TEST_FRAMES:
                 keep_frame_times(here, job_id, chunk, stored_after)
-            if watch.sees_the_end():
+
+        def look_for_the_end() -> None:
+            looking = clock()
+            ended = has_ended(here, job_id)
+            looks.append(clock() - looking)
+            if len(looks) == 1:
+                tell(f"{FIRST_LOOK} {looks[0]:.2f} seconds")
+            if ended:
                 raise job_has_ended(job_id)
 
         frames = render(
@@ -271,6 +296,8 @@ def rendered_chunk(
             on_frame=on_frame,
             tell=tell,
             ended_by=[claim_key(job_id)],
+            on_clock=look_for_the_end,
+            every=every,
         )
     except JobEndedError:
         tell(f"{JOB_HAS_ENDED} after {len(stored)} frames")
@@ -379,7 +406,7 @@ def render_on_workers(
     look_for_the_end: Callable[[], object] = lambda: None,
     frame_times: Callable[[], Sequence[float] | None] = lambda: None,
     keep: Callable[[Estimate], object] = lambda estimate: None,
-    started: Callable[[], Collection[Chunk]] | None = None,
+    started: Callable[[], Mapping[Chunk, float]] | None = None,
     start_minutes: float | None = None,
 ) -> list[object]:
     if spec.blender_version not in tasks:
@@ -436,6 +463,7 @@ def render_on_workers(
     def each_round(running: int) -> None:
         if starts:
             starts.look()
+            meter.add(starts.seconds_not_counted())
             running = max(0, running - starts.waiting)
         meter.count(running)
         look_for_the_end()
@@ -520,6 +548,10 @@ def links() -> WsgiApplication:
     return serve_links()
 
 
+def registers_of_this_app() -> tuple[str, str]:
+    return registers_of(named_by(app.get_tags()))
+
+
 @app.function(
     name=SWEEP,
     image=links_image(),
@@ -530,8 +562,16 @@ def links() -> WsgiApplication:
     max_containers=1,
     schedule=modal.Period(minutes=SWEEP_MINUTES),
 )
-def sweep(register: str = REGISTER) -> dict[str, list[str]]:
-    return sweep_jobs(register_named(register))
+def sweep(
+    register: str | None = None, storages: str | None = None
+) -> dict[str, list[str]]:
+    register, storages = registers_for(register, storages, registers_of_this_app)
+    return sweep_then_expiry(
+        lambda: sweep_jobs(register_named(register)),
+        lambda: start_expiry_if_due(
+            storages_named(storages), partial(expire.spawn, storages)
+        ),
+    )
 
 
 @app.function(
@@ -542,9 +582,9 @@ def sweep(register: str = REGISTER) -> dict[str, list[str]]:
     timeout=int(EXPIRY_TIMEOUT.total_seconds()),
     scaledown_window=IDLE_SECONDS,
     max_containers=1,
-    schedule=modal.Period(days=1),
 )
-def expire(storages: str = STORAGES) -> dict[str, list[str]]:
+def expire(storages: str | None = None) -> dict[str, list[str]]:
+    storages = storages or registers_of_this_app()[1]
     return expire_storages(storages_named(storages))
 
 
@@ -586,11 +626,62 @@ def no_checkout_for_git() -> Iterator[None]:
                 os.environ[GIT_FOLDER] = before
 
 
-def deploy(name: str = APP_NAME) -> dict[str, Any]:
+class ScheduleLimitError(InvalidError):
+    pass
+
+
+def no_room_for_a_schedule(name: str, refusal: Exception) -> ScheduleLimitError | None:
+    limit = SCHEDULE_LIMIT.search(str(refusal))
+    if limit is None:
+        return None
+    return ScheduleLimitError(
+        f"The Modal workspace may have {limit[1]} functions with a schedule over all "
+        f"its apps, and with the app {name} it would have more, so the app was not "
+        "deployed. Stop an app that is not needed (`modal app list`, then `modal app "
+        "stop <app>`), or move the workspace to a plan that allows more. Modal "
+        f"said: {str(refusal).splitlines()[0]}"
+    )
+
+
+def made_too_fast(error: ResourceExhaustedError) -> bool:
+    return RATE_LIMIT in str(error).lower()
+
+
+def tell_on_stderr(line: str) -> None:
+    print(line, file=sys.stderr, flush=True)
+
+
+def wait_a_while(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def deploy(
+    name: str = APP_NAME,
+    pause: Callable[[float], object] | None = None,
+    tell: Callable[[str], object] | None = None,
+) -> dict[str, Any]:
+    pause, tell = pause or wait_a_while, tell or tell_on_stderr
     stamped = stamp()
     with no_checkout_for_git():
-        app.deploy(name=name, strategy=DEPLOY_STRATEGY)
-    app.set_tags(stamped)
+        for wait in (*WAITS_FOR_THE_RATE_LIMIT, None):
+            try:
+                app.deploy(name=name, strategy=DEPLOY_STRATEGY)
+            except InvalidError as refusal:
+                no_room = no_room_for_a_schedule(name, refusal)
+                if no_room is None:
+                    raise
+                raise no_room from refusal
+            except ResourceExhaustedError as error:
+                if wait is None or not made_too_fast(error):
+                    raise
+                tell(
+                    f"Modal limits how fast a workspace makes apps: {reason_of(error)} "
+                    f"Trying again in {wait:g} seconds."
+                )
+                pause(wait)
+            else:
+                break
+    app.set_tags({**stamped, APP_TAG: name})
     return {
         "app": name,
         "version": stamped[VERSION_TAG],

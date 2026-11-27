@@ -20,6 +20,7 @@ CONNECT_TIMEOUT = 5.0
 HANDSHAKE_TIMEOUT = 10.0
 DEFAULT_TIMEOUT = 300.0
 HELLO = ""
+NOTHING_LISTENS = "No Blender is listening on"
 ONE_RUN_AT_A_TIME = threading.Lock()
 
 
@@ -55,6 +56,13 @@ class LiveBlender:
 
     def read_file(self, path: str) -> bytes:
         return Path(path).read_bytes()
+
+    def listens(self) -> bool:
+        try:
+            self._connect().close()
+        except BlenderUnreachableError:
+            return False
+        return True
 
     def run(self, code: str) -> dict[str, Any]:
         with ONE_RUN_AT_A_TIME:
@@ -143,7 +151,7 @@ class LiveBlender:
             return socket.create_connection((HOST, self.port), timeout=CONNECT_TIMEOUT)
         except OSError as error:
             raise BlenderUnreachableError(
-                f"No Blender is listening on {self._address}. Start Blender with an "
+                f"{NOTHING_LISTENS} {self._address}. Start Blender with an "
                 "MCP add-on enabled; `bcloud blender addon` puts the one of bcloud "
                 f"into it. Or set {PORT_VARIABLE} to the port of the add-on."
             ) from error

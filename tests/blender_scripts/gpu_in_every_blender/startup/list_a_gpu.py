@@ -4,7 +4,9 @@ from pathlib import Path
 import bpy
 from bpy.app.handlers import persistent
 
-LISTED_GPU = Path(__file__).resolve().parents[2] / "listed_gpu.py"
+SCRIPTS = Path(__file__).resolve().parents[2]
+LISTED_GPU = SCRIPTS / "listed_gpu.py"
+HIDE_THE_GPUS = SCRIPTS / "no_gpu_of_this_machine" / "startup" / "hide_the_gpus.py"
 
 
 # Blender loads this file at its start when BLENDER_SYSTEM_SCRIPTS names the folder
@@ -20,6 +22,7 @@ def list_a_gpu(*_: object) -> None:
 
 
 def register() -> None:
+    runpy.run_path(str(HIDE_THE_GPUS))["register"]()
     bpy.app.handlers.load_post.append(list_a_gpu)
 
 

@@ -14,7 +14,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import TextContent
 from PIL import Image
 
-from blendercloud import cli, mcp_server, operations
+from blendercloud import cli, mcp_server, operations, workstation
 from blendercloud.backends.local import (
     BLENDER_VARIABLE,
     FFMPEG_VARIABLE,
@@ -33,10 +33,34 @@ from blendercloud.core.snapshot import Manifest, PackedFile, manifest_key
 from blendercloud.core.storage_setting import STORAGE_VARIABLE
 from blendercloud.modal_token import VARIABLES as MODAL_TOKEN_VARIABLES
 from blendercloud.operations import MAX_WAIT_SECONDS, OperationError
+from blendercloud.workstation import WorkstationError
 
 AGENT_DIR = Path(__file__).resolve().parent.parent / "src" / "blendercloud" / "agent"
 SKILL = AGENT_DIR / "render-flow" / "SKILL.md"
 SKILLS = sorted(AGENT_DIR.glob("*/SKILL.md"))
+README = AGENT_DIR.parent.parent.parent / "README.md"
+CODE_OF_THE_SHORT_JOB = " " * 11
+FIRST_LINE_OF_A_CODE = "import bpy\n"
+WHAT_THE_SHORT_JOB_RESTS_ON = [
+    "more than 48 frames",
+    "24 frames at half the size",
+    "250 frames at 1920 by 1080",
+    "14 to 24 seconds",
+    "60 to 100 minutes of a worker",
+    "about $1.00 to $1.70",
+    "nobody to ask",
+]
+SCENE_TO_SHORTEN = """
+import bpy
+scene = bpy.context.scene
+result = {"before": [scene.frame_start, scene.frame_end, scene.render.resolution_percentage]}
+scene.frame_start, scene.frame_end, scene.render.resolution_percentage = %s
+"""
+LENGTH_AND_SIZE = """
+import bpy
+scene = bpy.context.scene
+result = {"now": [scene.frame_start, scene.frame_end, scene.render.resolution_percentage]}
+"""
 HOST = BlenderHost("host", "user", 22, None, "bcloud", "blender-mcp")
 COLUMNS = ["Step", "Tool", "Arguments", "Command", "Returns"]
 CODE = re.compile(r"`([^`]+)`")
@@ -44,6 +68,9 @@ ARGUMENT = re.compile(r"`(\w+)`( \(optional\))?")
 MODE = re.compile(r'`mode` "(\w+)"')
 WAIT = re.compile(r"`wait_seconds` (\d+)")
 SERVER = re.compile(r"MCP server `([^`]+)`")
+STEP_THAT_SUBMITS = re.compile(
+    r"^\d+\. \*\*Submit the render\.\*\*.*?(?=^\d+\. )", re.M | re.S
+)
 PLACEHOLDER = re.compile(r"<([^>]+)>")
 OPERATIONS = ["snapshot", "submit", "status", "fetch_preview", "fetch_video", "cancel"]
 COMMANDS_THAT_ARE_NO_STEP = {
@@ -53,9 +80,9 @@ COMMANDS_THAT_ARE_NO_STEP = {
     "skills",
     "blender",
     "deploy",
-    "up",
-    "down",
 }
+WORK_OF_THE_WORKSTATION = ["started", "down"]
+WORK_ON_THE_SCENE = ["look", "run_python"]
 RESERVED_BY_CLAUDE = ("anthropic", "claude")
 MAX_NAME_CHARACTERS = 64
 MAX_DESCRIPTION_CHARACTERS = 1024
@@ -78,6 +105,26 @@ SAMPLES = {
     "seconds": "5",
     "path": "tool",
     "dollars": "2.5",
+    "file": "scene.blend",
+    "mode": "render",
+    "code": "result={}",
+}
+STARTED = {
+    "workstation": "ws-3f9a1c0b",
+    "state": "running",
+    "viewer": "https://viewer",
+    "watch": "https://watch",
+    "ends_at": "2026-11-27T20:15:17+00:00",
+    "idle_minutes": 10,
+    "storage": "modal://scenes",
+    "dollars_per_hour": 0.38,
+    "stop": "bcloud down --name ws-3f9a1c0b",
+    "scene": {
+        "file": "/root/scenes/3f9a1c0b/scene.blend",
+        "missing_files": [],
+        "files_sent": 0,
+        "not_sent": [],
+    },
 }
 MANIFEST = Manifest(
     snapshot_id=SNAPSHOT_ID,
@@ -203,11 +250,15 @@ def finished_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     looked = Look(image=jpeg(), path=tmp_path / "latest.jpg", seconds=0.1)
     monkeypatch.setenv(STORAGE_VARIABLE, str(tmp_path / "storage"))
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    monkeypatch.setattr(mcp_server, "look_at_blender", lambda mode, blender: looked)
+    monkeypatch.setattr(operations, "look_at_blender", lambda mode, blender: looked)
     monkeypatch.setattr(LiveBlender, "run", lambda blender, code: {})
     monkeypatch.setattr(operations, "save_snapshot", lambda *_, **__: MANIFEST)
     monkeypatch.setattr(LocalBackend, "check", lambda backend, job: None)
     monkeypatch.setattr(LocalBackend, "submit", lambda backend, job: JOB_ID)
+    monkeypatch.setattr(workstation, "started", lambda *_: dict(STARTED))
+    monkeypatch.setattr(
+        workstation, "down", lambda name: {"workstation": name, "state": "stopped"}
+    )
 
 
 @pytest.mark.parametrize("path", SKILLS, ids=lambda path: path.parent.name)
@@ -267,16 +318,18 @@ def test_command_of_a_step_does_the_work_of_its_tool(
 ) -> None:
     done: list[str] = []
 
-    def recording(name: str) -> Any:
+    def recording(name: str, error: type[Exception] = OperationError) -> Any:
         def work(*arguments: object, **options: object) -> None:
             done.append(name)
-            raise OperationError("recorded")
+            raise error("recorded")
 
         return work
 
     monkeypatch.setenv(STORAGE_VARIABLE, str(tmp_path))
-    for name in OPERATIONS:
+    for name in [*OPERATIONS, *WORK_ON_THE_SCENE]:
         monkeypatch.setattr(operations, name, recording(name))
+    for name in WORK_OF_THE_WORKSTATION:
+        monkeypatch.setattr(workstation, name, recording(name, WorkstationError))
     with_a_command = [step for step in steps() if step.command]
 
     for step in with_a_command:
@@ -286,7 +339,9 @@ def test_command_of_a_step_does_the_work_of_its_tool(
         assert cli.main(arguments_of(step.command)) == 1
 
     assert done[0::2] == done[1::2]
-    assert sorted(done[0::2]) == sorted(OPERATIONS)
+    assert sorted(done[0::2]) == sorted(
+        [*OPERATIONS, *WORK_ON_THE_SCENE, *WORK_OF_THE_WORKSTATION]
+    )
 
 
 @pytest.mark.usefixtures("finished_job")
@@ -297,6 +352,59 @@ def test_tool_and_command_of_a_step_return_the_fields_the_skill_names(
         assert step.returns <= set(answer_of_tool(step)), step.tool
         if step.command:
             assert step.returns <= set(answer_of_command(step, capsys)), step.command
+
+
+def codes_of_the_short_job(text: str) -> list[str]:
+    lines = [
+        line.removeprefix(CODE_OF_THE_SHORT_JOB)
+        for line in text.splitlines()
+        if line.startswith(CODE_OF_THE_SHORT_JOB)
+    ]
+    _, *codes = "\n".join(lines).split(FIRST_LINE_OF_A_CODE)
+    return [f"{FIRST_LINE_OF_A_CODE}\n{code.strip()}\n" for code in codes]
+
+
+def test_short_job_of_the_skill_shortens_the_scene_and_puts_it_back(
+    live_blender: LiveBlender,
+) -> None:
+    shorten, put_back = codes_of_the_short_job(skill()[1])
+    before = live_blender.run(SCENE_TO_SHORTEN % "11, 130, 80")["before"]
+
+    try:
+        changed = live_blender.run(shorten)
+        short = live_blender.run(LENGTH_AND_SIZE)["now"]
+        live_blender.run(
+            put_back.replace("250", str(changed["frame_end"])).replace(
+                "100", str(changed["percentage"])
+            )
+        )
+        back = live_blender.run(LENGTH_AND_SIZE)["now"]
+    finally:
+        live_blender.run(SCENE_TO_SHORTEN % repr(tuple(before)))
+
+    assert changed == {"frame_end": 130, "percentage": 80}
+    assert short == [11, 34, 40]
+    assert back == [11, 130, 80]
+
+
+def test_readme_gives_the_short_job_as_the_skill_does() -> None:
+    body, readme = skill()[1], README.read_text()
+    said, read = " ".join(body.split()), " ".join(readme.split())
+
+    codes = codes_of_the_short_job(body)
+    assert len(codes) == 2
+    for code in codes:
+        fenced = "".join(f"     {line}".rstrip() + "\n" for line in code.splitlines())
+        assert f"     ```python\n{fenced}     ```\n" in readme
+    for figure in WHAT_THE_SHORT_JOB_RESTS_ON:
+        assert figure in said, figure
+        assert figure in read, figure
+
+
+def test_skill_deploys_before_the_first_job_in_the_step_that_submits() -> None:
+    [step] = STEP_THAT_SUBMITS.findall(skill()[1])
+
+    assert step.index("`bcloud deploy`") < step.index("before you submit")
 
 
 def test_skill_names_every_state_a_job_can_be_in() -> None:
@@ -333,9 +441,14 @@ def test_skill_names_nothing_that_bcloud_does_not_have(
     for tool in asyncio.run(mcp_server.server.list_tools()):
         known |= {tool.name, *tool.inputSchema["properties"]}
     for step in steps():
-        known |= set(answer_of_tool(step))
+        answers = [answer_of_tool(step)]
         if step.command:
-            known |= set(answer_of_command(step, capsys))
+            answers.append(answer_of_command(step, capsys))
+        for answer in answers:
+            known |= set(answer)
+            for part in answer.values():
+                if isinstance(part, dict):
+                    known |= set(part)
 
     named = set(CODE.findall(body)) - set(commands_in(body))
     assert sorted(named - known) == []

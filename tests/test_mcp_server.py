@@ -16,14 +16,14 @@ from mcp.client.stdio import stdio_client
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult, ImageContent, Implementation, TextContent
 
-from blendercloud import mcp_server, operations
+from blendercloud import mcp_server, operations, workstation_tools
 from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
 from blendercloud.core.storage_setting import STORAGE_VARIABLE
 from blendercloud.operations import OperationError
 
 BCLOUD = Path(sys.executable).with_name("bcloud")
 MAX_DEFINITION_CHARACTERS = 800
-MAX_CHARACTERS_OF_ALL_DEFINITIONS = 4000
+MAX_CHARACTERS_OF_ALL_DEFINITIONS = 4800
 PING_SECONDS = 5
 REQUIRED_ARGUMENTS = {
     "look": ["mode"],
@@ -34,9 +34,12 @@ REQUIRED_ARGUMENTS = {
     "fetch_preview_frame": ["job_id"],
     "fetch_video": ["job_id"],
     "cancel_job": ["job_id"],
+    "start_workstation": [],
+    "stop_workstation": [],
 }
 READ_ONLY_TOOLS = {"look", "job_status", "fetch_preview_frame", "fetch_video"}
 OPERATIONS = ["snapshot", "submit", "status", "fetch_preview", "fetch_video", "cancel"]
+WORKSTATION_TOOLS = ["start", "stop"]
 ADD_AN_OBJECT = """
 import bpy
 
@@ -341,6 +344,8 @@ def test_only_tools_that_change_nothing_are_marked_read_only(unused_port: int) -
         "save_snapshot": False,
         "submit_render": False,
         "cancel_job": True,
+        "start_workstation": True,
+        "stop_workstation": True,
     }
     assert {name for name, hint in hints.items() if hint.openWorldHint} == {
         "run_python"
@@ -379,12 +384,16 @@ def test_every_tool_does_its_work_on_a_thread_and_leaves_the_event_loop_free(
         return threading.current_thread()
 
     monkeypatch.setenv(STORAGE_VARIABLE, str(tmp_path))
-    monkeypatch.setattr(mcp_server, "look_at_blender", recording("look"))
+    monkeypatch.setattr(operations, "look_at_blender", recording("look"))
     monkeypatch.setattr(LiveBlender, "run", recording("run_python"))
     for name in OPERATIONS:
         monkeypatch.setattr(operations, name, recording(name))
+    for name in WORKSTATION_TOOLS:
+        monkeypatch.setattr(workstation_tools, name, recording(name))
 
     event_loop = asyncio.run(call_every_tool())
 
-    assert sorted(worked_on) == sorted(["look", "run_python", *OPERATIONS])
+    assert sorted(worked_on) == sorted(
+        ["look", "run_python", *OPERATIONS, *WORKSTATION_TOOLS]
+    )
     assert event_loop not in worked_on.values()

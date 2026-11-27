@@ -23,6 +23,7 @@ from blendercloud.backends.job_process import (
 )
 from blendercloud.backends.modal_call import call_key
 from blendercloud.core.job import RUNNING, error_key, spec_key
+from blendercloud.core.modal_storage import ModalVolumeStorage
 from blendercloud.core.storage import ObjectNotFoundError, Storage
 
 REGISTER = "blendercloud-jobs"
@@ -70,6 +71,18 @@ class Swept(StrEnum):
 
 def register_named(name: str = REGISTER) -> Register:
     return modal.Dict.from_name(name, create_if_missing=True)
+
+
+def volume_is_gone(storage: object) -> bool:
+    if not isinstance(storage, ModalVolumeStorage):
+        return False
+    try:
+        modal.Volume.from_name(storage.volume).hydrate()
+    except NotFoundError:
+        return True
+    except Exception:
+        return False
+    return False
 
 
 def state_of(call: Any) -> CallState:
@@ -136,13 +149,15 @@ def sweep(
     register: Register,
     find_call: Callable[[str], Any] = modal.FunctionCall.from_id,
     now: datetime | None = None,
+    gone: Callable[[object], bool] = volume_is_gone,
 ) -> dict[str, list[str]]:
     swept: dict[str, list[str]] = {outcome.value: [] for outcome in Swept}
     for job_id in list(register.keys()):
+        storage = register.get(job_id)
         try:
-            outcome = sweep_job(register.get(job_id), job_id, find_call, now)
+            outcome = sweep_job(storage, job_id, find_call, now)
         except Exception:
-            outcome = Swept.LEFT
+            outcome = Swept.FORGOTTEN if gone(storage) else Swept.LEFT
         if outcome is not Swept.LEFT:
             register.pop(job_id, None)
         swept[outcome.value].append(job_id)

@@ -15,10 +15,10 @@ from blendercloud.backends import modal_app
 from blendercloud.backends.base import CannotRunJobError, job_status
 from blendercloud.backends.chunk_start import DEFAULT_START_MINUTES
 from blendercloud.backends.job_process import (
+    Cancel,
     cancel_job,
     closed_key,
     content,
-    is_cancelled,
     open_job,
 )
 from blendercloud.backends.modal_app import (
@@ -30,6 +30,7 @@ from blendercloud.backends.modal_app import (
     SOURCE_TAG,
     VERSION_TAG,
     WORKER_PLATFORM,
+    ScheduleLimitError,
     chunk_task_name,
     reason_of,
     source_fingerprint,
@@ -41,11 +42,18 @@ from blendercloud.backends.modal_expiry import (
     Storages,
     storages_named,
 )
-from blendercloud.backends.modal_jobs import STOP_JOBS, jobs_not_ended, not_ended_on
+from blendercloud.backends.modal_jobs import (
+    STOP_JOBS,
+    jobs_not_ended,
+    not_ended_on,
+    stops_them,
+)
 from blendercloud.backends.modal_prices import NoPriceError, gpu_second
+from blendercloud.backends.modal_registers import registers_of
 from blendercloud.backends.modal_sweep import Register, register_named
 from blendercloud.core.blender_lock import pinned_blenders
 from blendercloud.core.job import JobError, JobSpec, JobStatus
+from blendercloud.core.modal_sign_in import not_signed_in
 from blendercloud.core.storage import Storage
 from blendercloud.core.time_limit import TookTooLongError, within
 
@@ -66,13 +74,11 @@ class ModalBackendError(OSError):
 
 
 def modal_said(error: Exception) -> str:
-    said = f"Modal said: {reason_of(error)}"
+    if isinstance(error, ScheduleLimitError):
+        return str(error)
     if isinstance(error, AuthError):
-        return (
-            "Modal took no token from this machine. Set MODAL_TOKEN_ID and "
-            f"MODAL_TOKEN_SECRET to a token of the workspace that renders. {said}"
-        )
-    return said
+        return not_signed_in(error)
+    return f"Modal said: {reason_of(error)}"
 
 
 def stop(call: Any) -> None:
@@ -126,8 +132,8 @@ class ModalBackend:
     answer_seconds: float = ANSWER_SECONDS
     deploy_seconds: float = DEPLOY_SECONDS
     keep_days: float = DEFAULT_KEEP_DAYS
-    open_register: Callable[[], Register] = register_named
-    open_storages: Callable[[], Storages] = storages_named
+    open_register: Callable[[], Register] | None = None
+    open_storages: Callable[[], Storages] | None = None
     start_minutes: float = DEFAULT_START_MINUTES
 
     def check(self, job: JobSpec) -> None:
@@ -211,10 +217,7 @@ class ModalBackend:
         return job_status(self.storage, job_id)
 
     def cancel(self, job_id: str) -> None:
-        cancel_job(self.storage, job_id)
-        if not is_cancelled(self.storage, job_id):
-            return
-        if content(self.storage, closed_key(job_id)) is not None:
+        if cancel_job(self.storage, job_id) is not Cancel.CANCELLED:
             return
         call_id = content(self.storage, call_key(job_id))
         if call_id is None:
@@ -243,8 +246,8 @@ class ModalBackend:
         return f"Modal did not answer within {self.answer_seconds:g} seconds"
 
     def _start(self, job_id: str) -> Any:
-        self.open_register()[job_id] = self.storage
-        self.open_storages()[self.storage] = self.keep_days
+        self._register()[job_id] = self.storage
+        self._storages()[self.storage] = self.keep_days
         job_process = self.find_function(self.app, JOB_PROCESS)
         return with_its_volume(job_process, self.storage).spawn(
             self.storage, job_id, self.gpu, self.start_minutes
@@ -265,6 +268,16 @@ class ModalBackend:
                 f"`bcloud cancel {job_id}`."
             )
         return "The job is cancelled, so nothing renders."
+
+    def _register(self) -> Register:
+        if self.open_register is not None:
+            return self.open_register()
+        return register_named(registers_of(self.app)[0])
+
+    def _storages(self) -> Storages:
+        if self.open_storages is not None:
+            return self.open_storages()
+        return storages_named(registers_of(self.app)[1])
 
     def _with_limits(self, job: JobSpec) -> JobSpec:
         return replace(job, max_workers=self.max_workers, max_cost=self.max_cost)
@@ -319,13 +332,14 @@ class ModalBackend:
     def _check_no_job_is_in_flight(self, deployed: DeployedApp | None) -> None:
         if deployed is None:
             return
-        not_ended = self._ask(lambda: jobs_not_ended(self.open_register()))
+        not_ended = self._ask(lambda: jobs_not_ended(self._register()))
         if not_ended:
+            replace_it = f"replace the app with `bcloud deploy {STOP_JOBS}`"
             raise CannotRunJobError(
-                f"{not_ended_on(self.app, list(not_ended))} The app was built from "
+                f"{not_ended_on(self.app, not_ended)} The app was built from "
                 "other source than this bcloud, and a deploy over it stops every "
-                "job on it. Wait until they have ended, or stop them and replace "
-                f"the app with `bcloud deploy {STOP_JOBS}`. Then submit again."
+                "job on it. Wait until they have ended, or stop them and "
+                f"{stops_them(not_ended, replace_it)} Then submit again."
             )
 
     def _deploy_if_behind(self) -> None:
