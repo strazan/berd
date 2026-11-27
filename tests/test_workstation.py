@@ -8,6 +8,7 @@ import socket
 import stat
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -476,6 +477,34 @@ def test_watch_link_tells_the_viewer_to_send_no_input() -> None:
     assert link.fragment == "password=wAtch0n2"
 
 
+PATIENCE = 0.3
+START_PATIENCE = 0.6
+HANG_SECONDS = 20
+LOOKUP_OF_THE_WORKSTATION = "lookup of the workstation"
+LOOKUP_OF_THE_APP = "lookup of the app"
+START = "start"
+WAIT_UNTIL_READY = "wait until ready"
+COMMAND_IN_THE_SANDBOX = "command in the sandbox"
+CONNECT_TOKEN = "connect token"
+TERMINATE = "terminate"
+POLL = "poll"
+COMMANDS_FOR_BERT = (
+    "run `bcloud up --name bert` again for its links, or `bcloud down --name bert` "
+    "to stop it."
+)
+BERT_RUNS = f"Workstation bert runs and costs until it ends: {COMMANDS_FOR_BERT}"
+
+
+class Silence:
+    def __init__(self) -> None:
+        self.never_answered: set[str] = set()
+        self.over = threading.Event()
+
+    def answer(self, request: str) -> None:
+        if request in self.never_answered:
+            self.over.wait(HANG_SECONDS)
+
+
 class ProcessStandIn:
     def __init__(self, output: str, error: str = "", status: int = 0) -> None:
         self.stdout = io.StringIO(output)
@@ -496,28 +525,34 @@ class SandboxStandIn:
     commands: list[tuple[str, ...]] = field(default_factory=list)
     token_ports: list[int] = field(default_factory=list)
     terminated: list[bool] = field(default_factory=list)
+    silence: Silence = field(default_factory=Silence)
 
     def wait_until_ready(self, *, timeout: int) -> None:
+        self.silence.answer(WAIT_UNTIL_READY)
         self.waited_for.append(timeout)
         if self.not_ready is not None:
             raise self.not_ready
 
     def exec(self, *command: str) -> ProcessStandIn:
+        self.silence.answer(COMMAND_IN_THE_SANDBOX)
         self.commands.append(command)
         if self.cannot_read:
             return ProcessStandIn("", "cat: no such file\n", status=1)
         return ProcessStandIn(self.session)
 
     def create_connect_token(self, *, port: int) -> SimpleNamespace:
+        self.silence.answer(CONNECT_TOKEN)
         self.token_ports.append(port)
         return SimpleNamespace(url=URL, token=f"{TOKEN}{len(self.token_ports)}")
 
     def terminate(self, *, wait: bool = False) -> int | None:
+        self.silence.answer(TERMINATE)
         self.terminated.append(wait)
         self.exit_status = 137
         return 137 if wait else None
 
     def poll(self) -> int | None:
+        self.silence.answer(POLL)
         return self.exit_status
 
     def get_dashboard_url(self) -> str:
@@ -541,17 +576,22 @@ class WorkspaceStandIn:
         self.apps: list[tuple[str, bool]] = []
         self.new_sandbox = SandboxStandIn
         self.started_meanwhile: SandboxStandIn | None = None
+        self.silence = Silence()
 
     def from_name(self, app_name: str, name: str) -> SandboxStandIn:
+        self.silence.answer(LOOKUP_OF_THE_WORKSTATION)
         if (app_name, name) not in self.running:
             raise NotFoundError("Sandbox not found")
+        self.running[app_name, name].silence = self.silence
         return self.running[app_name, name]
 
     def lookup(self, name: str, *, create_if_missing: bool = False) -> str:
+        self.silence.answer(LOOKUP_OF_THE_APP)
         self.apps.append((name, create_if_missing))
         return f"app of {name}"
 
     def create(self, *command: str, **options: Any) -> SandboxStandIn:
+        self.silence.answer(START)
         key = (options["app"].removeprefix("app of "), options["name"])
         if self.started_meanwhile is not None:
             self.running[key] = self.started_meanwhile
@@ -559,17 +599,21 @@ class WorkspaceStandIn:
             raise AlreadyExistsError(f'sandbox name "{key[1]}" is already in use')
         self.created.append((command, options))
         self.running[key] = self.new_sandbox()
+        self.running[key].silence = self.silence
         return self.running[key]
 
 
 @pytest.fixture
-def workspace(monkeypatch: pytest.MonkeyPatch) -> WorkspaceStandIn:
+def workspace(monkeypatch: pytest.MonkeyPatch) -> Iterator[WorkspaceStandIn]:
     stand_in_workspace = WorkspaceStandIn()
     monkeypatch.setattr(modal.Sandbox, "from_name", stand_in_workspace.from_name)
     monkeypatch.setattr(modal.Sandbox, "create", stand_in_workspace.create)
     monkeypatch.setattr(modal.App, "lookup", stand_in_workspace.lookup)
     monkeypatch.setattr(workstation, "workstation_image", lambda blender: blender)
-    return stand_in_workspace
+    monkeypatch.setattr(workstation, "ANSWER_SECONDS", PATIENCE)
+    monkeypatch.setattr(workstation, "START_SECONDS", START_PATIENCE)
+    yield stand_in_workspace
+    stand_in_workspace.silence.over.set()
 
 
 def test_up_starts_a_sandbox_under_the_name_that_runs_the_start_command(
@@ -757,6 +801,149 @@ def test_up_fails_with_what_the_workstation_said_when_its_session_cannot_be_read
     assert str(failure.value) == (
         "cat /run/blendercloud/session.json failed in the workstation: "
         "cat: no such file"
+    )
+
+
+@pytest.mark.parametrize(
+    ("request_to_modal", "line"),
+    [
+        (
+            LOOKUP_OF_THE_WORKSTATION,
+            "Modal did not answer within 0.3 seconds when workstation bert was looked "
+            "for. Nothing was started. Try again.",
+        ),
+        (
+            LOOKUP_OF_THE_APP,
+            "Modal did not answer within 0.6 seconds when workstation bert was to be "
+            "started. A workstation that started all the same runs and costs: "
+            f"{COMMANDS_FOR_BERT}",
+        ),
+        (
+            START,
+            "Modal did not answer within 0.6 seconds when workstation bert was to be "
+            "started. A workstation that started all the same runs and costs: "
+            f"{COMMANDS_FOR_BERT}",
+        ),
+        (
+            WAIT_UNTIL_READY,
+            "Modal did not answer within 0.3 seconds when the window of Blender was "
+            f"waited for. {BERT_RUNS}",
+        ),
+        (
+            COMMAND_IN_THE_SANDBOX,
+            "Modal did not answer within 0.3 seconds when the session of the "
+            f"workstation was read. {BERT_RUNS}",
+        ),
+        (
+            CONNECT_TOKEN,
+            "Modal did not answer within 0.3 seconds when a link to the workstation "
+            f"was asked for. {BERT_RUNS}",
+        ),
+    ],
+)
+def test_up_whose_request_modal_never_answers_fails_in_time_and_says_what_runs(
+    workspace: WorkspaceStandIn, request_to_modal: str, line: str
+) -> None:
+    workspace.silence.never_answered = {request_to_modal}
+    began = time.monotonic()
+
+    with pytest.raises(WorkstationError) as failure:
+        up("bert", ready_seconds=0)
+
+    assert time.monotonic() - began < HANG_SECONDS / 2
+    assert str(failure.value) == line
+
+
+@pytest.mark.parametrize(
+    ("request_to_modal", "what"),
+    [
+        (POLL, "the workstation was asked whether it has ended"),
+        (
+            TERMINATE,
+            "the workstation was to be stopped, because Blender did not open its "
+            "window",
+        ),
+    ],
+)
+def test_up_that_modal_never_answers_about_a_window_that_did_not_open_says_what_runs(
+    workspace: WorkspaceStandIn, request_to_modal: str, what: str
+) -> None:
+    workspace.new_sandbox = lambda: SandboxStandIn(
+        not_ready=modal.exception.TimeoutError("Timeout expired")
+    )
+    workspace.silence.never_answered = {request_to_modal}
+
+    with pytest.raises(WorkstationError) as failure:
+        up("bert", ready_seconds=0)
+
+    assert str(failure.value) == (
+        f"Modal did not answer within 0.3 seconds when {what}. {BERT_RUNS}"
+    )
+
+
+def test_up_again_after_modal_did_not_answer_tells_the_links_of_what_it_started(
+    workspace: WorkspaceStandIn,
+) -> None:
+    workspace.silence.never_answered = {CONNECT_TOKEN}
+    with pytest.raises(WorkstationError):
+        up("bert", ready_seconds=0)
+    workspace.silence.never_answered = set()
+
+    started = up("bert", ready_seconds=0)
+
+    assert started["state"] == "running"
+    assert len(workspace.created) == 1
+
+
+@pytest.mark.parametrize(
+    ("request_to_modal", "line"),
+    [
+        (
+            LOOKUP_OF_THE_WORKSTATION,
+            "Modal did not answer within 0.3 seconds when workstation bert was looked "
+            "for. Nothing was stopped. Try again.",
+        ),
+        (
+            TERMINATE,
+            "Modal did not answer within 0.3 seconds when workstation bert was to be "
+            "stopped. It may still run and cost: run `bcloud down --name bert` again.",
+        ),
+    ],
+)
+def test_down_whose_request_modal_never_answers_fails_in_time_and_says_what_may_run(
+    workspace: WorkspaceStandIn, request_to_modal: str, line: str
+) -> None:
+    up("bert")
+    workspace.silence.never_answered = {request_to_modal}
+    began = time.monotonic()
+
+    with pytest.raises(WorkstationError) as failure:
+        down("bert")
+
+    assert time.monotonic() - began < HANG_SECONDS / 2
+    assert str(failure.value) == line
+
+
+@pytest.mark.parametrize("command", ["up", "down"])
+def test_command_that_modal_never_answers_exits_1_with_one_line(
+    workspace: WorkspaceStandIn,
+    command: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv(STORAGE_VARIABLE, str(tmp_path))
+    workspace.silence.never_answered = {LOOKUP_OF_THE_WORKSTATION}
+
+    status = main([command, "--name", "bert"])
+
+    captured = capsys.readouterr()
+    assert status == 1
+    assert captured.out == ""
+    assert captured.err == (
+        f"bcloud {command}: Modal did not answer within 0.3 seconds when workstation "
+        f"bert was looked for. Nothing was {'started' if command == 'up' else 'stopped'}. "
+        "Try again.\n"
     )
 
 
