@@ -13,6 +13,8 @@ from blendercloud.core.job import (
 from blendercloud.core.storage import ObjectNotFoundError, Storage
 
 TEST_FRAMES = 3
+VIDEO_SECONDS = 5.0
+VIDEO_SECONDS_A_FRAME = 0.03
 
 
 def keep_frame_times(
@@ -37,6 +39,11 @@ def first_frame_times(storage: Storage, job_id: str) -> list[float] | None:
     return None
 
 
+def video_seconds(frames: int) -> float:
+    """From the last frame of a job on Modal to its end: the video, and closing the job."""
+    return VIDEO_SECONDS + frames * VIDEO_SECONDS_A_FRAME
+
+
 def estimate_from(
     spec: JobSpec,
     stored_after: Sequence[float],
@@ -52,7 +59,7 @@ def estimate_from(
     at_once = min(workers, chunks)
     frames_left = max(0, len(spec.frames) - at_once * len(stored_after))
     rendering = frames_left * per_frame + (chunks - at_once) * start_of_a_chunk
-    left = rendering / at_once
+    left = rendering / at_once + video_seconds(len(spec.frames))
     return Estimate(
         seconds=round(elapsed + left),
         cost=round(spent + rendering * worker_second + left * job_second, 4),

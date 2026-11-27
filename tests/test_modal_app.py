@@ -398,6 +398,33 @@ def test_chunk_that_failed_on_every_attempt_fails_the_job_with_its_frames_and_re
     assert frames_prefix(job_id) not in storage.listed
 
 
+@pytest.mark.parametrize(
+    ("said_by_modal", "told"),
+    [
+        ("", ""),
+        (
+            "Task was terminated\ndue to an external shut-down request.",
+            " Modal said: Task was terminated due to an external shut-down request.",
+        ),
+    ],
+)
+def test_chunk_whose_worker_modal_ended_fails_the_job_as_ended_there_not_as_tried(
+    storage: CountsListings, spec: JobSpec, said_by_modal: str, told: str
+) -> None:
+    job_id = open_job(storage, spec)
+    ended = RemoteError(said_by_modal)
+
+    job_process_with(storage, job_id, answering([1, 2], ended), "no-ffmpeg-is-run")
+
+    status = job_status(storage, job_id)
+    assert status.state is JobState.FAILED
+    assert status.last_error == (
+        "Modal ended the worker for frames 3 to 4 before it had rendered them. That "
+        "happens when the app is stopped while a job renders, or the call is "
+        f"cancelled there.{told} Submit the snapshot again."
+    )
+
+
 def test_stitch_that_keeps_failing_is_tried_three_times_then_fails_the_job(
     storage: CountsListings, spec: JobSpec, ffmpeg: Path
 ) -> None:
@@ -504,6 +531,32 @@ def test_gpu_of_a_job_is_asked_of_the_worker_for_that_job_only(
     assert worker.with_those_options.calls == [(storage, "job-a", 1, 2, None)]
 
 
+@pytest.mark.parametrize(
+    ("workers_of_the_job", "containers_at_most"),
+    [(1, 1), (4, 4), (MAX_WORKERS, MAX_WORKERS), (MAX_WORKERS + 5, MAX_WORKERS)],
+)
+def test_worker_of_a_job_gets_no_more_containers_than_the_job_has_workers(
+    workers_of_the_job: int,
+    containers_at_most: int,
+    volume_is_looked_up: list[modal.Volume],
+    copied_inside_the_volume: list[tuple[str, str]],
+) -> None:
+    worker = WorkerStandIn([[1, 2]])
+    spec = replace(WIDE_SPEC, max_workers=workers_of_the_job)
+
+    render_on_workers(
+        ModalVolumeStorage("renders"),
+        "job-a",
+        None,
+        spec,
+        [Chunk(1, 2)],
+        tasks={"5.2.5": worker},
+    )
+
+    (asked_for,) = worker.asked_for
+    assert asked_for["max_containers"] == containers_at_most
+
+
 @pytest.fixture
 def volume_is_looked_up(monkeypatch: pytest.MonkeyPatch) -> list[modal.Volume]:
     looked_up = []
@@ -551,6 +604,7 @@ def test_worker_mounts_the_folder_of_its_job_alone_and_is_handed_the_volume(
     assert results == [[1, 2]]
     (asked_for,) = worker.asked_for
     assert asked_for["gpu"] is None
+    assert asked_for["max_containers"] == WIDE_SPEC.max_workers
     assert {
         folder: (volume.name, synchronizer._translate_in(volume)._mount_options)
         for folder, volume in asked_for["volumes"].items()
@@ -1104,13 +1158,17 @@ def test_job_without_a_cost_limit_renders_however_long_it_takes(
     assert worker.stopped == []
 
 
-def test_worker_second_is_counted_at_the_most_a_worker_can_use_and_with_its_gpu() -> (
-    None
-):
+def test_worker_without_a_gpu_is_counted_at_the_most_cores_it_can_use() -> None:
     assert CHUNK_CPU_LIMIT == 20
     assert worker_second(None) == pytest.approx(0.00027976)
-    assert worker_second(GPU) == pytest.approx(0.00027976 + 0.000842)
     assert pytest.approx(0.00001754) == JOB_SECOND
+
+
+def test_worker_with_a_gpu_is_counted_at_its_gpu_and_the_cores_it_asks_for() -> None:
+    four_cores_and_eight_gib = 4 * 0.0000131 + 8 * 0.00000222
+    assert modal_app.CHUNK_CPU_CORES == 4
+    assert worker_second(GPU) == pytest.approx(0.000842 + four_cores_and_eight_gib)
+    assert worker_second(GPU) == pytest.approx(0.00091216)
 
 
 class WritesFrameTimes(SlowWorker):
@@ -1200,7 +1258,7 @@ def test_job_with_a_gpu_is_estimated_at_the_price_of_its_gpu_and_its_stop_names_
         "The first 3 frames took 0.5 seconds each. At that rate"
     )
     dearer = estimated[GPU].estimated_cost / estimated[None].estimated_cost
-    assert 3.8 < dearer < worker_second(GPU) / worker_second(None) < 4.1
+    assert 3.0 < dearer < worker_second(GPU) / worker_second(None) < 3.3
     assert (estimated[GPU].gpu, estimated[None].gpu) == (GPU, None)
 
 
