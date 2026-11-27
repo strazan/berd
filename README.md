@@ -27,7 +27,7 @@ Every command prints one JSON object and exits 0. When it cannot do its work it 
 
 | Option | Command | Default | Sets |
 | --- | --- | --- | --- |
-| `--storage FOLDER` | all | `BLENDERCLOUD_STORAGE`, then `~/blendercloud` | Folder that holds snapshots, frames and videos |
+| `--storage STORAGE` | all | `BLENDERCLOUD_STORAGE`, then `~/blendercloud` | Storage that holds snapshots, frames and videos: a folder, or `modal://<name>` for a [Modal Volume](#modal-volume) |
 | `--project FOLDER` | `snapshot` | none | Adds a warning for each file the scene uses from outside this folder |
 | `--force` | `snapshot` | off | Saves the snapshot although the pre-flight check found an error |
 | `--blender PATH` | `submit` | `BLENDERCLOUD_BLENDER`, then `blender` on `PATH` | Blender that renders the job |
@@ -135,7 +135,7 @@ The tests of `bcloud connect` run MCP sessions through an SSH server they start 
 
 `pyproject.toml` names what the package requires, and `uv.lock` pins the versions the tests run with.
 
-- **The Modal client is required, at one exact version.** Every install then runs the version of `modal` the code was checked with, and a newer client arrives only with a change of that line in `pyproject.toml`. Nothing calls it yet. Importing it needs no Modal token.
+- **The Modal client is required, at one exact version.** Every install then runs the version of `modal` the code was checked with, and a newer client arrives only with a change of that line in `pyproject.toml`. The [Modal Volume storage](#modal-volume) calls it. Importing it needs no Modal token.
 - **The Azure packages are the extra `azure`.** A plain install leaves out `azure-identity`, `azure-storage-blob` and the packages only they need; see [Azure Blob](#azure-blob). `uv sync` installs them, because the `dev` group names `blendercloud[azure]`, so the tests of the Azure Blob storage run in every checkout and in CI.
 - **`certifi` is required by name.** The download of `bcloud blender install` trusts the certificate authorities of `certifi` on top of those of the system, so it also works on a machine that has none, such as a bare container. The Modal client installs `certifi` anyway, so this adds no package.
 - **A plain install is tested.** `tests/test_install.py` installs the package from `uv.lock` into a new environment, without the `dev` group and without the extra. There it checks that no Azure package is present, that every module imports, that `bcloud` and `bcloud-worker` start, that `bcloud blender install` finds its pins and the Blender it installed, that `modal` imports, and that making an `AzureBlobStorage` says what to install. `uv` takes the packages from its cache, where `uv sync` put them.
@@ -165,7 +165,7 @@ The tests start two emulators themselves, on free ports of `127.0.0.1`, with the
 - one that takes the account key every Azurite has, a public value that is no secret;
 - one that takes a signed-in identity, over https. The tests make its certificate with `openssl` and sign in with a token they write themselves, which Azurite accepts.
 
-The tests in `tests/test_storage.py` run against a storage folder and against an Azure Blob storage on each of the two emulators. Each test gets a container of its own.
+The tests in `tests/test_storage.py` run against a storage folder and against an Azure Blob storage on each of the two emulators. Each test gets a container of its own. With a Modal token they also run against a Modal Volume; see [Tests that need Modal](#tests-that-need-modal).
 
 No test signs in to Azure, and a test that tries fails. To run the same tests against a storage account in Azure as well, sign in with `az login` as someone who may create containers in that account and make links (the roles Storage Blob Data Contributor and Storage Blob Delegator on the account), and name the account:
 
@@ -193,6 +193,12 @@ def test_job_renders_on_modal() -> None: ...
 ```bash
 MODAL_TOKEN_ID=... MODAL_TOKEN_SECRET=... uv run pytest -m modal
 ```
+
+The tests in `tests/test_storage.py` carry the marker for the [Modal Volume storage](#modal-volume), as `[modal]`, and `tests/test_modal_storage.py` holds the tests of that storage alone.
+
+- Each test gets a Volume named `blendercloud-test-` and 12 hex digits, and removes it and the Dict of that name afterwards. Before the first of them, a run removes such Volumes and Dicts that are older than an hour: what a run that was stopped left behind.
+- They start no container, so they cost time and no money: about two minutes for all of them.
+- `test_link_serves_the_object[modal]` is an expected failure while the storage gives no links. It turns into a failure the day `link` works, so that the mark is taken out then.
 
 ## Snapshot
 
@@ -268,7 +274,7 @@ Both print one line of JSON and exit 0 when they succeed, exit 1 with the reason
 
 | Setting | Option | Environment variable | Default |
 | --- | --- | --- | --- |
-| Storage folder | `--storage` | `BLENDERCLOUD_STORAGE` | none, one of the two is required |
+| Storage: a folder, or `modal://<name>` for a [Modal Volume](#modal-volume) | `--storage` | `BLENDERCLOUD_STORAGE` | none, one of the two is required |
 | Blender executable | `--blender` | `BLENDERCLOUD_BLENDER` | `blender` on `PATH` |
 | ffmpeg executable | `--ffmpeg` | | `ffmpeg` on `PATH` |
 
@@ -306,7 +312,7 @@ Snapshots, frames and videos are objects in a storage, each under a key such as 
 
 A write is all or nothing: a reader gets the object as it was or as it is now. A key that has no object raises `ObjectNotFoundError`, and a string that is not a key raises `InvalidKeyError`.
 
-`LocalFolderStorage(folder)` in `blendercloud.core.local_storage` keeps every object as a file under one folder. Its links are `file://` addresses and do not expire. `bcloud` uses it today.
+`LocalFolderStorage(folder)` in `blendercloud.core.local_storage` keeps every object as a file under one folder. Its links are `file://` addresses and do not expire. `bcloud` uses it unless [the setting](#which-storage-a-command-uses) names another storage.
 
 ### Azure Blob
 
@@ -326,13 +332,37 @@ storage = AzureBlobStorage("https://<account>.blob.core.windows.net/<container>"
 - **Other processes.** A storage is its address and, if given, the account key, and nothing else. It can be pickled and handed to another process, which signs in for itself.
 - **Errors.** What Azure refuses, and a network that fails, arrive as the exceptions of `azure.core.exceptions`.
 
+### Modal Volume
+
+`ModalVolumeStorage` in `blendercloud.core.modal_storage` keeps every object as a file in one [Volume](https://modal.com/docs/guide/volumes) of a Modal workspace. The setting `modal://<name>` picks it:
+
+```bash
+export MODAL_TOKEN_ID=... MODAL_TOKEN_SECRET=...
+bcloud snapshot --storage modal://renders
+BLENDERCLOUD_STORAGE=modal://renders bcloud submit <snapshot id>
+```
+
+Only the storage is on Modal. `bcloud submit` still renders on the machine it runs on, and Modal is not the default: without the setting `bcloud` uses the folder.
+
+- **The name** is that of the Volume: 1 to 64 letters, digits, dots, dashes and underscores. Anything else is refused when the storage is made.
+- **Token.** Every call goes through the Modal client, which signs in with `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, or with the token `modal token new` wrote. `MODAL_ENVIRONMENT` picks another environment of the workspace than its default. Inside a Modal container the client signs in as the container, with no token in the environment.
+- **The first write makes the Volume**, as a Volume of version 2. Reading from a Volume that does not exist finds no object and makes nothing. A Volume of version 1 is refused for writing: it allows about five writers at once and 500,000 files.
+- **`create` is decided by a Dict.** A Volume cannot write a file only where there is none: of several writers at the same moment, several succeed. So a Modal Dict with the name of the Volume takes each created key with a write that only one caller wins, and keeps the data. The winner then writes the file. `get` and `get_file` read the file, and where there is none yet, what the Dict keeps, so an object is there for every reader from the moment `create` is decided, also when its creator stops before the file is written. The first `create` makes the Dict.
+- **What the Dict costs.** A created object is held twice, and Modal keeps a Dict entry for 7 days after its last read or write, so `create` is for small objects such as the claim of a job. `list` shows a created object once its file is written. `rename` takes the key out of the Dict, and the key can then be created again. An object that was created and is deleted in the Volume by other means stays readable until its entry expires.
+- **`rename` copies, then removes.** In between, both keys hold the object, and two renames of one object at the same time can both succeed. Where only one of two may win, use `create`.
+- **No links yet.** Modal has no address that serves one file of a Volume. `link` checks the lifetime and that the object is there, and then raises `NoLinkError`, whose message is the line that fetches the object with Modal's own command: `modal volume get <name> <key>`. So `bcloud video` and the tool `fetch_video` end with that message.
+- **A key cannot be both an object and the start of other keys**, as in a folder. Writing one raises `ModalStorageError`.
+- **Other processes.** A storage is the name of its Volume and nothing else. It can be pickled and handed to another process or to a Modal function, which signs in for itself.
+- **Errors.** `ModalStorageError` is an `OSError`, so `bcloud` and `bcloud-worker` print it as one line: a token that is missing or refused, a name that is not one, a Volume of version 1. Whatever else Modal refuses, and a network that fails, arrive as the exceptions of `modal.exception`.
+- **Where the data is.** Modal keeps Volumes and Dicts in the United States.
+
 ### Which storage a command uses
 
 One setting picks the storage: the `--storage` option of a command, or `BLENDERCLOUD_STORAGE`. `blendercloud.core.storage_setting` is the one module that turns the setting into a storage. Nothing else in the package builds a storage, and a test fails when another module does.
 
 | Function | Gives |
 | --- | --- |
-| `storage_named(setting)` | The storage a setting names. Today every setting names a folder, and a `~` at its start is the home directory |
+| `storage_named(setting)` | The storage a setting names. A setting that starts with `modal://` names a [Modal Volume](#modal-volume) by what follows. Every other setting names a folder, and a `~` at its start is the home directory |
 | `chosen_storage(setting=None)` | The storage the setting names. Without a setting, the one `BLENDERCLOUD_STORAGE` names, and without that the folder `blendercloud` in the home directory |
 
 - `bcloud` and the tools of `bcloud mcp` call `chosen_storage`, the commands with their `--storage` option.
