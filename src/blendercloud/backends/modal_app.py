@@ -1,9 +1,6 @@
-import argparse
 import hashlib
-import json
 import os
 import shlex
-import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -15,7 +12,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import modal
-from modal.exception import AuthError, InputCancellation
+from modal.exception import InputCancellation
 
 from blendercloud.backends import job_process
 from blendercloud.backends.chunk_calls import ChunkCall, results_of
@@ -506,36 +503,3 @@ def deploy(name: str = APP_NAME) -> dict[str, Any]:
             for blender_version in sorted(CHUNK_TASKS)
         },
     }
-
-
-def run(options: argparse.Namespace) -> int:
-    try:
-        deployed = deploy()
-    except AuthError as error:
-        print(
-            "bcloud deploy: Modal took no token from this machine. Set "
-            "MODAL_TOKEN_ID and MODAL_TOKEN_SECRET to a token of the workspace the "
-            f"app is to run in. Modal said: {error}",
-            file=sys.stderr,
-        )
-        return 1
-    except modal.exception.Error as error:
-        print(f"bcloud deploy: {reason_of(error)}", file=sys.stderr)
-        return 1
-    print(json.dumps(deployed, indent=2))
-    return 0
-
-
-def add_command(commands: Any) -> None:
-    commands.add_parser(
-        "deploy",
-        help="put the app that renders jobs into the Modal workspace of the token",
-        description=(
-            f"Deploy the Modal app {APP_NAME}: the job process, and for each pinned "
-            "Blender version a worker with that Blender. Modal builds the images the "
-            "first time, which takes about a minute. Deploying again replaces the "
-            "app. Nothing runs until a job is submitted, except a sweep of a few "
-            "seconds every five minutes that ends jobs whose process is gone; it "
-            "costs about a cent a day."
-        ),
-    ).set_defaults(run=run)

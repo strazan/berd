@@ -22,7 +22,7 @@ from blendercloud import (
     skills,
     workstation,
 )
-from blendercloud.backends import modal_app
+from blendercloud.backends import modal_deploy
 from blendercloud.backends.backend_choice import backend_for
 from blendercloud.backends.local import BLENDER_VARIABLE, FFMPEG_VARIABLE
 from blendercloud.backends.modal_backend import (
@@ -339,7 +339,7 @@ def command_line() -> argparse.ArgumentParser:
     skills.add_command(commands)
     blender_addon.add_command(blender_executable.add_command(commands))
     add_render_commands(commands)
-    modal_app.add_command(commands)
+    modal_deploy.add_command(commands)
     workstation.add_commands(commands)
     return parser
 
