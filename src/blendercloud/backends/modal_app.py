@@ -204,6 +204,7 @@ CHUNK_TASKS: dict[str, modal.Function] = {
         ),
         max_containers=MAX_WORKERS,
         scaledown_window=IDLE_SECONDS,
+        restrict_modal_access=True,
     )(render_chunk_task)
     for blender in pinned_blenders(WORKER_PLATFORM)
 }
