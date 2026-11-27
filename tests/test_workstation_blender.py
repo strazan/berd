@@ -11,6 +11,7 @@ from typing import Any
 
 import modal
 import pytest
+from mcp.server.fastmcp.exceptions import ToolError
 from modal.exception import NotFoundError
 
 from blendercloud import in_workstation, mcp_server, workstation, workstation_blender
@@ -311,10 +312,35 @@ def test_look_of_the_server_takes_the_blender_of_the_named_workstation(
     assert [command[0] for command, _ in sandbox.asked] == ["python", "cat"]
 
 
+def test_run_python_of_the_server_runs_in_the_blender_of_the_named_workstation(
+    sandbox: SandboxOnThisMachine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(WORKSTATION_VARIABLE, "bert")
+
+    [content] = asyncio.run(
+        mcp_server.server.call_tool("run_python", {"code": MOVE_THE_CUBE})
+    )
+
+    assert json.loads(content.text) == {"result": {"z": 2.5}}
+    assert [command[0] for command, _ in sandbox.asked] == ["python"]
+
+
+def test_run_python_of_the_server_passes_on_the_traceback_of_the_workstation(
+    sandbox: SandboxOnThisMachine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(WORKSTATION_VARIABLE, "bert")
+
+    with pytest.raises(ToolError) as failure:
+        asyncio.run(mcp_server.server.call_tool("run_python", {"code": "1 / 0"}))
+
+    assert "Traceback (most recent call last)" in str(failure.value)
+    assert str(failure.value).endswith("ZeroDivisionError: division by zero")
+
+
 def test_mcp_command_names_the_workstation_for_the_server(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv(WORKSTATION_VARIABLE, raising=False)
+    monkeypatch.setenv(WORKSTATION_VARIABLE, "")
     served_with = []
     monkeypatch.setattr(
         mcp_server, "run", lambda: served_with.append(os.environ[WORKSTATION_VARIABLE])
@@ -323,7 +349,6 @@ def test_mcp_command_names_the_workstation_for_the_server(
     assert main(["mcp", "--workstation", "agent-1"]) == 0
 
     assert served_with == ["agent-1"]
-    monkeypatch.delenv(WORKSTATION_VARIABLE)
 
 
 def test_mcp_command_without_a_workstation_leaves_the_setting_as_it_is(
