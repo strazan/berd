@@ -67,6 +67,11 @@ from blendercloud.workstation_blender import open_scene, use_workstation
 PREVIEW_FOLDER = "blendercloud-previews"
 LOOK_FOLDER = "blendercloud-looks"
 STANDARD_INPUT = "-"
+WHICH_BLENDER = (
+    f" The Blender is the workstation ${WORKSTATION_VARIABLE} names, else the one "
+    "that is open on this machine with an MCP add-on, else the workstation that "
+    "bcloud up started on this machine, while it runs."
+)
 NO_BLENDER_ON_THIS_MACHINE = (
     " On a machine with no Blender to open, `bcloud up` starts one on Modal, which "
     "costs money while it runs."
@@ -272,10 +277,6 @@ def minutes_to_wait(value: str) -> float:
 
 
 def add_scene_commands(commands: Any) -> None:
-    which_blender = (
-        " The Blender is the one that is open on this machine with an MCP add-on, "
-        f"or the workstation ${WORKSTATION_VARIABLE} names."
-    )
     command = commands.add_parser(
         "look",
         help="write an image of the scene that is open in Blender to a file",
@@ -285,7 +286,7 @@ def add_scene_commands(commands: Any) -> None:
             "viewport the image is the 3D viewport as it is drawn now, which "
             "needs a Blender with a window. With --mode render it is a preview "
             "render through the scene camera with Cycles, at half resolution and "
-            f"few samples.{which_blender}"
+            f"few samples.{WHICH_BLENDER}"
         ),
     )
     command.add_argument(
@@ -308,7 +309,7 @@ def add_scene_commands(commands: Any) -> None:
             "Run Python in the Blender that is open, with bpy, and print as "
             "result what the code put in the dict result, which must be JSON "
             "values. The code can do whatever Blender can. An error of the code "
-            f"is printed with its traceback, and the command exits 1.{which_blender}"
+            f"is printed with its traceback, and the command exits 1.{WHICH_BLENDER}"
         ),
     )
     command.add_argument(
@@ -344,6 +345,7 @@ def add_render_commands(commands: Any) -> None:
         "snapshot",
         snapshot,
         "save a packed copy of the scene that is open in Blender to storage",
+        WHICH_BLENDER,
     )
     command.add_argument(
         "--project",
