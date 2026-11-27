@@ -663,7 +663,7 @@ bcloud down
 
 ```json
 {
-  "workstation": "workstation",
+  "workstation": "ws-3f9a1c0b",
   "state": "running",
   "viewer": "https://<address>.w.modal.host/vnc.html?autoconnect=1&resize=scale&_modal_connect_token=<token>#password=<password>",
   "watch": "https://<address>.w.modal.host/vnc.html?autoconnect=1&resize=scale&view_only=1&_modal_connect_token=<token>#password=<password>",
@@ -682,8 +682,12 @@ bcloud down
 
 | Option | Command | Default | Sets |
 | --- | --- | --- | --- |
-| `--name NAME` | both | `workstation` | Which workstation. Each name is a workstation of its own, so two designers, or two agents with the same token, pick two names. 1 to 63 letters, digits, dots, dashes and underscores, with no dot first or last |
+| `--name NAME` | both | `BLENDERCLOUD_WORKSTATION`, then the name of this machine's workstation | Which workstation. Each name is a workstation of its own. 1 to 63 letters, digits, dots, dashes and underscores, with no dot first or last |
 
+- **Each machine has a workstation of its own.** Without a name, `bcloud up` and `bcloud down` take the name of this machine's workstation: `ws-` and 8 random hex digits, made the first time one of them needs it and kept in the file `workstation-name` in bcloud's data folder (`$XDG_DATA_HOME/blendercloud`, then `~/.local/share/blendercloud`). So two designers, or two agents on two machines with the same token, get two workstations without picking names, and `bcloud down` stops what `bcloud up` started on that machine.
+  - Machines cannot be told apart by their host name: cloud machines made from one image all have the same.
+  - The file holds one line. A name written into it by hand is taken as it is. With something else in it, or when it cannot be written, the commands say so on one line and start nothing.
+  - **When the file is lost,** the next command makes a new name, and the workstation of the old name can no longer be stopped without `--name`. It still ends by itself when nothing has been connected to it for 10 minutes, as every workstation does. `bcloud up` prints the name, and the Modal dashboard lists the sandboxes of the app `blendercloud-workstations` by name.
 - **Starting twice leaves one.** `bcloud up` for a name that is running starts nothing: it prints the links of the running workstation again, with the same passwords and a new token. Modal takes each name once, so of two `bcloud up` at the same moment one starts the sandbox and the other finds it.
 - **It ends on its own.** A workstation ends when nothing has been connected to it for 10 minutes, 8 hours after its start at the latest (`ends_at`), when Blender quits, and with `bcloud down`. Connected means a browser tab that shows it, or a command that runs in it. A tab left open keeps it running until `ends_at`.
 - **It costs while it runs,** at Modal's price for a sandbox of 2 cores and 4 GiB without a GPU, and nothing after it has ended. The app `blendercloud-workstations`, which holds the sandboxes, stays in the workspace and costs nothing.
@@ -700,7 +704,7 @@ bcloud down
 ### The Blender of a workstation as the Blender of `bcloud mcp`
 
 ```bash
-bcloud mcp --workstation workstation
+bcloud mcp --workstation ws-3f9a1c0b
 ```
 
 With `--workstation NAME`, or with `BLENDERCLOUD_WORKSTATION=NAME` in its environment, `bcloud mcp` talks to the Blender of that workstation instead of a Blender on its own machine. [`look`](agent/README.md#look) then shows the scene that is open in the workstation. `bcloud up` and `bcloud down` take the same variable as the default of `--name`, so one setting names the workstation for all three.
@@ -715,7 +719,7 @@ With `--workstation NAME`, or with `BLENDERCLOUD_WORKSTATION=NAME` in its enviro
 
 ```bash
 export BLENDERCLOUD_STORAGE=modal://scenes
-export BLENDERCLOUD_WORKSTATION=workstation
+export BLENDERCLOUD_WORKSTATION=studio
 bcloud up
 bcloud snapshot
 ```
@@ -879,6 +883,12 @@ A job whose storage is a Modal Volume renders on Modal as well: see [the Modal b
 - **Other processes.** A storage is the name of its Volume and nothing else. It can be pickled and handed to another process or to a Modal function, which signs in for itself. The key that signs its links is not part of it.
 - **Errors.** `ModalStorageError` is an `OSError`, so `bcloud` and `bcloud-worker` print it as one line: a token that is missing or refused, a name that is not one, a Volume of version 1. Whatever else Modal refuses, and a network that fails, arrive as the exceptions of `modal.exception`; `bcloud` prints those as one line too, with what Modal said.
 - **Every request waits for Modal a bounded time.** The Modal client sets no limit on a request, so the storage gives each of its requests 60 seconds: a lookup of the Volume, a listing, a copy, a removal, a read or a write of the Dict, the address of the links. A read or a write of an object takes as long as its bytes keep moving, and fails 60 seconds after the last of them moved. An upload gets one second more for each whole MiB of the object: Modal reads a file once before its first byte goes up, and counts a byte when it is handed to the connection, not when it has arrived. What gets no answer raises `NoAnswerError`, a `ModalStorageError`: `bcloud status: Modal did not answer within 60 seconds when 'jobs/5c07d2e9a1b4/job.json' was read from the Volume blendercloud. Try again.` Nothing is left half done by it: a write of an object is all or nothing, `create` is decided by the Dict before the file is written, and a `rename` that stopped between its copy and its removal is completed by the same `rename` again, and so is a `delete` that stopped halfway. The request that got no answer goes on in a thread of its own, which ends with the command; in `bcloud mcp`, which lives on, a write that Modal takes late still arrives. An operation that its caller runs under a limit already, as `submit` of [the Modal backend](#the-modal-backend) does, is left to that limit. Not bounded: `pieces`, `size` and `opens`, which only the function that serves the links calls, and the commit and the reload of a mounted Volume in a container.
+- **An upload that stands still is sent a second time, once.** When no byte of an upload has moved for 10 seconds, plus the second for each whole MiB, the storage starts the same upload again beside it, through a new client that signs in with the token of this machine. The one that comes back first ends the write. If neither does, the 60 seconds and their line apply as before, counted from the last byte that moved in either.
+  - **Why.** On 27 Nov 2026, 6 of about 1,500 uploads of small objects got no answer, in bursts: 3 of 122 within seven minutes, none of about 600 in the quarter of an hour before. In the three that were looked at, the silent request was the one that sends the bytes of a block to the address Modal hands out for it. It stayed silent for over two minutes, and the Modal client (1.6.4) gives that request no time limit. Other requests through the same client were answered at once, the next upload through that client was silent again, and the same upload through a new client came back in 0.5 to 0.7 seconds each time.
+  - **Which one wins, and why that is safe.** Both tries carry the same bytes to the same key, and a write is all or nothing, so whichever comes back first leaves the object as it should be. The other is stopped the next time it reports that bytes moved, before it commits; if Modal answers it only later, it stores nothing. A second try that fails does not end a first one that is only slow, and a first try that moves again stops the second.
+  - **What is not sent twice.** Modal takes each block of 8 MiB once: an upload first names its blocks, and only those Modal does not have are sent. So a second try sends what the first had not finished.
+  - **A slow line.** Modal reports bytes in steps of 256 kB, so on a line slower than about 26 kB/s an upload looks still for 10 seconds and gets a second try it did not need. What is not stored yet then goes up twice until the first try reports its next step, which stops the second. The upload still ends, and no third try follows.
+  - **In a Modal container**, which has no token, the second try goes through the client the container has. The process of a job and its workers write on the mounted Volume and do not upload.
 - **Where the data is.** Modal keeps Volumes and Dicts in the United States.
 
 **In a Modal container that has the Volume mounted**, `MountedVolumeStorage` is the same storage on the folder the Volume is mounted at. It reads and writes files where `ModalVolumeStorage` makes a request for each. Measured inside a container with one core, with files of 200 kB:
