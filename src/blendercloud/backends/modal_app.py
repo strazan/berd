@@ -27,6 +27,7 @@ from blendercloud.backends.job_process import (
     stitch_failed,
     stitch_staged,
 )
+from blendercloud.backends.modal_call import EndWatch, call_key, has_ended
 from blendercloud.backends.modal_links import WsgiApplication, serve_links
 from blendercloud.backends.modal_prices import container_second
 from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
@@ -241,6 +242,7 @@ def render_on_workers(
     chunks: Sequence[Chunk],
     tasks: Mapping[str, modal.Function] = CHUNK_TASKS,
     clock: Callable[[], float] = time.monotonic,
+    look_for_the_end: Callable[[], object] = lambda: None,
 ) -> list[object]:
     if spec.blender_version not in tasks:
         raise no_worker_for(spec.blender_version, list(tasks))
@@ -250,9 +252,13 @@ def render_on_workers(
     def start(chunk: Chunk) -> ChunkCall:
         return task.spawn(storage, job_id, chunk.start, chunk.end)
 
+    def each_round(running: int) -> None:
+        meter.count(running)
+        look_for_the_end()
+
     try:
         workers = min(spec.max_workers, MAX_WORKERS)
-        return results_of(start, chunks, workers, each_round=meter.count)
+        return results_of(start, chunks, workers, each_round=each_round)
     except InputCancellation as cancelled:
         raise JobCancelledError from cancelled
 
@@ -263,12 +269,27 @@ def run_job_on_workers(
     gpu: str | None = None,
     tasks: Mapping[str, modal.Function] = CHUNK_TASKS,
     ffmpeg: Path | str = FFMPEG,
+    own_call: Callable[[], str | None] = modal.current_function_call_id,
 ) -> None:
-    render_chunks = partial(render_on_workers, storage, job_id, gpu, tasks=tasks)
     here = on_its_mount(storage)
-    job_process.run_job(
-        here, job_id, partial(render_and_stitch, here, job_id, render_chunks, ffmpeg)
+    render_chunks = partial(
+        render_on_workers,
+        storage,
+        job_id,
+        gpu,
+        tasks=tasks,
+        look_for_the_end=EndWatch(here, job_id).look,
     )
+
+    def work() -> str:
+        call_id = own_call()
+        if call_id:
+            here.put(call_key(job_id), call_id.encode())
+        if has_ended(here, job_id):
+            raise JobCancelledError
+        return render_and_stitch(here, job_id, render_chunks, ffmpeg)
+
+    job_process.run_job(here, job_id, work)
 
 
 @app.function(
