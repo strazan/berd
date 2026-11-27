@@ -1,6 +1,8 @@
 import argparse
 import json
 import sys
+from collections.abc import Sequence
+from functools import partial
 from typing import Any
 
 import modal
@@ -9,7 +11,7 @@ from modal.exception import AuthError, NotFoundError
 from blendercloud.backends import modal_app
 from blendercloud.backends.backend_choice import backend_for
 from blendercloud.backends.modal_app import APP_NAME, reason_of
-from blendercloud.backends.modal_backend import ANSWER_SECONDS
+from blendercloud.backends.modal_backend import ANSWER_SECONDS, DEPLOY_SECONDS
 from blendercloud.backends.modal_jobs import STOP_JOBS, jobs_not_ended, not_ended_on
 from blendercloud.backends.modal_sweep import register_named
 from blendercloud.core.storage import Storage
@@ -18,6 +20,21 @@ from blendercloud.core.time_limit import TookTooLongError, within
 
 class JobsNotEndedError(Exception):
     pass
+
+
+class GaveUpError(Exception):
+    pass
+
+
+def deploy_again(stop_jobs: bool) -> str:
+    command = f"bcloud deploy {STOP_JOBS}" if stop_jobs else "bcloud deploy"
+    return f"Run `{command}` again."
+
+
+def stopped_so_far(job_ids: Sequence[str]) -> str:
+    if not job_ids:
+        return ""
+    return f" These jobs were stopped and stay cancelled: {', '.join(job_ids)}."
 
 
 def app_is_there(name: str = APP_NAME) -> bool:
@@ -46,9 +63,26 @@ def deploy_by_hand(stop_jobs: bool) -> dict[str, Any]:
             "the app. Wait until they have ended, or stop them and deploy with "
             f"`bcloud deploy {STOP_JOBS}`."
         )
+    stopped: list[str] = []
     for job_id, storage in not_ended.items():
-        stop_job(storage, job_id)
-    deployed = modal_app.deploy()
+        try:
+            within(ANSWER_SECONDS, partial(stop_job, storage, job_id))
+        except TookTooLongError as error:
+            raise GaveUpError(
+                f"Modal did not answer within {ANSWER_SECONDS:g} seconds when job "
+                f"{job_id} was to be stopped, so it may still render. Nothing was "
+                f"deployed.{stopped_so_far(stopped)} {deploy_again(stop_jobs)}"
+            ) from error
+        stopped.append(job_id)
+    try:
+        deployed = within(DEPLOY_SECONDS, modal_app.deploy)
+    except TookTooLongError as error:
+        raise GaveUpError(
+            f"Modal did not answer within {DEPLOY_SECONDS:g} seconds when the app "
+            f"{APP_NAME} was deployed. Until a deploy has ended, the app on Modal "
+            f"may be the one from before.{stopped_so_far(stopped)} "
+            f"{deploy_again(stop_jobs)}"
+        ) from error
     if stop_jobs:
         deployed["stopped_jobs"] = list(not_ended)
     return deployed
@@ -72,7 +106,7 @@ def run(options: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
-    except (JobsNotEndedError, modal.exception.Error, OSError) as error:
+    except (JobsNotEndedError, GaveUpError, modal.exception.Error, OSError) as error:
         print(f"bcloud deploy: {reason_of(error)}", file=sys.stderr)
         return 1
     print(json.dumps(deployed, indent=2))

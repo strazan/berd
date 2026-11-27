@@ -34,6 +34,7 @@ from blendercloud.worker.render_chunk import (
     FIRST_FRAME_STORED,
     JOB_READ,
     SCENE_FETCHED,
+    JobEndedError,
     RenderError,
     render_chunk,
     run_blender,
@@ -447,6 +448,40 @@ def test_chunk_of_a_cancelled_job_is_refused_and_starts_no_blender(
         f"Job {JOB_ID} is cancelled, and a cancelled job renders no frames"
     )
     assert keys(storage.list()) == before
+
+
+@pytest.mark.parametrize("ended_by", [["closed"], ["claim", "closed"]])
+def test_chunk_of_a_job_that_one_of_the_given_keys_ends_is_refused_and_starts_no_blender(
+    storage: Storage, ended_by: list[str]
+) -> None:
+    storage.put(f"{job_prefix(JOB_ID)}closed", b"")
+    before = keys(storage.list())
+
+    with pytest.raises(JobEndedError) as refused:
+        render_chunk(
+            storage,
+            JOB_ID,
+            Chunk(1, 2),
+            blender=NO_BLENDER,
+            ended_by=[job_prefix(JOB_ID) + key for key in ended_by],
+        )
+
+    assert str(refused.value) == (
+        f"Job {JOB_ID} has ended, and a job that has ended renders no frames"
+    )
+    assert keys(storage.list()) == before
+
+
+def test_key_that_ends_a_job_only_when_it_is_given_lets_the_chunk_render_otherwise(
+    storage: Storage, blender: Path
+) -> None:
+    storage.put(f"{job_prefix(JOB_ID)}closed", b"")
+    not_there = [f"{job_prefix(JOB_ID)}claim"]
+
+    assert render_chunk(storage, JOB_ID, Chunk(1, 1), blender=blender) == [1]
+    assert render_chunk(
+        storage, JOB_ID, Chunk(2, 2), blender=blender, ended_by=not_there
+    ) == [2]
 
 
 def test_blender_other_than_the_one_the_job_names_is_refused(

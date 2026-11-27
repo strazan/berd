@@ -3,6 +3,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 import uuid
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
@@ -46,7 +48,11 @@ from blendercloud.workstation import (
     WORKSTATION_VARIABLE,
     WorkstationError,
 )
-from blendercloud.workstation_blender import WorkstationBlender, chosen_blender
+from blendercloud.workstation_blender import (
+    WorkstationBlender,
+    chosen_blender,
+    use_workstation,
+)
 
 PROGRAM_SECONDS = 120
 JPEG_MAGIC = b"\xff\xd8\xff"
@@ -77,6 +83,12 @@ import bpy
 bpy.data.images.remove(bpy.data.images["gone"])
 """
 SMALL = {"cpu": 0.5, "memory": 2048}
+PATIENCE = 0.3
+HANG_SECONDS = 20
+LOOKUP_OF_THE_WORKSTATION = "lookup of the workstation"
+START_OF_THE_COMMAND = "start of the command"
+OUTPUT_OF_THE_COMMAND = "output of the command"
+NO_ANSWER = "Modal did not answer within 0.3 seconds when"
 
 
 def asked_in_the_workstation(port: int, code: str) -> dict[str, Any]:
@@ -194,6 +206,125 @@ class SandboxOnThisMachine:
             ProcessOnThisMachine([program, *command[1:]], text, self.port)
         )
         return self.processes[-1]
+
+
+class SilentSandbox:
+    def __init__(self) -> None:
+        self.never_answers: set[str] = set()
+        self.answers_after_all = threading.Event()
+        self.stdin = StdinStandIn()
+        self.stderr = StreamStandIn("")
+
+    def answer(self, request: str) -> None:
+        if request in self.never_answers:
+            self.answers_after_all.wait(HANG_SECONDS)
+
+    def running(self, app: str, name: str) -> "SilentSandbox":
+        self.answer(LOOKUP_OF_THE_WORKSTATION)
+        return self
+
+    def exec(self, *command: str, **options: Any) -> "SilentSandbox":
+        self.answer(START_OF_THE_COMMAND)
+        return self
+
+    @property
+    def stdout(self) -> StreamStandIn:
+        self.answer(OUTPUT_OF_THE_COMMAND)
+        return StreamStandIn(json.dumps({"status": "ok", "result": {}}))
+
+    def wait(self) -> int:
+        return 0
+
+
+@pytest.fixture
+def silent_sandbox(monkeypatch: pytest.MonkeyPatch) -> Iterator[SilentSandbox]:
+    silent = SilentSandbox()
+    monkeypatch.setattr(workstation_blender, "running", silent.running)
+    for seconds in ("ANSWER_SECONDS", "RUN_SECONDS", "SNAPSHOT_SECONDS"):
+        monkeypatch.setattr(workstation_blender, seconds, PATIENCE)
+    yield silent
+    silent.answers_after_all.set()
+
+
+RUN_OF_PYTHON = (
+    f"{NO_ANSWER} the Blender of workstation bert was to run Python. The code may "
+    "have run there, or still run: look at the scene before you run it again."
+)
+ASKED_OF_A_WORKSTATION = {
+    "run": (lambda blender: blender.run("result = {}"), RUN_OF_PYTHON),
+    "read_file": (
+        lambda blender: blender.read_file("/tmp/look.jpg"),
+        f"{NO_ANSWER} /tmp/look.jpg of workstation bert was read. Try again.",
+    ),
+    "save_snapshot": (
+        lambda blender: blender.save_snapshot(ModalVolumeStorage("scenes")),
+        f"{NO_ANSWER} workstation bert was to save a snapshot. No snapshot was "
+        "saved. What the workstation wrote for it stays under workstations/bert/ of "
+        "the Volume. Saving again is safe: it makes a new snapshot.",
+    ),
+}
+
+
+@pytest.mark.parametrize("asked", ASKED_OF_A_WORKSTATION)
+@pytest.mark.parametrize(
+    "request_to_modal",
+    [LOOKUP_OF_THE_WORKSTATION, START_OF_THE_COMMAND, OUTPUT_OF_THE_COMMAND],
+)
+def test_workstation_whose_request_modal_never_answers_fails_in_time_with_one_line(
+    silent_sandbox: SilentSandbox, asked: str, request_to_modal: str
+) -> None:
+    work, line = ASKED_OF_A_WORKSTATION[asked]
+    silent_sandbox.never_answers = {request_to_modal}
+    began = time.monotonic()
+
+    with pytest.raises(WorkstationError) as failure:
+        work(WorkstationBlender("bert"))
+
+    assert time.monotonic() - began < HANG_SECONDS / 2
+    assert str(failure.value) == line
+
+
+def test_blender_of_a_workstation_that_modal_answers_for_in_time_gives_its_result(
+    silent_sandbox: SilentSandbox,
+) -> None:
+    assert WorkstationBlender("bert").run("result = {}") == {}
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [("run_python", {"code": "result = {}"}), ("look", {"mode": "viewport"})],
+)
+def test_tool_whose_workstation_modal_never_answers_fails_with_one_line(
+    silent_sandbox: SilentSandbox,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    arguments: dict[str, str],
+) -> None:
+    monkeypatch.setenv(WORKSTATION_VARIABLE, "bert")
+    silent_sandbox.never_answers = {LOOKUP_OF_THE_WORKSTATION}
+
+    with pytest.raises(ToolError) as failed:
+        asyncio.run(mcp_server.server.call_tool(tool, arguments))
+
+    assert str(failed.value) == f"Error executing tool {tool}: {RUN_OF_PYTHON}"
+
+
+def test_snapshot_command_whose_workstation_modal_never_answers_exits_1_with_one_line(
+    silent_sandbox: SilentSandbox,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv(WORKSTATION_VARIABLE, "bert")
+    silent_sandbox.never_answers = {START_OF_THE_COMMAND}
+
+    status = main(["snapshot", "--storage", "modal://scenes"])
+
+    captured = capsys.readouterr()
+    assert status == 1
+    assert captured.out == ""
+    assert captured.err == (
+        f"bcloud snapshot: {ASKED_OF_A_WORKSTATION['save_snapshot'][1]}\n"
+    )
 
 
 @pytest.fixture
@@ -342,6 +473,23 @@ def test_blender_is_the_one_of_the_named_workstation_and_otherwise_of_this_machi
     assert chosen_blender() == LiveBlender(port=9001)
 
 
+def test_workstation_a_process_takes_wins_over_the_variable_until_it_is_let_go(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(PORT_VARIABLE, "9001")
+    monkeypatch.setenv(WORKSTATION_VARIABLE, "of-the-variable")
+
+    use_workstation("taken")
+    assert chosen_blender() == WorkstationBlender("taken", APP_NAME)
+    assert chosen_blender("bert") == WorkstationBlender("bert", APP_NAME)
+
+    use_workstation(None)
+    assert chosen_blender() == WorkstationBlender("of-the-variable", APP_NAME)
+
+    monkeypatch.delenv(WORKSTATION_VARIABLE)
+    assert chosen_blender() == LiveBlender(port=9001)
+
+
 def test_look_of_the_server_takes_the_blender_of_the_named_workstation(
     sandbox: SandboxOnThisMachine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -381,15 +529,14 @@ def test_run_python_of_the_server_passes_on_the_traceback_of_the_workstation(
 def test_mcp_command_names_the_workstation_for_the_server(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv(WORKSTATION_VARIABLE, "")
+    monkeypatch.setenv(WORKSTATION_VARIABLE, "of-the-variable")
     served_with = []
-    monkeypatch.setattr(
-        mcp_server, "run", lambda: served_with.append(os.environ[WORKSTATION_VARIABLE])
-    )
+    monkeypatch.setattr(mcp_server, "run", lambda: served_with.append(chosen_blender()))
 
     assert main(["mcp", "--workstation", "agent-1"]) == 0
 
-    assert served_with == ["agent-1"]
+    assert served_with == [WorkstationBlender("agent-1", APP_NAME)]
+    assert os.environ[WORKSTATION_VARIABLE] == "of-the-variable"
 
 
 def test_mcp_command_without_a_workstation_leaves_the_setting_as_it_is(
@@ -397,13 +544,11 @@ def test_mcp_command_without_a_workstation_leaves_the_setting_as_it_is(
 ) -> None:
     monkeypatch.setenv(WORKSTATION_VARIABLE, "bert")
     served_with = []
-    monkeypatch.setattr(
-        mcp_server, "run", lambda: served_with.append(os.environ[WORKSTATION_VARIABLE])
-    )
+    monkeypatch.setattr(mcp_server, "run", lambda: served_with.append(chosen_blender()))
 
     assert main(["mcp"]) == 0
 
-    assert served_with == ["bert"]
+    assert served_with == [WorkstationBlender("bert", APP_NAME)]
 
 
 def test_mcp_command_refuses_a_name_no_workstation_can_have(

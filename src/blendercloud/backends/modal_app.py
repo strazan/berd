@@ -2,7 +2,7 @@ import hashlib
 import os
 import shlex
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import timedelta
 from functools import partial
@@ -16,6 +16,12 @@ from modal.exception import InputCancellation
 
 from blendercloud.backends import job_process
 from blendercloud.backends.chunk_calls import ChunkCall, results_of
+from blendercloud.backends.chunk_start import (
+    DEFAULT_START_MINUTES,
+    StartWatch,
+    mark_started,
+    started_chunks,
+)
 from blendercloud.backends.cost_limit import CostMeter
 from blendercloud.backends.job_estimate import (
     TEST_FRAMES,
@@ -28,6 +34,7 @@ from blendercloud.backends.job_process import (
     JobCancelledError,
     JobFailedError,
     chunk_failed,
+    claim_key,
     is_cancelled,
     new_staged_video_key,
     stitch_failed,
@@ -59,7 +66,8 @@ from blendercloud.core.modal_storage import (
 )
 from blendercloud.core.storage import Storage
 from blendercloud.core.storage_setting import on_its_mount, on_its_mount_alone
-from blendercloud.worker.render_chunk import render_chunk
+from blendercloud.worker.render_chunk import JobEndedError, render_chunk
+from blendercloud.worker.render_chunk import has_ended as job_has_ended
 
 PACKAGE = "blendercloud"
 APP_NAME = LINKS_APP
@@ -135,8 +143,10 @@ class ChunkTimedOutError(Exception):
 
 
 CHUNK_RECEIVED = "the chunk is received"
+JOB_HAS_ENDED = "the job has ended, so the chunk stops"
 VOLUME_MOUNTED = "the Volume is mounted"
 NO_VOLUME_MOUNTED = "no Volume is mounted, storage goes through requests"
+START_WRITTEN = "the start of the chunk is written to storage"
 CALL_STARTS = "the job process starts the call of the chunk"
 CALL_STARTED = "the call of the chunk is started,"
 JOB_PROCESS_RUNS = "the job process runs, its call is"
@@ -220,25 +230,42 @@ def rendered_chunk(
     render: Callable[..., list[int]] = render_chunk,
     volume: MountedVolume | None = None,
     frame_times: bool = False,
+    clock: Callable[[], float] = time.monotonic,
 ) -> list[int]:
     def tell(what: str) -> None:
         say(job_id, of_chunk(chunk, what))
 
     tell(CHUNK_RECEIVED)
-    began = time.monotonic()
+    began = clock()
+    stored: list[int] = []
     stored_after: list[float] = []
     try:
         here = on_its_mount_alone(storage, volume)
         tell(VOLUME_MOUNTED if here is not storage else NO_VOLUME_MOUNTED)
+        mark_started(here, job_id, chunk)
+        tell(START_WRITTEN)
+        watch = EndWatch(here, job_id, clock)
 
         def on_frame(frame: int) -> None:
-            stored_after.append(time.monotonic() - began)
+            stored.append(frame)
+            stored_after.append(clock() - began)
             if frame_times and len(stored_after) == TEST_FRAMES:
                 keep_frame_times(here, job_id, chunk, stored_after)
+            if watch.sees_the_end():
+                raise job_has_ended(job_id)
 
         frames = render(
-            here, job_id, chunk, blender=BLENDER, on_frame=on_frame, tell=tell
+            here,
+            job_id,
+            chunk,
+            blender=BLENDER,
+            on_frame=on_frame,
+            tell=tell,
+            ended_by=[claim_key(job_id)],
         )
+    except JobEndedError:
+        tell(f"{JOB_HAS_ENDED} after {len(stored)} frames")
+        return stored
     except TimeoutError as error:
         raise ChunkTimedOutError(reason_of(error)) from error
     tell(f"{len(stored_after)} frames are stored, the chunk is done")
@@ -321,6 +348,8 @@ def render_on_workers(
     look_for_the_end: Callable[[], object] = lambda: None,
     frame_times: Callable[[], Sequence[float] | None] = lambda: None,
     keep: Callable[[Estimate], object] = lambda estimate: None,
+    started: Callable[[], Collection[Chunk]] | None = None,
+    start_minutes: float | None = None,
 ) -> list[object]:
     if spec.blender_version not in tasks:
         raise no_worker_for(spec.blender_version, list(tasks))
@@ -332,6 +361,7 @@ def render_on_workers(
     began = clock()
     estimates: list[Estimate] = []
     looked: list[float] = []
+    starts = StartWatch(start_minutes, started, clock) if started else None
 
     def start(chunk: Chunk) -> ChunkCall:
         say(job_id, of_chunk(chunk, CALL_STARTS))
@@ -344,6 +374,8 @@ def render_on_workers(
             frame_times=not estimates,
         )
         say(job_id, of_chunk(chunk, f"{CALL_STARTED} {id_of(call)}"))
+        if starts:
+            starts.went(chunk)
         return call
 
     def estimate() -> None:
@@ -369,6 +401,9 @@ def render_on_workers(
             raise above_the_limit(estimates[0], spec.max_cost)
 
     def each_round(running: int) -> None:
+        if starts:
+            starts.look()
+            running = max(0, running - starts.waiting)
         meter.count(running)
         look_for_the_end()
         if not estimates:
@@ -384,6 +419,7 @@ def run_job_on_workers(
     tasks: Mapping[str, modal.Function] = CHUNK_TASKS,
     ffmpeg: Path | str = FFMPEG,
     own_call: Callable[[], str | None] = modal.current_function_call_id,
+    start_minutes: float | None = DEFAULT_START_MINUTES,
 ) -> None:
     here = on_its_mount(storage)
     render_chunks = partial(
@@ -397,6 +433,8 @@ def run_job_on_workers(
         keep=lambda estimate: here.put(
             estimate_key(job_id), estimate.to_json().encode()
         ),
+        started=partial(started_chunks, here, job_id),
+        start_minutes=start_minutes,
     )
 
     def work() -> str:
@@ -425,8 +463,13 @@ def run_job_on_workers(
     timeout=int(JOB_TIMEOUT.total_seconds()),
     scaledown_window=IDLE_SECONDS,
 )
-def run_job(storage: Storage, job_id: str, gpu: str | None = None) -> None:
-    run_job_on_workers(storage, job_id, gpu)
+def run_job(
+    storage: Storage,
+    job_id: str,
+    gpu: str | None = None,
+    start_minutes: float | None = DEFAULT_START_MINUTES,
+) -> None:
+    run_job_on_workers(storage, job_id, gpu, start_minutes=start_minutes)
 
 
 @app.function(

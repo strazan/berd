@@ -8,25 +8,32 @@ from datetime import timedelta
 from functools import partial
 from pathlib import Path
 
+import modal
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
+from modal.exception import ConflictError
 from modal.volume import FileEntry, FileEntryType
 
-from blendercloud import mcp_server
+from blendercloud import mcp_server, operations
 from blendercloud.cli import main
 from blendercloud.core import modal_storage, snapshot
 from blendercloud.core.job import JobSpec, frame_key, spec_key, video_key
 from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
 from blendercloud.core.modal_storage import (
+    ModalStorageError,
     ModalVolumeStorage,
     NoAnswerError,
     StillReadByAnUpload,
 )
+from blendercloud.core.snapshot import Manifest, manifest_key
 from blendercloud.core.storage import ObjectExistsError
 from blendercloud.core.storage_setting import STORAGE_VARIABLE
 from blendercloud.core.time_limit import TookTooLongError, within
+from blendercloud.operations import OperationError
 
 PATIENCE = 0.3
+SECOND_TRY = 0.1
+NEW_CONNECTION = "a new connection"
 HANG_SECONDS = 20
 LATE_SECONDS = 5
 PIECE = 4
@@ -71,6 +78,9 @@ class ModalStandIn:
         self.seconds_between_pieces = 0.0
         self.stops_after_pieces: int | None = None
         self.never_takes: str | None = None
+        self.uploads_without_an_answer = 0
+        self.uploads_through: list[object] = []
+        self.uploads_ended: list[object] = []
 
     def answer(self, request: str) -> None:
         if request in self.never_answers:
@@ -131,11 +141,21 @@ class ModalStandIn:
         path: str,
         moved: Callable[..., object],
     ) -> None:
-        self.answer(UPLOAD)
-        if self.never_takes is not None and path.endswith(self.never_takes):
-            self.answers_after_all.wait(HANG_SECONDS)
-        data = source.read_bytes() if isinstance(source, Path) else source.getvalue()
-        self.files[path.lstrip("/")] = b"".join(self.moved_in_pieces(data, moved))
+        self.uploads_through.append(volume)
+        silent = len(self.uploads_through) <= self.uploads_without_an_answer
+        try:
+            self.answer(UPLOAD)
+            if self.never_takes is not None and path.endswith(self.never_takes):
+                self.answers_after_all.wait(HANG_SECONDS)
+            if silent:
+                self.answers_after_all.wait(HANG_SECONDS)
+            if isinstance(source, Path):
+                data = source.read_bytes()
+            else:
+                data = source.getvalue()
+            self.files[path.lstrip("/")] = b"".join(self.moved_in_pieces(data, moved))
+        finally:
+            self.uploads_ended.append(volume)
 
     def put(self, key: str, value: bytes, *, skip_if_exists: bool = False) -> bool:
         self.answer(DICT_PUT)
@@ -395,6 +415,212 @@ def test_operation_under_a_limit_of_its_caller_is_left_to_that_limit(
     assert storage.get("jobs/b/job.json") == b"{}"
 
 
+@pytest.fixture
+def second_try_comes_soon(
+    monkeypatch: pytest.MonkeyPatch, on_modal: ModalStandIn
+) -> None:
+    monkeypatch.setattr(modal_storage, "SECOND_TRY_SECONDS", SECOND_TRY)
+    monkeypatch.setattr(
+        modal_storage, "through_a_new_connection", lambda volume: NEW_CONNECTION
+    )
+
+
+WRITES: dict[str, Callable[[ModalVolumeStorage, Path], object]] = {
+    "put": OPERATIONS["put"],
+    "put_file": put_file,
+    "create": lambda storage, folder: storage.create(KEY, OTHER_CONTENT),
+}
+
+
+@pytest.mark.parametrize("write", WRITES)
+def test_upload_that_gets_no_answer_is_sent_again_through_a_new_connection(
+    on_modal: ModalStandIn,
+    second_try_comes_soon: None,
+    tmp_path: Path,
+    write: str,
+) -> None:
+    storage = ModalVolumeStorage(VOLUME)
+    on_modal.uploads_without_an_answer = 1
+    began = time.monotonic()
+
+    WRITES[write](storage, tmp_path)
+
+    assert time.monotonic() - began >= SECOND_TRY
+    assert on_modal.files == {KEY: OTHER_CONTENT}
+    assert on_modal.uploads_through == [on_modal, NEW_CONNECTION]
+
+
+def test_upload_whose_second_try_gets_no_answer_either_fails_as_one_upload_did(
+    storage: ModalVolumeStorage, on_modal: ModalStandIn, second_try_comes_soon: None
+) -> None:
+    on_modal.uploads_through.clear()
+    on_modal.uploads_without_an_answer = 2
+    began = time.monotonic()
+
+    with pytest.raises(NoAnswerError) as failed:
+        storage.put(KEY, OTHER_CONTENT)
+
+    assert PATIENCE <= time.monotonic() - began < 2 * PATIENCE
+    assert str(failed.value) == f"{NO_ANSWER} {WRITE_OF_THE_KEY} {TRY_AGAIN}"
+    assert on_modal.uploads_through == [on_modal, NEW_CONNECTION]
+    assert storage.get(KEY) == CONTENT
+
+
+def test_upload_whose_bytes_keep_moving_is_sent_once(
+    storage: ModalVolumeStorage, on_modal: ModalStandIn, second_try_comes_soon: None
+) -> None:
+    on_modal.uploads_through.clear()
+    on_modal.seconds_between_pieces = SECOND_TRY / 2
+
+    storage.put(KEY, OTHER_CONTENT)
+
+    assert on_modal.uploads_through == [on_modal]
+    assert storage.get(KEY) == OTHER_CONTENT
+
+
+def test_larger_upload_may_stand_still_longer_before_it_is_sent_again(
+    storage: ModalVolumeStorage,
+    on_modal: ModalStandIn,
+    second_try_comes_soon: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(modal_storage, "BYTES_FOR_A_SECOND_MORE", 10)
+    on_modal.uploads_through.clear()
+    on_modal.seconds_before_a_byte = 2 * SECOND_TRY
+
+    storage.put(KEY, bytes(10))
+    larger = list(on_modal.uploads_through)
+    storage.put(KEY, bytes(1))
+
+    assert larger == [on_modal]
+    assert on_modal.uploads_through == [on_modal, on_modal, NEW_CONNECTION]
+
+
+def test_first_try_that_comes_back_while_the_second_runs_ends_the_upload(
+    storage: ModalVolumeStorage, on_modal: ModalStandIn, second_try_comes_soon: None
+) -> None:
+    on_modal.uploads_through.clear()
+    on_modal.uploads_ended.clear()
+    on_modal.seconds_before_a_byte = 2 * SECOND_TRY
+
+    storage.put(KEY, OTHER_CONTENT)
+    on_modal.files[KEY] = b"written since"
+
+    assert on_modal.uploads_through == [on_modal, NEW_CONNECTION]
+    assert eventually(lambda: len(on_modal.uploads_ended) == 2)
+    assert storage.get(KEY) == b"written since"
+
+
+def test_second_try_is_stopped_when_the_first_moves_again(
+    storage: ModalVolumeStorage, on_modal: ModalStandIn, second_try_comes_soon: None
+) -> None:
+    on_modal.uploads_through.clear()
+    on_modal.uploads_ended.clear()
+    on_modal.seconds_before_a_byte = 2 * SECOND_TRY
+    on_modal.seconds_between_pieces = SECOND_TRY / 2
+
+    storage.put(KEY, OTHER_CONTENT)
+
+    assert on_modal.uploads_through == [on_modal, NEW_CONNECTION]
+    assert on_modal.uploads_ended == [NEW_CONNECTION, on_modal]
+    assert storage.get(KEY) == OTHER_CONTENT
+
+
+def test_try_that_modal_answers_after_the_other_came_back_stores_nothing(
+    storage: ModalVolumeStorage, on_modal: ModalStandIn, second_try_comes_soon: None
+) -> None:
+    on_modal.uploads_through.clear()
+    on_modal.uploads_ended.clear()
+    on_modal.uploads_without_an_answer = 1
+
+    storage.put(KEY, OTHER_CONTENT)
+    stored_by_the_second = storage.get(KEY)
+    storage.put(KEY, b"written since")
+    on_modal.answers_after_all.set()
+
+    assert stored_by_the_second == OTHER_CONTENT
+    assert eventually(lambda: len(on_modal.uploads_ended) == 3)
+    assert storage.get(KEY) == b"written since"
+
+
+def test_second_try_that_fails_does_not_end_an_upload_that_is_only_slow(
+    storage: ModalVolumeStorage,
+    on_modal: ModalStandIn,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def no_new_connection(volume: object) -> object:
+        raise OSError("Could not connect to the Modal server.")
+
+    monkeypatch.setattr(modal_storage, "SECOND_TRY_SECONDS", SECOND_TRY)
+    monkeypatch.setattr(modal_storage, "through_a_new_connection", no_new_connection)
+    on_modal.uploads_through.clear()
+    on_modal.seconds_before_a_byte = 2 * SECOND_TRY
+
+    storage.put(KEY, OTHER_CONTENT)
+
+    assert on_modal.uploads_through == [on_modal]
+    assert storage.get(KEY) == OTHER_CONTENT
+
+
+def test_upload_that_fails_is_not_sent_again(
+    storage: ModalVolumeStorage,
+    on_modal: ModalStandIn,
+    second_try_comes_soon: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tried = []
+
+    def refused(volume: object, *arguments: object) -> None:
+        tried.append(volume)
+        raise ConflictError("jobs/a is a file")
+
+    monkeypatch.setattr(modal_storage, "upload", refused)
+
+    with pytest.raises(ModalStorageError, match="beside the other keys") as failed:
+        storage.put(KEY, OTHER_CONTENT)
+
+    time.sleep(2 * SECOND_TRY)
+    assert tried == [on_modal]
+    assert "jobs/a is a file" in str(failed.value)
+    assert storage.get(KEY) == CONTENT
+
+
+def test_new_connection_is_a_new_client_with_the_token_of_this_machine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = []
+
+    class Looked:
+        object_id = "vo-123"
+
+        def hydrate(self) -> "Looked":
+            asked.append("looked up")
+            return self
+
+    def from_id(volume_id: str, client: object) -> Looked:
+        asked.append((volume_id, client))
+        return Looked()
+
+    token = {"token_id": "ak-of-this-machine", "token_secret": "as-of-this-machine"}
+    monkeypatch.setattr(modal_storage, "config", token)
+    monkeypatch.setattr(
+        modal.Client, "from_credentials", lambda *credentials: credentials
+    )
+    monkeypatch.setattr(modal.Volume, "from_id", from_id)
+    volume = Looked()
+
+    new = modal_storage.through_a_new_connection(volume)
+    token.clear()
+    same = modal_storage.through_a_new_connection(volume)
+
+    assert new is not volume
+    assert asked == [
+        ("vo-123", ("ak-of-this-machine", "as-of-this-machine")),
+        "looked up",
+    ]
+    assert same is volume
+
+
 def test_bytes_an_upload_that_was_left_still_reads_can_be_let_go() -> None:
     data = StillReadByAnUpload(b"read by an upload")
     read_by_an_upload = data.getbuffer()
@@ -562,3 +788,49 @@ def test_snapshot_gives_up_removing_what_it_stored_from_a_modal_that_answers_not
     assert status == 1
     assert time.monotonic() - began < HANG_SECONDS / 2
     assert len(snapshots(on_modal)) == 1
+
+
+class SubmitsBeforeModalFallsSilent:
+    def __init__(self, storage: ModalVolumeStorage, on_modal: ModalStandIn) -> None:
+        self.storage = storage
+        self.on_modal = on_modal
+
+    def check(self, job: JobSpec) -> None:
+        pass
+
+    def submit(self, job: JobSpec) -> str:
+        self.storage.put(spec_key(JOB_ID), job.to_json().encode())
+        self.on_modal.never_answers = {READ}
+        return JOB_ID
+
+
+def test_submit_whose_job_cannot_be_read_back_says_that_the_job_renders(
+    storage: ModalVolumeStorage, on_modal: ModalStandIn
+) -> None:
+    manifest = Manifest(
+        snapshot_id=SPEC.snapshot_id,
+        created_at="2026-11-27T15:00:00+00:00",
+        blender_version=SPEC.blender_version,
+        source=None,
+        scene="Scene",
+        engine="CYCLES",
+        frame_start=SPEC.frame_start,
+        frame_end=SPEC.frame_end,
+        frame_step=1,
+        frame_rate=SPEC.frame_rate,
+        resolution=(64, 36),
+        size=0,
+        sha256="",
+        files=(),
+        findings=(),
+    )
+    storage.put(manifest_key(SPEC.snapshot_id), manifest.to_json().encode())
+    backend = SubmitsBeforeModalFallsSilent(storage, on_modal)
+
+    with pytest.raises(OperationError) as failed:
+        operations.submit(storage, backend, SPEC.snapshot_id)
+
+    assert str(failed.value) == (
+        f"Job {JOB_ID} is submitted and renders, and Modal did not answer when the "
+        f"job was read back. Do not submit again: ask for the status of job {JOB_ID}."
+    )
