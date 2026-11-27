@@ -43,6 +43,7 @@ SERVER = re.compile(r"MCP server `([^`]+)`")
 PLACEHOLDER = re.compile(r"<([^>]+)>")
 OPERATIONS = ["snapshot", "submit", "status", "fetch_preview", "fetch_video", "cancel"]
 COMMANDS_THAT_ARE_NO_STEP = {
+    "setup",
     "mcp",
     "connect",
     "skills",

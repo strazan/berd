@@ -2,6 +2,62 @@
 
 Render Blender scenes on cloud GPUs, driven from an AI client.
 
+## Setting up a machine
+
+One command sets a machine up for `bcloud`, once after `bcloud` is installed:
+
+```bash
+bcloud setup
+```
+
+```text
+Signing in to Modal in the browser
+Using the Modal token from Modal's config /Users/alice/.modal.toml
+Installing Blender 5.2.5
+Installed Blender 5.2.5: /Users/alice/.local/share/blendercloud/blender/blender-5.2.5-macos-arm64/Blender.app/Contents/MacOS/Blender
+Installed /Users/alice/Library/Application Support/Blender/5.2/extensions/user_default/blendercloud
+Backed up /Users/alice/.cursor/mcp.json as /Users/alice/.cursor/mcp.json.before-bcloud-20261127-151203-482911
+Wrote /Users/alice/.cursor/mcp.json
+Wrote /Users/alice/Library/Application Support/Claude/claude_desktop_config.json
+Skipped Claude Code: no claude on PATH
+Wrote /Users/alice/.cursor/skills/fast-preview/SKILL.md
+...
+
+ok         Modal           token from Modal's config /Users/alice/.modal.toml, accepted by Modal.
+ok         Blender         5.2.5, /Users/alice/.local/share/blendercloud/blender/blender-5.2.5-macos-arm64/Blender.app/Contents/MacOS/Blender
+ok         Blender add-on  enabled, in /Users/alice/Library/Application Support/Blender/5.2/extensions/user_default/blendercloud
+ok         MCP server      /opt/homebrew/bin/bcloud mcp answers with 8 tools
+ok         Cursor          blendercloud in /Users/alice/.cursor/mcp.json
+ok         Claude Desktop  blendercloud in /Users/alice/Library/Application Support/Claude/claude_desktop_config.json
+skipped    Claude Code     no claude on PATH. Once it is there: bcloud setup
+ok         Skills          for Cursor. Claude Desktop takes them as an upload: the zip files in /Users/alice/blendercloud-skills, under Customize, Skills
+ok         ffmpeg          /opt/homebrew/bin/ffmpeg, for a render on this machine
+
+Open Blender (open /Users/alice/.local/share/blendercloud/blender/blender-5.2.5-macos-arm64/Blender.app) and start Cursor or Claude again. The AI client then sees and renders the scene that is open.
+```
+
+It does five things, each with a command that already exists, and goes on with the next when one fails:
+
+| Part | What `bcloud setup` does | The same by hand |
+| --- | --- | --- |
+| Modal | Looks for a Modal token, and says where it found it: in the environment (`MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`) or in Modal's config (`~/.modal.toml`). It asks Modal whether it accepts the token, a request that starts nothing and costs nothing. Without a token, and with someone at a terminal, it starts Modal's own sign-in, which opens the browser and stores the token in Modal's config | `modal token new` |
+| Blender | Takes the first Blender of the pinned version among: the one `BLENDERCLOUD_BLENDER` names, the one `bcloud blender install` installed, on a Mac `Blender.app` under `/Applications` and `~/Applications`, and `blender` on `PATH`. When there is none, it [installs the pinned one](#installing-blender). A Blender of another version is passed over and said so, because a job renders with the version that saved its snapshot | `bcloud blender install` |
+| Blender add-on | Puts [the add-on of `bcloud`](#the-add-on-of-bcloud) into that Blender | `bcloud blender addon` |
+| AI clients | Registers the MCP server `blendercloud`, which is `bcloud mcp`, with Cursor (`~/.cursor/mcp.json`), with Claude Desktop (`claude_desktop_config.json`), and with Claude Code through `claude mcp` when `claude` is on `PATH` | [Connecting an AI client](agent/README.md#connecting-an-ai-client) |
+| Skills | Installs [the rule and the skills](agent/README.md#installing-the-rule-and-the-skills) | `bcloud skills` |
+
+- **The check at the end** has a line for each part: `ok`, `missing`, `unchecked` or `skipped`, and for what is missing the command that fixes it. For the line `MCP server`, the command starts the server it registered, the way a client starts it, and counts its tools. `unchecked` is a token that Modal could not be asked about, for example without a network. `skipped` is a part this machine does not need: Claude Code where it is not installed, and ffmpeg, which only a render on this machine uses.
+- **Exit code.** 0 when nothing is missing, otherwise 1.
+- **It never prints, logs or stores a token.** The sign-in is Modal's program, started with the terminal as it is: what it shows comes from Modal, and Modal writes its own config. `bcloud` reads no token out of it, and puts none into the configuration of a client.
+- **It asks nothing at the terminal.** With a token on the machine it runs through. Without one it starts the sign-in only when both its input and its output are a terminal. An agent, or a script, gets the line `missing` for Modal and everything else set up.
+- **A token that is only in the environment** reaches `bcloud mcp` only in a client that passes its environment on to its servers. The check says so. Cursor's command line client, for one, starts servers with a handful of variables. On a designer's machine the sign-in stores the token in Modal's config, where every client finds it.
+- **The server entry.** `command` is the full path of the `bcloud` that ran the setup, because an app that is not started from a shell does not search the shell's `PATH`, and `args` is `["mcp"]`. In its `env` block the setup sets two variables and removes them when they are not needed: `BLENDERCLOUD_BLENDER`, when the Blender it found is not the one `bcloud` finds by itself, and `BLENDERCLOUD_FFMPEG`, the ffmpeg on `PATH`. Other variables someone put into that block stay.
+- **Nothing else in a client's configuration changes.** Other servers and settings stay as they are, and a file whose JSON says the same already is not rewritten. A configuration that is not valid JSON is left alone and named as missing.
+- **Every file is backed up before it changes.** The copy lies next to the file as `<name>.before-bcloud-<date>-<time>`, with the same mode. That includes `~/.claude.json`, which Claude Code itself rewrites when the server is registered. A file that is created has no backup.
+- **A second run changes nothing.** Every line then says `Unchanged` or `Found`, no file is written and no backup is made. After an update of `bcloud`, the same command updates the skills, the add-on and the server entry.
+- **A server entry of `bcloud connect` is replaced.** `bcloud connect` points the entry `blendercloud` at a Blender on another machine; `bcloud setup` points it at this machine again. The backup holds the other one.
+- **Still by hand:** open Blender; start the AI client again, so that it starts the server; and in Claude Desktop, upload the skills, because it reads no folder.
+
 ## Rendering a scene
 
 `bcloud` takes the scene that is open in Blender to a video. With a Modal token on the machine and nothing else set, the files go to [Modal](https://modal.com) and the job renders there. See [Where a job renders](#where-a-job-renders).
