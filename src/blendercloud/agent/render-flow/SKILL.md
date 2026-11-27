@@ -34,7 +34,7 @@ The last column names the fields the steps below use. A result holds more.
 - **Where the job renders is a setting of that machine.** With a Modal token and no storage setting it renders on Modal, also when the machine has a Blender. Otherwise it renders on the machine itself. The steps are the same.
 - **With neither, stop.** Tell the user that the `blendercloud` MCP server is not connected.
 - **A Modal token in your shell is not yet the server's.** A client starts the server with an environment of its own, so a token that is only in `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` of your shell may not reach the tools. The commands then use Modal while the tools keep their files and render on the machine, and neither finds the snapshots and jobs of the other. When you were given a Modal token in those two variables for the machine you work on, run `bcloud setup --store-token` once in that shell, before the first step. It stores the token in the configuration Modal keeps on that machine, where the tools and the commands both find it, and ends with a line for each part that says whether it works. It shows no token, and you never show one either. A server that is running has read that configuration already: have the client start it again. On a machine that is the user's own, ask before you run it, because it changes which token Modal uses there.
-- **Only `run_python` changes the scene.** It runs the Python in `code` in Blender, with the Python API of Blender, and returns as `result` what the code put in the dict `result`. Use it for a change the user asked for. No step below needs it. When the Blender MCP server, `blender`, is connected too, either one can make the change.
+- **Only `run_python` changes the scene.** It runs the Python in `code` in Blender, with the Python API of Blender, and returns as `result` what the code put in the dict `result`. Use it for a change the user asked for, and for the short job of step 2, which leaves the scene as it was. No other step needs it. When the Blender MCP server, `blender`, is connected too, either one can make the change.
 
 ## A Blender on Modal, for a machine that has none
 
@@ -56,7 +56,28 @@ The last column names the fields the steps below use. A result holds more.
 1. **Look at the scene.** Call `look` with `mode` "render". The image is a quick preview of the current frame through the scene camera, the camera a job renders through. It is there to catch what is plainly wrong before a render, such as a black image, an empty frame or the wrong camera. Otherwise go on. Without the tool, go on to the next step.
 
 2. **Save a snapshot.** Call `save_snapshot`. The open scene stays as it is, and its unsaved changes are in the snapshot. Read the result before you go on:
-   - **What will render.** Every frame from `frame_start` to `frame_end`, at `resolution`, with `engine`. Tell the user the number of frames, how long they play at `frame_rate` frames per second, and the `resolution`. A new Blender scene has 250 frames at 1920 by 1080. If the user asked for other numbers, do not submit: ask which are right. If the user named none, go on.
+   - **What will render.** Every frame from `frame_start` to `frame_end`, at `resolution`, with `engine`. Tell the user the number of frames, how long they play at `frame_rate` frames per second, and the `resolution`. A new Blender scene has 250 frames at 1920 by 1080. If the user asked for other numbers, do not submit: ask which are right. Frames and a size the user named are rendered as they are.
+   - **A long scene in the cloud gets a short job first.** When the job renders in the cloud, the user named no frames and no size, and the snapshot has more than 48 frames, do not submit it yet. A job renders in the cloud when the Blender is a workstation; when you cannot tell, take it that it does. The reason: a job in the cloud renders on CPUs, and it is stopped when it has cost $1, unless the user set another limit. The scene a new Blender starts with, 250 frames at 1920 by 1080 with EEVEE, took 14 to 24 seconds a frame when it was measured, and a worker counts as about $1 an hour. That is 60 to 100 minutes of a worker and about $1.00 to $1.70, so the job can be stopped before it has a video. A scene with more in it takes longer. So:
+     - **Say what the scene as it is comes to.** Its frames times 14 to 24 seconds is the time of one worker, and that time at $1 an hour the cost. Give both as a first figure, for a scene as simple as a new one at 1920 by 1080, and say that this scene may take more.
+     - **Offer a short job first:** 24 frames at half the size, which shows what a frame of this scene takes. If the user wants the whole scene at once, submit the snapshot you have.
+     - **With nobody to ask, render the short job first,** and say in what you report that it is a short job and why. Render the whole scene after it only when your task asks for the whole video.
+     - **How.** Call `run_python` with the first code below, call `save_snapshot` again, then call `run_python` with the second code, in which 250 and 100 stand for the two values the first call returned. The scene is then as it was, and you have two snapshots. Submit the second, the short one. The first is the whole scene: submit it when the user asks for the whole video, if the scene has not changed since.
+
+           import bpy
+
+           scene = bpy.context.scene
+           render = scene.render
+           result = {"frame_end": scene.frame_end, "percentage": render.resolution_percentage}
+           scene.frame_end = scene.frame_start + 23
+           render.resolution_percentage = max(1, render.resolution_percentage // 2)
+
+           import bpy
+
+           scene = bpy.context.scene
+           scene.frame_end = 250
+           scene.render.resolution_percentage = 100
+
+     - **When the short job is done,** tell the user how long it ran and about what it cost, `seconds_running` and `estimated_cost`, and that the whole scene has so many times its frames, at four times the pixels.
    - **Warnings.** `findings` that are warnings do not stop a render. Pass them on to the user.
    - **A scene that is not ready.** Nothing is saved, and the error lists what was found, one finding per line. Tell the user what was found and ask what to do. Change the scene, or set `force`, only when the user says so. `force` renders the scene as it is, and what was found then shows in the frames or fails the job.
    - **Frame step.** `frame_step` must be 1, because a job renders every frame of the range. If it is not, tell the user and ask before you change it.

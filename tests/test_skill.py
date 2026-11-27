@@ -38,6 +38,29 @@ from blendercloud.workstation import WorkstationError
 AGENT_DIR = Path(__file__).resolve().parent.parent / "src" / "blendercloud" / "agent"
 SKILL = AGENT_DIR / "render-flow" / "SKILL.md"
 SKILLS = sorted(AGENT_DIR.glob("*/SKILL.md"))
+README = AGENT_DIR.parent.parent.parent / "README.md"
+CODE_OF_THE_SHORT_JOB = " " * 11
+FIRST_LINE_OF_A_CODE = "import bpy\n"
+WHAT_THE_SHORT_JOB_RESTS_ON = [
+    "more than 48 frames",
+    "24 frames at half the size",
+    "250 frames at 1920 by 1080",
+    "14 to 24 seconds",
+    "60 to 100 minutes of a worker",
+    "about $1.00 to $1.70",
+    "nobody to ask",
+]
+SCENE_TO_SHORTEN = """
+import bpy
+scene = bpy.context.scene
+result = {"before": [scene.frame_start, scene.frame_end, scene.render.resolution_percentage]}
+scene.frame_start, scene.frame_end, scene.render.resolution_percentage = %s
+"""
+LENGTH_AND_SIZE = """
+import bpy
+scene = bpy.context.scene
+result = {"now": [scene.frame_start, scene.frame_end, scene.render.resolution_percentage]}
+"""
 HOST = BlenderHost("host", "user", 22, None, "bcloud", "blender-mcp")
 COLUMNS = ["Step", "Tool", "Arguments", "Command", "Returns"]
 CODE = re.compile(r"`([^`]+)`")
@@ -326,6 +349,53 @@ def test_tool_and_command_of_a_step_return_the_fields_the_skill_names(
         assert step.returns <= set(answer_of_tool(step)), step.tool
         if step.command:
             assert step.returns <= set(answer_of_command(step, capsys)), step.command
+
+
+def codes_of_the_short_job(text: str) -> list[str]:
+    lines = [
+        line.removeprefix(CODE_OF_THE_SHORT_JOB)
+        for line in text.splitlines()
+        if line.startswith(CODE_OF_THE_SHORT_JOB)
+    ]
+    _, *codes = "\n".join(lines).split(FIRST_LINE_OF_A_CODE)
+    return [f"{FIRST_LINE_OF_A_CODE}\n{code.strip()}\n" for code in codes]
+
+
+def test_short_job_of_the_skill_shortens_the_scene_and_puts_it_back(
+    live_blender: LiveBlender,
+) -> None:
+    shorten, put_back = codes_of_the_short_job(skill()[1])
+    before = live_blender.run(SCENE_TO_SHORTEN % "11, 130, 80")["before"]
+
+    try:
+        changed = live_blender.run(shorten)
+        short = live_blender.run(LENGTH_AND_SIZE)["now"]
+        live_blender.run(
+            put_back.replace("250", str(changed["frame_end"])).replace(
+                "100", str(changed["percentage"])
+            )
+        )
+        back = live_blender.run(LENGTH_AND_SIZE)["now"]
+    finally:
+        live_blender.run(SCENE_TO_SHORTEN % repr(tuple(before)))
+
+    assert changed == {"frame_end": 130, "percentage": 80}
+    assert short == [11, 34, 40]
+    assert back == [11, 130, 80]
+
+
+def test_readme_gives_the_short_job_as_the_skill_does() -> None:
+    body, readme = skill()[1], README.read_text()
+    said, read = " ".join(body.split()), " ".join(readme.split())
+
+    codes = codes_of_the_short_job(body)
+    assert len(codes) == 2
+    for code in codes:
+        fenced = "".join(f"     {line}".rstrip() + "\n" for line in code.splitlines())
+        assert f"     ```python\n{fenced}     ```\n" in readme
+    for figure in WHAT_THE_SHORT_JOB_RESTS_ON:
+        assert figure in said, figure
+        assert figure in read, figure
 
 
 def test_skill_names_every_state_a_job_can_be_in() -> None:
