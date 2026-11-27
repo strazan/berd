@@ -42,7 +42,7 @@ class Sent:
 
 
 def path_in(folder: Path, file: Path) -> PurePosixPath | None:
-    root, inside = (Path(os.path.abspath(path)) for path in (folder, file))
+    root, inside = (Path(os.path.normpath(path.absolute())) for path in (folder, file))
     if not inside.is_relative_to(root):
         return None
     return PurePosixPath(inside.relative_to(root).as_posix())
@@ -84,13 +84,14 @@ def within(folder: Folder, missing: Sequence[str]) -> dict[str, Path]:
 def to_send(
     folder: Folder, missing: Sequence[str], sent: Sent
 ) -> list[tuple[Path, str]]:
-    sending = []
-    for there, here in within(folder, missing).items():
+    sending: dict[str, Path] = {}
+    for named, here in within(folder, missing).items():
+        there = posixpath.normpath(named)
         size = here.stat().st_size
-        if sent.fits(size):
+        if there not in sending and sent.fits(size):
             sent.add(size)
-            sending.append((here, there))
-    return sending
+            sending[there] = here
+    return [(here, there) for there, here in sending.items()]
 
 
 def limit() -> str:

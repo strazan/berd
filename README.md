@@ -344,23 +344,32 @@ bcloud down
 ### A scene file in a workstation
 
 ```bash
-bcloud up --scene shots/launch.blend
+bcloud up --scene launch.blend
+bcloud up --scene shots/launch.blend --project .
 ```
 
-With `--scene FILE`, `bcloud up` sends that `.blend` file of this machine into the workstation, with the files it uses from beside it, and opens it there, also in a workstation that already runs. What was open there is replaced, unsaved changes included. Without the option a new workstation shows Blender's default scene. The answer gets one more field:
+With `--scene FILE`, `bcloud up` sends that `.blend` file of this machine into the workstation, with the files it uses, and opens it there, also in a workstation that already runs. What was open there is replaced, unsaved changes included. Without the option a new workstation shows Blender's default scene.
+
+| Option | Sets |
+| --- | --- |
+| `--scene FILE` | The scene file to open. The files it uses are sent from the folder it is in and the folders below that one |
+| `--project FOLDER` | The folder of the project the scene belongs to: the folder the scene file is in, or one above it. The files the scene uses are then sent from this folder and the folders below it. For a project that keeps its scenes in one folder and its textures in another beside it |
+
+The answer gets one more field. For the second command above, in a project with the folders `shots`, `textures` and `library`:
 
 ```json
 "scene": {
-  "file": "/root/scenes/3f9a1c0b/launch.blend",
+  "file": "/root/scenes/3f9a1c0b/shots/launch.blend",
   "engine": "CYCLES",
   "frame_start": 1,
   "frame_end": 120,
   "resolution": [1920, 1080],
-  "missing_files": ["/root/scenes/3f9a1c0b/../plates/sky.exr"],
+  "missing_files": ["/root/scenes/3f9a1c0b/shots/../../plates/sky.exr"],
   "files_sent": 14,
   "not_sent": [
-    "Outside the folder of the scene, and so not sent: /root/scenes/3f9a1c0b/../plates/sky.exr. Only files in the folder the scene is in, and in folders below it, are sent."
-  ]
+    "Outside the project folder /home/ada/film, and so not sent: /root/scenes/3f9a1c0b/shots/../../plates/sky.exr. Only files in that folder, and in folders below it, are sent."
+  ],
+  "project": "/root/scenes/3f9a1c0b"
 }
 ```
 
@@ -369,16 +378,22 @@ With `--scene FILE`, `bcloud up` sends that `.blend` file of this machine into t
 | `missing_files` | Every file the scene looks for in the workstation and does not find, at the path where it looks |
 | `files_sent` | How many files were sent after the scene file |
 | `not_sent` | A line for each reason a file that is missing was held back. Empty when nothing was |
+| `project` | With `--project` only: the folder in the workstation that stands for the project folder. It is the one to name as `project` for [a snapshot](#a-snapshot-of-the-scene-in-a-workstation) |
 
 - **The files a scene uses are sent with it,** such as textures and linked libraries, and the files those libraries use.
-  - The scene is opened in the workstation, which names the files it misses. `bcloud` looks for each at the same place beside the scene file on this machine, sends those it finds and has the scene opened again. A library that arrived names its own files then, so this repeats until the scene names nothing more that can be sent, 10 times at most.
+  - The scene is opened in the workstation, which names the files it misses. `bcloud` looks for each at the same place on this machine, beside the scene file or in the project folder, sends those it finds and has the scene opened again. A library that arrived names its own files then, so this repeats until the scene names nothing more that can be sent, 10 times at most.
   - Files packed into the `.blend` are in it and are not sent.
   - A snapshot of a scene that still has missing files is refused by [the pre-flight check](DEVELOPMENT.md#pre-flight), as on any machine.
-- **Only from the folder of the scene.** A file is sent when it is in the folder the scene file is in, or in a folder below it. A file anywhere else stays missing, and `not_sent` says so: one the scene reaches with `..`, one at an absolute path, and one that is a link leading out of the folder. So a scene file cannot make `bcloud` send a file of the machine that does not belong to it. A scene that keeps its textures in a folder beside its own has to be moved with them, or have them packed into it (in Blender: File, External Data, Pack Resources).
+- **Only from one folder: the scene's own, or the project folder that was named.** Without `--project`, a file is sent when it is in the folder the scene file is in, or in a folder below it. With `--project FOLDER`, when it is in that folder or in a folder below it. A file anywhere else stays missing, and `not_sent` says so: one the scene reaches with `..` beyond that folder, one at an absolute path, and one that is a link leading out of the folder.
+  - **The folder is the caller's word, never a guess.** `bcloud` does not look for the root of a project by itself, and a scene file cannot widen the folder: the paths come out of the scene file, which somebody else may have made, and a scene that names `//../../.ssh/id_rsa` gets nothing from outside what was named. So name the folder of the project and no more than it. Naming a home folder lets a scene file take any file in it.
+  - **Why it is needed.** Many projects keep `shots/launch.blend` beside `textures/` and `library/`, and the scene reaches them with `//../textures/wood.png`. Without `--project` those files stay missing, and `not_sent` names the option.
+  - **The scene file has to be in the project folder,** and the folder has to be one. Otherwise, and for `--project` without `--scene`, no workstation is started and the command says why. Whether the scene file is in the folder is read from the two paths as they are written, with `..` taken out and links not followed.
+  - A file outside the folder has to be moved into the project, or be packed into the scene (in Blender: File, External Data, Pack Resources).
 - **1,000 files and 1 GiB at most.** The files sent with one scene, the scene file not counted. They are taken in the order of their paths while they fit; one that does not fit stays missing, and `not_sent` names it with the limit. The two numbers are `MAX_FILES` and `MAX_BYTES` in `blendercloud.scene_files`.
 - **Not sent:** the further files of an image sequence or of a tiled image, of which the scene names one path; a folder the scene names, such as a cache. They stay missing.
-- **Each scene gets a folder of its own** in the workstation, `/root/scenes/<8 hex digits>/`, with the files below it as beside the scene on this machine. A scene opened earlier keeps its files, and a file of that scene cannot be taken for one of the next. Nothing there is deleted before the workstation ends.
-- **How it gets there.** Through Modal's file copy into a sandbox (`Sandbox.filesystem.copy_from_local`), one file per request, then Blender opens the scene. The files do not pass through the storage and end with the workstation. Each round of sending is bounded at 30 minutes.
+  - **Nothing names the further files of an image sequence.** Seen with the pinned Blender: with the first file of a sequence sent, `missing_files` is empty, a snapshot is saved without a finding, and a job renders the frames that use the other files without them. Until such files are sent, a scene that uses an image sequence is to be saved from a machine that has its files.
+- **Each scene gets a folder of its own** in the workstation, `/root/scenes/<8 hex digits>/`, with the files below it as beside the scene on this machine. With `--project` that folder stands for the project folder, and the scene file is below it where it is in the project: `/root/scenes/<8 hex digits>/shots/launch.blend`. A scene opened earlier keeps its files, and a file of that scene cannot be taken for one of the next. Nothing there is deleted before the workstation ends.
+- **How it gets there.** Through Modal's file copy into a sandbox (`Sandbox.filesystem.copy_from_local`), one file per request, then Blender opens the scene. A file goes to the path the scene named with the `..` taken out, so `shots/../textures/wood.png` is sent to `textures/wood.png`, and a file the scene names in two ways is sent once. The files do not pass through the storage and end with the workstation. Each round of sending is bounded at 30 minutes.
 - **A file that is not there is found before anything starts.** `bcloud up --scene` with a path that is no file starts no workstation and says so. A file that Blender cannot open leaves open what was open, and the command prints what Blender said.
 
 ### A workstation from the tools
@@ -387,7 +402,7 @@ A machine with no display has no Blender to open: a cloud machine an agent works
 
 | Tool | Does |
 | --- | --- |
-| `start_workstation` | What `bcloud up` does, for the workstation of this machine: starts it, or finds it when it runs. With `scene`, what `bcloud up --scene` does. From then on `look`, `run_python` and `save_snapshot` of this server use that workstation |
+| `start_workstation` | What `bcloud up` does, for the workstation of this machine: starts it, or finds it when it runs. With `scene`, what `bcloud up --scene` does, and with `project` beside it, what `--project` does. From then on `look`, `run_python` and `save_snapshot` of this server use that workstation |
 | `stop_workstation` | What `bcloud down` does for it. The three tools then use the Blender on the machine again |
 
 - **Nothing else starts a workstation.** No tool starts one on the side, and a server that finds no Blender only says so. The definition of the tool says what an hour costs, and so does its answer.
@@ -430,7 +445,8 @@ With the workstation named, `bcloud snapshot` and the tool `save_snapshot` save 
 - **The snapshot is made inside the workstation.** The side in the sandbox copies the open scene, packs it with the files it uses, checks it as [the pre-flight](DEVELOPMENT.md#pre-flight) does and writes scene, files and manifest into the mounted folder. It writes them as plain files: it builds no storage, since the storage of the command is the Volume as the user's machine sees it. `bcloud` on the user's machine then moves them to `snapshots/<snapshot id>/` inside the Volume, the manifest last, so a snapshot that can be listed is whole.
 - **Why a mount, and not a copy through the user's machine.** A scene with its files can be gigabytes. Through the mount they go from the workstation to the Volume inside Modal. The other way, the files would come down to the machine of the user or the agent and go up again, at the speed of that connection, and need that much free disk there.
 - **What the sandbox can reach.** The folder `workstations/<name>/` of the one Volume, to read and to write. It does not get the Modal token, the other snapshots, the jobs, the frames or the videos. Code that runs in Blender there (a script of a scene file, or what `run_python` was given) can therefore spoil a snapshot of that workstation before it is moved, and nothing else in the storage.
-- **`project`** names a folder in the workstation.
+- **`project`** names a folder in the workstation. For a scene that was sent with `--project`, that is the folder `project` in the answer of `bcloud up`, such as `/root/scenes/3f9a1c0b`: with it, the files of the project get no warning. The folder of the project on the user's machine is not a folder of the workstation, and naming it gets a warning for every file.
+- **A scene that was sent with its files keeps them in the snapshot,** also the files from the folders beside the scene's that came with `--project`. The snapshot is packed in the workstation as on any machine: every file the scene uses there goes into it, wherever it is, and the paths in the copy of the scene are rewritten to where the files are in the snapshot. A job that renders the snapshot finds them there.
 - **Errors**, each on one line:
 
   | When | The command says |
@@ -440,7 +456,7 @@ With the workstation named, `bcloud snapshot` and the tool `save_snapshot` save 
   | The storage of the command is not a Modal Volume | To set `BLENDERCLOUD_STORAGE` to `modal://<volume>` for `bcloud up` and for the command |
   | The pre-flight check finds an error | Every finding, as for a local Blender. `--force` and `force` save anyway |
 
-`tests/test_workstation_blender.py` runs `WorkstationBlender` against the pinned Blender with a window on the machine of the tests, with a stand-in for the sandbox that runs each command on that machine, and a folder in the place of the Volume. One test with the marker `modal` does the same against a sandbox of half a core and a Volume, which it removes afterwards; it also sends a scene file in and opens it.
+`tests/test_workstation_blender.py` runs `WorkstationBlender` against the pinned Blender with a window on the machine of the tests, with a stand-in for the sandbox that runs each command on that machine, and a folder in the place of the Volume. Two tests with the marker `modal` do the same against a sandbox of half a core and a Volume, which they remove afterwards: one sends a scene file in with the file beside it, opens it and saves a snapshot, the other does so for a scene with the folder of its project.
 
 The start command of the sandbox is tested on the machine of the tests: `tests/test_workstation.py` runs it with a real Xvfb and the pinned Blender, with stand-ins for `x11vnc` and `websockify`, so it needs `Xvfb` on `PATH` (`sudo apt-get install xvfb`) and runs on Linux only. `bcloud up` and `bcloud down` are tested with stand-ins for Modal. Two tests carry the marker `modal`: each starts a sandbox of half a core in an app named `blendercloud-test-` and 12 hex digits, for under half a minute, and stops the app afterwards.
 
