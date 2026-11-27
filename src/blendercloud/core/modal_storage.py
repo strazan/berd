@@ -1,5 +1,9 @@
+import hashlib
+import hmac
 import io
 import re
+import secrets
+import time
 import uuid
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
@@ -26,6 +30,15 @@ from blendercloud.core.storage import (
 
 VOLUME_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
 VOLUME_VERSION = 2
+# The Modal app that `bcloud deploy` puts into the workspace, and its function that
+# serves links. Modal has no address for one file of a Volume.
+LINKS_APP = "blendercloud"
+LINKS_FUNCTION = "links"
+MAX_LINK_HOURS = 24
+# Where the Dict of a Volume keeps the key that signs its links. Not a storage key,
+# so no object can take its place.
+SIGNING_KEY = ".key-that-signs-links"
+SIGNING_KEY_BYTES = 32
 NOTHING_THERE = (FileNotFoundError, NotFoundError)
 BESIDE_THE_OTHER_KEYS = "{key!r} cannot be an object beside the other keys: {reason}"
 
@@ -35,6 +48,10 @@ class ModalStorageError(OSError):
 
 
 class NoLinkError(ModalStorageError):
+    pass
+
+
+class LinkLifetimeError(ModalStorageError, ValueError):
     pass
 
 
@@ -51,6 +68,11 @@ def volume_named(name: str, create: bool) -> modal.Volume:
 @cache
 def created_in(name: str, create: bool) -> modal.Dict:
     return modal.Dict.from_name(name, create_if_missing=create)
+
+
+def signature(signing_key: bytes, volume: str, key: str, expires: int) -> str:
+    signed = f"{volume}\n{key}\n{expires}".encode()
+    return hmac.new(signing_key, signed, hashlib.sha256).hexdigest()
 
 
 @contextmanager
@@ -84,6 +106,22 @@ def writing(key: str) -> Iterator[None]:
         raise ModalStorageError(
             BESIDE_THE_OTHER_KEYS.format(key=key, reason=error)
         ) from error
+
+
+@cache
+def links_address(app: str) -> str:
+    try:
+        with asking_modal():
+            address = modal.Function.from_name(app, LINKS_FUNCTION).get_web_url()
+    except NotFoundError:
+        address = None
+    if not address:
+        raise NoLinkError(
+            f"The Modal app {app} serves the links of a storage in a Modal Volume, "
+            "and this workspace has no such app, or one from before it served links. "
+            "Deploy it: bcloud deploy"
+        )
+    return address.rstrip("/")
 
 
 @dataclass(frozen=True)
@@ -157,11 +195,50 @@ class ModalVolumeStorage:
     def link(self, key: str, expires_in: timedelta) -> str:
         validate_key(key)
         validate_link_lifetime(expires_in)
+        if expires_in > timedelta(hours=MAX_LINK_HOURS):
+            raise LinkLifetimeError(
+                f"A link has a lifetime of at most {MAX_LINK_HOURS} hours, "
+                f"not {expires_in}"
+            )
         self._require(key)
-        raise NoLinkError(
-            "A storage in a Modal Volume gives no links yet. To fetch the object: "
-            f"modal volume get {self.volume} {key}"
-        )
+        address = links_address(LINKS_APP)
+        expires = int(time.time() + expires_in.total_seconds()) + 1
+        signed = signature(self._signing_key(), self.volume, key, expires)
+        return f"{address}/{self.volume}/{key}?expires={expires}&signature={signed}"
+
+    def opens(self, key: str, expires: int, given: str) -> bool:
+        """Whether `link` of this storage gave this signature for this key and expiry."""
+        validate_key(key)
+        try:
+            with asking_modal():
+                signing_key = created_in(self.volume, create=False).get(SIGNING_KEY)
+        except NotFoundError:
+            return False
+        if signing_key is None:
+            return False
+        expected = signature(signing_key, self.volume, key, expires)
+        return hmac.compare_digest(expected.encode(), given.encode())
+
+    def size(self, key: str) -> int:
+        validate_key(key)
+        try:
+            with reading(key):
+                entries = self._volume.listdir(f"/{key}")
+        except ObjectNotFoundError:
+            entries = []
+        for entry in entries:
+            if entry.path == key:
+                return entry.size
+        return len(self._created(key))
+
+    def pieces(self, key: str) -> Iterator[bytes]:
+        """The object from its start, piece by piece, without holding all of it."""
+        validate_key(key)
+        try:
+            with reading(key):
+                yield from self._volume.read_file(key)
+        except ObjectNotFoundError:
+            yield self._created(key)
 
     def list(self, prefix: str = "") -> Sequence[StoredObject]:
         validate_prefix(prefix)
@@ -235,6 +312,13 @@ class ModalVolumeStorage:
             return created_in(self.volume, create=True).put(
                 key, data, skip_if_exists=True
             )
+
+    def _signing_key(self) -> bytes:
+        with asking_modal():
+            kept = created_in(self.volume, create=True)
+            fresh = secrets.token_bytes(SIGNING_KEY_BYTES)
+            kept.put(SIGNING_KEY, fresh, skip_if_exists=True)
+            return kept.get(SIGNING_KEY)
 
     def _created(self, key: str) -> bytes:
         with reading(key):

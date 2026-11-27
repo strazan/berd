@@ -52,7 +52,7 @@ from blendercloud.core.job import (
     video_key,
 )
 from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.modal_storage import ModalVolumeStorage
+from blendercloud.core.modal_storage import LINKS_FUNCTION, ModalVolumeStorage
 from blendercloud.core.storage import StoredObject
 from blendercloud.worker.render_chunk import RenderError, render_chunk, scene_key
 
@@ -540,6 +540,9 @@ def test_deploy_puts_the_app_under_the_given_name_and_tells_what_is_in_it(
     monkeypatch.setattr(
         modal_app.app, "deploy", lambda *, name: deployed_as.append(name)
     )
+    monkeypatch.setattr(
+        modal_app.links, "get_web_url", lambda: f"https://{deployed_as[0]}.example"
+    )
 
     deployed = modal_app.deploy("render-farm")
 
@@ -547,6 +550,7 @@ def test_deploy_puts_the_app_under_the_given_name_and_tells_what_is_in_it(
     assert deployed == {
         "app": "render-farm",
         "job_process": "run_job",
+        "links": "https://render-farm.example",
         "workers": {
             blender.version: chunk_task_name(blender.version)
             for blender in pinned_blenders(WORKER_PLATFORM)
@@ -611,31 +615,26 @@ def test_deploy_without_a_modal_token_exits_1_and_names_the_variables_to_set(
     )
 
 
-@pytest.fixture
-def deployed_app() -> Iterator[str]:
-    name = f"{APP_NAME}-test-{uuid.uuid4().hex[:12]}"
-    modal_app.deploy(name)
-    try:
-        yield name
-    finally:
-        modal.App.lookup(name).stop()
-
-
 @pytest.mark.modal
 def test_deploy_leaves_the_job_process_and_a_worker_for_each_pinned_blender(
     deployed_app: str,
 ) -> None:
     deployed = modal_app.deploy(deployed_app)
 
+    links = modal.Function.from_name(deployed_app, LINKS_FUNCTION).get_web_url()
     assert deployed == {
         "app": deployed_app,
         "job_process": JOB_PROCESS,
+        "links": links,
         "workers": {
             version: chunk_task_name(version) for version in sorted(CHUNK_TASKS)
         },
     }
+    assert links.startswith("https://")
+    assert deployed_app in links
     for function in (JOB_PROCESS, *deployed["workers"].values()):
         modal.Function.from_name(deployed_app, function).hydrate()
+        assert not modal.Function.from_name(deployed_app, function).get_web_url()
 
 
 @pytest.mark.modal
