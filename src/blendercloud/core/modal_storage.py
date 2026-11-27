@@ -192,6 +192,13 @@ class ModalVolumeStorage:
                 self._volume.remove_file(source)
         self._forget(source)
 
+    def delete(self, key: str) -> None:
+        validate_key(key)
+        self._require(key)
+        with asking_modal(), suppress(*NOTHING_THERE):
+            self._volume.remove_file(key)
+        self._forget(key)
+
     def link(self, key: str, expires_in: timedelta) -> str:
         validate_key(key)
         validate_link_lifetime(expires_in)
@@ -423,6 +430,14 @@ class MountedVolumeStorage:
             self._commit()
             self.through_modal._forget(source)
 
+    def delete(self, key: str) -> None:
+        if self._is_on_the_mount(key):
+            self.files.delete(key)
+            self._commit()
+        else:
+            self.through_modal._created(key)
+        self.through_modal._forget(key)
+
     def link(self, key: str, expires_in: timedelta) -> str:
         return self.through_modal.link(key, expires_in)
 
@@ -497,6 +512,11 @@ class MountOnlyStorage:
         self.files.rename(source, destination)
         if source != destination:
             self.volume.commit()
+
+    def delete(self, key: str) -> None:
+        self._reload_unless_there(key)
+        self.files.delete(key)
+        self.volume.commit()
 
     def link(self, key: str, expires_in: timedelta) -> str:
         validate_key(key)
