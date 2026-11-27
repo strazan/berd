@@ -1,3 +1,4 @@
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -27,12 +28,12 @@ class Clock:
 
 class Looks:
     def __init__(self, *started: Chunk) -> None:
-        self.started = set(started)
+        self.started = dict.fromkeys(started, 0.0)
         self.times = 0
 
-    def __call__(self) -> set[Chunk]:
+    def __call__(self) -> dict[Chunk, float]:
         self.times += 1
-        return set(self.started)
+        return dict(self.started)
 
 
 @pytest.fixture
@@ -49,7 +50,7 @@ def test_start_of_a_chunk_is_kept_beside_the_other_objects_of_its_job() -> None:
 def test_chunks_that_were_marked_as_started_are_the_started_chunks_of_their_job(
     storage: LocalFolderStorage,
 ) -> None:
-    assert started_chunks(storage, "job-a") == set()
+    assert started_chunks(storage, "job-a") == {}
 
     mark_started(storage, "job-a", FIRST)
     mark_started(storage, "job-a", Chunk(9993, 10000))
@@ -57,8 +58,56 @@ def test_chunks_that_were_marked_as_started_are_the_started_chunks_of_their_job(
     mark_started(storage, "job-b", SECOND)
     storage.put("jobs/job-a/started/something-else", b"")
 
-    assert started_chunks(storage, "job-a") == {FIRST, Chunk(9993, 10000)}
-    assert started_chunks(storage, "job-b") == {SECOND}
+    assert set(started_chunks(storage, "job-a")) == {FIRST, Chunk(9993, 10000)}
+    assert set(started_chunks(storage, "job-b")) == {SECOND}
+
+
+def test_started_chunk_is_told_with_the_seconds_since_its_worker_wrote_so(
+    storage: LocalFolderStorage,
+) -> None:
+    mark_started(storage, "job-a", FIRST)
+    (written,) = [stored.modified for stored in storage.list("jobs/job-a/started/")]
+
+    assert started_chunks(storage, "job-a", written + timedelta(seconds=30)) == {
+        FIRST: 30
+    }
+    assert started_chunks(storage, "job-a", written - timedelta(seconds=5)) == {
+        FIRST: 0
+    }
+    assert 0 <= started_chunks(storage, "job-a")[FIRST] < 5
+
+
+def test_seconds_a_worker_was_at_work_before_the_watch_saw_it_are_told_once() -> None:
+    clock = Clock()
+    started = Looks()
+    watch = StartWatch(10, started, clock)
+    watch.went(FIRST)
+    watch.look()
+    assert watch.seconds_not_counted() == 0
+
+    clock.now += LOOK_SECONDS
+    started.started[FIRST] = 1.5
+    watch.look()
+
+    assert watch.seconds_not_counted() == 1.5
+    assert watch.seconds_not_counted() == 0
+    clock.now += LOOK_SECONDS
+    watch.look()
+    assert watch.seconds_not_counted() == 0
+
+
+def test_worker_is_not_taken_to_have_started_before_its_chunk_went_out() -> None:
+    clock = Clock()
+    watch = StartWatch(10, Looks(), clock)
+    watch.started.started[FIRST] = 3600.0
+    watch.went(FIRST)
+    watch.went(SECOND)
+
+    clock.now += 4
+    watch.look()
+
+    assert watch.seconds_not_counted() == 4
+    assert watch.waiting == 1
 
 
 def test_chunk_that_no_worker_took_within_the_limit_fails_the_job_and_is_named() -> (
@@ -99,7 +148,7 @@ def test_chunk_whose_worker_started_is_left_alone_however_long_it_renders() -> N
     watch = StartWatch(10, started, clock)
     watch.went(FIRST)
     clock.now += 599
-    started.started.add(FIRST)
+    started.started[FIRST] = 0.0
 
     watch.look()
     clock.now += 100_000
@@ -116,7 +165,7 @@ def test_start_that_shows_at_the_look_after_the_limit_still_counts() -> None:
     watch.went(FIRST)
     watch.look()
     clock.now += 700
-    started.started.add(FIRST)
+    started.started[FIRST] = 0.0
 
     watch.look()
 
@@ -133,7 +182,7 @@ def test_watch_counts_the_chunks_that_went_out_and_have_not_started() -> None:
     watch.went(SECOND)
     watch.look()
     assert watch.waiting == 2
-    started.started.add(SECOND)
+    started.started[SECOND] = 0.0
     clock.now += LOOK_SECONDS
     watch.look()
     assert watch.waiting == 1
@@ -152,7 +201,7 @@ def test_watch_looks_once_in_two_seconds_and_only_while_a_chunk_waits() -> None:
         clock.now += 0.5
     assert LOOK_SECONDS == 2
     assert started.times == 10
-    started.started.add(FIRST)
+    started.started[FIRST] = 0.0
     for _ in range(40):
         watch.look()
         clock.now += 0.5

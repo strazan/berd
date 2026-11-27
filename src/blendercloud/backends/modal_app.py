@@ -2,7 +2,7 @@ import hashlib
 import os
 import shlex
 import time
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import timedelta
 from functools import partial
@@ -348,7 +348,7 @@ def render_on_workers(
     look_for_the_end: Callable[[], object] = lambda: None,
     frame_times: Callable[[], Sequence[float] | None] = lambda: None,
     keep: Callable[[Estimate], object] = lambda estimate: None,
-    started: Callable[[], Collection[Chunk]] | None = None,
+    started: Callable[[], Mapping[Chunk, float]] | None = None,
     start_minutes: float | None = None,
 ) -> list[object]:
     if spec.blender_version not in tasks:
@@ -403,6 +403,7 @@ def render_on_workers(
     def each_round(running: int) -> None:
         if starts:
             starts.look()
+            meter.add(starts.seconds_not_counted())
             running = max(0, running - starts.waiting)
         meter.count(running)
         look_for_the_end()
