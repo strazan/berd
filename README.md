@@ -341,6 +341,7 @@ bcloud deploy
 ```json
 {
   "app": "blendercloud",
+  "version": "0.1.0",
   "job_process": "run_job",
   "links": "https://<workspace>--blendercloud-links.us-east.modal.run",
   "workers": {
@@ -350,6 +351,13 @@ bcloud deploy
 ```
 
 The first deploy builds the images on Modal, which took 45 s when it was tried. After that a deploy takes about 2 s and replaces the app. A deployed app costs nothing until a job runs. It works the same from a checkout and from an installed `bcloud`.
+
+- **A deploy stamps the app** with two tags: `blendercloud-version`, the version of the package that deployed it, and `blender-versions`, the Blender versions it has workers for, joined by `_`. Anyone with the token reads them without starting anything: `modal.App.lookup("blendercloud").get_tags()`. A version such as `0.2.0+local` is stamped as `0.2.0`, because a tag takes no plus sign. An app that was deployed before the stamp existed has no tags.
+- **A deploy while jobs render.** Modal replaces the app without stopping it. Tried on a small app of the same shape, where one call hands its inputs to a worker function, two at a time:
+  - A job that is running goes on with the workers it has, also for the inputs that still wait, and ends as it would have. It runs the code it started with.
+  - A job that was submitted and has not started yet runs the new code.
+  - For a while a worker of the old app takes inputs of new jobs too: until it has had nothing to do for 10 to 15 seconds.
+  - **A deploy that no longer has the worker function of a running job fails that job.** Every input of it that is running or waiting fails at once, and trying again does not help. That is the case when the new `bcloud` no longer pins the Blender version the job renders with.
 
 | Function of the app | Arguments | Does |
 | --- | --- | --- |
@@ -363,6 +371,7 @@ The first deploy builds the images on Modal, which took 45 s when it was tried. 
 - **Attempts.** Modal runs a chunk that fails up to 3 times, each attempt for 2 hours at most. The stitch is tried 3 times inside the job process. After that the job is `failed`, with the same sentences as on the local backend. The job process itself may run for 24 hours, which is the longest Modal allows.
 - **Workers.** At most 10 containers of a worker function run at once, whatever the number of jobs. A container leaves 2 seconds after its last chunk.
 - **Links.** The function `links` runs on a quarter of a core without Blender or ffmpeg. At most 2 containers serve 4 requests each at once, and a container leaves 60 seconds after its last request.
+- **A deploy sends Modal nothing about a git checkout.** Modal's client asks git, in the folder a deploy runs in, for the commit, the branch, the author's name and e-mail and the address of `origin`, and sends them along; an address with a token in it would go with them. For the time of the deploy `GIT_DIR` points at an empty folder, so git finds no repository and Modal's history of the app shows no commit. Starting a workstation with `bcloud up` deploys nothing, and Modal's client asks git nothing for it.
 - **Cancel.** When Modal cancels the call of `run_job`, it stops the workers of that call too. The job process then publishes nothing and writes `closed`, as on the local backend. A call that is cancelled before the process started, or whose container is killed, writes nothing; the Modal backend writes `closed` itself once Modal has taken the cancel, and the job is `cancelled` either way once `cancel_job` has run.
 
 **The GPU is a setting of each job.** The workers are deployed without a GPU. `run_job(storage, job_id, gpu="RTX-PRO-6000")` runs the chunks of that one job on containers with that GPU, and `gpu=None`, the default, on CPU containers. Nothing is deployed again to switch.
@@ -371,7 +380,7 @@ The first deploy builds the images on Modal, which took 45 s when it was tried. 
 - **Not built yet: Blender does not use the GPU.** The worker renders with the device the scene and Blender's preferences name, and the image sets no preferences, so Cycles renders on the CPU also in a GPU container. Selecting OptiX, and failing a chunk when it is missing, wait for the first measurement on a GPU.
 - **The kernel cache has a place and nothing in it.** The first render on a GPU compiles the OptiX kernels, which can take minutes, and every new container would compile them again. The worker image tells the NVIDIA driver to keep them under `/var/cache/blendercloud/kernels` (`OPTIX_CACHE_PATH`). Nothing fills that folder and no Volume is mounted there. The first GPU run has to show whether the driver uses the folder, how long a cold start is, and whether the cache belongs in the image or on a Volume.
 
-The tests in `tests/test_modal_app.py` run the job process with stand-ins for the workers, so they need no Modal. Two tests carry the marker `modal`. Each deploys the app under a name of its own, `blendercloud-test-` and 12 hex digits, and stops it afterwards. One checks that the functions are there. The other gives the app a job of four small frames on a [Modal Volume storage](#modal-volume) and expects the video; it starts three containers for a few seconds, without a GPU, which costs a fraction of a cent.
+The tests in `tests/test_modal_app.py` run the job process with stand-ins for the workers, so they need no Modal. Three tests carry the marker `modal`. Each deploys the app under a name of its own, `blendercloud-test-` and 12 hex digits, and stops it afterwards. One checks that the functions are there. One deploys from a git checkout and looks at every request the client sends for the commit, branch, author and remote address of that checkout. The third gives the app a job of four small frames on a [Modal Volume storage](#modal-volume) and expects the video; it starts three containers for a few seconds, without a GPU, which costs a fraction of a cent.
 
 ### The Modal backend
 
