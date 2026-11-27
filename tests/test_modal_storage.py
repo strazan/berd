@@ -316,6 +316,16 @@ def test_name_that_modal_would_refuse_is_refused_when_the_storage_is_made(
         ModalVolumeStorage(volume)
 
 
+def test_file_to_put_is_looked_at_only_after_modal_took_the_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    storage = ModalVolumeStorage("renders")
+
+    with pytest.raises(ModalStorageError, match="needs a token of Modal"):
+        storage.put_file("jobs/a/video/render.mp4", tmp_path / "not-there.mp4")
+
+
 def test_without_a_token_each_operation_and_a_command_say_how_to_give_one(
     tmp_path: Path,
 ) -> None:
