@@ -222,8 +222,7 @@ class ModalVolumeStorage:
     def delete(self, key: str) -> None:
         validate_key(key)
         self._require(key)
-        with asking_modal(), suppress(*NOTHING_THERE):
-            self._volume.remove_file(key)
+        self._remove(key)
         self._forget(key)
 
     def link(self, key: str, expires_in: timedelta) -> str:

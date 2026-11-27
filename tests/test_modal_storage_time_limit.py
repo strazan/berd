@@ -1,5 +1,6 @@
 import asyncio
 import io
+import re
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -13,8 +14,9 @@ from modal.volume import FileEntry, FileEntryType
 
 from blendercloud import mcp_server
 from blendercloud.cli import main
-from blendercloud.core import modal_storage
+from blendercloud.core import modal_storage, snapshot
 from blendercloud.core.job import JobSpec, frame_key, spec_key, video_key
+from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
 from blendercloud.core.modal_storage import (
     ModalVolumeStorage,
     NoAnswerError,
@@ -55,6 +57,8 @@ SPEC = JobSpec(
 )
 NO_ANSWER = "Modal did not answer within 0.3 seconds when"
 TRY_AGAIN = f"the Volume {VOLUME}. Try again."
+SAVE_AGAIN = "No snapshot was saved, and saving again is safe: it makes a new snapshot."
+OF_A_SNAPSHOT = "snapshots/[0-9a-f]{12}/"
 
 
 class ModalStandIn:
@@ -66,6 +70,7 @@ class ModalStandIn:
         self.seconds_before_a_byte = 0.0
         self.seconds_between_pieces = 0.0
         self.stops_after_pieces: int | None = None
+        self.never_takes: str | None = None
 
     def answer(self, request: str) -> None:
         if request in self.never_answers:
@@ -127,6 +132,8 @@ class ModalStandIn:
         moved: Callable[..., object],
     ) -> None:
         self.answer(UPLOAD)
+        if self.never_takes is not None and path.endswith(self.never_takes):
+            self.answers_after_all.wait(HANG_SECONDS)
         data = source.read_bytes() if isinstance(source, Path) else source.getvalue()
         self.files[path.lstrip("/")] = b"".join(self.moved_in_pieces(data, moved))
 
@@ -200,6 +207,7 @@ OPERATIONS: dict[str, Callable[[ModalVolumeStorage, Path], object]] = {
     "rename of a created object": lambda storage, folder: storage.rename(
         CREATED_KEY, OTHER_KEY
     ),
+    "delete": lambda storage, folder: storage.delete(KEY),
     "link": lambda storage, folder: storage.link(KEY, timedelta(minutes=5)),
 }
 READ_OF_THE_KEY = f"{KEY!r} was read from"
@@ -228,6 +236,9 @@ LOOKUP_FOR_A_WRITE = "a write looked up"
         ("rename", DICT_POP, f"{KEY!r} was removed from"),
         ("rename of a created object", DICT_GET, f"{CREATED_KEY!r} was read from"),
         ("rename of a created object", UPLOAD, f"{OTHER_KEY!r} was written to"),
+        ("delete", LIST, f"{KEY!r} was looked for in"),
+        ("delete", REMOVE, f"{KEY!r} was removed from"),
+        ("delete", DICT_POP, f"{KEY!r} was removed from"),
         ("link", LIST, f"{KEY!r} was looked for in"),
         ("link", ADDRESS_OF_THE_LINKS, "the address of a link was looked up for"),
         ("link", DICT_PUT, "a link was signed for"),
@@ -471,3 +482,83 @@ def test_tool_whose_storage_modal_never_answers_fails_with_one_line(
     assert str(failed.value) == (
         f"Error executing tool {tool}: {NO_ANSWER} {what} {TRY_AGAIN}"
     )
+
+
+def snapshots(on_modal: ModalStandIn) -> list[str]:
+    return [key for key in on_modal.files if key.startswith("snapshots/")]
+
+
+@pytest.mark.parametrize(
+    ("request_to_modal", "what"),
+    [
+        (LOOKUP_OF_THE_VOLUME, LOOKUP_FOR_A_WRITE),
+        (UPLOAD, f"'{OF_A_SNAPSHOT}scene.blend' was written to"),
+    ],
+)
+def test_snapshot_whose_storage_modal_never_answers_stores_nothing_and_can_be_saved_again(
+    storage: ModalVolumeStorage,
+    on_modal: ModalStandIn,
+    live_blender: LiveBlender,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    request_to_modal: str,
+    what: str,
+) -> None:
+    monkeypatch.setenv(PORT_VARIABLE, str(live_blender.port))
+    on_modal.never_answers = {request_to_modal}
+
+    status = main(["snapshot", "--storage", STORAGE])
+
+    assert status == 1
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    assert re.fullmatch(
+        f"bcloud snapshot: {NO_ANSWER} {what} {re.escape(TRY_AGAIN)} "
+        f"{re.escape(SAVE_AGAIN)}\n",
+        printed.err,
+    )
+    assert snapshots(on_modal) == []
+
+    on_modal.never_answers = set()
+    assert main(["snapshot", "--storage", STORAGE]) == 0
+    assert len(snapshots(on_modal)) == 2
+
+
+def test_snapshot_whose_manifest_modal_never_takes_removes_the_scene_it_had_stored(
+    storage: ModalVolumeStorage,
+    on_modal: ModalStandIn,
+    live_blender: LiveBlender,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv(PORT_VARIABLE, str(live_blender.port))
+    on_modal.never_takes = "manifest.json"
+
+    status = main(["snapshot", "--storage", STORAGE])
+
+    assert status == 1
+    assert re.fullmatch(
+        f"bcloud snapshot: {NO_ANSWER} '{OF_A_SNAPSHOT}manifest.json' was written to "
+        f"{re.escape(TRY_AGAIN)} {re.escape(SAVE_AGAIN)}\n",
+        capsys.readouterr().err,
+    )
+    assert snapshots(on_modal) == []
+
+
+def test_snapshot_gives_up_removing_what_it_stored_from_a_modal_that_answers_nothing(
+    storage: ModalVolumeStorage,
+    on_modal: ModalStandIn,
+    live_blender: LiveBlender,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(PORT_VARIABLE, str(live_blender.port))
+    monkeypatch.setattr(snapshot, "REMOVE_SECONDS", PATIENCE)
+    on_modal.never_takes = "manifest.json"
+    on_modal.never_answers = {LIST}
+    began = time.monotonic()
+
+    status = main(["snapshot", "--storage", STORAGE])
+
+    assert status == 1
+    assert time.monotonic() - began < HANG_SECONDS / 2
+    assert len(snapshots(on_modal)) == 1
