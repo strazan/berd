@@ -107,7 +107,7 @@ NOT_A_PROGRAM = "Blender 5.2.5\n"
 
 
 class RecordingBackend:
-    def __init__(self, refusal: str | None = None) -> None:
+    def __init__(self, refusal: Exception | None = None) -> None:
         self.refusal = refusal
         self.asked: list[tuple[str, JobSpec | str]] = []
         self.state = JobState.RENDERING
@@ -115,7 +115,7 @@ class RecordingBackend:
     def check(self, job: JobSpec) -> None:
         self.asked.append(("check", job))
         if self.refusal is not None:
-            raise CannotRunJobError(self.refusal)
+            raise self.refusal
 
     def submit(self, job: JobSpec) -> str:
         self.asked.append(("submit", job))
@@ -461,12 +461,26 @@ def test_job_the_backend_cannot_run_is_not_submitted_and_its_reason_is_the_error
     storage: Storage,
 ) -> None:
     store_snapshot(storage)
-    backend = RecordingBackend(refusal="No worker has Blender 5.2.5. Deploy it.")
+    backend = RecordingBackend(
+        refusal=CannotRunJobError("No worker has Blender 5.2.5. Deploy it.")
+    )
 
     with pytest.raises(OperationError) as refused:
         operations.submit(storage, backend, MANIFEST.snapshot_id)
 
     assert str(refused.value) == "No worker has Blender 5.2.5. Deploy it."
+    assert backend.asked == [("check", SPEC)]
+
+
+def test_check_that_breaks_is_not_reported_as_a_job_the_backend_cannot_run(
+    storage: Storage,
+) -> None:
+    store_snapshot(storage)
+    backend = RecordingBackend(refusal=RuntimeError("The network is down."))
+
+    with pytest.raises(RuntimeError, match="The network is down"):
+        operations.submit(storage, backend, MANIFEST.snapshot_id)
+
     assert backend.asked == [("check", SPEC)]
 
 
