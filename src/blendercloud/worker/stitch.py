@@ -5,7 +5,9 @@ from fractions import Fraction
 from pathlib import Path
 
 from blendercloud.core.job import (
+    JobError,
     JobSpec,
+    cancel_key,
     error_key,
     frame_key,
     frame_name,
@@ -14,7 +16,7 @@ from blendercloud.core.job import (
     spec_key,
     video_key,
 )
-from blendercloud.core.storage import Storage
+from blendercloud.core.storage import ObjectNotFoundError, Storage
 from blendercloud.worker.png import PngError, png_size
 
 FRAME_PATTERN = "frame_%04d.png"
@@ -52,6 +54,8 @@ class StitchError(Exception):
 
 def stitch(storage: Storage, job_id: str, *, ffmpeg: Path | str = "ffmpeg") -> str:
     spec = JobSpec.from_json(storage.get(spec_key(job_id)))
+    if is_cancelled(storage, job_id):
+        raise JobError(f"Job {job_id} is cancelled, and a cancelled job gets no video")
     try:
         with tempfile.TemporaryDirectory() as directory:
             fetch_frames(storage, job_id, spec, Path(directory))
@@ -62,6 +66,14 @@ def stitch(storage: Storage, job_id: str, *, ffmpeg: Path | str = "ffmpeg") -> s
         storage.put(error_key(job_id), str(error).encode())
         raise
     return video_key(job_id)
+
+
+def is_cancelled(storage: Storage, job_id: str) -> bool:
+    try:
+        storage.get(cancel_key(job_id))
+    except ObjectNotFoundError:
+        return False
+    return True
 
 
 def fetch_frames(storage: Storage, job_id: str, spec: JobSpec, directory: Path) -> None:

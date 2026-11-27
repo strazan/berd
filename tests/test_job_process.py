@@ -11,12 +11,15 @@ from blendercloud.backends.job_process import (
     cancel_job,
     claim,
     closed_key,
+    new_staged_video_key,
     open_job,
     run_job,
+    stitch_staged,
 )
-from blendercloud.core.job import JobSpec, JobState, JobStatus, cancel_key
+from blendercloud.core.job import JobError, JobSpec, JobState, JobStatus, cancel_key
 from blendercloud.core.local_storage import LocalFolderStorage
 
+NO_FFMPEG = "ffmpeg-must-not-start"
 SPEC = JobSpec(
     snapshot_id="launch-20261126",
     blender_version="5.2.5",
@@ -100,3 +103,17 @@ def test_job_process_that_sees_a_cancel_that_is_marked_only_closes_the_job(
     run_job(storage, job_id, sees_the_cancel)
 
     assert storage.written == [closed_key(job_id)]
+
+
+def test_stitch_a_backend_starts_for_a_cancelled_job_is_refused_and_writes_nothing(
+    storage: RecordsWrites,
+) -> None:
+    job_id = open_job(storage, SPEC)
+    cancel_job(storage, job_id)
+    before = [stored.key for stored in storage.list()]
+
+    with pytest.raises(JobError, match=f"^Job {job_id} is cancelled"):
+        stitch_staged(storage, job_id, NO_FFMPEG, new_staged_video_key(job_id))
+
+    assert [stored.key for stored in storage.list()] == before
+    assert job_status(storage, job_id) == JobStatus(JobState.CANCELLED, 0, 2)

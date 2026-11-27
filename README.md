@@ -344,7 +344,7 @@ bcloud-worker stitch --job <job id>
 
 `render-chunk` also records which devices Cycles rendered the chunk on, before it stores the first frame: `jobs/<job id>/devices/frames_0001_0008.<8 hex digits>.json`, with the `scene_device`, `devices` and `note` that [`bcloud status`](#rendering-a-scene) shows. Blender runs with `--log cycles --log-level info` for this, and the record holds the devices of the line `Path tracing on:` in the report of the first frame. The hex digits are a hash of the record, so chunks that rendered on the same devices have the same digits, and `bcloud status` reads one record for all of them.
 
-`stitch` checks that every frame of the job is a complete PNG of the same size, then encodes them with ffmpeg into `jobs/<job id>/video/render.mp4` (H.264) at the frame rate of the job. If a frame is missing or bad it writes the reason to `jobs/<job id>/error.txt` and writes no video.
+`stitch` checks that every frame of the job is a complete PNG of the same size, then encodes them with ffmpeg into `jobs/<job id>/video/render.mp4` (H.264) at the frame rate of the job. If a frame is missing or bad it writes the reason to `jobs/<job id>/error.txt` and writes no video. It refuses a job that is cancelled, as `render-chunk` does: it starts no ffmpeg, writes nothing and exits 1, so a cancelled job gets no video from a stitch that is started after the cancel.
 
 Both print one line of JSON and exit 0 when they succeed, exit 1 with the reason on stderr when the job cannot run, and exit 2 for a command line they do not understand.
 

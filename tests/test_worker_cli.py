@@ -137,6 +137,23 @@ def test_stitch_that_cannot_use_the_frames_exits_1_and_says_why(
     assert status(storage).state == JobState.FAILED
 
 
+def test_stitch_of_a_cancelled_job_exits_1_and_writes_no_video(
+    storage: Storage, storage_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for frame in range(1, 5):
+        storage.put(frame_key(JOB_ID, frame), b"rendered earlier")
+    storage.put(cancel_key(JOB_ID), b"")
+
+    exit_status = main(["stitch", "--job", JOB_ID, "--storage", str(storage_root)])
+
+    assert exit_status == 1
+    assert capsys.readouterr() == (
+        "",
+        f"bcloud-worker: Job {JOB_ID} is cancelled, and a cancelled job gets no video\n",
+    )
+    assert status(storage) == JobStatus(JobState.CANCELLED, 4, 4)
+
+
 def test_storage_and_blender_come_from_the_environment_when_not_given(
     storage: Storage,
     storage_root: Path,
