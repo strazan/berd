@@ -207,7 +207,15 @@ def test_help_names_the_render_verbs(capsys: pytest.CaptureFixture[str]) -> None
         for line in capsys.readouterr().out.splitlines()
         if line.startswith("    ") and line[4] != " "
     ]
-    assert commands == ["mcp", "connect", "skills", *RENDER_VERBS, "deploy"]
+    assert commands == [
+        "mcp",
+        "connect",
+        "skills",
+        *RENDER_VERBS,
+        "deploy",
+        "up",
+        "down",
+    ]
 
 
 def test_open_scene_goes_from_snapshot_to_a_playable_video_through_the_verbs(
