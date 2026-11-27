@@ -22,7 +22,12 @@ from blendercloud.core.job import (
 from blendercloud.core.job import Device as RecordedDevice
 from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.storage import Storage
-from blendercloud.worker.render_chunk import RenderError, render_chunk, scene_key
+from blendercloud.worker.render_chunk import (
+    RENDER_SCRIPT,
+    RenderError,
+    render_chunk,
+    scene_key,
+)
 
 JOB_ID = "3f9a1c0b77e2"
 SNAPSHOT_ID = "launch-20261125"
@@ -68,6 +73,12 @@ drawn_with = [
     platform.renderer_get(),
 ]
 print("{DRAWN_WITH}" + json.dumps(drawn_with), flush=True)
+"""
+ASK_WHAT_DREW_BEFORE_ANYTHING_DID = f"""
+import runpy
+
+of_the_worker = runpy.run_path({str(RENDER_SCRIPT)!r})
+print("{DRAWN_WITH}" + repr(of_the_worker["drawing_device"]()), flush=True)
 """
 COMPOSITE_ON_THE_GPU = """
 import sys
@@ -582,6 +593,25 @@ def test_record_of_a_scene_that_blender_draws_names_what_this_machine_draws_with
 
     assert draws_here.name
     assert device_records(storage) == [RenderedOn(1, 2, None, [draws_here], None)]
+
+
+def test_blender_that_drew_nothing_names_no_device(blender: Path) -> None:
+    said = subprocess.run(
+        [
+            blender,
+            "--background",
+            "--python-exit-code",
+            "1",
+            "--python-expr",
+            ASK_WHAT_DREW_BEFORE_ANYTHING_DID,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=BLENDER_TIMEOUT_SECONDS,
+    ).stdout
+
+    assert f"{DRAWN_WITH}None" in said.splitlines()
 
 
 def test_record_of_a_cycles_scene_leaves_out_what_drew_its_compositing(
