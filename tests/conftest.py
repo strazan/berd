@@ -31,8 +31,8 @@ from blendercloud.core.azure_storage import AzureBlobStorage
 from blendercloud.core.blender_lock import pinned_version
 from blendercloud.core.live_blender import HELLO, LiveBlender
 from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.modal_storage import ModalVolumeStorage
-from blendercloud.core.storage import Storage
+from blendercloud.core.modal_storage import ModalVolumeStorage, MountedVolumeStorage
+from blendercloud.core.storage import ObjectNotFoundError, Storage
 from blendercloud.core.storage_setting import storage_named
 from blendercloud.core.wire_formats import OFFICIAL
 
@@ -104,6 +104,7 @@ MODAL_TOKEN_VARIABLES = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
 NO_MODAL_TOKEN = f"needs Modal: set {' and '.join(MODAL_TOKEN_VARIABLES)} to run it"
 NOT_RUN_FOR_MODAL = pytest.StashKey[list[str]]()
 MODAL_VOLUME = "modal"
+MOUNTED_VOLUME = "mounted-volume"
 MODAL_TEST_NAME = "blendercloud-test-"
 MODAL_LEFTOVER_AFTER = timedelta(hours=1)
 MAKE_LINKS = ["test_link_serves_the_object"]
@@ -703,6 +704,51 @@ def modal_volume_storage(
     remove_from_modal(name)
 
 
+class DecidesHere(ModalVolumeStorage):
+    def __init__(self, volume: str) -> None:
+        super().__init__(volume)
+        object.__setattr__(self, "created", {})
+        object.__setattr__(self, "deciding", threading.Lock())
+        object.__setattr__(self, "links", [])
+
+    def serve_links_from(self, files: LocalFolderStorage) -> None:
+        self.links.append(files)
+
+    def link(self, key: str, expires_in: timedelta) -> str:
+        return self.links[-1].link(key, expires_in)
+
+    def _decide(self, key: str, data: bytes) -> bool:
+        with self.deciding:
+            if key in self.created:
+                return False
+            self.created[key] = data
+            return True
+
+    def _created(self, key: str) -> bytes:
+        if key not in self.created:
+            raise ObjectNotFoundError(f"No object at {key!r}")
+        return self.created[key]
+
+    def _forget(self, key: str) -> None:
+        self.created.pop(key, None)
+
+
+@pytest.fixture
+def decides_here() -> DecidesHere:
+    return DecidesHere("renders")
+
+
+@pytest.fixture
+def mounted_volume_storage(
+    decides_here: DecidesHere, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> MountedVolumeStorage:
+    monkeypatch.setattr(modal_storage, "commit", lambda volume: None)
+    monkeypatch.setattr(modal_storage, "reload", lambda volume: None)
+    files = LocalFolderStorage(tmp_path / "mount")
+    decides_here.serve_links_from(files)
+    return MountedVolumeStorage(decides_here, files)
+
+
 @pytest.fixture
 def deployed_app() -> Iterator[str]:
     name = f"{APP_NAME}-test-{uuid.uuid4().hex[:12]}"
@@ -718,11 +764,14 @@ def deployed_app() -> Iterator[str]:
         FOLDER,
         *AZURE_STORAGES,
         pytest.param(MODAL_VOLUME, marks=pytest.mark.modal),
+        MOUNTED_VOLUME,
     ]
 )
 def each_storage(request: pytest.FixtureRequest, tmp_path: Path) -> Storage:
     if request.param == FOLDER:
         return LocalFolderStorage(tmp_path / "storage")
+    if request.param == MOUNTED_VOLUME:
+        return request.getfixturevalue("mounted_volume_storage")
     if request.param == MODAL_VOLUME:
         return request.getfixturevalue("modal_volume_storage")
     return request.getfixturevalue(AZURE_STORAGES[request.param])
