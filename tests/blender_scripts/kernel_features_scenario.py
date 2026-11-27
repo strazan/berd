@@ -87,6 +87,16 @@ def caustics(scene: bpy.types.Scene) -> None:
     bpy.data.objects["Light"].data.cycles.is_caustics_light = True
 
 
+def caustics_without_a_caster(scene: bpy.types.Scene) -> None:
+    caustics(scene)
+    cube().cycles.is_caustics_caster = False
+
+
+def caustics_without_a_receiver(scene: bpy.types.Scene) -> None:
+    caustics(scene)
+    bpy.data.objects["Receiver"].cycles.is_caustics_receiver = False
+
+
 def caustics_of_the_world(scene: bpy.types.Scene) -> None:
     caster_without_a_light(scene)
     scene.world.cycles.is_caustics_light = True
@@ -150,6 +160,8 @@ FILES: list[Callable[[bpy.types.Scene], None]] = [
     node_in_a_light,
     caster_without_a_light,
     caustics,
+    caustics_without_a_caster,
+    caustics_without_a_receiver,
     caustics_of_the_world,
     hair_as_ribbons,
     hair_as_curves,
@@ -189,11 +201,20 @@ def main() -> None:
         render(build.__name__)
     scene = new_file()
     switches = add_features(scene, case["features"])
+    strands = {
+        part.name: [len(strand.points) for strand in part.data.curves]
+        for part in scene.objects
+        if part.type == "CURVES"
+    }
+    points = [
+        len(part.data.points) for part in scene.objects if part.type == "POINTCLOUD"
+    ]
     for combination in case["combinations"]:
         for feature, switch in switches.items():
             switch(feature in combination)
         render(json.dumps(combination))
-    Path(case["report"]).write_text(json.dumps(found))
+    report = {"files": found, "strands": strands, "points": points}
+    Path(case["report"]).write_text(json.dumps(report))
 
 
 if __name__ == "__main__":

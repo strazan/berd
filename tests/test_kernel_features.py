@@ -37,6 +37,8 @@ FILES = {
     "node_in_a_light": ["ray_tracing"],
     "caster_without_a_light": [],
     "caustics": ["caustics"],
+    "caustics_without_a_caster": [],
+    "caustics_without_a_receiver": [],
     "caustics_of_the_world": ["caustics"],
     "hair_as_ribbons": ["thick_hair", "ribbon_hair"],
     "hair_as_curves": ["thick_hair"],
@@ -57,6 +59,8 @@ COMBINATIONS = [
 class Renders:
     found: dict[str, dict[str, list[str]]]
     asked: dict[str, set[str]]
+    strands: dict[str, list[int]]
+    points: list[int]
 
 
 def logged_as(features: list[str]) -> set[str]:
@@ -109,8 +113,9 @@ def renders(blender: Path, tmp_path_factory: pytest.TempPathFactory) -> Renders:
         timeout=300,
     )
     assert report_file.is_file(), completed.stdout + completed.stderr
-    found = json.loads(report_file.read_text())
-    return Renders(found, asked_by_cycles(completed.stdout))
+    report = json.loads(report_file.read_text())
+    asked = asked_by_cycles(completed.stdout)
+    return Renders(report["files"], asked, report["strands"], report["points"])
 
 
 @pytest.mark.parametrize(("file", "on_optix"), FILES.items())
@@ -136,8 +141,6 @@ def test_cycles_asks_for_other_kernels_in_a_file_with_each_feature(
 
     assert asked["plain"] == set()
     assert asked["node_that_is_not_linked"] == set()
-    assert asked["motion_blur_off_in_the_view_layer"] == set()
-    assert asked["caster_without_a_light"] == set()
     del asked["node_that_is_not_linked"]
     assert asked == {file: logged_as(FILES[file]) for file in asked}
 
@@ -151,3 +154,10 @@ def test_scene_with_a_combination_of_features_makes_cycles_ask_for_exactly_those
 
     assert len(COMBINATIONS) == 64
     assert {name: renders.asked[name] for name in asked} == asked
+
+
+def test_scene_with_hair_and_point_clouds_has_a_strand_of_each_hair_and_a_point(
+    renders: Renders,
+) -> None:
+    assert renders.strands == {"Hair": [4], "Hair.001": [4]}
+    assert renders.points == [1]

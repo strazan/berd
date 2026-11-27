@@ -47,7 +47,7 @@ Mode `render`:
 
 ### The first render on a GPU
 
-The first time Cycles renders on a GPU, it compiles its kernels, and Blender answers nothing meanwhile. It compiles again the first time a scene has a feature that needs other kernels. Measured on an Apple M5 Max with Metal: 160 seconds for the first render, 157 for the first with motion blur, 59 for the first with an ambient occlusion node. An AI client gives up on a tool call after about one minute, so `look` waits for none of it:
+The first time Cycles renders on a GPU, it compiles its kernels, and Blender answers nothing meanwhile. It compiles again the first time a scene has a feature that needs other kernels. Measured on an Apple M5 Max with Metal: about 160 seconds for the first render, 157 for the first with motion blur, 59 for the first with an ambient occlusion node. An AI client gives up on a tool call after about one minute, so `look` waits for none of it:
 
 - **Until the GPU has rendered with the kernels the open scene needs, a look renders on the CPU.** The first such look also starts a second Blender in the background, which renders 32-pixel images on the GPU and so compiles the kernels.
 - **Once those renders have succeeded, looks use the GPU.** Cycles keeps the compiled kernels on disk, so this holds after Blender is restarted.
@@ -59,8 +59,8 @@ These features need other kernels:
 | --- | --- | --- | --- |
 | `motion_blur` | Motion blur is on in the render settings and in a view layer | Yes | Yes |
 | `ray_tracing` | A material, a world, a light or a node group has an Ambient Occlusion, Bevel or Raycast node | Yes | Yes |
-| `caustics` | A light casts shadow caustics, one object casts them and one receives them | Yes | Yes |
-| `thick_hair`, `ribbon_hair` | There are hair curves or hair particles. The curve shape of the scene says which of the two | No | Yes |
+| `caustics` | A light or the world casts shadow caustics, one object casts them and one receives them | Yes | Yes |
+| `thick_hair`, `ribbon_hair` | There are hair curves or hair particles. Thick: the curve shape of the scene is not Rounded Ribbons, or there are hair curves, which Cycles renders thick when they are of the poly type. Ribbons: the curve shape is Rounded Ribbons | No | Yes |
 | `point_clouds` | There is a point cloud | No | Yes |
 
 - **A feature counts when the file has it, used or not.** A node that is linked to nothing counts, and so does a hair object that is hidden. So a look never takes the GPU for kernels it has not seen compiled, and sometimes waits for kernels the render does not use.
