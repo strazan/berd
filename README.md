@@ -50,15 +50,15 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
 
 4. **Have the tools, or use the commands.** An AI client starts its MCP servers when it starts itself.
    - **A client that starts after step 2** has the server `blendercloud` and its ten tools. So for an agent that is to have the tools, steps 1 to 3 belong in what builds its machine, before its client starts. `bcloud setup` registers the server with Cursor, Claude Desktop and Claude Code. Any other client takes it as a server on stdio: the command is the full path of `bcloud`, and its one argument is `mcp`.
-   - **A client that was running already**, such as an agent that did steps 1 to 3 itself, gets the tools only when it starts its servers again. Until then it has the commands in its shell. They do everything the tools do except two things: `look` and `run_python`, which see and change the scene, have no command. So from a shell an agent renders a scene file it was given, and cannot look at the scene or change it.
+   - **A client that was running already**, such as an agent that did steps 1 to 3 itself, gets the tools only when it starts its servers again. Until then it has the commands in its shell, which do everything the tools do.
 
 5. **From nothing to a video.** Each row is one step, with the tool or with the command.
 
    | Step | Tool | Command |
    | --- | --- | --- |
    | Start a Blender on Modal, here with a scene file | `start_workstation`, with `scene` | `bcloud up --scene FILE`, which prints the name of the workstation as `workstation` |
-   | See the scene, change it | `look`, `run_python` | None |
-   | Make the first job a short one | `run_python`, with the code below | None: a job renders the frames and the size the scene file has |
+   | See the scene, change it | `look`, `run_python` | `BLENDERCLOUD_WORKSTATION=<name> bcloud look` and `BLENDERCLOUD_WORKSTATION=<name> bcloud python -c CODE`, with that name |
+   | Make the first job a short one | `run_python`, with the code below | `BLENDERCLOUD_WORKSTATION=<name> bcloud python FILE`, with the code below in that file |
    | Save a snapshot of the scene | `save_snapshot` | `BLENDERCLOUD_WORKSTATION=<name> bcloud snapshot`, with that name |
    | Stop the workstation, which a job does not need | `stop_workstation` | `bcloud down` |
    | Start the job | `submit_render` | `bcloud submit <snapshot id>` |
@@ -76,7 +76,7 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
      scene.render.resolution_percentage = 50
      ```
 
-     No command changes a scene, so from a shell the job is as long as the scene file is. `estimated_cost` in the status of a job says, after its first three frames, what the whole job costs.
+     From a shell, `bcloud python` runs the same five lines, from a file or after `-c`. `estimated_cost` in the status of a job says, after its first three frames, what the whole job costs.
    - Without a scene file, `start_workstation` and `bcloud up` show the scene Blender starts with, and `run_python` builds a scene from there.
    - [The render-flow skill](agent/README.md#render-flow), which step 2 installed, says for each step what to read in the answer, what to tell the user and what to do when it fails.
    - The steps in detail: [Workstation on Modal](#workstation-on-modal), [Rendering a scene](#rendering-a-scene) and [As MCP tools](#as-mcp-tools).
