@@ -6,10 +6,12 @@ import tempfile
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any, get_args
 
 import modal
+from modal.exception import AuthError
 
 from blendercloud import (
     blender_addon,
@@ -25,6 +27,7 @@ from blendercloud.backends import modal_deploy
 from blendercloud.backends.backend_choice import backend_for
 from blendercloud.backends.chunk_start import DEFAULT_START_MINUTES
 from blendercloud.backends.local import BLENDER_VARIABLE, FFMPEG_VARIABLE
+from blendercloud.backends.modal_app import PACKAGE, source_fingerprint
 from blendercloud.backends.modal_backend import (
     DEFAULT_MAX_COST,
     DEFAULT_MAX_WORKERS,
@@ -37,6 +40,7 @@ from blendercloud.backends.modal_expiry import DEFAULT_KEEP_DAYS
 from blendercloud.core.job import JobError, frame_name
 from blendercloud.core.live_blender import BlenderError
 from blendercloud.core.look import Mode
+from blendercloud.core.modal_sign_in import not_signed_in
 from blendercloud.core.snapshot import PreflightError, SnapshotError
 from blendercloud.core.storage import InvalidKeyError, ObjectNotFoundError
 from blendercloud.core.storage_setting import (
@@ -193,6 +197,9 @@ def video(options: argparse.Namespace) -> dict[str, Any]:
 def report(name: str, verb: Verb, options: argparse.Namespace) -> int:
     try:
         result = verb(options)
+    except AuthError as error:
+        print(f"bcloud {name}: {not_signed_in(error)}", file=sys.stderr)
+        return 1
     except (
         OperationError,
         JobError,
@@ -458,6 +465,31 @@ def add_render_commands(commands: Any) -> None:
     add("cancel", cancel, "stop a job").add_argument("job", help="job id")
 
 
+class Version(argparse.Action):
+    def __init__(self, option_strings: Sequence[str], dest: str) -> None:
+        super().__init__(
+            option_strings,
+            dest,
+            nargs=0,
+            default=argparse.SUPPRESS,
+            help=(
+                "print the version of bcloud and the fingerprint of the source it "
+                "was built from, then exit. Two installs with the same fingerprint "
+                "are the same bcloud"
+            ),
+        )
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: object,
+        option_string: str | None = None,
+    ) -> None:
+        print(f"{parser.prog} {version(PACKAGE)} (source {source_fingerprint()})")
+        parser.exit()
+
+
 def command_line() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="bcloud",
@@ -466,6 +498,7 @@ def command_line() -> argparse.ArgumentParser:
             "A job on Modal renders on CPUs today: a GPU there is not built yet."
         ),
     )
+    parser.add_argument("--version", action=Version)
     commands = parser.add_subparsers(metavar="command", required=True)
     setup.add_command(commands)
     served = commands.add_parser(
