@@ -1,46 +1,61 @@
+import json
 from collections.abc import Sequence
 
 from blendercloud.backends.cost_limit import RAISE_THE_LIMIT, about, dollars
 from blendercloud.backends.job_process import JobFailedError
-from blendercloud.core.job import Chunk, Estimate, JobSpec
+from blendercloud.core.job import (
+    Chunk,
+    Estimate,
+    JobSpec,
+    frame_times_key,
+    frame_times_prefix,
+)
+from blendercloud.core.storage import ObjectNotFoundError, Storage
 
 TEST_FRAMES = 3
 
 
-def first_frames(spec: JobSpec) -> Chunk | None:
-    if len(spec.frames) <= TEST_FRAMES:
-        return None
-    return Chunk(spec.frame_start, spec.frame_start + TEST_FRAMES - 1)
+def keep_frame_times(
+    storage: Storage, job_id: str, chunk: Chunk, stored_after: Sequence[float]
+) -> None:
+    times = json.dumps([round(seconds, 3) for seconds in stored_after])
+    storage.put(frame_times_key(job_id, chunk), times.encode())
+
+
+def first_frame_times(storage: Storage, job_id: str) -> list[float] | None:
+    for stored in storage.list(frame_times_prefix(job_id)):
+        try:
+            times = json.loads(storage.get(stored.key))
+        except (ValueError, ObjectNotFoundError):
+            continue
+        if (
+            isinstance(times, list)
+            and len(times) >= 2
+            and all(type(seconds) in (int, float) for seconds in times)
+        ):
+            return times
+    return None
 
 
 def estimate_from(
     spec: JobSpec,
     stored_after: Sequence[float],
-    call_seconds: float,
+    elapsed: float,
     workers: int,
     worker_second: float,
     job_second: float,
     spent: float = 0.0,
-) -> Estimate | None:
-    if len(stored_after) < 2:
-        return None
+) -> Estimate:
     per_frame = (stored_after[-1] - stored_after[0]) / (len(stored_after) - 1)
     start_of_a_chunk = max(0.0, stored_after[0] - per_frame)
-    start_of_a_worker = max(0.0, call_seconds - stored_after[-1])
     chunks = len(spec.chunks())
     at_once = min(workers, chunks)
-    rendering = (
-        len(spec.frames) - len(stored_after)
-    ) * per_frame + chunks * start_of_a_chunk
-    left = start_of_a_worker + rendering / at_once
-    cost = (
-        spent
-        + (rendering + at_once * start_of_a_worker) * worker_second
-        + left * job_second
-    )
+    frames_left = max(0, len(spec.frames) - at_once * len(stored_after))
+    rendering = frames_left * per_frame + (chunks - at_once) * start_of_a_chunk
+    left = rendering / at_once
     return Estimate(
-        seconds=round(call_seconds + left),
-        cost=round(cost, 4),
+        seconds=round(elapsed + left),
+        cost=round(spent + rendering * worker_second + left * job_second, 4),
         frames=len(stored_after),
         seconds_per_frame=round(per_frame, 3),
     )
@@ -51,5 +66,5 @@ def above_the_limit(estimate: Estimate, limit: float) -> JobFailedError:
         f"The first {estimate.frames} frames took {estimate.seconds_per_frame:g} "
         f"seconds each. At that rate the whole job costs about "
         f"{about(estimate.cost)}, which is above its cost limit of "
-        f"{dollars(limit)}, so no more frames were rendered. {RAISE_THE_LIMIT}"
+        f"{dollars(limit)}, so the job was stopped. {RAISE_THE_LIMIT}"
     )
