@@ -13,6 +13,7 @@ from typing import Any
 import modal
 
 from blendercloud import (
+    blender_addon,
     blender_executable,
     connect,
     mcp_server,
@@ -334,7 +335,7 @@ def command_line() -> argparse.ArgumentParser:
     served.set_defaults(run=serve_mcp)
     connect.add_command(commands)
     skills.add_command(commands)
-    blender_executable.add_command(commands)
+    blender_addon.add_command(blender_executable.add_command(commands))
     add_render_commands(commands)
     modal_app.add_command(commands)
     workstation.add_commands(commands)

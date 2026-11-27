@@ -82,10 +82,11 @@ Not covered, so compiled inside the look: OSL shaders; with OptiX, hair and poin
 
 `bcloud mcp` runs on the machine Blender runs on, as the same user. It sends its own code straight to the socket of the MCP add-on in Blender and reads the image file Blender writes. No Blender MCP server is involved, so `look` works with or without one running.
 
-It works with both add-ons, and nothing has to be set to say which one Blender has:
+It works with three add-ons, and nothing has to be set to say which one Blender has:
 
 | Add-on | Comes with |
 | --- | --- |
+| `blendercloud` | `bcloud` itself: [`bcloud blender addon`](../README.md#the-add-on-of-bcloud) puts it into Blender. It answers in the format of the Blender Lab add-on |
 | MCP, from Blender Lab | The official Blender MCP server |
 | MCP for Blender | `mcp-for-blender`, the community server |
 
@@ -133,7 +134,7 @@ Claude Code:
 claude mcp add --scope user blendercloud -- /Users/you/.local/bin/bcloud mcp
 ```
 
-Blender must be open with the MCP add-on enabled. `look` is marked as read-only, so a client can be set to run it without asking each time.
+Blender must be open with an MCP add-on enabled; [`bcloud blender addon`](../README.md#the-add-on-of-bcloud) puts the one of `bcloud` into it. `look` is marked as read-only, so a client can be set to run it without asking each time.
 
 `bcloud skills` then gives the client the rule and the skills. See [Installing the rule and the skills](#installing-the-rule-and-the-skills).
 

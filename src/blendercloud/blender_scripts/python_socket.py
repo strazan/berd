@@ -14,6 +14,11 @@ REQUEST_SECONDS = 10
 POLL_SECONDS = 0.05
 FOLLOW_UP_SECONDS = 0.05
 REQUESTS_PER_POLL = 2
+RETRY_SECONDS = 2.0
+TAKEN = (
+    "blendercloud: the port for bcloud is taken, so this Blender does not answer "
+    f"bcloud yet. It tries again every {RETRY_SECONDS:g} seconds."
+)
 
 
 def failed(message: str) -> dict[str, object]:
@@ -65,27 +70,53 @@ def listen() -> socket.socket:
     return socket.create_server((HOST, port))
 
 
+class Polled:
+    def __init__(self) -> None:
+        self.listener: socket.socket | None = None
+        self.stopped = False
+        self.said_taken = False
+
+    def poll(self) -> float | None:
+        if self.stopped:
+            return None
+        if self.listener is None:
+            try:
+                self.listener = listen()
+            except OSError as error:
+                if not self.said_taken:
+                    print(f"{TAKEN} {error}", flush=True)
+                    self.said_taken = True
+                return RETRY_SECONDS
+        answered, wait = 0, 0.0
+        while (
+            answered < REQUESTS_PER_POLL
+            and self.listener is not None
+            and select.select([self.listener], [], [], wait)[0]
+        ):
+            if answer(self.listener):
+                answered += 1
+                wait = FOLLOW_UP_SECONDS
+        return POLL_SECONDS
+
+    def stop(self) -> None:
+        self.stopped = True
+        if self.listener is not None:
+            self.listener.close()
+            self.listener = None
+
+
+def start() -> Polled:
+    polled = Polled()
+    bpy.app.timers.register(polled.poll, persistent=True)
+    return polled
+
+
 def main() -> None:
     if bpy.app.background:
         listener = listen()
         while True:
             answer(listener)
-
-    listeners: list[socket.socket] = []
-
-    def poll() -> float:
-        if not listeners:
-            listeners.append(listen())
-        answered, wait = 0, 0.0
-        while (
-            answered < REQUESTS_PER_POLL and select.select(listeners, [], [], wait)[0]
-        ):
-            if answer(listeners[0]):
-                answered += 1
-                wait = FOLLOW_UP_SECONDS
-        return POLL_SECONDS
-
-    bpy.app.timers.register(poll, persistent=True)
+    start()
 
 
 if __name__ == "__main__":

@@ -143,6 +143,7 @@ class LiveBlender:
             return socket.create_connection((HOST, self.port), timeout=CONNECT_TIMEOUT)
         except OSError as error:
             raise BlenderUnreachableError(
-                f"No Blender is listening on {self._address}. Start Blender with its "
-                f"MCP add-on enabled, or set {PORT_VARIABLE} to the port of the add-on."
+                f"No Blender is listening on {self._address}. Start Blender with an "
+                "MCP add-on enabled; `bcloud blender addon` puts the one of bcloud "
+                f"into it. Or set {PORT_VARIABLE} to the port of the add-on."
             ) from error
