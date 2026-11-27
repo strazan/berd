@@ -194,7 +194,7 @@ def keys(storage: Storage) -> set[str]:
 
 
 def progress(status: dict[str, Any]) -> dict[str, Any]:
-    beside = (*TIMES, "rendered_on")
+    beside = (*TIMES, "rendered_on", "estimated_seconds", "estimated_cost")
     return {name: value for name, value in status.items() if name not in beside}
 
 
@@ -526,6 +526,8 @@ def test_cancel_asks_the_backend_and_returns_the_status_it_gives() -> None:
         "seconds_running": None,
         "seconds_left": None,
         "rendered_on": [],
+        "estimated_seconds": None,
+        "estimated_cost": None,
     }
     assert backend.asked == [("cancel", JOB_ID), ("status", JOB_ID)]
 
