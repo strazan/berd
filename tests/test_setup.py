@@ -30,6 +30,7 @@ from modal.exception import AuthError
 from modal_proto import api_pb2
 
 from blendercloud import (
+    ai_clients,
     blender_addon,
     blender_executable,
     modal_token,
@@ -325,7 +326,7 @@ def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machine:
     monkeypatch.setattr(setup, "store_token", faked.store_token)
     monkeypatch.setattr(setup, "sign_in", faked.sign_in)
     monkeypatch.setattr(setup, "at_a_terminal", faked.at_a_terminal)
-    monkeypatch.setattr(setup, "MAC_APP_FOLDERS", (Path("~/Applications"),))
+    monkeypatch.setattr(ai_clients, "MAC_APP_FOLDERS", (Path("~/Applications"),))
     installed = executable_of(pinned_build(), blender_executable.install_root())
     return Machine(home, tools, settings, faked, program(installed, BLENDER))
 

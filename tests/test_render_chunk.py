@@ -4,9 +4,10 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -34,8 +35,10 @@ from blendercloud.worker.render_chunk import (
     FIRST_FRAME_STORED,
     JOB_READ,
     SCENE_FETCHED,
+    TICK,
     JobEndedError,
     RenderError,
+    lines_and_ticks,
     render_chunk,
     run_blender,
     scene_key,
@@ -391,6 +394,108 @@ def test_blender_is_stopped_when_its_frame_cannot_be_stored(
         )
 
     assert time.monotonic() - started < STAND_IN_PATIENCE_SECONDS / 2
+
+
+def stand_in(tmp_path: Path, program: str) -> Path:
+    path = tmp_path / "blender-stand-in"
+    path.write_text(f"#!{sys.executable}\n{program}")
+    path.chmod(0o755)
+    return path
+
+
+class StopsAtTheLook(Exception):
+    pass
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        f"import time\ntime.sleep({STAND_IN_PATIENCE_SECONDS})\n",
+        "import time\n"
+        f"for _ in range({STAND_IN_PATIENCE_SECONDS * 200}):\n"
+        "    print('a line of the log', flush=True)\n"
+        "    time.sleep(0.005)\n",
+    ],
+    ids=["silent", "writes its log all the time"],
+)
+def test_caller_is_asked_on_a_clock_while_blender_stores_no_frame_and_can_stop_it(
+    storage: Storage, tmp_path: Path, program: str
+) -> None:
+    looks = []
+
+    def stop_at_the_third_look() -> None:
+        looks.append(time.monotonic())
+        if len(looks) == 3:
+            raise StopsAtTheLook
+
+    started = time.monotonic()
+
+    with pytest.raises(StopsAtTheLook):
+        render_chunk(
+            storage,
+            JOB_ID,
+            Chunk(1, 1),
+            blender=stand_in(tmp_path, program),
+            on_clock=stop_at_the_third_look,
+            every=0.1,
+        )
+
+    assert time.monotonic() - started < STAND_IN_PATIENCE_SECONDS / 2
+    between = [later - earlier for earlier, later in pairwise(looks)]
+    assert all(0.1 <= seconds < 1 for seconds in between)
+    assert keys(storage.list(frames_prefix(JOB_ID))) == []
+
+
+def test_chunk_whose_caller_is_asked_on_a_clock_stores_every_frame_in_order(
+    storage: Storage, blender: Path
+) -> None:
+    looks = []
+
+    rendered = render_chunk(
+        storage,
+        JOB_ID,
+        Chunk(1, 4),
+        blender=blender,
+        on_clock=lambda: looks.append(len(keys(storage.list(frames_prefix(JOB_ID))))),
+        every=0.02,
+    )
+
+    assert rendered == [1, 2, 3, 4]
+    assert keys(storage.list(frames_prefix(JOB_ID))) == [
+        frame_key(JOB_ID, frame) for frame in (1, 2, 3, 4)
+    ]
+    assert len(looks) > 3
+    assert looks == sorted(looks)
+
+
+def test_lines_come_in_their_order_with_a_tick_each_time_the_clock_has_run() -> None:
+    def output() -> Iterator[str]:
+        yield "first\n"
+        time.sleep(0.25)
+        yield "second\n"
+        yield "third\n"
+
+    came = list(lines_and_ticks(output(), every=0.1))
+
+    assert [line for line in came if line is not TICK] == [
+        "first\n",
+        "second\n",
+        "third\n",
+    ]
+    assert came[0] == "first\n"
+    assert came.index("second\n") - came.index("first\n") - 1 == 2
+
+
+def test_output_that_cannot_be_read_fails_the_one_who_reads_its_lines() -> None:
+    def output() -> Iterator[str]:
+        yield "first\n"
+        raise OSError("The pipe broke")
+
+    lines = lines_and_ticks(output(), every=60)
+
+    assert next(lines) == "first\n"
+    with pytest.raises(OSError, match="The pipe broke"):
+        next(lines)
 
 
 def test_chunk_that_stops_midway_keeps_the_frames_it_finished(
