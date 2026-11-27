@@ -21,7 +21,12 @@ import modal
 import pytest
 from modal._utils.git_utils import get_git_commit_info
 from modal.client import _Client
-from modal.exception import ImageBuildError, InputCancellation, RemoteError
+from modal.exception import (
+    ImageBuildError,
+    InputCancellation,
+    InvalidError,
+    RemoteError,
+)
 
 from blendercloud.backends import (
     chunk_calls,
@@ -61,6 +66,7 @@ from blendercloud.backends.modal_app import (
     SWEEP,
     WORKER_PLATFORM,
     ChunkTimedOutError,
+    ScheduleLimitError,
     chunk_task_name,
     fetch_blender,
     no_checkout_for_git,
@@ -124,6 +130,12 @@ BRANCH = "branch-of-the-checkout"
 AUTHOR = "Author Of The Commit"
 AUTHOR_EMAIL = "author-of-the-commit@example.com"
 DEPLOY_SECONDS = 600
+SCHEDULE_LIMIT_OF_MODAL = (
+    "Deployment failed: reached limit of 5 scheduled functions "
+    "(# already deployed => 4, # in this app => 2).\n"
+    "Please upgrade your workspace plan and re-deploy: "
+    "https://modal.com/settings/studio/plans"
+)
 NEVER_STARTS = "never_starts"
 CANNOT_START_SECONDS = 120
 HALF_A_MINUTE = 0.5
@@ -1856,6 +1868,54 @@ def test_deploy_that_modal_refuses_exits_1_with_what_modal_said(
     assert status == 1
     assert captured.out == ""
     assert captured.err == "bcloud deploy: Image build for im-1 failed.\n"
+
+
+def test_deploy_over_the_limit_of_scheduled_functions_says_so_and_what_to_do_in_one_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def no_room(*, name: str, strategy: str) -> None:
+        raise InvalidError(SCHEDULE_LIMIT_OF_MODAL)
+
+    monkeypatch.setattr(modal_app.app, "deploy", no_room)
+    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", dict)
+
+    with pytest.raises(ScheduleLimitError) as refused:
+        modal_app.deploy("render-farm")
+    status = main(["deploy"])
+
+    assert str(refused.value) == (
+        "The Modal workspace may have 5 functions with a schedule over all its "
+        "apps, and with the app render-farm it would have more, so the app was not "
+        "deployed. Stop an app that is not needed (`modal app list`, then `modal "
+        "app stop <app>`), or move the workspace to a plan that allows more. Modal "
+        "said: Deployment failed: reached limit of 5 scheduled functions "
+        "(# already deployed => 4, # in this app => 2)."
+    )
+    captured = capsys.readouterr()
+    assert status == 1
+    assert captured.out == ""
+    assert (
+        captured.err
+        == "bcloud deploy: "
+        + str(refused.value).replace("render-farm", APP_NAME)
+        + "\n"
+    )
+
+
+def test_deploy_that_modal_refuses_for_another_reason_fails_with_what_modal_said(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    refusal = InvalidError("Cannot use `recreate` with a staged deployment")
+
+    def refuse(*, name: str, strategy: str) -> None:
+        raise refusal
+
+    monkeypatch.setattr(modal_app.app, "deploy", refuse)
+
+    with pytest.raises(InvalidError) as refused:
+        modal_app.deploy("render-farm")
+
+    assert refused.value is refusal
 
 
 def test_deploy_that_modal_never_answers_exits_1_in_time_and_says_to_deploy_again(
