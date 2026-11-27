@@ -4,7 +4,7 @@ Render Blender scenes on cloud GPUs, driven from an AI client.
 
 ## Rendering a scene
 
-`bcloud` takes the scene that is open in Blender to a video. The storage decides where the render runs: with a folder, on the machine the commands run on; with a [Modal Volume](#modal-volume), on [Modal](#the-modal-backend).
+`bcloud` takes the scene that is open in Blender to a video. With a Modal token on the machine and nothing else set, the files go to [Modal](https://modal.com) and the job renders there. See [Where a job renders](#where-a-job-renders).
 
 ```bash
 bcloud snapshot
@@ -27,7 +27,7 @@ Every command prints one JSON object and exits 0. When it cannot do its work it 
 
 | Option | Command | Default | Sets |
 | --- | --- | --- | --- |
-| `--storage STORAGE` | all | `BLENDERCLOUD_STORAGE`, then `~/blendercloud` | Storage that holds snapshots, frames and videos: a folder, or `modal://<name>` for a [Modal Volume](#modal-volume) |
+| `--storage STORAGE` | all | `BLENDERCLOUD_STORAGE`, then the Modal Volume `blendercloud` if the machine has a Modal token, then `~/blendercloud` | Storage that holds snapshots, frames and videos: a folder, or `modal://<name>` for a [Modal Volume](#modal-volume). It also decides [where a job renders](#where-a-job-renders) |
 | `--project FOLDER` | `snapshot` | none | Adds a warning for each file the scene uses from outside this folder |
 | `--force` | `snapshot` | off | Saves the snapshot although the pre-flight check found an error |
 | `--blender PATH` | `submit` | `BLENDERCLOUD_BLENDER`, then the Blender that [`bcloud blender install`](#installing-blender) installed, then `blender` on `PATH` | Blender that renders a job on this machine. Not used for a job on Modal |
@@ -79,6 +79,23 @@ Both are worked out from the times storage keeps for the objects of the job, so 
 
 The same operations are plain functions in `blendercloud.operations`: `snapshot`, `submit`, `status`, `cancel`, `fetch_preview` and `fetch_video`. `bcloud` only parses the command line, calls them and prints what they return.
 
+### Where a job renders
+
+The storage decides it, and nothing else does.
+
+| Storage setting (`--storage` or `BLENDERCLOUD_STORAGE`) | Modal token on the machine | Files are kept in | The job renders |
+| --- | --- | --- | --- |
+| None | Yes | The Modal Volume `blendercloud` | On Modal |
+| None | No | The folder `~/blendercloud` | On this machine |
+| `modal://<name>` | Needed | The Modal Volume `<name>` | On Modal |
+| A folder | Either | That folder | On this machine |
+
+- **A Modal token is the two variables `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, or the token that `modal token new` wrote** to `~/.modal.toml`. Both variables must be set and not empty. It is the token the Modal client itself would use.
+- **A machine with a Modal token and a Blender of its own renders on Modal.** `BLENDERCLOUD_BLENDER`, `BLENDERCLOUD_FFMPEG`, `--blender`, `--ffmpeg` and the Blender of `bcloud blender install` are for a job on this machine, and a job on Modal does not use them. The Blender that is open is still the one `bcloud snapshot` and `look` talk to.
+- **To render on this machine although it has a token, name a folder:** `BLENDERCLOUD_STORAGE=~/blendercloud`, or `--storage ~/blendercloud` on every command of the job.
+- **A job stays where it was submitted.** `status`, `preview`, `video` and `cancel` find it only with the storage it was submitted with. A machine that gets a token later no longer sees the jobs in `~/blendercloud` unless the folder is named.
+- **Rendering on Modal is billed to the Modal workspace of the token.** The first `bcloud submit` puts [the app that renders](#the-modal-backend) into that workspace by itself, and the first `bcloud snapshot` makes the Volume.
+
 ### As MCP tools
 
 `bcloud mcp` serves the same operations to an AI client as tools, next to [`look`](agent/README.md#look) and [`run_python`](#run_python), so a client without a shell can render too. Each tool calls the function its command calls.
@@ -95,9 +112,9 @@ The same operations are plain functions in `blendercloud.operations`: `snapshot`
 - **No tool waits for a render.** `submit_render` returns the job id, and the job goes on in the background, also after the client has closed the server. The client calls `job_status` to see how far it is.
 - **`job_status` can wait, for 30 seconds at most.** With `wait_seconds` it answers when the state of the job changes, and otherwise after that many seconds, with the frames done as they are then. A frame that gets done does not end the wait, so a client follows a job with one call per half minute, also a client without a shell. A job that has ended is answered at once. The most is 30 seconds because an AI client gives up on a tool call that takes too long: the shortest such limit found for Cursor, Claude Desktop and Claude Code is 60 seconds, and the wait stays at half of it. A longer wait is refused. Without `wait_seconds` the tool answers at once, as before.
 - **Errors.** A tool that cannot do its work returns an error with the reason its command prints, such as `Error executing tool submit_render: Blender was not found as 'blender'. Set BLENDERCLOUD_BLENDER to the Blender executable. Without that setting, bcloud takes the Blender that `bcloud blender install` installs.` When the pre-flight check finds an error, `save_snapshot` saves nothing and returns every finding on a line of its own. Its `force` argument saves the snapshot anyway.
-- **Settings.** The server takes one option, [`--workstation`](#the-blender-of-a-workstation-as-the-blender-of-bcloud-mcp). It reads `BLENDERCLOUD_STORAGE`, `BLENDERCLOUD_BLENDER`, `BLENDERCLOUD_FFMPEG`, `BLENDER_MCP_PORT` and `BLENDERCLOUD_WORKSTATION` from its environment and falls back to the defaults of the commands. So it renders with the Blender that `bcloud blender install` installed when nothing names another one. With `BLENDERCLOUD_STORAGE=modal://<name>` and a Modal token in its environment, `submit_render` renders on Modal.
+- **Settings.** The server takes one option, [`--workstation`](#the-blender-of-a-workstation-as-the-blender-of-bcloud-mcp). It reads `BLENDERCLOUD_STORAGE`, `BLENDERCLOUD_BLENDER`, `BLENDERCLOUD_FFMPEG`, `BLENDER_MCP_PORT` and `BLENDERCLOUD_WORKSTATION` from its environment and falls back to the defaults of the commands. So it renders with the Blender that `bcloud blender install` installed when nothing names another one. With a Modal token it keeps the files on Modal and `submit_render` renders there, unless `BLENDERCLOUD_STORAGE` names a folder; see [Where a job renders](#where-a-job-renders). An AI client starts the server with the environment its configuration gives it, which is not the one of a shell: the token has to be in the env block of the server there, or in `~/.modal.toml`.
 - **Version.** The server tells a client the version of the `blendercloud` package it runs from, as the version of the server `blendercloud`. A client that shows the versions of its servers shows which `bcloud` answers.
-- **Where the files are.** The tools run on the machine `bcloud mcp` runs on. With a storage folder, the link of `fetch_video` is a `file://` address on that machine.
+- **Where the files are.** The tools run on the machine `bcloud mcp` runs on. With a storage folder, the link of `fetch_video` is a `file://` address on that machine. With a Modal Volume it is an `https://` address that opens anywhere.
 - **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job` and `run_python` as destructive.
 - **Size.** The definitions of all eight tools together stay under 4,000 characters, so they cost a client little context. A test fails when they grow past that. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
 - **Order.** [The render-flow skill](agent/README.md#render-flow) teaches an agent which tool to call when, from the open scene to the video. [`bcloud skills`](agent/README.md#installing-the-rule-and-the-skills) installs it for Cursor, Claude Code and Claude Desktop.
@@ -233,7 +250,7 @@ def test_job_renders_on_modal() -> None: ...
 - **Without both variables the test is skipped, and the run says so.** After the results comes a section `NOT RUN: 3 tests that need Modal` that lists them, so a run that passed is not taken for a run that checked Modal. A variable that is set but empty counts as not set.
 - **With both variables the test runs**, and a token that Modal refuses fails it.
 - **CI passes the repository's secrets `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` to the tests.** While the repository has no such secrets the variables are empty there: the tests are skipped, CI stays green, and the run carries a warning with the same title as the section. Once the secrets exist the tests run, with no change to the workflow.
-- **A test without the marker never sees a token.** Both variables are taken out of its environment, so it does the same on a machine with a token as in CI without one. A test that needs Modal and lacks the marker fails everywhere.
+- **A test without the marker never sees a token.** Both variables are taken out of its environment, and Modal's token file is not read (`MODAL_CONFIG_PATH` names a file that is not there), so it does the same on a machine with a token as in CI without one. A test that needs Modal and lacks the marker fails everywhere.
 - **A test that needs Modal makes what it needs under a name of its own and removes it afterwards**: apps, Volumes, Dicts. Runs then do not meet each other, and nothing is left running.
 - **A test that needs Modal has a hard time limit**: 300 seconds for its setup, for its body and for its teardown each, or what the marker says, `@pytest.mark.modal(seconds=60)`. A part that takes longer is stopped and fails, and the traceback ends at what it was waiting for. The fixtures still clean up after it, so an app that a test deployed is stopped also when the test fails or runs out of time. The limit needs `SIGALRM`, so it is not there on Windows.
 - **A job that a test starts on Modal ends by itself**, in about a minute at most. A test that stops before it has cancelled its job then leaves no render running for long. On 27 Nov 2026 a test with a job of 400 frames stalled before its cancel, and the job rendered for 14 minutes. The test that cancels a job while it renders needs a job that lasts some seconds, so it renders 60 frames of 1920x1080: about half a second each on eight cores.
@@ -422,10 +439,10 @@ The tests in `tests/test_modal_app.py` run the job process with stand-ins for th
 
 ### The Modal backend
 
-`ModalBackend` in `blendercloud.backends.modal_backend` runs a job on [the Modal app](#the-modal-app). A job whose storage is a [Modal Volume](#modal-volume) gets it, from `bcloud` and from the tools of `bcloud mcp`:
+`ModalBackend` in `blendercloud.backends.modal_backend` runs a job on [the Modal app](#the-modal-app). A job whose storage is a [Modal Volume](#modal-volume) gets it, from `bcloud` and from the tools of `bcloud mcp`. With a Modal token and no storage setting that is every job:
 
 ```bash
-export MODAL_TOKEN_ID=... MODAL_TOKEN_SECRET=... BLENDERCLOUD_STORAGE=modal://renders
+export MODAL_TOKEN_ID=... MODAL_TOKEN_SECRET=...
 bcloud snapshot
 bcloud submit <snapshot id>
 bcloud status <job id>
@@ -529,7 +546,7 @@ bcloud snapshot
 
 With the workstation named, `bcloud snapshot` and the tool `save_snapshot` save the scene that is open in the workstation, into the storage, where `bcloud submit` finds it like any other snapshot. The storage must be a [Modal Volume](#modal-volume), and the one the workstation was started with.
 
-- **`bcloud up` mounts one folder of the Volume.** When `BLENDERCLOUD_STORAGE` names a Modal Volume, the sandbox gets the folder `workstations/<name>/` of that Volume at `/mnt/blendercloud`, and `storage` in what `bcloud up` prints says which Volume. The Volume is made when it does not exist. With another storage, or none, nothing is mounted and `storage` is `null`.
+- **`bcloud up` mounts one folder of the Volume.** When the storage is a Modal Volume, the sandbox gets the folder `workstations/<name>/` of that Volume at `/mnt/blendercloud`, and `storage` in what `bcloud up` prints says which Volume. That is the Volume `BLENDERCLOUD_STORAGE` names, and without the setting the Volume `blendercloud`, because `bcloud up` runs with a Modal token; see [Where a job renders](#where-a-job-renders). The Volume is made when it does not exist. With a folder as storage nothing is mounted and `storage` is `null`.
 - **The snapshot is made inside the workstation.** The side in the sandbox copies the open scene, packs it with the files it uses, checks it as [the pre-flight](#pre-flight) does and writes scene, files and manifest into the mounted folder. It writes them as plain files: it builds no storage, since the storage of the command is the Volume as the user's machine sees it. `bcloud` on the user's machine then moves them to `snapshots/<snapshot id>/` inside the Volume, the manifest last, so a snapshot that can be listed is whole.
 - **Why a mount, and not a copy through the user's machine.** A scene with its files can be gigabytes. Through the mount they go from the workstation to the Volume inside Modal. The other way, the files would come down to the machine of the user or the agent and go up again, at the speed of that connection, and need that much free disk there.
 - **What the sandbox can reach.** The folder `workstations/<name>/` of the one Volume, to read and to write. It does not get the Modal token, the other snapshots, the jobs, the frames or the videos. Code that runs in Blender there (a script of a scene file, or what `run_python` was given) can therefore spoil a snapshot of that workstation before it is moved, and nothing else in the storage.
@@ -592,7 +609,7 @@ bcloud snapshot --storage modal://renders
 BLENDERCLOUD_STORAGE=modal://renders bcloud submit <snapshot id>
 ```
 
-A job whose storage is a Modal Volume renders on Modal as well: see [the Modal backend](#the-modal-backend). Modal is not the default: without the setting `bcloud` uses the folder and renders on this machine. `bcloud video` gives a link to the video of such a job; see [Links](#links-to-objects-in-a-modal-volume).
+A job whose storage is a Modal Volume renders on Modal as well: see [the Modal backend](#the-modal-backend). Without the setting, a machine that has a Modal token uses the Volume named `blendercloud`, and a machine without one uses the folder and renders on itself: see [Where a job renders](#where-a-job-renders). `bcloud video` gives a link to the video of such a job; see [Links](#links-to-objects-in-a-modal-volume).
 
 - **The name** is that of the Volume: 1 to 64 letters, digits, dots, dashes and underscores. Anything else is refused when the storage is made.
 - **Token.** Every call goes through the Modal client, which signs in with `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, or with the token `modal token new` wrote. `MODAL_ENVIRONMENT` picks another environment of the workspace than its default. Inside a Modal container the client signs in as the container, with no token in the environment.
@@ -649,12 +666,12 @@ https://<workspace>--blendercloud-links.us-east.modal.run/<volume>/<key>?expires
 
 ### Which storage a command uses
 
-One setting picks the storage: the `--storage` option of a command, or `BLENDERCLOUD_STORAGE`. `blendercloud.core.storage_setting` is the one module that turns the setting into a storage. Nothing else in the package builds a storage, and a test fails when another module does.
+One setting picks the storage: the `--storage` option of a command, or `BLENDERCLOUD_STORAGE`. Without it, a Modal token on the machine picks the Modal Volume `blendercloud`. `blendercloud.core.storage_setting` is the one module that turns the setting into a storage. Nothing else in the package builds a storage, and a test fails when another module does.
 
 | Function | Gives |
 | --- | --- |
 | `storage_named(setting)` | The storage a setting names. A setting that starts with `modal://` names a [Modal Volume](#modal-volume) by what follows. Every other setting names a folder, and a `~` at its start is the home directory |
-| `chosen_storage(setting=None)` | The storage the setting names. Without a setting, the one `BLENDERCLOUD_STORAGE` names, and without that the folder `blendercloud` in the home directory |
+| `chosen_storage(setting=None)` | The storage the setting names. Without a setting, the one `BLENDERCLOUD_STORAGE` names. Without that, the Modal Volume `blendercloud` where `modal_token_found()` says the Modal client has a token, and else the folder `blendercloud` in the home directory |
 | `on_its_mount(storage)` | In a Modal container that has the Volume of a `ModalVolumeStorage` mounted: the [storage on that folder](#modal-volume). A Volume that is not mounted there, and every other storage, comes back as it is |
 
 - `bcloud` and the tools of `bcloud mcp` call `chosen_storage`, the commands with their `--storage` option.

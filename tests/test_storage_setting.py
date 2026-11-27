@@ -1,4 +1,7 @@
 import ast
+import os
+import subprocess
+import sys
 from pathlib import Path
 from typing import get_protocol_members
 
@@ -8,12 +11,34 @@ from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.modal_storage import ModalVolumeStorage
 from blendercloud.core.storage import Storage
 from blendercloud.core.storage_setting import (
+    DEFAULT_MODAL_VOLUME,
     STORAGE_VARIABLE,
     chosen_storage,
     storage_named,
 )
 
 PACKAGE = Path(__file__).resolve().parent.parent / "src" / "blendercloud"
+PROGRAM_SECONDS = 60
+TOKEN_VARIABLES = {"MODAL_TOKEN_ID": "ak-made-up", "MODAL_TOKEN_SECRET": "as-made-up"}
+TOKEN_FILE = """
+[default]
+token_id = "ak-made-up"
+token_secret = "as-made-up"
+active = true
+"""
+SHOW_THE_CHOSEN_STORAGE = """
+from blendercloud.core.storage_setting import chosen_storage
+
+storage = chosen_storage()
+print(type(storage).__name__, getattr(storage, "volume", ""))
+if not hasattr(storage, "volume"):
+    storage.put("written-through-the-storage", b"")
+"""
+
+
+def is_folder(storage: Storage, folder: Path) -> bool:
+    storage.put("written-through-the-storage", b"")
+    return (folder / "written-through-the-storage").is_file()
 
 
 def called(call: ast.Call) -> str | None:
@@ -63,6 +88,92 @@ def test_setting_that_starts_with_modal_names_a_modal_volume(
     assert chosen_storage() == ModalVolumeStorage("from-variable")
     for folder in ("modal", "modal:renders", tmp_path / "modal:" / "renders"):
         assert isinstance(storage_named(folder), LocalFolderStorage)
+
+
+def test_modal_token_and_no_setting_gives_the_modal_volume_named_blendercloud(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(STORAGE_VARIABLE, raising=False)
+    for name, value in TOKEN_VARIABLES.items():
+        monkeypatch.setenv(name, value)
+
+    assert DEFAULT_MODAL_VOLUME == "blendercloud"
+    assert chosen_storage() == ModalVolumeStorage("blendercloud")
+    assert is_folder(chosen_storage(tmp_path / "named"), tmp_path / "named")
+    monkeypatch.setenv(STORAGE_VARIABLE, str(tmp_path / "from-variable"))
+    assert is_folder(chosen_storage(), tmp_path / "from-variable")
+    assert chosen_storage("modal://renders") == ModalVolumeStorage("renders")
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        {"MODAL_TOKEN_ID": "ak-made-up"},
+        {"MODAL_TOKEN_SECRET": "as-made-up"},
+        {"MODAL_TOKEN_ID": "", "MODAL_TOKEN_SECRET": ""},
+        {"MODAL_TOKEN_ID": "ak-made-up", "MODAL_TOKEN_SECRET": ""},
+    ],
+    ids=["only the id", "only the secret", "both empty", "empty secret"],
+)
+def test_half_a_modal_token_or_an_empty_one_leaves_the_folder_at_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, token: dict[str, str]
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv(STORAGE_VARIABLE, raising=False)
+    for name, value in token.items():
+        monkeypatch.setenv(name, value)
+
+    assert is_folder(chosen_storage(), tmp_path / "blendercloud")
+
+
+@pytest.mark.parametrize(
+    ("token_file", "storage"),
+    [
+        (TOKEN_FILE, "ModalVolumeStorage blendercloud"),
+        (None, "LocalFolderStorage"),
+    ],
+    ids=["token of modal token new", "no token"],
+)
+def test_token_that_modal_keeps_in_its_file_counts_as_a_token(
+    tmp_path: Path, token_file: str | None, storage: str
+) -> None:
+    if token_file is not None:
+        (tmp_path / ".modal.toml").write_text(token_file)
+    environment = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith("MODAL_") and name != STORAGE_VARIABLE
+    }
+
+    completed = subprocess.run(
+        [sys.executable, "-c", SHOW_THE_CHOSEN_STORAGE],
+        env={**environment, "HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=PROGRAM_SECONDS,
+    )
+
+    assert completed.stderr == ""
+    assert completed.stdout.strip() == storage
+    written = tmp_path / "blendercloud" / "written-through-the-storage"
+    assert written.is_file() == (token_file is None)
+
+
+def test_token_file_at_home_is_not_read_by_a_test_without_the_modal_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / ".modal.toml").write_text(TOKEN_FILE)
+    monkeypatch.delenv(STORAGE_VARIABLE, raising=False)
+
+    completed = subprocess.run(
+        [sys.executable, "-c", SHOW_THE_CHOSEN_STORAGE],
+        env={**os.environ, "HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=PROGRAM_SECONDS,
+    )
+
+    assert completed.stdout.strip() == "LocalFolderStorage"
 
 
 def test_only_one_module_of_the_package_builds_a_storage() -> None:

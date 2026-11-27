@@ -27,6 +27,7 @@ from blendercloud.core.live_blender import BlenderError
 from blendercloud.core.snapshot import PreflightError, SnapshotError
 from blendercloud.core.storage import InvalidKeyError, ObjectNotFoundError
 from blendercloud.core.storage_setting import (
+    DEFAULT_MODAL_VOLUME,
     DEFAULT_STORAGE_FOLDER,
     STORAGE_VARIABLE,
     chosen_storage,
@@ -46,6 +47,14 @@ from blendercloud.workstation import (
 )
 
 PREVIEW_FOLDER = "blendercloud-previews"
+WHERE_A_JOB_RENDERS = (
+    " The storage decides where the job renders: on Modal when it is a Modal "
+    "Volume, on this machine when it is a folder. A machine with a Modal token "
+    "and no storage setting renders on Modal, also when it has a Blender of its "
+    f"own; to render on this machine there, name a folder with --storage or "
+    f"${STORAGE_VARIABLE}. On Modal, --blender, --ffmpeg and their variables are "
+    "not used."
+)
 
 Verb = Callable[[argparse.Namespace], dict[str, Any]]
 
@@ -152,16 +161,19 @@ def minutes(value: str) -> timedelta:
 
 
 def add_render_commands(commands: Any) -> None:
-    def add(name: str, verb: Verb, help: str) -> argparse.ArgumentParser:
+    def add(
+        name: str, verb: Verb, help: str, more: str = ""
+    ) -> argparse.ArgumentParser:
         command = commands.add_parser(
-            name, help=help, description=f"{help[0].upper()}{help[1:]}."
+            name, help=help, description=f"{help[0].upper()}{help[1:]}.{more}"
         )
         command.add_argument(
             "--storage",
             metavar="STORAGE",
             help=(
                 "storage: a folder, or modal://NAME for the Modal Volume NAME "
-                f"(default: ${STORAGE_VARIABLE}, then ~/{DEFAULT_STORAGE_FOLDER})"
+                f"(default: ${STORAGE_VARIABLE}, then modal://{DEFAULT_MODAL_VOLUME} "
+                f"if this machine has a Modal token, then ~/{DEFAULT_STORAGE_FOLDER})"
             ),
         )
         command.set_defaults(run=partial(report, name, verb))
@@ -183,13 +195,15 @@ def add_render_commands(commands: Any) -> None:
         action="store_true",
         help="save the snapshot although the scene is not ready to render",
     )
-    command = add("submit", submit, "start rendering a snapshot into a video")
+    command = add(
+        "submit", submit, "start rendering a snapshot into a video", WHERE_A_JOB_RENDERS
+    )
     command.add_argument("snapshot", help="snapshot id")
     command.add_argument(
         "--blender",
         metavar="PATH",
         help=(
-            "Blender executable of this machine, for a job that renders here "
+            "Blender executable, for a job that renders on this machine "
             f"(default: ${BLENDER_VARIABLE}, then the one bcloud blender install "
             "installed, then blender)"
         ),
@@ -198,7 +212,7 @@ def add_render_commands(commands: Any) -> None:
         "--ffmpeg",
         metavar="PATH",
         help=(
-            "ffmpeg executable of this machine, for a job that renders here "
+            "ffmpeg executable, for a job that renders on this machine "
             f"(default: ${FFMPEG_VARIABLE}, then ffmpeg)"
         ),
     )
