@@ -62,7 +62,7 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
    bcloud deploy
    ```
 
-   The first deploy builds the images on Modal and takes about a minute. Do it before the first job: a submit deploys the app by itself when it is missing, but through the tool `submit_render` that first deploy can take longer than an AI client waits for a tool, and the call may then still start a job whose id the agent never sees. See [the Modal app](DEVELOPMENT.md#the-modal-app).
+   The first deploy builds the images on Modal and takes about a minute. Do it before the first job: a submit deploys the app by itself when it is missing, but through the tool `submit_render` that first deploy can take longer than an AI client waits for a tool, and the call may then still start a job whose id the agent never sees. [The render-flow skill](agent/README.md#render-flow) tells an agent that has a shell the same, in its step that submits. See [the Modal app](DEVELOPMENT.md#the-modal-app).
 
 4. **Have the tools, or use the commands.** An AI client starts its MCP servers when it starts itself.
    - **A client that starts after step 2** has the server `blendercloud` and its ten tools. So for an agent that is to have the tools, steps 1 to 3 belong in what builds its machine, before its client starts. `bcloud setup` registers the server with Cursor, Claude Desktop and Claude Code. Any other client takes it as a server on stdio: the command is the full path of `bcloud`, and its one argument is `mcp`.
