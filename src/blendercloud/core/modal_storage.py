@@ -3,6 +3,7 @@ import hmac
 import io
 import re
 import secrets
+import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator, Sequence
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import IO, Protocol
 
 import modal
+from modal.config import config
 from modal.exception import AuthError, ConflictError, InvalidError, NotFoundError
 from modal.volume import FileEntry, FileEntryType, VolumeUploadContextManager2
 
@@ -43,6 +45,7 @@ SIGNING_KEY = ".key-that-signs-links"
 SIGNING_KEY_BYTES = 32
 NOTHING_THERE = (FileNotFoundError, NotFoundError)
 ANSWER_SECONDS = 60.0
+SECOND_TRY_SECONDS = 10.0
 BYTES_FOR_A_SECOND_MORE = 1024 * 1024
 BESIDE_THE_OTHER_KEYS = "{key!r} cannot be an object beside the other keys: {reason}"
 
@@ -60,6 +63,10 @@ class NoAnswerError(ModalStorageError):
 
 
 class LinkLifetimeError(ModalStorageError, ValueError):
+    pass
+
+
+class LeftBehindError(Exception):
     pass
 
 
@@ -148,6 +155,62 @@ def upload(
         volume.object_id, volume.client, progress_cb=moved, force=True
     ) as batch:
         batch.put_file(source, path)
+
+
+def through_a_new_connection(volume: modal.Volume) -> modal.Volume:
+    token_id, token_secret = config.get("token_id"), config.get("token_secret")
+    if not (token_id and token_secret):
+        return volume
+    client = modal.Client.from_credentials(token_id, token_secret)
+    return modal.Volume.from_id(volume.object_id, client=client).hydrate()
+
+
+def first_to_come_back(
+    tries: Sequence[Callable[[Callable[..., object]], object]],
+    moving: Moving,
+    silent_seconds: float,
+) -> None:
+    """Runs the first try, and the next one beside it once nothing moved for a while.
+
+    Comes back when one try has. A try that fails does not end the others. A try
+    is stopped the next time it reports that bytes moved when another has come
+    back, or when an earlier try has moved again.
+    """
+    came_back = threading.Event()
+    something_ended = threading.Event()
+    failed: dict[int, BaseException] = {}
+    not_needed: set[int] = set()
+    started = 0
+
+    def run(index: int) -> None:
+        def moved(*arguments: object, **named: object) -> None:
+            if came_back.is_set() or index in not_needed:
+                raise LeftBehindError
+            not_needed.update(range(index + 1, started))
+            moving(*arguments, **named)
+
+        try:
+            tries[index](moved)
+        except BaseException as error:
+            failed[index] = error
+        else:
+            came_back.set()
+        something_ended.set()
+
+    while not came_back.is_set():
+        something_ended.clear()
+        if came_back.is_set():
+            break
+        if len(failed) == started > 0:
+            raise failed[0]
+        silent_for = time.monotonic() - moving.moved_at
+        if started == 0 or (started < len(tries) and silent_for >= silent_seconds):
+            threading.Thread(target=run, args=(started,), daemon=True).start()
+            started += 1
+        elif started < len(tries):
+            something_ended.wait(silent_seconds - silent_for)
+        else:
+            something_ended.wait()
 
 
 @dataclass(frozen=True)
@@ -335,13 +398,27 @@ class ModalVolumeStorage:
             size = source.stat().st_size
         else:
             size = source.getbuffer().nbytes
+        more_seconds = size // BYTES_FOR_A_SECOND_MORE
         moving = Moving()
+
+        def again(moved: Callable[..., object]) -> None:
+            same = source
+            if isinstance(source, StillReadByAnUpload):
+                same = StillReadByAnUpload(source.getvalue())
+            upload(through_a_new_connection(volume), same, f"/{key}", moved)
+
+        tries = [partial(upload, volume, source, f"/{key}"), again]
         with writing(key):
             self._ask(
                 f"{key!r} was written to",
-                partial(upload, volume, source, f"/{key}", moving),
+                partial(
+                    first_to_come_back,
+                    tries,
+                    moving,
+                    SECOND_TRY_SECONDS + more_seconds,
+                ),
                 moving,
-                size // BYTES_FOR_A_SECOND_MORE,
+                more_seconds,
             )
 
     def _read[File: IO[bytes]](self, key: str, file: File) -> File:
