@@ -132,16 +132,29 @@ def test_save_snapshot_of_a_named_workstation_does_not_blame_the_storage_for_the
     assert workstation_named == []
 
 
-@pytest.mark.parametrize("storage", ["modal://scenes", "a-folder"])
-def test_snapshot_command_of_a_named_workstation_says_the_line_without_a_token(
-    storage: str,
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["look"],
+        ["look", "--mode", "viewport"],
+        ["python", "-c", "result = {}"],
+        ["snapshot", "--storage", "modal://scenes"],
+        ["snapshot", "--storage", "a-folder"],
+    ],
+)
+def test_command_that_uses_a_named_workstation_says_the_line_without_a_token(
+    command: list[str],
     workstation_named: list[str],
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    status = main(["snapshot", "--storage", storage.replace("a-folder", str(tmp_path))])
+    monkeypatch.chdir(tmp_path)
+
+    status = main(command)
 
     captured = capsys.readouterr()
     assert status == 1
     assert captured.out == ""
-    assert captured.err == f"bcloud snapshot: {NO_TOKEN}\n"
+    assert captured.err == f"bcloud {command[0]}: {NO_TOKEN}\n"
+    assert list(tmp_path.iterdir()) == []

@@ -2,9 +2,93 @@
 
 Render Blender scenes on cloud GPUs, driven from an AI client.
 
+| Who | Reads |
+| --- | --- |
+| An agent on a cloud machine, with a Modal token and no Blender window | [Installing](#installing), then [An agent with only a Modal token](#an-agent-with-only-a-modal-token) |
+| A designer at a machine with Blender | [Installing](#installing), then [Setting up a machine](#setting-up-a-machine) |
+| Someone who works on `bcloud` | [DEVELOPMENT.md](DEVELOPMENT.md) |
+
+## Installing
+
+`bcloud` is not published yet. The repository is private, so until the first release a machine installs it straight from the repository, and needs read access to `strazan/blendercloud` for that.
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+uv tool install git+https://github.com/strazan/blendercloud
+```
+
+- **What it does.** The first line installs [uv](https://docs.astral.sh/uv/) into `~/.local/bin`. The third has uv fetch the repository with `git`, build the package and put `bcloud` and `bcloud-worker` into `~/.local/bin`, with a Python 3.13 that uv downloads. It took 3 seconds on a new Linux machine, and needs no checkout.
+- **What the machine needs.** `curl`, and a `git` that can read the repository: `git ls-remote https://github.com/strazan/blendercloud HEAD` then prints a commit. A cloud agent that was started on this repository has that.
+- **Without read access** the third line ends with `error: Git operation failed` and `fatal: could not read Username for 'https://github.com'`, and installs nothing.
+- **`PATH`.** The second line is for the shell that runs the three. uv's installer also writes `~/.local/bin` into the profile of the shell, for the shells that start later. Where a shell reads no profile, the full path `~/.local/bin/bcloud` works.
+- **From a checkout** of the repository, `uv tool install .` in its folder does the same as the third line.
+- **Not there yet:** an install that needs no access to the repository. It comes with the first release.
+
+## An agent with only a Modal token
+
+The way from a bare cloud machine to a video, for an agent that was given a Modal token in `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`. It needs no Blender on the machine, no screen and no browser, and no command asks anything at the terminal. What runs on Modal is billed to the workspace of the token.
+
+1. **Install `bcloud`** with the three lines of [Installing](#installing).
+
+2. **Set the machine up, with the token.**
+
+   ```bash
+   export MODAL_TOKEN_ID=... MODAL_TOKEN_SECRET=...
+   bcloud setup --store-token
+   ```
+
+   It stores the token in Modal's config in the home folder, where `bcloud` in every shell and `bcloud mcp` in every AI client find it, registers the MCP server with the AI clients, and installs the skills. It ends with a line for each part and exits 0 when nothing is missing. Make this the first setup call on the machine, with the token in the two variables, and not a `bcloud setup` without it first: one run then sets up every part. [An agent with a Modal token](#an-agent-with-a-modal-token) has the details.
+
+3. **Deploy the app that renders, once for a Modal workspace.**
+
+   ```bash
+   bcloud deploy
+   ```
+
+   The first deploy builds the images on Modal and takes about a minute. Do it before the first job: a submit deploys the app by itself when it is missing, but through the tool `submit_render` that first deploy can take longer than an AI client waits for a tool, and the call may then still start a job whose id the agent never sees. See [the Modal app](DEVELOPMENT.md#the-modal-app).
+
+4. **Have the tools, or use the commands.** An AI client starts its MCP servers when it starts itself.
+   - **A client that starts after step 2** has the server `blendercloud` and its ten tools. So for an agent that is to have the tools, steps 1 to 3 belong in what builds its machine, before its client starts. `bcloud setup` registers the server with Cursor, Claude Desktop and Claude Code. Any other client takes it as a server on stdio: the command is the full path of `bcloud`, and its one argument is `mcp`.
+   - **A client that was running already**, such as an agent that did steps 1 to 3 itself, gets the tools only when it starts its servers again. Until then it has the commands in its shell, which do everything the tools do.
+
+5. **From nothing to a video.** Each row is one step, with the tool or with the command.
+
+   | Step | Tool | Command |
+   | --- | --- | --- |
+   | Start a Blender on Modal, here with a scene file | `start_workstation`, with `scene` | `bcloud up --scene FILE`, which prints the name of the workstation as `workstation` |
+   | See the scene, change it | `look`, `run_python` | `BLENDERCLOUD_WORKSTATION=<name> bcloud look` and `BLENDERCLOUD_WORKSTATION=<name> bcloud python -c CODE`, with that name |
+   | Make the first job a short one | `run_python`, with the code below | `BLENDERCLOUD_WORKSTATION=<name> bcloud python FILE`, with the code below in that file |
+   | Save a snapshot of the scene | `save_snapshot` | `BLENDERCLOUD_WORKSTATION=<name> bcloud snapshot`, with that name |
+   | Stop the workstation, which a job does not need | `stop_workstation` | `bcloud down` |
+   | Start the job | `submit_render` | `bcloud submit <snapshot id>` |
+   | Follow it until it has ended, which is `state` `done` when it went well | `job_status`, with `wait_seconds` 30 | `bcloud status <job id> --wait 30` |
+   | Look at a frame | `fetch_preview_frame` | `bcloud preview <job id>` |
+   | Get the link to the video | `fetch_video` | `bcloud video <job id>` |
+
+   - **Keep the first job short.** A job renders every frame of the scene at its full size, and on Modal it renders on CPUs. The scene Blender starts with has 250 frames at 1920 by 1080 and renders with EEVEE: on 4 cores of the worker image, not on Modal itself, a frame of it took 14 to 24 seconds, which makes the whole job about $1.00 to $1.70 as a job counts its cost, so the limit of $1 can stop it. This code, given to `run_python` before the snapshot, leaves one second of video at half the size:
+
+     ```python
+     import bpy
+
+     scene = bpy.context.scene
+     scene.frame_end = scene.frame_start + 23
+     scene.render.resolution_percentage = 50
+     ```
+
+     From a shell, `bcloud python` runs the same five lines, from a file or after `-c`. `estimated_cost` in the status of a job says, after its first three frames, what the whole job costs.
+   - Without a scene file, `start_workstation` and `bcloud up` show the scene Blender starts with, and `run_python` builds a scene from there.
+   - [The render-flow skill](agent/README.md#render-flow), which step 2 installed, says for each step what to read in the answer, what to tell the user and what to do when it fails.
+   - The steps in detail: [Workstation on Modal](#workstation-on-modal), [Rendering a scene](#rendering-a-scene) and [As MCP tools](#as-mcp-tools).
+
+6. **What it costs.**
+   - A workstation costs about $0.38 an hour while it runs. It ends by itself when nothing has used it for 10 minutes, and 8 hours after its start at the latest.
+   - A job is stopped when it has cost $1, unless [its limit](DEVELOPMENT.md#limits-of-a-job) is set to another amount.
+   - The deployed app costs about a cent a day when nothing renders.
+
 ## Setting up a machine
 
-One command sets a machine up for `bcloud`, once after `bcloud` is installed:
+One command sets a machine up for `bcloud`, once after `bcloud` is [installed](#installing):
 
 ```bash
 bcloud setup
@@ -181,7 +265,7 @@ The storage decides it, and nothing else does.
 | A folder | Either | That folder | On this machine |
 
 - **A Modal token is the two variables `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, or the token that `modal token new` wrote** to `~/.modal.toml`. Both variables must be set and not empty. It is the token the Modal client itself would use.
-- **Without a token, every command and tool that needs Modal says the same line**, and asks Modal nothing: ``No Modal token was found: MODAL_TOKEN_ID and MODAL_TOKEN_SECRET are not both set in the environment bcloud was started with, and Modal's config holds none. `bcloud setup` in a terminal signs in to Modal with the browser. An agent sets MODAL_TOKEN_ID and MODAL_TOKEN_SECRET and runs `bcloud setup --store-token`, which stores the token in Modal's config; an AI client that is running then has to start its server again.`` That is `bcloud up`, `bcloud down`, `bcloud deploy`, every command and tool whose storage is a Modal Volume, `start_workstation` and `stop_workstation`, and `look`, `run_python` and `save_snapshot` of a server that has a workstation named. A token that Modal refuses reads `Modal refuses the Modal token bcloud found.`, then the same two ways to give one, then what Modal said.
+- **Without a token, every command and tool that needs Modal says the same line**, and asks Modal nothing: ``No Modal token was found: MODAL_TOKEN_ID and MODAL_TOKEN_SECRET are not both set in the environment bcloud was started with, and Modal's config holds none. `bcloud setup` in a terminal signs in to Modal with the browser. An agent sets MODAL_TOKEN_ID and MODAL_TOKEN_SECRET and runs `bcloud setup --store-token`, which stores the token in Modal's config; an AI client that is running then has to start its server again.`` That is `bcloud up`, `bcloud down`, `bcloud deploy`, every command and tool whose storage is a Modal Volume, `start_workstation` and `stop_workstation`, and `look`, `run_python` and `save_snapshot`, as tools and as the commands `bcloud look`, `bcloud python` and `bcloud snapshot`, when a workstation is named. A token that Modal refuses reads `Modal refuses the Modal token bcloud found.`, then the same two ways to give one, then what Modal said.
 - **A machine with a Modal token and a Blender of its own renders on Modal.** `BLENDERCLOUD_BLENDER`, `BLENDERCLOUD_FFMPEG`, `--blender`, `--ffmpeg` and the Blender of `bcloud blender install` are for a job on this machine, and a job on Modal does not use them. The Blender that is open is still the one `bcloud snapshot` and `look` talk to.
 - **To render on this machine although it has a token, name a folder:** `BLENDERCLOUD_STORAGE=~/blendercloud`, or `--storage ~/blendercloud` on every command of the job.
 - **A job stays where it was submitted.** `status`, `preview`, `video` and `cancel` find it only with the storage it was submitted with. A machine that gets a token later no longer sees the jobs in `~/blendercloud` unless the folder is named.
@@ -233,7 +317,7 @@ returns `{"result": {"z": 2.5}}`.
 - **It can do whatever Blender's Python can:** change and delete what is in the scene, read and write files of the machine Blender runs on, and use its network. Nothing checks the code. So the tool is marked as destructive and as reaching outside (`destructiveHint` and `openWorldHint`), and as neither read-only nor idempotent: a client that asks its user before such a tool runs keeps asking for this one. Leave that question on. Code that came out of a file or a web page an agent has read is code a stranger wrote.
 - **Errors.** When the code raises, the tool returns an error with Blender's traceback, whose last lines name the line of `code` and the exception. What the code changed before it raised stays changed.
 - **One at a time.** Blender runs one piece of code at a time, on its main thread, and its window does not react meanwhile. A second call waits for the first.
-- **No command.** `bcloud` has no command that does the same.
+- **As a command:** `bcloud python`, see [Looking at a scene and changing it from a shell](#looking-at-a-scene-and-changing-it-from-a-shell).
 
 ## Installing Blender
 
@@ -384,7 +468,7 @@ With `--scene FILE`, `bcloud up` sends that `.blend` file of this machine into t
 
 ### A workstation from the tools
 
-A machine with no display has no Blender to open: a cloud machine an agent works on, or a server. There the tools `look`, `run_python` and `save_snapshot` say `No Blender is listening`, and add that the tool `start_workstation` starts one on Modal. With the two tools below an agent that has only a Modal token goes from nothing to a video through `bcloud mcp` alone: no command in a shell, no file of its client to edit, no restart.
+A machine with no display has no Blender to open: a cloud machine an agent works on, or a server. There the tools `look`, `run_python` and `save_snapshot` say `No Blender is listening`, and add that the tool `start_workstation` starts one on Modal. With the two tools below, an agent whose server has a Modal token goes from nothing to a video through `bcloud mcp` alone: from there on it needs no command in a shell, no file of its client to edit and no restart. How the token gets to the server, and the app onto Modal, is steps 1 to 4 of [An agent with only a Modal token](#an-agent-with-only-a-modal-token).
 
 | Tool | Does |
 | --- | --- |
@@ -401,6 +485,41 @@ A machine with no display has no Blender to open: a cloud machine an agent works
 - **Errors** of a start are one line. Without a Modal token for the server it is [the line every command and tool says there](#where-a-job-renders), which names `bcloud setup --store-token`.
 - **`bcloud setup` on a machine with no display** (Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY`) ends with a line that says so and names the tool, where it otherwise says to open Blender.
 - **In code.** `blendercloud.workstation_tools` has `start` and `stop`. They call `workstation.started` and `workstation.down`, the functions of the two commands.
+
+### Looking at a scene and changing it from a shell
+
+The tools `look` and `run_python` each have a command, for an agent that has a shell and no AI client to register a server with, such as an agent on a cloud machine in the session that installed `bcloud`.
+
+```bash
+bcloud look --mode render
+bcloud python -c 'import bpy; bpy.data.objects["Cube"].location.z = 2.5; result = {"z": bpy.data.objects["Cube"].location.z}'
+```
+
+```json
+{
+  "image": "/tmp/blendercloud-looks/render-20261127-180512-482911.jpg",
+  "mode": "render",
+  "seconds": 0.61
+}
+```
+
+```json
+{
+  "result": {
+    "z": 2.5
+  }
+}
+```
+
+| Command | Does | Options |
+| --- | --- | --- |
+| `bcloud look` | What the tool [`look`](agent/README.md#look) does. Writes the JPEG to a file and prints its path as `image`: open that file to see the scene | `--mode viewport` or `render` (default `render`); `--output FILE` (default: a new file in `blendercloud-looks/` in the temporary directory, named after the mode and the time) |
+| `bcloud python` | What the tool [`run_python`](#run_python) does. Prints `result` | The Python once: `-c CODE`, or a file, or `-` to read it from the standard input |
+
+- **Which Blender.** As for the tools: the Blender that listens on the machine, or the workstation `BLENDERCLOUD_WORKSTATION` names.
+- **Errors** are one line on stderr and exit 1, as for the other commands. Code that raises prints Blender's traceback after `bcloud python:`. When no Blender listens on the machine, `look`, `python` and `snapshot` add that `bcloud up` starts one on Modal, which costs money while it runs. When the named workstation has ended, they say how to start it and that what was open in it is gone.
+- **`bcloud python` can do whatever Blender's Python can,** like the tool. Nothing asks before it runs: whoever types the command is the one who decided.
+- **Same code as the tools.** Each command calls the function its tool calls, `operations.look` and `operations.run_python`.
 
 ### The Blender of a workstation as the Blender of `bcloud mcp`
 

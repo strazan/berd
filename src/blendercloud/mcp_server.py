@@ -9,16 +9,10 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP, Image
 from mcp.types import Tool, ToolAnnotations
-from modal.exception import AuthError
 
 from blendercloud import operations, workstation_tools
 from blendercloud.backends.backend_choice import backend_for
-from blendercloud.core.live_blender import (
-    NOTHING_LISTENS,
-    BlenderUnreachableError,
-)
 from blendercloud.core.look import Mode
-from blendercloud.core.modal_sign_in import not_signed_in
 from blendercloud.core.snapshot import PreflightError
 from blendercloud.core.storage_setting import chosen_storage
 from blendercloud.operations import (
@@ -26,9 +20,7 @@ from blendercloud.operations import (
     DEFAULT_PREVIEW_SIZE,
     MAX_WAIT_SECONDS,
     PREVIEW_SIZES,
-    OperationError,
 )
-from blendercloud.workstation_blender import NO_WORKSTATION
 
 LOOK_DESCRIPTION = (
     "Image of the scene that is open in Blender. Changes nothing in the scene.\n"
@@ -141,22 +133,9 @@ def on_a_thread[**P, T](work: Callable[P, T]) -> Callable[P, Awaitable[T]]:
     return tool
 
 
-def with_a_way_to_a_blender[**P, T](work: Callable[P, T]) -> Callable[P, T]:
-    @functools.wraps(work)
-    def tool(*arguments: P.args, **options: P.kwargs) -> T:
-        try:
-            return work(*arguments, **options)
-        except AuthError as error:
-            raise OperationError(not_signed_in(error)) from error
-        except BlenderUnreachableError as error:
-            told = str(error)
-            if told.startswith(NOTHING_LISTENS):
-                raise OperationError(told + NO_BLENDER_ON_THIS_MACHINE) from error
-            if told.startswith(NO_WORKSTATION):
-                raise OperationError(told + NO_WORKSTATION_ANY_MORE) from error
-            raise
-
-    return tool
+with_a_way_to_a_blender = operations.naming_a_way_to_a_blender(
+    NO_BLENDER_ON_THIS_MACHINE, NO_WORKSTATION_ANY_MORE
+)
 
 
 @server.tool(description=LOOK_DESCRIPTION, annotations=READS)

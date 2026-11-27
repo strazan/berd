@@ -83,7 +83,7 @@ Not covered, so compiled inside the look: OSL shaders; with OptiX, hair and poin
 
 ### How it reaches Blender
 
-`bcloud mcp` runs on the machine Blender runs on, as the same user. It sends its own code straight to the socket of the MCP add-on in Blender and reads the image file Blender writes. No Blender MCP server is involved, so `look` works with or without one running.
+`bcloud mcp` runs on the machine Blender runs on, as the same user. It sends its own code straight to the socket of the MCP add-on in Blender and reads the image file Blender writes. The one exception is a [workstation on Modal](../README.md#a-workstation-from-the-tools): there Blender runs on Modal, `bcloud mcp` stays on the machine of the agent, and each call goes to that Blender through Modal. No Blender MCP server is involved, so `look` works with or without one running.
 
 It works with three add-ons, and nothing has to be set to say which one Blender has:
 
@@ -111,14 +111,13 @@ It works with three add-ons, and nothing has to be set to say which one Blender 
 
 [`bcloud setup`](../README.md#setting-up-a-machine) does everything in this section, and installs the add-on, the rule and the skills as well. By hand it goes like this.
 
-Install `bcloud` from a checkout of this repository:
+Install `bcloud` as [Installing](../README.md#installing) says. Then:
 
 ```bash
-uv tool install .
 uv tool dir --bin
 ```
 
-The second command prints the folder that now holds `bcloud`. Use the full path in the configuration: an app that is not started from a shell does not search the shell's `PATH`.
+It prints the folder that now holds `bcloud`. Use the full path in the configuration: an app that is not started from a shell does not search the shell's `PATH`.
 
 Cursor (`~/.cursor/mcp.json`) and Claude Desktop (`claude_desktop_config.json`) take the same block:
 
@@ -147,9 +146,19 @@ That block is for a Blender on the same machine as the AI client. For a Blender 
 
 ## Render tools
 
-`bcloud mcp` also has the tools that take the open scene to a video: `save_snapshot`, `submit_render`, `job_status`, `fetch_preview_frame`, `fetch_video` and `cancel_job`. [As MCP tools](../README.md#as-mcp-tools) describes them. The fast-preview rule names `submit_render` as the way to render final frames.
+`bcloud mcp` has ten tools. Next to `look` there are:
 
-`submit_render` starts Blender and ffmpeg on the machine the server runs on. It finds the Blender that [`bcloud blender install`](../README.md#installing-blender) installed without a setting. An app that is not started from a shell does not search the shell's `PATH` for any other Blender, or for ffmpeg. When `submit_render` reports that one was not found, or to render with another Blender than the installed one, name them in the entry of the server:
+| Tools | For |
+| --- | --- |
+| `save_snapshot`, `submit_render`, `job_status`, `fetch_preview_frame`, `fetch_video`, `cancel_job` | Taking the open scene to a video. [As MCP tools](../README.md#as-mcp-tools) describes them |
+| [`run_python`](../README.md#run_python) | Changing the scene |
+| `start_workstation`, `stop_workstation` | A Blender on Modal, for a machine that has none to open. See [A workstation from the tools](../README.md#a-workstation-from-the-tools) |
+
+The fast-preview rule names `submit_render` as the way to render final frames.
+
+Where `submit_render` renders is decided by the storage of the server: see [Where a job renders](../README.md#where-a-job-renders). With a Modal token and no storage setting the job renders on Modal, and the machine needs neither Blender nor ffmpeg for it. The rest of this section is for a job that renders on the machine the server runs on.
+
+There `submit_render` starts Blender and ffmpeg on that machine. It finds the Blender that [`bcloud blender install`](../README.md#installing-blender) installed without a setting. An app that is not started from a shell does not search the shell's `PATH` for any other Blender, or for ffmpeg. When `submit_render` reports that one was not found, or to render with another Blender than the installed one, name them in the entry of the server:
 
 ```json
 {
@@ -264,7 +273,7 @@ Wrote /Users/alice/.cursor/mcp.json
 Wrote /Users/alice/Library/Application Support/Claude/claude_desktop_config.json
 Registered blender and blendercloud with Claude Code
 blender answers over SSH with 26 tools
-blendercloud answers over SSH with 7 tools
+blendercloud answers over SSH with 10 tools
 ```
 
 `ws-alice` is the host name or the IP address of the Blender host.
