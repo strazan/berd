@@ -1,5 +1,6 @@
 import os
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,8 @@ import pytest
 from blendercloud.backends.base import job_status
 from blendercloud.backends.job_process import (
     CANCEL,
+    RESULT,
+    Cancel,
     JobCancelledError,
     cancel_job,
     claim,
@@ -26,6 +29,7 @@ from blendercloud.core.job import (
     video_key,
 )
 from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.storage import ObjectNotFoundError, StoredObject
 
 NO_FFMPEG = "ffmpeg-must-not-start"
 SPEC = JobSpec(
@@ -47,6 +51,28 @@ class RecordsWrites(LocalFolderStorage):
         super().put(key, data)
 
 
+class RecordsRequests(LocalFolderStorage):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.asked: list[str] = []
+
+    def list(self, prefix: str = "") -> Sequence[StoredObject]:
+        self.asked.append(f"list {prefix}")
+        return super().list(prefix)
+
+    def get(self, key: str) -> bytes:
+        self.asked.append(f"get {key}")
+        return super().get(key)
+
+    def create(self, key: str, data: bytes) -> None:
+        self.asked.append(f"create {key}")
+        super().create(key, data)
+
+    def put(self, key: str, data: bytes) -> None:
+        self.asked.append(f"put {key}")
+        super().put(key, data)
+
+
 def runs_out_of_disk_space() -> str:
     raise OSError("No space left on device")
 
@@ -58,6 +84,11 @@ def sees_the_cancel() -> str:
 @pytest.fixture
 def storage(tmp_path: Path) -> RecordsWrites:
     return RecordsWrites(tmp_path / "storage")
+
+
+@pytest.fixture
+def requests(tmp_path: Path) -> RecordsRequests:
+    return RecordsRequests(tmp_path / "storage")
 
 
 def test_job_whose_work_stops_with_an_unexpected_error_fails_with_the_error_and_its_type(
@@ -152,3 +183,92 @@ def test_cancel_that_stopped_after_its_claim_is_finished_also_when_a_video_came_
     cancel_job(storage, job_id)
 
     assert job_status(storage, job_id) == JobStatus(JobState.CANCELLED, 0, 2)
+
+
+def test_cancel_of_a_job_that_renders_asks_the_storage_three_times(
+    requests: RecordsRequests,
+) -> None:
+    job_id = open_job(requests, SPEC)
+    requests.asked.clear()
+
+    told = cancel_job(requests, job_id)
+
+    assert told is Cancel.CANCELLED
+    assert requests.asked == [
+        f"list jobs/{job_id}/",
+        f"create {claim_key(job_id)}",
+        f"put {cancel_key(job_id)}",
+    ]
+    assert job_status(requests, job_id) == JobStatus(JobState.CANCELLED, 0, 2)
+
+
+def test_cancel_of_a_cancelled_job_asks_the_storage_twice_and_tells_whether_it_is_closed(
+    requests: RecordsRequests,
+) -> None:
+    job_id = open_job(requests, SPEC)
+    cancel_job(requests, job_id)
+    requests.asked.clear()
+
+    assert cancel_job(requests, job_id) is Cancel.CANCELLED
+    requests.put(closed_key(job_id), b"")
+    requests.asked.clear()
+    assert cancel_job(requests, job_id) is Cancel.CLOSED
+
+    assert requests.asked == [f"list jobs/{job_id}/", f"get {claim_key(job_id)}"]
+
+
+@pytest.mark.parametrize("with_a_video", [False, True], ids=["failed", "done"])
+def test_cancel_of_a_job_that_has_its_result_asks_the_storage_twice_and_leaves_it_alone(
+    requests: RecordsRequests, with_a_video: bool
+) -> None:
+    job_id = open_job(requests, SPEC)
+    assert claim(requests, job_id, RESULT)
+    if with_a_video:
+        requests.put(video_key(job_id), b"the video")
+    before = [stored.key for stored in requests.list()]
+    requests.asked.clear()
+
+    told = cancel_job(requests, job_id)
+
+    assert told is Cancel.LEFT_ALONE
+    assert requests.asked == [f"list jobs/{job_id}/", f"get {claim_key(job_id)}"]
+    assert [stored.key for stored in requests.list()] == before
+
+
+def test_cancel_of_a_job_that_no_backend_opened_asks_the_storage_once_and_leaves_it_alone(
+    requests: RecordsRequests,
+) -> None:
+    job_id = open_job(requests, SPEC)
+    requests.delete(f"jobs/{job_id}/open")
+    requests.asked.clear()
+
+    told = cancel_job(requests, job_id)
+
+    assert told is Cancel.LEFT_ALONE
+    assert requests.asked == [f"list jobs/{job_id}/"]
+
+
+def test_cancel_that_stopped_after_its_claim_marks_the_job_without_claiming_again(
+    requests: RecordsRequests,
+) -> None:
+    job_id = open_job(requests, SPEC)
+    assert claim(requests, job_id, CANCEL)
+    requests.asked.clear()
+
+    told = cancel_job(requests, job_id)
+
+    assert told is Cancel.CANCELLED
+    assert requests.asked == [
+        f"list jobs/{job_id}/",
+        f"get {claim_key(job_id)}",
+        f"put {cancel_key(job_id)}",
+    ]
+
+
+def test_cancel_of_a_job_that_is_not_there_asks_the_storage_once_and_says_so(
+    requests: RecordsRequests,
+) -> None:
+    with pytest.raises(ObjectNotFoundError, match="No object at 'jobs/5c07d2e9a1b4/"):
+        cancel_job(requests, "5c07d2e9a1b4")
+
+    assert requests.asked == ["list jobs/5c07d2e9a1b4/"]
