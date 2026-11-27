@@ -63,6 +63,22 @@ def test_watch_stops_the_work_of_a_job_that_was_ended_from_outside(
         watch.look()
 
 
+@pytest.mark.parametrize("ending", [CANCEL, RESULT])
+def test_watch_says_whether_it_sees_the_end_without_stopping_the_one_who_asks(
+    storage: CountsReads, ending: bytes
+) -> None:
+    job_id = open_job(storage, SPEC)
+    clock = Clock()
+    watch = EndWatch(storage, job_id, clock)
+
+    assert not watch.sees_the_end()
+    assert claim(storage, job_id, ending)
+    assert not watch.sees_the_end()
+    clock.now += WATCH_SECONDS
+    assert watch.sees_the_end()
+    assert len(storage.read) == 2
+
+
 def test_watch_reads_storage_once_in_five_seconds_however_often_it_is_asked(
     storage: CountsReads,
 ) -> None:
