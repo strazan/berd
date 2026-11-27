@@ -2,12 +2,15 @@ import asyncio
 import contextlib
 import json
 import os
+import shutil
 import signal
 import stat
 import subprocess
 import sys
 import tarfile
+import threading
 import time
+import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -15,13 +18,18 @@ from typing import Any
 
 import modal
 import pytest
+from google.protobuf.empty_pb2 import Empty
+from grpclib import GRPCError, Status
+from grpclib.const import Cardinality, Handler
+from grpclib.server import Server, Stream
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import ImageContent
 from modal.exception import AuthError
+from modal_proto import api_pb2
 
 from blendercloud import blender_addon, blender_executable, modal_token, setup
-from blendercloud.ai_clients import claude_desktop_config
+from blendercloud.ai_clients import backed_up, claude_desktop_config
 from blendercloud.blender_executable import executable_of, pinned_build
 from blendercloud.cli import main
 from blendercloud.core.blender_lock import PinnedBlender
@@ -30,7 +38,8 @@ from blendercloud.core.live_blender import (
     BlenderUnreachableError,
     LiveBlender,
 )
-from blendercloud.setup import Token
+from blendercloud.modal_token import NOT_KEPT, OTHER, SAME
+from blendercloud.setup import Kept, Stored, Token
 
 BCLOUD = Path(sys.executable).with_name("bcloud")
 SETUP_SECONDS = 120
@@ -46,6 +55,33 @@ IN_THE_ENVIRONMENT = Token(
 IN_THE_CONFIG = Token(where="Modal's config /home/alice/.modal.toml", accepted=True)
 NO_TOKEN = Token(where=None)
 SIGN_IN_FIX = "`bcloud setup` in a terminal signs in to Modal with the browser"
+ACCEPTED = (
+    "token from the environment (MODAL_TOKEN_ID and MODAL_TOKEN_SECRET), "
+    "accepted by Modal."
+)
+MODALS_CONFIG = "/home/alice/.modal.toml"
+STORE_STEP = "`bcloud setup --store-token`"
+ONLY_IN_THE_ENVIRONMENT = (
+    f"{ACCEPTED} It is only in the environment: an AI client that does not pass "
+    "its environment on to its MCP servers has no token then. "
+    f"{STORE_STEP} stores it in Modal's config, where every client finds it."
+)
+IN_BOTH = (
+    f"{ACCEPTED} Modal's config {{path}} holds it too, so the MCP servers of every "
+    "AI client find it."
+)
+NOT_IN_THE_CONFIG = Kept(NOT_KEPT, MODALS_CONFIG)
+SAME_IN_THE_CONFIG = Kept(SAME, MODALS_CONFIG)
+STORED = Stored(path=MODALS_CONFIG, changed=True)
+TOKEN_ID = "ak-of-the-stand-in"
+TOKEN_SECRET = "as-of-the-stand-in"
+EARLIER_CONFIG = """[earlier]
+token_id = "ak-of-an-earlier-workspace"
+token_secret = "as-of-an-earlier-workspace"
+active = true
+"""
+MODAL_SERVICE = "/modal.client.ModalClient/"
+REAL_MODAL_STEPS = (setup.token_state, setup.kept_for_clients, setup.store_token)
 THEIR_CONFIG = {
     "theme": "dark",
     "mcpServers": {
@@ -136,9 +172,22 @@ class Modal:
     after_sign_in: Token | None = None
     terminal: bool = False
     sign_ins: int = 0
+    kept: Kept = NOT_IN_THE_CONFIG
+    stores: Stored = STORED
+    kept_once_stored: Kept = SAME_IN_THE_CONFIG
+    stored: int = 0
 
     def token_state(self) -> Token:
         return self.token
+
+    def kept_for_clients(self) -> Kept:
+        return self.kept
+
+    def store_token(self) -> Stored:
+        self.stored += 1
+        if self.stores.problem is None:
+            self.kept = self.kept_once_stored
+        return self.stores
 
     def sign_in(self) -> bool:
         self.sign_ins += 1
@@ -215,6 +264,8 @@ def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machine:
         monkeypatch.delenv(name, raising=False)
     faked = Modal()
     monkeypatch.setattr(setup, "token_state", faked.token_state)
+    monkeypatch.setattr(setup, "kept_for_clients", faked.kept_for_clients)
+    monkeypatch.setattr(setup, "store_token", faked.store_token)
     monkeypatch.setattr(setup, "sign_in", faked.sign_in)
     monkeypatch.setattr(setup, "at_a_terminal", faked.at_a_terminal)
     monkeypatch.setattr(setup, "MAC_APP_FOLDERS", (Path("~/Applications"),))
@@ -222,8 +273,8 @@ def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machine:
     return Machine(home, tools, settings, faked, program(installed, BLENDER))
 
 
-def bcloud_setup() -> int:
-    return main(["setup"])
+def bcloud_setup(*options: str) -> int:
+    return main(["setup", *options])
 
 
 def servers_in(config: Path) -> dict[str, Any]:
@@ -254,6 +305,7 @@ def test_setup_with_a_token_in_the_environment_sets_everything_up_and_asks_nothi
 
     output = capsys.readouterr().out
     assert machine.modal.sign_ins == 0
+    assert machine.modal.stored == 0
     assert servers_in(machine.cursor_config) == {"blendercloud": SERVER}
     assert servers_in(machine.desktop_config) == {"blendercloud": SERVER}
     assert (machine.home / ".cursor/skills/render-flow/SKILL.md").is_file()
@@ -270,14 +322,7 @@ def test_setup_with_a_token_in_the_environment_sets_everything_up_and_asks_nothi
         "Skipped Claude Code: no claude on PATH\n"
     )
     assert check_of(output) == {
-        "Modal": (
-            "ok",
-            "token from the environment (MODAL_TOKEN_ID and MODAL_TOKEN_SECRET), "
-            "accepted by Modal. An AI client that does not pass its environment on "
-            "to its MCP servers has no token then. Without the variables, "
-            f"{SIGN_IN_FIX} and keeps the token in Modal's config, where every "
-            "client finds it.",
-        ),
+        "Modal": ("ok", ONLY_IN_THE_ENVIRONMENT),
         "Blender": ("ok", f"5.2.5, {machine.blender}"),
         "Blender add-on": ("ok", f"enabled, in {machine.addon}"),
         "MCP server": ("ok", f"{BCLOUD} mcp answers with 8 tools"),
@@ -355,7 +400,7 @@ def test_without_a_terminal_nobody_is_asked_to_sign_in_and_the_rest_is_set_up(
     assert check_of(output)["Modal"] == (
         "missing",
         f"No Modal token on this machine. {SIGN_IN_FIX}. An agent sets "
-        "MODAL_TOKEN_ID and MODAL_TOKEN_SECRET.",
+        f"MODAL_TOKEN_ID and MODAL_TOKEN_SECRET and runs {STORE_STEP}.",
     )
     assert servers_in(machine.cursor_config) == {"blendercloud": SERVER}
     assert {state for state, _ in check_of(output).values()} == {
@@ -436,6 +481,168 @@ def test_token_that_modal_could_not_be_asked_about_is_unchecked_and_fails_nothin
     )
 
 
+def test_store_token_stores_the_token_of_the_environment_and_says_where(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert bcloud_setup("--store-token") == 0
+
+    output = capsys.readouterr().out
+    assert machine.modal.stored == 1
+    assert output.splitlines()[:2] == [
+        "Using the Modal token from the environment "
+        "(MODAL_TOKEN_ID and MODAL_TOKEN_SECRET)",
+        f"Stored the Modal token of the environment in {MODALS_CONFIG}",
+    ]
+    assert check_of(output)["Modal"] == ("ok", IN_BOTH.format(path=MODALS_CONFIG))
+
+
+def test_store_token_names_the_copy_of_modals_config_it_changed(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    copy = f"{MODALS_CONFIG}.before-bcloud-20261127-160000-000001"
+    machine.modal.stores = replace(machine.modal.stores, backup=copy)
+
+    assert bcloud_setup("--store-token") == 0
+
+    assert capsys.readouterr().out.splitlines()[1:3] == [
+        f"Backed up {MODALS_CONFIG} as {copy}",
+        f"Stored the Modal token of the environment in {MODALS_CONFIG}",
+    ]
+
+
+@pytest.mark.parametrize("options", [[], ["--store-token"]])
+def test_token_that_modals_config_holds_already_is_ok_and_stored_no_second_time(
+    machine: Machine, capsys: pytest.CaptureFixture[str], options: list[str]
+) -> None:
+    machine.modal.kept = SAME_IN_THE_CONFIG
+    machine.modal.stores = Stored(path=MODALS_CONFIG)
+
+    assert bcloud_setup(*options) == 0
+
+    output = capsys.readouterr().out
+    assert machine.modal.stored == len(options)
+    assert (f"Unchanged {MODALS_CONFIG}\n" in output) == bool(options)
+    assert "Stored" not in output
+    assert check_of(output)["Modal"] == ("ok", IN_BOTH.format(path=MODALS_CONFIG))
+
+
+def test_another_token_in_modals_config_is_named_with_the_step_that_replaces_it(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.modal.kept = Kept(OTHER, MODALS_CONFIG)
+
+    assert bcloud_setup() == 0
+
+    assert machine.modal.stored == 0
+    assert check_of(capsys.readouterr().out)["Modal"] == (
+        "ok",
+        f"{ACCEPTED} Modal's config {MODALS_CONFIG} holds another token, and an AI "
+        "client that does not pass its environment on to its MCP servers gives "
+        f"them that one. {STORE_STEP} stores the token of the environment there.",
+    )
+
+
+def test_token_that_could_not_be_stored_is_missing_and_the_rest_is_set_up(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.modal.stores = Stored(
+        path=MODALS_CONFIG, problem="[Errno 13] Permission denied"
+    )
+
+    assert bcloud_setup("--store-token") == 1
+
+    check = check_of(capsys.readouterr().out)
+    assert check["Modal"] == (
+        "missing",
+        f"{ACCEPTED} It was not stored in Modal's config: [Errno 13] Permission "
+        "denied. Then: bcloud setup --store-token",
+    )
+    assert check["Cursor"][0] == "ok"
+
+
+@pytest.mark.parametrize(
+    ("token", "state", "detail"),
+    [
+        (
+            replace(IN_THE_ENVIRONMENT, accepted=None, problem="No answer."),
+            "missing",
+            "token from the environment (MODAL_TOKEN_ID and MODAL_TOKEN_SECRET). "
+            "Modal did not say whether it accepts it: No answer. So it was not "
+            "stored in Modal's config. Then: bcloud setup --store-token",
+        ),
+        (
+            replace(IN_THE_ENVIRONMENT, accepted=False, problem="Token not found"),
+            "missing",
+            "Modal refuses the token from the environment (MODAL_TOKEN_ID and "
+            "MODAL_TOKEN_SECRET): Token not found. Set a token Modal accepts in "
+            "the variables, or unset them.",
+        ),
+        (
+            NO_TOKEN,
+            "missing",
+            f"No Modal token on this machine. {SIGN_IN_FIX}. An agent sets "
+            f"MODAL_TOKEN_ID and MODAL_TOKEN_SECRET and runs {STORE_STEP}.",
+        ),
+        (
+            IN_THE_CONFIG,
+            "ok",
+            "token from Modal's config /home/alice/.modal.toml, accepted by Modal.",
+        ),
+    ],
+)
+def test_store_token_stores_nothing_but_a_token_of_the_environment_modal_accepts(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    token: Token,
+    state: str,
+    detail: str,
+) -> None:
+    machine.modal.token = token
+
+    bcloud_setup("--store-token")
+
+    assert machine.modal.stored == 0
+    assert machine.modal.sign_ins == 0
+    assert check_of(capsys.readouterr().out)["Modal"] == (state, detail)
+
+
+@pytest.mark.parametrize(
+    ("only_in_the_shell", "reason"),
+    [
+        (
+            ["MODAL_CONFIG_PATH"],
+            f": MODAL_CONFIG_PATH is set here. Unset it and run {STORE_STEP} again.",
+        ),
+        (
+            ["MODAL_CONFIG_PATH", "MODAL_PROFILE"],
+            ": MODAL_CONFIG_PATH and MODAL_PROFILE are set here. Unset them and run "
+            f"{STORE_STEP} again.",
+        ),
+        ([], "."),
+    ],
+)
+def test_token_stored_where_a_client_does_not_look_is_missing_with_the_reason(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    only_in_the_shell: list[str],
+    reason: str,
+) -> None:
+    monkeypatch.delenv("MODAL_CONFIG_PATH")
+    for name in only_in_the_shell:
+        monkeypatch.setenv(name, "studio")
+    machine.modal.stores = Stored(path="/srv/modal.toml", changed=True)
+    machine.modal.kept_once_stored = NOT_IN_THE_CONFIG
+
+    assert bcloud_setup("--store-token") == 1
+
+    assert check_of(capsys.readouterr().out)["Modal"] == (
+        "missing",
+        f"{ACCEPTED} It is stored in /srv/modal.toml, but a program that does not "
+        f"get the environment of this shell does not find it there{reason}",
+    )
+
+
 def test_other_servers_and_settings_of_a_client_stay_and_the_file_is_backed_up(
     machine: Machine, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -457,6 +664,31 @@ def test_other_servers_and_settings_of_a_client_stay_and_the_file_is_backed_up(
     assert stat.S_IMODE(machine.cursor_config.stat().st_mode) == 0o640
     assert f"Backed up {machine.cursor_config} as {backup}\n" in capsys.readouterr().out
     assert backups_of(machine.desktop_config) == []
+
+
+def test_copy_of_a_file_is_readable_by_its_owner_alone_until_it_has_the_files_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "config.json"
+    config.write_text('{"key": "kept to its owner"}')
+    config.chmod(0o640)
+    modes_before = []
+    copystat = shutil.copystat
+
+    def copy_the_mode(source: Path, copy: Path) -> None:
+        modes_before.append(stat.S_IMODE(copy.stat().st_mode))
+        copystat(source, copy)
+
+    monkeypatch.setattr(shutil, "copystat", copy_the_mode)
+    before = os.umask(0)
+    try:
+        backup = backed_up(config)
+    finally:
+        os.umask(before)
+
+    assert modes_before == [0o600]
+    assert stat.S_IMODE(backup.stat().st_mode) == 0o640
+    assert backup.read_text() == '{"key": "kept to its owner"}'
 
 
 def test_variables_someone_gave_the_server_stay_and_the_two_of_setup_are_set_anew(
@@ -808,6 +1040,348 @@ def test_bcloud_setup_as_a_program_registers_the_path_it_was_started_by(
     )
 
 
+class ModalStandIn:
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+        self.fails: set[str] = set()
+
+    def answer(self, name: str, reply: Any) -> Handler:
+        async def handle(stream: Stream) -> None:
+            await stream.recv_message()
+            self.asked.append(name)
+            if name in self.fails:
+                raise GRPCError(Status.FAILED_PRECONDITION, "The workspace is closed")
+            sent = stream.metadata
+            token = (sent.get("x-modal-token-id"), sent.get("x-modal-token-secret"))
+            if token != (TOKEN_ID, TOKEN_SECRET):
+                raise GRPCError(Status.UNAUTHENTICATED, "Token not found")
+            await stream.send_message(reply)
+
+        return Handler(handle, Cardinality.UNARY_UNARY, Empty, type(reply))
+
+    def __mapping__(self) -> dict[str, Handler]:
+        replies = {
+            "ClientHello": api_pb2.ClientHelloResponse(),
+            "WorkspaceNameLookup": api_pb2.WorkspaceNameLookupResponse(
+                username="studio"
+            ),
+        }
+        return {
+            f"{MODAL_SERVICE}{name}": self.answer(name, reply)
+            for name, reply in replies.items()
+        }
+
+
+@pytest.fixture
+def modal_itself(
+    machine: Machine, unused_port: int, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[ModalStandIn]:
+    """A stand-in for Modal's service on this machine, and the real steps of setup.
+
+    It accepts one token, which is in the environment, and knows the two requests
+    that checking and storing a token make.
+    """
+    stand_in = ModalStandIn()
+    serving = threading.Event()
+    ends: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
+
+    async def serve() -> None:
+        server = Server([stand_in])
+        await server.start("127.0.0.1", unused_port)
+        end = asyncio.Event()
+        ends.append((asyncio.get_running_loop(), end))
+        serving.set()
+        await end.wait()
+        server.close()
+        await server.wait_closed()
+
+    thread = threading.Thread(target=lambda: asyncio.run(serve()), daemon=True)
+    thread.start()
+    assert serving.wait(timeout=30)
+    monkeypatch.setenv("MODAL_SERVER_URL", f"http://127.0.0.1:{unused_port}")
+    monkeypatch.setenv("MODAL_TOKEN_ID", TOKEN_ID)
+    monkeypatch.setenv("MODAL_TOKEN_SECRET", TOKEN_SECRET)
+    monkeypatch.delenv("MODAL_CONFIG_PATH")
+    monkeypatch.delenv("MODAL_PROFILE", raising=False)
+    for real in REAL_MODAL_STEPS:
+        monkeypatch.setattr(setup, real.__name__, real)
+    try:
+        yield stand_in
+    finally:
+        loop, end = ends[0]
+        loop.call_soon_threadsafe(end.set)
+        thread.join(timeout=30)
+
+
+def modal_token_program(
+    *mode: str, environment: dict[str, str] | None = None
+) -> dict[str, Any]:
+    done = subprocess.run(
+        [sys.executable, "-m", "blendercloud.modal_token", *mode],
+        env=environment,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=SETUP_SECONDS,
+    )
+    assert done.returncode == 0, done.stderr
+    assert TOKEN_ID not in done.stdout + done.stderr
+    assert TOKEN_SECRET not in done.stdout + done.stderr
+    return json.loads(done.stdout.splitlines()[-1])
+
+
+def as_a_client_that_passes_nothing_on(machine: Machine) -> dict[str, str]:
+    return {"HOME": str(machine.home), "PATH": os.environ["PATH"]}
+
+
+def files_that_name_the_token(machine: Machine) -> list[Path]:
+    return [
+        path
+        for path in sorted(machine.home.rglob("*"))
+        if path.is_file()
+        and (
+            TOKEN_ID.encode() in path.read_bytes()
+            or TOKEN_SECRET.encode() in path.read_bytes()
+        )
+    ]
+
+
+def test_store_token_has_modal_write_the_token_where_every_client_finds_it(
+    machine: Machine,
+    modal_itself: ModalStandIn,
+    capfd: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    modals_config = machine.home / ".modal.toml"
+    started: list[list[str]] = []
+    run = subprocess.run
+
+    def run_and_note(command: list[Any], **options: Any) -> Any:
+        started.append([str(part) for part in command])
+        return run(command, **options)
+
+    monkeypatch.setattr(subprocess, "run", run_and_note)
+
+    assert bcloud_setup("--store-token") == 0
+
+    shown = capfd.readouterr()
+    assert [sys.executable, "-m", "blendercloud.modal_token", "store"] in started
+    assert not [
+        command
+        for command in started
+        if TOKEN_ID in " ".join(command) or TOKEN_SECRET in " ".join(command)
+    ]
+    assert TOKEN_ID not in shown.out + shown.err
+    assert TOKEN_SECRET not in shown.out + shown.err
+    assert (
+        f"Stored the Modal token of the environment in {modals_config}\n" in shown.out
+    )
+    assert check_of(shown.out)["Modal"] == ("ok", IN_BOTH.format(path=modals_config))
+    assert tomllib.loads(modals_config.read_text()) == {
+        "studio": {
+            "token_id": TOKEN_ID,
+            "token_secret": TOKEN_SECRET,
+            "server_url": os.environ["MODAL_SERVER_URL"],
+            "active": True,
+        }
+    }
+    assert stat.S_IMODE(modals_config.stat().st_mode) == 0o600
+    assert files_that_name_the_token(machine) == [modals_config]
+    assert backups_of(modals_config) == []
+    bare = as_a_client_that_passes_nothing_on(machine)
+    assert modal_token_program(environment=bare) == {
+        "where": f"Modal's config {modals_config}",
+        "from_environment": False,
+        "accepted": True,
+        "problem": None,
+    }
+
+
+def test_without_store_token_nothing_is_stored_and_the_check_names_the_step(
+    machine: Machine, modal_itself: ModalStandIn, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert bcloud_setup() == 0
+
+    assert check_of(capsys.readouterr().out)["Modal"] == ("ok", ONLY_IN_THE_ENVIRONMENT)
+    assert not (machine.home / ".modal.toml").exists()
+    assert files_that_name_the_token(machine) == []
+    assert modal_itself.asked == ["ClientHello"]
+    bare = as_a_client_that_passes_nothing_on(machine)
+    assert modal_token_program(environment=bare) == {
+        "where": None,
+        "from_environment": False,
+    }
+
+
+def test_second_store_token_changes_nothing(
+    machine: Machine, modal_itself: ModalStandIn, capsys: pytest.CaptureFixture[str]
+) -> None:
+    modals_config = machine.home / ".modal.toml"
+    bcloud_setup("--store-token")
+    before = machine.files()
+    capsys.readouterr()
+    modal_itself.asked.clear()
+
+    assert bcloud_setup("--store-token") == 0
+
+    output = capsys.readouterr().out
+    assert machine.files() == before
+    assert f"Unchanged {modals_config}\n" in output
+    assert check_of(output)["Modal"] == ("ok", IN_BOTH.format(path=modals_config))
+    assert modal_itself.asked == ["ClientHello"]
+
+
+def test_modals_config_with_another_token_is_copied_aside_and_keeps_that_token(
+    machine: Machine, modal_itself: ModalStandIn, capsys: pytest.CaptureFixture[str]
+) -> None:
+    modals_config = machine.home / ".modal.toml"
+    modals_config.write_text(EARLIER_CONFIG)
+    modals_config.chmod(0o640)
+
+    assert bcloud_setup() == 0
+    unasked = check_of(capsys.readouterr().out)["Modal"][1]
+    assert modals_config.read_text() == EARLIER_CONFIG
+    assert bcloud_setup("--store-token") == 0
+
+    output = capsys.readouterr().out
+    [backup] = backups_of(modals_config)
+    profiles = tomllib.loads(modals_config.read_text())
+    assert f"Modal's config {modals_config} holds another token" in unasked
+    assert output.splitlines()[1:3] == [
+        f"Backed up {modals_config} as {backup}",
+        f"Stored the Modal token of the environment in {modals_config}",
+    ]
+    assert backup.read_text() == EARLIER_CONFIG
+    assert stat.S_IMODE(backup.stat().st_mode) == 0o640
+    assert stat.S_IMODE(modals_config.stat().st_mode) == 0o640
+    assert profiles["earlier"] == {
+        "token_id": "ak-of-an-earlier-workspace",
+        "token_secret": "as-of-an-earlier-workspace",
+    }
+    assert profiles["studio"]["token_id"] == TOKEN_ID
+    assert profiles["studio"]["active"] is True
+    assert check_of(output)["Modal"] == ("ok", IN_BOTH.format(path=modals_config))
+
+
+def test_earlier_token_of_the_same_workspace_is_replaced_and_not_deleted_at_modal(
+    machine: Machine, modal_itself: ModalStandIn, capsys: pytest.CaptureFixture[str]
+) -> None:
+    modals_config = machine.home / ".modal.toml"
+    earlier = EARLIER_CONFIG.replace("[earlier]", "[studio]")
+    modals_config.write_text(earlier)
+
+    assert bcloud_setup("--store-token") == 0
+
+    [backup] = backups_of(modals_config)
+    assert backup.read_text() == earlier
+    assert tomllib.loads(modals_config.read_text()) == {
+        "studio": {
+            "token_id": TOKEN_ID,
+            "token_secret": TOKEN_SECRET,
+            "server_url": os.environ["MODAL_SERVER_URL"],
+            "active": True,
+        }
+    }
+    assert set(modal_itself.asked) == {"ClientHello", "WorkspaceNameLookup"}
+    assert check_of(capsys.readouterr().out)["Modal"][0] == "ok"
+
+
+def test_token_modal_refuses_is_not_stored(
+    machine: Machine,
+    modal_itself: ModalStandIn,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MODAL_TOKEN_SECRET", "as-of-nobody")
+    modals_config = machine.home / ".modal.toml"
+    modals_config.write_text(EARLIER_CONFIG)
+
+    assert bcloud_setup("--store-token") == 1
+    stored = modal_token_program("store")
+
+    assert check_of(capsys.readouterr().out)["Modal"] == (
+        "missing",
+        "Modal refuses the token from the environment (MODAL_TOKEN_ID and "
+        "MODAL_TOKEN_SECRET): Token not found. Set a token Modal accepts in the "
+        "variables, or unset them.",
+    )
+    assert stored == {
+        "path": str(machine.home / ".modal.toml"),
+        "changed": False,
+        "backup": None,
+        "problem": "Token not found",
+    }
+    assert list(machine.home.glob(".modal*")) == [modals_config]
+    assert modals_config.read_text() == EARLIER_CONFIG
+    assert "WorkspaceNameLookup" not in modal_itself.asked
+
+
+def test_half_a_token_in_the_environment_is_not_stored(
+    machine: Machine, modal_itself: ModalStandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("MODAL_TOKEN_SECRET")
+
+    assert modal_token_program("store") == {
+        "path": str(machine.home / ".modal.toml"),
+        "changed": False,
+        "backup": None,
+        "problem": "MODAL_TOKEN_ID and MODAL_TOKEN_SECRET are not both set.",
+    }
+    assert modal_itself.asked == []
+    assert not (machine.home / ".modal.toml").exists()
+
+
+def test_config_that_cannot_be_written_leaves_nothing_behind(
+    machine: Machine, modal_itself: ModalStandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = machine.home / "read-only"
+    folder.mkdir(mode=0o500)
+    monkeypatch.setenv("MODAL_CONFIG_PATH", str(folder / "modal.toml"))
+
+    stored = modal_token_program("store")
+
+    assert stored["changed"] is False
+    assert "Permission denied" in stored["problem"]
+    assert list(folder.iterdir()) == []
+
+
+def test_storing_that_modal_ends_half_way_leaves_no_empty_config(
+    machine: Machine, modal_itself: ModalStandIn
+) -> None:
+    modal_itself.fails.add("WorkspaceNameLookup")
+
+    stored = modal_token_program("store")
+
+    assert stored == {
+        "path": str(machine.home / ".modal.toml"),
+        "changed": False,
+        "backup": None,
+        "problem": "The workspace is closed",
+    }
+    assert modal_itself.asked[-1] == "WorkspaceNameLookup"
+    assert list(machine.home.glob(".modal*")) == []
+
+
+def test_config_only_this_shell_knows_of_is_no_place_a_client_finds_the_token_in(
+    machine: Machine,
+    modal_itself: ModalStandIn,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    elsewhere = machine.home / "elsewhere.toml"
+    monkeypatch.setenv("MODAL_CONFIG_PATH", str(elsewhere))
+
+    assert bcloud_setup("--store-token") == 1
+
+    assert check_of(capsys.readouterr().out)["Modal"] == (
+        "missing",
+        f"{ACCEPTED} It is stored in {elsewhere}, but a program that does not get "
+        "the environment of this shell does not find it there: MODAL_CONFIG_PATH "
+        f"is set here. Unset it and run {STORE_STEP} again.",
+    )
+    assert tomllib.loads(elsewhere.read_text())["studio"]["token_id"] == TOKEN_ID
+
+
 def test_machine_without_a_token_is_seen_as_such_by_a_new_process() -> None:
     assert setup.token_state() == NO_TOKEN
 
@@ -957,7 +1531,7 @@ def test_what_modal_says_about_the_token_is_passed_on_without_the_token(
     token_in_the_config(monkeypatch)
     modal_answers.answer = answer
 
-    modal_token.main()
+    modal_token.main([])
 
     printed = capsys.readouterr().out
     assert json.loads(printed)["accepted"] is accepted

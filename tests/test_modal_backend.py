@@ -36,6 +36,7 @@ from blendercloud.backends.modal_app import (
 from blendercloud.backends.modal_backend import (
     DEFAULT_MAX_COST,
     DEFAULT_MAX_WORKERS,
+    KEEP_DAYS_VARIABLE,
     MAX_COST_VARIABLE,
     MAX_WORKERS_VARIABLE,
     ModalBackend,
@@ -152,6 +153,7 @@ class ModalStandIn:
         self.spawned: list[tuple[object, ...]] = []
         self.cancelled: list[str] = []
         self.register: dict[str, Storage] = {}
+        self.storages: dict[Storage, float] = {}
         self.never_answers: set[str] = set()
         self.answers_after_all = threading.Event()
 
@@ -225,6 +227,7 @@ class ModalStandIn:
             find_app=self.app,
             deploy=self.deploy,
             open_register=self.open_register,
+            open_storages=lambda: self.storages,
             **{"answer_seconds": PATIENCE, "deploy_seconds": PATIENCE, **settings},
         )
 
@@ -374,6 +377,76 @@ def test_submit_deploys_over_an_app_of_the_same_version_that_was_built_from_othe
     assert on_modal.stamps[APP_NAME][SOURCE_TAG] == THIS_SOURCE
     assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None)]
     assert capsys.readouterr() == ("", DEPLOYING)
+
+
+def a_job_not_ended(on_modal: ModalStandIn, tmp_path: Path) -> str:
+    of_a_colleague = LocalFolderStorage(tmp_path / "storage of a colleague")
+    job_id = open_job(of_a_colleague, job())
+    on_modal.register[job_id] = of_a_colleague
+    return job_id
+
+
+def test_app_built_from_other_source_is_not_deployed_over_while_a_job_on_it_has_not_ended(
+    storage: LocalFolderStorage, tmp_path: Path
+) -> None:
+    on_modal = ModalStandIn.with_app(*PINNED_FOR_MODAL, source=OTHER_SOURCE)
+    rendering = a_job_not_ended(on_modal, tmp_path)
+    backend = on_modal.backend(storage)
+    message = (
+        f"1 job has not ended on the app blendercloud on Modal: {rendering}. The "
+        "app was built from other source than this bcloud, and a deploy over it "
+        "stops every job on it. Wait until they have ended, or stop them and "
+        "replace the app with `bcloud deploy --stop-jobs`. Then submit again."
+    )
+
+    with pytest.raises(CannotRunJobError) as refused:
+        backend.check(job())
+    with pytest.raises(ModalBackendError) as not_submitted:
+        backend.submit(job())
+
+    assert str(refused.value) == str(not_submitted.value) == message
+    assert on_modal.deploys == []
+    assert on_modal.spawned == []
+    assert storage.list() == []
+
+
+def test_app_built_from_other_source_is_deployed_over_once_its_jobs_have_ended(
+    storage: LocalFolderStorage, tmp_path: Path
+) -> None:
+    on_modal = ModalStandIn.with_app(*PINNED_FOR_MODAL, source=OTHER_SOURCE)
+    ended = a_job_not_ended(on_modal, tmp_path)
+    on_modal.register[ended].put(closed_key(ended), b"")
+    backend = on_modal.backend(storage)
+
+    backend.check(job())
+    backend.submit(job())
+
+    assert on_modal.deploys == [APP_NAME]
+
+
+def test_job_not_ended_does_not_keep_a_submit_from_an_app_built_from_this_source(
+    storage: LocalFolderStorage, tmp_path: Path
+) -> None:
+    on_modal = ModalStandIn.with_app(*PINNED_FOR_MODAL)
+    a_job_not_ended(on_modal, tmp_path)
+    backend = on_modal.backend(storage)
+
+    backend.check(job())
+    job_id = backend.submit(job())
+
+    assert on_modal.deploys == []
+    assert on_modal.spawned[-1][:4] == (APP_NAME, JOB_PROCESS, storage, job_id)
+
+
+def test_job_left_in_the_register_does_not_keep_a_submit_from_deploying_where_no_app_is(
+    storage: LocalFolderStorage, tmp_path: Path
+) -> None:
+    on_modal = ModalStandIn()
+    a_job_not_ended(on_modal, tmp_path)
+
+    on_modal.backend(storage).submit(job())
+
+    assert on_modal.deploys == [APP_NAME]
 
 
 def test_submit_deploys_over_an_app_whose_stamp_names_no_source(
@@ -560,6 +633,7 @@ def test_submit_starts_the_job_process_of_the_app_and_keeps_its_call(
     assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None)]
     assert storage.get(call_key(job_id)) == CALL_ID.encode()
     assert on_modal.register == {job_id: storage}
+    assert on_modal.storages == {storage: 30}
     assert backend.status(job_id) == job_status(storage, job_id)
     assert backend.status(job_id).state is JobState.RENDERING
 
@@ -611,6 +685,26 @@ def test_limit_that_is_none_is_refused_before_anything_is_written(
     assert on_modal.spawned == []
 
 
+def test_storage_of_a_job_is_registered_with_the_days_its_jobs_are_kept(
+    storage: LocalFolderStorage, on_modal: ModalStandIn
+) -> None:
+    on_modal.backend(storage, keep_days=7).submit(job())
+
+    assert on_modal.storages == {storage: 7}
+
+
+def test_days_to_keep_jobs_come_from_what_is_given_then_the_variable_then_30(
+    storage: LocalFolderStorage,
+) -> None:
+    variable = {KEEP_DAYS_VARIABLE: "7"}
+
+    assert modal_backend(storage, environment={}).keep_days == 30
+    assert modal_backend(storage, environment=variable).keep_days == 7
+    assert modal_backend(storage, keep_days=2, environment=variable).keep_days == 2
+    with pytest.raises(JobError, match="BLENDERCLOUD_KEEP_DAYS is 'never'"):
+        modal_backend(storage, environment={KEEP_DAYS_VARIABLE: "never"})
+
+
 def test_limits_come_from_what_is_given_then_the_variables_then_the_defaults(
     storage: LocalFolderStorage,
 ) -> None:
@@ -622,7 +716,7 @@ def test_limits_come_from_what_is_given_then_the_variables_then_the_defaults(
     assert modal_backend(storage, environment=variables) == ModalBackend(
         storage, max_workers=8, max_cost=12.5
     )
-    assert modal_backend(storage, 2, 0.5, variables) == ModalBackend(
+    assert modal_backend(storage, 2, 0.5, environment=variables) == ModalBackend(
         storage, max_workers=2, max_cost=0.5
     )
     assert modal_backend(

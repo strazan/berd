@@ -449,6 +449,16 @@ class VolumeOnThisMachine(ModalVolumeStorage):
         self.renamed.append((source, destination))
         self.folder.rename(source, destination)
 
+    def delete(self, key: str) -> None:
+        self.folder.delete(key)
+
+
+class TakesNoManifest(VolumeOnThisMachine):
+    def rename(self, source: str, destination: str) -> None:
+        if destination.endswith("/manifest.json"):
+            raise OSError("The volume is full.")
+        super().rename(source, destination)
+
 
 def session_of_the_sandbox(folder: Path, volume: str | None) -> None:
     Path(workstation_blender.SANDBOX.session_file).write_text(
@@ -520,6 +530,17 @@ def test_snapshot_of_a_workstation_is_saved_in_its_sandbox_and_then_put_where_jo
         (f"workstations/bert/{saved}/scene.blend", f"{saved}/scene.blend"),
         (f"workstations/bert/{saved}/manifest.json", f"{saved}/manifest.json"),
     ]
+
+
+def test_snapshot_of_a_workstation_that_cannot_be_put_where_jobs_look_leaves_nothing(
+    sandbox: SandboxOnThisMachine, volume: VolumeOnThisMachine
+) -> None:
+    takes_no_manifest = TakesNoManifest(volume.volume, volume.folder)
+
+    with pytest.raises(OSError, match="The volume is full"):
+        WorkstationBlender("bert").save_snapshot(takes_no_manifest)
+
+    assert keys_of(volume) == []
 
 
 def test_snapshot_of_a_workstation_is_asked_of_the_side_in_its_sandbox(

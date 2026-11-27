@@ -34,6 +34,11 @@ from blendercloud.backends.job_process import (
     stitch_staged,
 )
 from blendercloud.backends.modal_call import EndWatch, call_key, has_ended
+from blendercloud.backends.modal_expiry import (
+    STORAGES,
+    expire_storages,
+    storages_named,
+)
 from blendercloud.backends.modal_links import WsgiApplication, serve_links
 from blendercloud.backends.modal_log import of_chunk, say
 from blendercloud.backends.modal_prices import container_second
@@ -61,11 +66,13 @@ APP_NAME = LINKS_APP
 VERSION_TAG = "blendercloud-version"
 BLENDERS_TAG = "blender-versions"
 SOURCE_TAG = "blendercloud-source"
+DEPLOY_STRATEGY = "recreate"
 PACKAGE_FOLDER = Path(__file__).resolve().parent.parent
 SOURCE_SUFFIXES = (".py", ".toml")
 FINGERPRINT_LENGTH = 16
 JOB_PROCESS = "run_job"
 SWEEP = "sweep"
+EXPIRY = "expire"
 GIT_FOLDER = "GIT_DIR"
 WORKER_PLATFORM = "linux-x86_64"
 PYTHON_VERSION = "3.13"
@@ -118,6 +125,7 @@ SWEEP_MEMORY_MIB = 256
 SWEEP_TIMEOUT = timedelta(minutes=4)
 SWEEP_MINUTES = 5
 FRAME_TIMES_LOOK_SECONDS = 2.0
+EXPIRY_TIMEOUT = timedelta(hours=6)
 
 RenderChunks = Callable[[JobSpec, Sequence[Chunk]], Sequence[object]]
 
@@ -450,6 +458,20 @@ def sweep(register: str = REGISTER) -> dict[str, list[str]]:
     return sweep_jobs(register_named(register))
 
 
+@app.function(
+    name=EXPIRY,
+    image=links_image(),
+    cpu=SWEEP_CPU_CORES,
+    memory=SWEEP_MEMORY_MIB,
+    timeout=int(EXPIRY_TIMEOUT.total_seconds()),
+    scaledown_window=IDLE_SECONDS,
+    max_containers=1,
+    schedule=modal.Period(days=1),
+)
+def expire(storages: str = STORAGES) -> dict[str, list[str]]:
+    return expire_storages(storages_named(storages))
+
+
 def source_fingerprint(package: Path = PACKAGE_FOLDER) -> str:
     built_from = hashlib.sha256()
     files = (
@@ -491,7 +513,7 @@ def no_checkout_for_git() -> Iterator[None]:
 def deploy(name: str = APP_NAME) -> dict[str, Any]:
     stamped = stamp()
     with no_checkout_for_git():
-        app.deploy(name=name)
+        app.deploy(name=name, strategy=DEPLOY_STRATEGY)
     app.set_tags(stamped)
     return {
         "app": name,
