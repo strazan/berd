@@ -381,6 +381,76 @@ def test_submit_deploys_over_an_app_of_the_same_version_that_was_built_from_othe
     assert capsys.readouterr() == ("", DEPLOYING)
 
 
+def a_job_not_ended(on_modal: ModalStandIn, tmp_path: Path) -> str:
+    of_a_colleague = LocalFolderStorage(tmp_path / "storage of a colleague")
+    job_id = open_job(of_a_colleague, job())
+    on_modal.register[job_id] = of_a_colleague
+    return job_id
+
+
+def test_app_built_from_other_source_is_not_deployed_over_while_a_job_on_it_has_not_ended(
+    storage: LocalFolderStorage, tmp_path: Path
+) -> None:
+    on_modal = ModalStandIn.with_app(*PINNED_FOR_MODAL, source=OTHER_SOURCE)
+    rendering = a_job_not_ended(on_modal, tmp_path)
+    backend = on_modal.backend(storage)
+    message = (
+        f"1 job has not ended on the app blendercloud on Modal: {rendering}. The "
+        "app was built from other source than this bcloud, and a deploy over it "
+        "stops every job on it. Wait until they have ended, or stop them and "
+        "replace the app with `bcloud deploy --stop-jobs`. Then submit again."
+    )
+
+    with pytest.raises(CannotRunJobError) as refused:
+        backend.check(job())
+    with pytest.raises(ModalBackendError) as not_submitted:
+        backend.submit(job())
+
+    assert str(refused.value) == str(not_submitted.value) == message
+    assert on_modal.deploys == []
+    assert on_modal.spawned == []
+    assert storage.list() == []
+
+
+def test_app_built_from_other_source_is_deployed_over_once_its_jobs_have_ended(
+    storage: LocalFolderStorage, tmp_path: Path
+) -> None:
+    on_modal = ModalStandIn.with_app(*PINNED_FOR_MODAL, source=OTHER_SOURCE)
+    ended = a_job_not_ended(on_modal, tmp_path)
+    on_modal.register[ended].put(closed_key(ended), b"")
+    backend = on_modal.backend(storage)
+
+    backend.check(job())
+    backend.submit(job())
+
+    assert on_modal.deploys == [APP_NAME]
+
+
+def test_job_not_ended_does_not_keep_a_submit_from_an_app_built_from_this_source(
+    storage: LocalFolderStorage, tmp_path: Path
+) -> None:
+    on_modal = ModalStandIn.with_app(*PINNED_FOR_MODAL)
+    a_job_not_ended(on_modal, tmp_path)
+    backend = on_modal.backend(storage)
+
+    backend.check(job())
+    job_id = backend.submit(job())
+
+    assert on_modal.deploys == []
+    assert on_modal.spawned[-1][:4] == (APP_NAME, JOB_PROCESS, storage, job_id)
+
+
+def test_job_left_in_the_register_does_not_keep_a_submit_from_deploying_where_no_app_is(
+    storage: LocalFolderStorage, tmp_path: Path
+) -> None:
+    on_modal = ModalStandIn()
+    a_job_not_ended(on_modal, tmp_path)
+
+    on_modal.backend(storage).submit(job())
+
+    assert on_modal.deploys == [APP_NAME]
+
+
 def test_submit_deploys_over_an_app_whose_stamp_names_no_source(
     storage: LocalFolderStorage,
 ) -> None:
