@@ -1,6 +1,8 @@
 import os
 from pathlib import Path
 
+from modal.config import config
+
 from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.modal_storage import (
     ModalVolumeStorage,
@@ -11,6 +13,7 @@ from blendercloud.core.storage import Storage
 
 STORAGE_VARIABLE = "BLENDERCLOUD_STORAGE"
 DEFAULT_STORAGE_FOLDER = "blendercloud"
+DEFAULT_MODAL_VOLUME = "blendercloud"
 MODAL_VOLUME = "modal://"
 
 
@@ -28,9 +31,14 @@ def on_its_mount(storage: Storage) -> Storage:
     return storage
 
 
+def modal_token_found() -> bool:
+    return bool(config.get("token_id") and config.get("token_secret"))
+
+
 def chosen_storage(setting: Path | str | None = None) -> Storage:
-    return storage_named(
-        setting
-        or os.environ.get(STORAGE_VARIABLE)
-        or Path.home() / DEFAULT_STORAGE_FOLDER
-    )
+    setting = setting or os.environ.get(STORAGE_VARIABLE)
+    if setting:
+        return storage_named(setting)
+    if modal_token_found():
+        return ModalVolumeStorage(DEFAULT_MODAL_VOLUME)
+    return LocalFolderStorage(Path.home() / DEFAULT_STORAGE_FOLDER)

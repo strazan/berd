@@ -117,6 +117,8 @@ MODAL_VOLUME = "modal"
 MOUNTED_VOLUME = "mounted-volume"
 MODAL_TEST_NAME = "blendercloud-test-"
 MODAL_LEFTOVER_AFTER = timedelta(hours=1)
+MODAL_CONFIG_VARIABLE = "MODAL_CONFIG_PATH"
+NO_MODAL_CONFIG = "/no-such-folder/modal.toml"
 MAKE_LINKS = ["test_link_serves_the_object"]
 AZURE_STORAGES = {
     "azure-key": "azure_storage_with_the_account_key",
@@ -222,6 +224,8 @@ def modal_token_only_for_marked_tests(
     if request.node.get_closest_marker(MODAL_MARKER) is None:
         for name in MODAL_TOKEN_VARIABLES:
             monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv(MODAL_CONFIG_VARIABLE, NO_MODAL_CONFIG)
+        monkeypatch.setattr(modal.config, "_user_config", {})
 
 
 def media_tool(name: str) -> Path:
