@@ -461,7 +461,10 @@ def add_render_commands(commands: Any) -> None:
 def command_line() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="bcloud",
-        description="Render Blender scenes on cloud GPUs, driven from an AI client.",
+        description=(
+            "Render Blender scenes into videos on Modal, driven from an AI client. "
+            "A job on Modal renders on CPUs today: a GPU there is not built yet."
+        ),
     )
     commands = parser.add_subparsers(metavar="command", required=True)
     setup.add_command(commands)

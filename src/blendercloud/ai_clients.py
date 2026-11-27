@@ -6,7 +6,7 @@ import stat
 import subprocess
 import tempfile
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -17,6 +17,7 @@ from mcp.client.stdio import stdio_client
 CLAUDE_DESKTOP_CONFIG = "claude_desktop_config.json"
 CLAUDE_CODE_CONFIG = ".claude.json"
 CLAUDE_CODE_FOLDER_VARIABLE = "CLAUDE_CONFIG_DIR"
+CURSOR_PROGRAMS = ("cursor", "cursor-agent")
 BACKUP = "before-bcloud"
 CLAUDE_CODE_SECONDS = 60
 CHECK_SECONDS = 60
@@ -59,14 +60,42 @@ def with_servers(
     return json.dumps(merged, indent=2, ensure_ascii=False) + "\n"
 
 
-def claude_desktop_config(home: Path, platform: str) -> Path:
+def app_settings(home: Path, platform: str) -> Path:
     if platform == "darwin":
-        folder = home / "Library" / "Application Support"
-    elif platform == "win32":
-        folder = Path(os.environ["APPDATA"])
-    else:
-        folder = home / ".config"
-    return folder / "Claude" / CLAUDE_DESKTOP_CONFIG
+        return home / "Library" / "Application Support"
+    if platform == "win32":
+        return Path(os.environ["APPDATA"])
+    return home / ".config"
+
+
+def claude_desktop_config(home: Path, platform: str) -> Path:
+    return app_settings(home, platform) / "Claude" / CLAUDE_DESKTOP_CONFIG
+
+
+def has_app(name: str, app_folders: Sequence[Path]) -> bool:
+    return any((folder.expanduser() / f"{name}.app").exists() for folder in app_folders)
+
+
+def has_cursor(home: Path, platform: str, app_folders: Sequence[Path]) -> bool:
+    return (
+        any(shutil.which(program) for program in CURSOR_PROGRAMS)
+        or (app_settings(home, platform) / "Cursor").is_dir()
+        or has_app("Cursor", app_folders)
+    )
+
+
+def has_claude_desktop(home: Path, platform: str, app_folders: Sequence[Path]) -> bool:
+    config = claude_desktop_config(home, platform)
+    written_by_bcloud = (config.name, f".{config.name}")
+    try:
+        its_own = [
+            entry
+            for entry in config.parent.iterdir()
+            if not entry.name.startswith(written_by_bcloud)
+        ]
+    except OSError:
+        its_own = []
+    return bool(its_own) or has_app("Claude", app_folders)
 
 
 def claude_code_config(home: Path) -> Path:

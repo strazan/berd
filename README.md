@@ -1,6 +1,6 @@
 # blendercloud
 
-Render Blender scenes on cloud GPUs, driven from an AI client.
+Render Blender scenes into videos on [Modal](https://modal.com), driven from an AI client. A job on Modal renders on CPUs today: rendering on a GPU there is not built yet.
 
 | Who | Reads |
 | --- | --- |
@@ -131,6 +131,8 @@ It does five things, each with a command that already exists, and goes on with t
 | Skills | Installs [the rule and the skills](agent/README.md#installing-the-rule-and-the-skills) | `bcloud skills` |
 
 - **The check at the end** has a line for each part: `ok`, `missing`, `unchecked` or `skipped`, and for what is missing the command that fixes it. For the line `MCP server`, the command starts the server it registered, the way a client starts it, and counts its tools. `unchecked` is a token that Modal could not be asked about, for example without a network. `skipped` is a part this machine does not need: Claude Code where it is not installed, and ffmpeg, which only a render on this machine uses.
+- **A client that is not on the machine.** The entries for Cursor and Claude Desktop are written on every machine, so a client that is installed later finds its server. Where setup finds no such client, the line says so after the entry: `ok  Cursor  blendercloud in /home/agent/.cursor/mcp.json. No Cursor was found on this machine: the entry is for one that is installed later.` Cursor is found by `cursor` or `cursor-agent` on `PATH`, by its settings folder (`~/Library/Application Support/Cursor` on a Mac, `~/.config/Cursor` on Linux), or on a Mac by `Cursor.app` under `/Applications` and `~/Applications`. Claude Desktop is found by `Claude.app` in those two folders, or by anything in the folder of its configuration that is not that configuration or a copy of it, since the app keeps its own files there.
+- **The last lines** say what to do next. When a part is missing, the first names it: `Not set up yet: Modal. Its line above says what to do.` Then comes the step that follows, also when a part is missing: on a machine with a display to open Blender and start the AI client again, and on [a machine with no display](#a-workstation-from-the-tools) what the tool `start_workstation` is for. Only a machine that has a display and no Blender of the pinned version gets no such step.
 - **Exit code.** 0 when nothing is missing, otherwise 1.
 - **It never prints or logs a token, and stores one only when asked.** The sign-in is Modal's program, started with the terminal as it is: what it shows comes from Modal, and Modal writes its own config. `bcloud` reads no token out of it, and puts none into the configuration of a client. Only [`--store-token`](#an-agent-with-a-modal-token) stores a token, and it has Modal's own code write it into Modal's config.
 - **It asks nothing at the terminal.** With a token on the machine it runs through. Without one it starts the sign-in only when both its input and its output are a terminal. An agent, or a script, gets the line `missing` for Modal and everything else set up. An agent that was given a token takes [`--store-token`](#an-agent-with-a-modal-token).
@@ -482,7 +484,7 @@ A machine with no display has no Blender to open: a cloud machine an agent works
 - **On a machine with a Blender nothing changes.** Until `start_workstation` is called, the tools use the Blender that listens on the machine, as before.
 - **It ends by itself** as every workstation: 10 minutes after the last tool call that used it, 8 hours after its start at the latest. When it has ended, `look` and `run_python` say so, and that `start_workstation` starts a new one with Blender's default scene.
 - **Errors** of a start are one line. Without a Modal token for the server: `No Modal token reaches the tools on this machine, so they cannot use a workstation.` and how `bcloud setup --store-token` gives them one.
-- **`bcloud setup` on a machine with no display** (Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY`) ends with a line that says so and names the tool, where it otherwise says to open Blender.
+- **`bcloud setup` on a machine with no display** (Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY`) ends with a line that says so and names the tool, where it otherwise says to open Blender. Without a Modal token it does so too, after the line that names Modal as not set up, and says that the tool needs the token: "Once Modal has a token, start Cursor or Claude again."
 - **In code.** `blendercloud.workstation_tools` has `start` and `stop`. They call `workstation.started` and `workstation.down`, the functions of the two commands.
 
 ### Looking at a scene and changing it from a shell
