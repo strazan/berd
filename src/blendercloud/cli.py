@@ -18,6 +18,7 @@ from blendercloud import (
     connect,
     mcp_server,
     operations,
+    setup,
     skills,
     workstation,
 )
@@ -320,6 +321,7 @@ def command_line() -> argparse.ArgumentParser:
         description="Render Blender scenes on cloud GPUs, driven from an AI client.",
     )
     commands = parser.add_subparsers(metavar="command", required=True)
+    setup.add_command(commands)
     served = commands.add_parser(
         "mcp", help="serve the tools to an AI client as an MCP server on stdio"
     )

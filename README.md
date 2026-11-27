@@ -2,6 +2,62 @@
 
 Render Blender scenes on cloud GPUs, driven from an AI client.
 
+## Setting up a machine
+
+One command sets a machine up for `bcloud`, once after `bcloud` is installed:
+
+```bash
+bcloud setup
+```
+
+```text
+Signing in to Modal in the browser
+Using the Modal token from Modal's config /Users/alice/.modal.toml
+Installing Blender 5.2.5
+Installed Blender 5.2.5: /Users/alice/.local/share/blendercloud/blender/blender-5.2.5-macos-arm64/Blender.app/Contents/MacOS/Blender
+Installed /Users/alice/Library/Application Support/Blender/5.2/extensions/user_default/blendercloud
+Backed up /Users/alice/.cursor/mcp.json as /Users/alice/.cursor/mcp.json.before-bcloud-20261127-151203-482911
+Wrote /Users/alice/.cursor/mcp.json
+Wrote /Users/alice/Library/Application Support/Claude/claude_desktop_config.json
+Skipped Claude Code: no claude on PATH
+Wrote /Users/alice/.cursor/skills/fast-preview/SKILL.md
+...
+
+ok         Modal           token from Modal's config /Users/alice/.modal.toml, accepted by Modal.
+ok         Blender         5.2.5, /Users/alice/.local/share/blendercloud/blender/blender-5.2.5-macos-arm64/Blender.app/Contents/MacOS/Blender
+ok         Blender add-on  enabled, in /Users/alice/Library/Application Support/Blender/5.2/extensions/user_default/blendercloud
+ok         MCP server      /opt/homebrew/bin/bcloud mcp answers with 8 tools
+ok         Cursor          blendercloud in /Users/alice/.cursor/mcp.json
+ok         Claude Desktop  blendercloud in /Users/alice/Library/Application Support/Claude/claude_desktop_config.json
+skipped    Claude Code     no claude on PATH. Once it is there: bcloud setup
+ok         Skills          for Cursor. Claude Desktop takes them as an upload: the zip files in /Users/alice/blendercloud-skills, under Customize, Skills
+ok         ffmpeg          /opt/homebrew/bin/ffmpeg, for a render on this machine
+
+Open Blender (open /Users/alice/.local/share/blendercloud/blender/blender-5.2.5-macos-arm64/Blender.app) and start Cursor or Claude again. The AI client then sees and renders the scene that is open.
+```
+
+It does five things, each with a command that already exists, and goes on with the next when one fails:
+
+| Part | What `bcloud setup` does | The same by hand |
+| --- | --- | --- |
+| Modal | Looks for a Modal token, and says where it found it: in the environment (`MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`) or in Modal's config (`~/.modal.toml`). It asks Modal whether it accepts the token, a request that starts nothing and costs nothing. Without a token, and with someone at a terminal, it starts Modal's own sign-in, which opens the browser and stores the token in Modal's config | `modal token new` |
+| Blender | Takes the first Blender of the pinned version among: the one `BLENDERCLOUD_BLENDER` names, the one `bcloud blender install` installed, on a Mac `Blender.app` under `/Applications` and `~/Applications`, and `blender` on `PATH`. When there is none, it [installs the pinned one](#installing-blender). A Blender of another version is passed over and said so, because a job renders with the version that saved its snapshot | `bcloud blender install` |
+| Blender add-on | Puts [the add-on of `bcloud`](#the-add-on-of-bcloud) into that Blender | `bcloud blender addon` |
+| AI clients | Registers the MCP server `blendercloud`, which is `bcloud mcp`, with Cursor (`~/.cursor/mcp.json`), with Claude Desktop (`claude_desktop_config.json`), and with Claude Code through `claude mcp` when `claude` is on `PATH` | [Connecting an AI client](agent/README.md#connecting-an-ai-client) |
+| Skills | Installs [the rule and the skills](agent/README.md#installing-the-rule-and-the-skills) | `bcloud skills` |
+
+- **The check at the end** has a line for each part: `ok`, `missing`, `unchecked` or `skipped`, and for what is missing the command that fixes it. For the line `MCP server`, the command starts the server it registered, the way a client starts it, and counts its tools. `unchecked` is a token that Modal could not be asked about, for example without a network. `skipped` is a part this machine does not need: Claude Code where it is not installed, and ffmpeg, which only a render on this machine uses.
+- **Exit code.** 0 when nothing is missing, otherwise 1.
+- **It never prints, logs or stores a token.** The sign-in is Modal's program, started with the terminal as it is: what it shows comes from Modal, and Modal writes its own config. `bcloud` reads no token out of it, and puts none into the configuration of a client.
+- **It asks nothing at the terminal.** With a token on the machine it runs through. Without one it starts the sign-in only when both its input and its output are a terminal. An agent, or a script, gets the line `missing` for Modal and everything else set up.
+- **A token that is only in the environment** reaches `bcloud mcp` only in a client that passes its environment on to its servers. The check says so. Cursor's command line client, for one, starts servers with a handful of variables. On a designer's machine the sign-in stores the token in Modal's config, where every client finds it.
+- **The server entry.** `command` is the full path of the `bcloud` that ran the setup, because an app that is not started from a shell does not search the shell's `PATH`, and `args` is `["mcp"]`. In its `env` block the setup sets two variables and removes them when they are not needed: `BLENDERCLOUD_BLENDER`, when the Blender it found is not the one `bcloud` finds by itself, and `BLENDERCLOUD_FFMPEG`, the ffmpeg on `PATH`. Other variables someone put into that block stay.
+- **Nothing else in a client's configuration changes.** Other servers and settings stay as they are, and a file whose JSON says the same already is not rewritten. A configuration that is not valid JSON is left alone and named as missing.
+- **Every file is backed up before it changes.** The copy lies next to the file as `<name>.before-bcloud-<date>-<time>`, with the same mode. That includes `~/.claude.json`, which Claude Code itself rewrites when the server is registered. A file that is created has no backup.
+- **A second run changes nothing.** Every line then says `Unchanged` or `Found`, no file is written and no backup is made. After an update of `bcloud`, the same command updates the skills, the add-on and the server entry.
+- **A server entry of `bcloud connect` is replaced.** `bcloud connect` points the entry `blendercloud` at a Blender on another machine; `bcloud setup` points it at this machine again. The backup holds the other one.
+- **Still by hand:** open Blender; start the AI client again, so that it starts the server; and in Claude Desktop, upload the skills, because it reads no folder.
+
 ## Rendering a scene
 
 `bcloud` takes the scene that is open in Blender to a video. With a Modal token on the machine and nothing else set, the files go to [Modal](https://modal.com) and the job renders there. See [Where a job renders](#where-a-job-renders).
@@ -18,7 +74,7 @@ bcloud video <job id>
 | --- | --- | --- |
 | `bcloud snapshot` | Saves a packed copy of the open scene to storage, unsaved changes included. See [Snapshot](#snapshot) | The manifest without its list of files: `snapshot_id`, `size`, `sha256`, frame range, `frame_rate`, `engine`, `resolution`, `findings` |
 | `bcloud submit <snapshot id>` | Starts a job that renders every frame of the snapshot and encodes the video. Returns at once; the job keeps running in the background | `job_id`, `snapshot_id`, `frame_start`, `frame_end`, `frame_rate`, and the [limits of the job](#limits-of-a-job): `max_workers`, `max_cost` |
-| `bcloud status <job id>` | Shows how far the job is | `state` (`rendering`, `stitching`, `done`, `failed` or `cancelled`), `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left`, `rendered_on` |
+| `bcloud status <job id>` | Shows how far the job is | `state` (`rendering`, `stitching`, `done`, `failed` or `cancelled`), `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left`, `rendered_on`, `estimated_seconds`, `estimated_cost` |
 | `bcloud preview <job id>` | Writes one rendered frame as a JPEG, scaled down to at most 1024 pixels on its longer side | `frame`, `image` (the path of the JPEG), `width`, `height` |
 | `bcloud video <job id>` | Gives a link to the video of a job that is `done` | `link`, `size` in bytes, `duration` in seconds, `expires_at` |
 | `bcloud cancel <job id>` | Stops a job. A job that has ended stays as it is | The same as `status` |
@@ -59,6 +115,8 @@ A preview of a frame with transparency shows it over black.
 - `seconds_left` is an estimate for a job that is rendering. The time of a frame is the time between two frames of one chunk, so what comes before the first frame of a chunk, such as the start of a worker and of Blender, does not count as rendering. The frames that are left are then laid out over the workers of the job, `max_workers` of its `job.json`: a chunk that is at work needs its own frames, and a chunk that has not started waits for the first worker that gets free. It is `null` until one chunk has two frames, while the video is encoded, and for a job that has ended. A job whose chunks have one frame each is estimated from the time between its frames as they came.
 
 Both are worked out from the times storage keeps for the objects of the job, so they need nothing from the backend that renders it. With a storage that keeps no times both are `null`.
+
+`estimated_seconds` and `estimated_cost` are what a job on Modal works out from its first three frames for the whole job: see [test render and estimate](#test-render-and-estimate). They are `null` until then, and for a job on this machine.
 
 `bcloud status` also tells which devices Cycles rendered on, in `rendered_on`. It has one entry for each range of frames that rendered on the same devices, so a job that rendered on one machine has one entry:
 
@@ -425,7 +483,7 @@ bcloud deploy
 
 The first deploy builds the images on Modal, which took 45 s when it was tried. After that a deploy takes about 2 s and replaces the app. A deployed app runs nothing until a job is submitted, except [the sweep](#the-sweep): a few seconds every five minutes, which costs about a cent a day. It works the same from a checkout and from an installed `bcloud`.
 
-- **A deploy stamps the app** with two tags: `blendercloud-version`, the version of the package that deployed it, and `blender-versions`, the Blender versions it has workers for, joined by `_`. Anyone with the token reads them without starting anything: `modal.App.lookup("blendercloud").get_tags()`. A version such as `0.2.0+local` is stamped as `0.2.0`, because a tag takes no plus sign. An app that was deployed before the stamp existed has no tags.
+- **A deploy stamps the app** with three tags: `blendercloud-version`, the version of the package that deployed it, `blender-versions`, the Blender versions it has workers for, joined by `_`, and `blendercloud-source`, a fingerprint of what the app is built from: 16 hex digits of a hash over every `.py` and `.toml` file of the package and over the versions of the packages its images install. Two installs of the same code have the same fingerprint, whatever else lies in the folder. Anyone with the token reads them without starting anything: `modal.App.lookup("blendercloud").get_tags()`. A version such as `0.2.0+local` is stamped as `0.2.0`, because a tag takes no plus sign. An app that was deployed before the stamp existed has no tags.
 - **A deploy while jobs render.** Modal replaces the app without stopping it. Tried on a small app of the same shape, where one call hands its inputs to a worker function, two at a time:
   - A job that is running goes on with the workers it has, also for the inputs that still wait, and ends as it would have. It runs the code it started with.
   - A job that was submitted and has not started yet runs the new code.
@@ -436,12 +494,13 @@ The first deploy builds the images on Modal, which took 45 s when it was tried. 
 | Function of the app | Arguments | Does |
 | --- | --- | --- |
 | `run_job` | `storage`, `job_id`, `gpu=None` | The process of one job. It hands the chunks of the job to the worker of the job's Blender version, as many at a time as the job has workers, then stitches the video and ends the job through `job_process.run_job`. It returns nothing; the job's state is in storage |
-| `render_chunk_blender_<version>`, one for each Blender version the lock pins for Linux | `storage`, `job_id`, `start`, `end` | One chunk: `render_chunk` with the Blender of its image. It returns the frames it stored |
+| `render_chunk_blender_<version>`, one for each Blender version the lock pins for Linux | `storage`, `job_id`, `start`, `end` | One chunk: `render_chunk` with the Blender of its image. It returns after how many seconds it stored each frame, counted from its own start |
 | `sweep` | `register="blendercloud-jobs"` | [The sweep](#the-sweep). Modal runs it every 5 minutes; it stops and ends jobs that would otherwise be left as they are. It returns the ids of the jobs it left, forgot, stopped and ended |
 | `links` | A web address, not called by name | Serves one object of a [Modal Volume storage](#modal-volume) for each [link](#links-to-objects-in-a-modal-volume) that storage signed. `blendercloud.backends.modal_links` is the WSGI application behind it |
 
 - **The storage is an argument.** The app builds no storage. Whoever starts `run_job` passes a `Storage`, and `run_job` passes it on to the workers. So the storage must pickle, and must work inside a Modal container, which holds no token of its own but may use the workspace. The [Modal Volume storage](#modal-volume) does both.
 - **The Volume of the storage is mounted for the call.** No Volume is named when the app is deployed. For a job in a Modal Volume, the caller asks Modal to mount that Volume in the container of `run_job`, and `run_job` asks the same for its workers: `with_its_volume(function, storage)`, which is Modal's `with_options(volumes=...)`. A container that finds the Volume mounted reads the snapshot and writes the frames and the video [on the mount](#modal-volume); one that does not goes through the SDK. Either way the job ends the same, so a `run_job` started without the mount still renders.
+- **A worker is handed the Volume it mounts.** `run_job` looks the Volume up once and gives it to each chunk as an argument. The worker commits and reloads through that Volume and works on the folder alone: it looks nothing up by name, and it does not ask for the Dict of the Volume. See [a container that reaches only its mount](#modal-volume).
 - **A worker for each Blender version.** A job renders with the Blender that saved its snapshot. Each pinned version has its own image and its own worker function. A job for a version without a worker fails with `The job needs Blender 5.3.0, and this app has workers for Blender 5.2.5 only.` The lock pins one version today.
 - **Images.** Modal builds them from what `modal_app.py` says: Debian, the libraries Blender loads, and Blender from the sources of the lock, kept only when the archive has the pinned SHA256. An archive that differs is not unpacked, and an image for which no source delivers the pinned archive does not build. The image of the job process has ffmpeg instead of Blender. Both get the package as it is installed on the machine that deploys, and `zstandard` at the version installed there. A test fails when the worker or the job process imports a package the images lack.
 - **Attempts.** Modal runs a chunk that fails up to 3 times, each attempt for 2 hours at most. When a chunk has failed 3 times, the job process stops the chunks that still run and starts no further one. The stitch is tried 3 times inside the job process. After that the job is `failed`, with the same sentences as on the local backend. The job process itself may run for 24 hours, which is the longest Modal allows.
@@ -459,7 +518,7 @@ The first deploy builds the images on Modal, which took 45 s when it was tried. 
 - **Not built yet: a chunk that fails when OptiX is missing.** A GPU container whose Blender finds no GPU renders on the CPU, and `rendered_on` in the status of the job says so. Failing instead waits for the first measurement on a GPU.
 - **The kernel cache has a place and nothing in it.** The first render on a GPU compiles the OptiX kernels, which can take minutes, and every new container would compile them again. The worker image tells the NVIDIA driver to keep them under `/var/cache/blendercloud/kernels` (`OPTIX_CACHE_PATH`). Nothing fills that folder and no Volume is mounted there. The first GPU run has to show whether the driver uses the folder, how long a cold start is, and whether the cache belongs in the image or on a Volume.
 
-The tests in `tests/test_modal_app.py` run the job process with stand-ins for the workers, so they need no Modal. Five tests carry the marker `modal`. Each deploys the app under a name of its own, `blendercloud-test-` and 12 hex digits, and stops it afterwards. One checks that the functions are there. One deploys from a git checkout and looks at every request the client sends for the commit, branch, author and remote address of that checkout. The third gives the app a job of four small frames on a [Modal Volume storage](#modal-volume) and expects the video; it starts `run_job` without the mount, so the job process goes through the SDK and the workers work on the mount. It starts three containers for a few seconds, without a GPU, which costs a fraction of a cent. The fourth starts two jobs as a submitter would that stopped before it wrote their calls, one of them with the Volume mounted, cancels them in storage and nowhere else, one before its first frame and one while it renders, and expects both to end as `cancelled` and the frames to stop. Its jobs have a cost limit of $0.008, so they end by themselves whatever happens. The fifth has a worker render two frames with the Volume mounted, cancels the job from outside, and expects that worker to refuse the next chunk.
+The tests in `tests/test_modal_app.py` run the job process with stand-ins for the workers, so they need no Modal. Six tests carry the marker `modal`. Each deploys the app under a name of its own, `blendercloud-test-` and 12 hex digits, and stops it afterwards. One checks that the functions are there. One deploys from a git checkout and looks at every request the client sends for the commit, branch, author and remote address of that checkout. The third gives the app a job of four small frames on a [Modal Volume storage](#modal-volume) and expects the video; it starts `run_job` without the mount, so the job process goes through the SDK and the workers work on the mount. It starts three containers for a few seconds, without a GPU, which costs a fraction of a cent. The fourth starts two jobs as a submitter would that stopped before it wrote their calls, one of them with the Volume mounted, cancels them in storage and nowhere else, one before its first frame and one while it renders, and expects both to end as `cancelled` and the frames to stop. Its jobs have a cost limit of $0.008, so they end by themselves whatever happens. The fifth has a worker render two frames with the Volume mounted, cancels the job from outside, and expects that worker to refuse the next chunk. The sixth runs a job of 2,000 frames with a cost limit of $0.02 and expects it to stop after its first three frames with its estimate, and a job of 8 frames to go on to its video with an estimate below its limit.
 
 ### The Modal backend
 
@@ -479,14 +538,15 @@ The machine that submits needs neither Blender nor ffmpeg: `--blender`, `--ffmpe
 | The app on Modal | `bcloud submit` |
 | --- | --- |
 | Is not there | Deploys it, then submits. The first deploy to a workspace builds the images and takes about a minute; after that a deploy takes a second or two |
-| Is from an older `bcloud`, or has no stamp | Deploys over it, then submits. Jobs that are rendering go on, as [measured](#the-modal-app) |
-| Is from an older `bcloud` and has a worker with a Blender version that this `bcloud` has none for | Refuses, and deploys nothing: a deploy would take that worker away and fail the jobs that render on it. Run `bcloud deploy` when no job is rendering |
-| Is from this `bcloud` or a newer one | Submits to it as it is. An older `bcloud` never replaces a newer app |
+| Was built from other source than this `bcloud`, and is of the same version or an older one, or has no stamp | Deploys over it, then submits. Jobs that are rendering go on, as [measured](#the-modal-app) |
+| As the row above, and has a worker with a Blender version that this `bcloud` has none for | Refuses, and deploys nothing: a deploy would take that worker away and fail the jobs that render on it. Run `bcloud deploy` when no job is rendering |
+| Was built from other source, and is of a newer version | Refuses, and deploys nothing: an older `bcloud` does not replace a newer app, and a job from it may not fit that app. The line says to upgrade `bcloud`. `bcloud deploy` from the older one would replace the app for everyone on the workspace, so the line does not name it |
+| Was built from the same source as this `bcloud` | Submits to it as it is |
 
 - While it deploys, the command writes one line to stderr that says so. The JSON on stdout is the same.
 - Through `submit_render` the first deploy to a workspace can take longer than an AI client waits for a tool. `bcloud deploy` once from a shell avoids that.
-- Versions are compared, so a checkout whose code changed and whose version did not is not deployed by a submit. From a checkout, run `bcloud deploy` after a change to the app.
-- Two people with different versions of `bcloud` share one app: the newer one. Nothing checks that an older `bcloud` still fits a newer app.
+- The source decides, not the version alone. An app and a `bcloud` of the same version can differ: a build between two releases, an install from git, a checkout. Before the fingerprint, such an app was left as it was, and when the two no longer fitted, every job failed with `job.json does not match the job spec`. Now a submit deploys over it, or says to run `bcloud deploy`.
+- Two people whose `bcloud` is built from different source do not share an app. With the same version, each submit of one deploys over the app of the other; jobs that are rendering go on. With different versions, the older `bcloud` is refused until it is upgraded.
 
 - **`check`** reads the stamp of the app, which starts no container, and deploys nothing. Where `submit` will deploy, the job can run if this `bcloud` pins the Blender version of the job. Otherwise `check` asks Modal whether the app has the job process and a worker with that version. What it refuses says what to do: for a snapshot of a Blender that Modal has no worker for, `Modal has no worker with Blender 4.5.0, which saved the snapshot. A snapshot renders with the version that saved it. Save the snapshot from a Blender that Modal renders with: 5.2.5.`
 - **`submit`** deploys the app if the table above says so, writes the job to storage, puts it into the register of [the sweep](#the-sweep), starts `run_job` of the app with the storage and the job id, with the Volume mounted, and returns at once: 2 to 3 seconds when it was tried, without a deploy. If the deploy fails, no job is written. It keeps the id of that call as `jobs/<job id>/modal-call`, and so does the job process when it starts, so a submit that stops between the two leaves a job that can still be cancelled. If Modal does not start the call, the job is cancelled and the command says that nothing renders.
@@ -508,7 +568,7 @@ The machine that submits needs neither Blender nor ffmpeg: `--blender`, `--ffmpe
 - **How long a job takes.** A scene of 48 small frames (480x270, Cycles, 16 samples) on six CPU workers: the first frame was stored 11 to 13 seconds after the submit, the last after 25 to 29, and the video was there after 29 to 31. Before the containers worked on the mounted Volume the same job took 60 seconds: a worker then spent about as long storing a frame as rendering it, and the stitch fetched each frame with a request.
 - **Times in the status.** `seconds_left` leaves out the start of the containers, which takes 11 to 13 seconds without a GPU. When it still counted that as time spent on frames, those 48 frames were said to need 517 seconds after the first frame, when 16 were left.
 
-Five tests in `tests/test_modal_backend.py` carry the marker `modal`. Each has an app under a name of its own and stops it afterwards. One submits four small frames where no app is deployed, and expects the app, the video, and that the containers worked on the mounted Volume. One cancels a job of 60 large frames while it renders and expects the frames to stop; left alone, that job is done in under a minute. One stamps the app as older, submits a job of 20 small frames, expects a new deploy, and cancels the job before its process has started. One gives a job one worker and a cost limit of $0.006 and expects it to be stopped there. They start CPU containers for a few seconds each, which together cost about a cent and a half. The fifth stamps the app with a worker this `bcloud` has none for, expects a refusal and starts nothing. The other tests of the file use a stand-in for Modal.
+Five tests in `tests/test_modal_backend.py` carry the marker `modal`. Each has an app under a name of its own and stops it afterwards. One submits four small frames where no app is deployed, and expects the app, the video, and that the containers worked on the mounted Volume. One cancels a job of 60 large frames while it renders and expects the frames to stop; left alone, that job is done in under a minute. One stamps the app as built from other source, submits a job of 20 small frames, expects a new deploy, and cancels the job before its process has started. One gives a job one worker and a cost limit of $0.006 and expects it to be stopped there. They start CPU containers for a few seconds each, which together cost about a cent and a half. The fifth stamps the app with a worker this `bcloud` has none for, expects a refusal and starts nothing. The other tests of the file use a stand-in for Modal.
 
 ## Workstation on Modal
 
@@ -621,6 +681,21 @@ A job on Modal could be left in a wrong state for good in two ways: its call end
 
 The sweep is tested in `tests/test_modal_sweep.py` with stand-ins for the calls. One test there carries the marker `modal`: it submits two jobs with a cost limit of $0.004, cancels the call of one on Modal and cancels the other through the backend, runs the sweep, and expects the first to be `failed` with the sentence above, both to be closed and the register to be empty. It renders nothing.
 
+#### Test render and estimate
+
+A job on Modal with more than three frames renders its first three frames alone, on one worker, before anything else. From them the job process works out what the whole job takes and costs, and decides whether the job goes on.
+
+- **The estimate.** The worker tells after how many seconds it stored each of the three frames. The time between them is the time of a frame; what came before the first is the start of Blender with the scene; what the call took beyond that is the start of a worker. The rest of the job is its frames at that time, plus a start of Blender for each chunk, shared among its workers, plus a start for each worker. The cost is that time at the [price of a worker](#limits-of-a-job), plus the job process, plus what the three frames cost.
+- **Where it shows.** The job process writes it to `jobs/<job id>/estimate.json`, and `bcloud status` and `job_status` show it from then on as `estimated_seconds`, counted from the start of the job process, and `estimated_cost` in US dollars. `bcloud submit` returns before any frame is rendered, so it cannot show it.
+- **The job goes on by itself** when the estimate is within its `max_cost`. To stop it, cancel it.
+- **A job whose estimate is above its `max_cost` stops there**, with three frames rendered, and is `failed` with `The first 3 frames took 12.4 seconds each. At that rate the whole job costs about $4.20, which is above its cost limit of $1.00, so no more frames were rendered.` and how to raise the limit. To go on, submit the snapshot again with a higher limit; the new job renders the three frames again.
+- **To see what a job would cost and render no more than three frames**, submit it with a small limit, such as `--max-cost 0.01`.
+- **The three frames are frames of the job.** They are the first three, not a sample across the range, so a job whose later frames are heavier costs more than the estimate says. The cost limit holds all the same.
+- **The price is on the high side**, as in the count for the limit: a worker is priced as if it used all 20 cores.
+- **No estimate** for a job of three frames or fewer, and when fewer than two of the three frames were rendered now because they were already in storage.
+- **What the three frames add to the time of a job.** The other workers start only when the three frames are done. In a job of 12 small frames on CPU workers, measured from the submit: the job process started after 4 seconds, the three frames were stored after 14, 15 and 16 seconds, and the estimate after 17. So the call for the three frames took 13 seconds, of which under 3 were the frames; the rest was the start of the worker and of Blender. The chunk that holds the three frames then starts Blender once more, 3 to 4 seconds here. Without the test render that job would have had all its frames after about 21 seconds; with it, after 27.
+- **The first frame on a GPU that has never rendered** includes the compiling of its kernels. That time counts as the start of Blender, which the estimate adds once for each chunk, so the estimate of such a job is too high.
+
 #### Limits of a job
 
 A job on Modal has two limits. Both are written into its `job.json`, and `bcloud submit` prints them.
@@ -716,6 +791,12 @@ A job whose storage is a Modal Volume renders on Modal as well: see [the Modal b
 - **Which folder.** `volumes_to_mount(storage)` names the Volume of a `ModalVolumeStorage` and the folder it belongs at, `/mnt/modal-volume-<name>`, in the form Modal's `with_options(volumes=...)` takes. `on_its_mount(storage)` in `blendercloud.core.storage_setting` gives the `MountedVolumeStorage` when that folder is there, and the storage as it is when not.
 - **Cost.** A file written on the mount is not billed as network egress. An upload through the SDK from inside a container is.
 - **One thread at a time.** What a reload does to a write that another thread of the container has under way was not tried.
+
+**A container that reaches only its mount** uses `MountOnlyStorage`: the folder, and the Volume it was handed as an argument, of which it asks two things, to commit and to reload. A worker that renders a chunk needs no more.
+
+- **Same as above:** every write commits, `list` reloads first, and so does a `get`, a `get_file` or a `rename` of an object the container does not have.
+- **No Dict.** `create` raises `ModalStorageError` and `link` raises `NoLinkError`: both are decided with the Dict of the Volume. An object that only the Dict holds yet is not found.
+- **Which Volume.** `volume_to_hand_on(storage)` looks the Volume of a `ModalVolumeStorage` up, so that it can be an argument of a call to a Modal function. `on_its_mount_alone(storage, volume)` in `blendercloud.core.storage_setting` gives the `MountOnlyStorage` where the folder is there and a Volume was handed over, and what `on_its_mount(storage)` gives when not.
 - **An empty folder `.staging`** appears at the top of the Volume: files are written there first and then moved to their keys.
 
 #### Links to objects in a Modal Volume
@@ -749,6 +830,7 @@ One setting picks the storage: the `--storage` option of a command, or `BLENDERC
 | `storage_named(setting)` | The storage a setting names. A setting that starts with `modal://` names a [Modal Volume](#modal-volume) by what follows. Every other setting names a folder, and a `~` at its start is the home directory |
 | `chosen_storage(setting=None)` | The storage the setting names. Without a setting, the one `BLENDERCLOUD_STORAGE` names. Without that, the Modal Volume `blendercloud` where `modal_token_found()` says the Modal client has a token, and else the folder `blendercloud` in the home directory |
 | `on_its_mount(storage)` | In a Modal container that has the Volume of a `ModalVolumeStorage` mounted: the [storage on that folder](#modal-volume). A Volume that is not mounted there, and every other storage, comes back as it is |
+| `on_its_mount_alone(storage, volume)` | In such a container that was handed the Volume as `volume`: the [storage that reaches only the mount](#modal-volume). Without a Volume handed over, what `on_its_mount(storage)` gives |
 
 - `bcloud` and the tools of `bcloud mcp` call `chosen_storage`, the commands with their `--storage` option.
 - `bcloud-worker` has no default. It takes its `--storage` option, or else the variable, to `storage_named`.

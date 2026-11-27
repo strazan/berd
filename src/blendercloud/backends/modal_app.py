@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import os
 import shlex
@@ -19,6 +20,11 @@ from modal.exception import AuthError, InputCancellation
 from blendercloud.backends import job_process
 from blendercloud.backends.chunk_calls import ChunkCall, results_of
 from blendercloud.backends.cost_limit import CostMeter
+from blendercloud.backends.job_estimate import (
+    above_the_limit,
+    estimate_from,
+    first_frames,
+)
 from blendercloud.backends.job_process import (
     JobCancelledError,
     JobFailedError,
@@ -38,20 +44,26 @@ from blendercloud.backends.modal_sweep import (
 )
 from blendercloud.backends.modal_sweep import sweep as sweep_jobs
 from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
-from blendercloud.core.job import Chunk, JobSpec, spec_key
+from blendercloud.core.job import Chunk, Estimate, JobSpec, estimate_key, spec_key
 from blendercloud.core.modal_storage import (
     LINKS_APP,
     LINKS_FUNCTION,
+    MountedVolume,
+    volume_to_hand_on,
     volumes_to_mount,
 )
 from blendercloud.core.storage import Storage
-from blendercloud.core.storage_setting import on_its_mount
+from blendercloud.core.storage_setting import on_its_mount, on_its_mount_alone
 from blendercloud.worker.render_chunk import render_chunk
 
 PACKAGE = "blendercloud"
 APP_NAME = LINKS_APP
 VERSION_TAG = "blendercloud-version"
 BLENDERS_TAG = "blender-versions"
+SOURCE_TAG = "blendercloud-source"
+PACKAGE_FOLDER = Path(__file__).resolve().parent.parent
+SOURCE_SUFFIXES = (".py", ".toml")
+FINGERPRINT_LENGTH = 16
 JOB_PROCESS = "run_job"
 SWEEP = "sweep"
 GIT_FOLDER = "GIT_DIR"
@@ -166,8 +178,14 @@ def chunk_task_name(blender_version: str) -> str:
     return f"render_chunk_blender_{blender_version.replace('.', '_')}"
 
 
-def render_chunk_task(storage: Storage, job_id: str, start: int, end: int) -> list[int]:
-    return rendered_chunk(storage, job_id, Chunk(start, end))
+def render_chunk_task(
+    storage: Storage,
+    job_id: str,
+    start: int,
+    end: int,
+    volume: MountedVolume | None = None,
+) -> list[float]:
+    return rendered_chunk(storage, job_id, Chunk(start, end), volume=volume)
 
 
 def rendered_chunk(
@@ -175,11 +193,21 @@ def rendered_chunk(
     job_id: str,
     chunk: Chunk,
     render: Callable[..., list[int]] = render_chunk,
-) -> list[int]:
+    volume: MountedVolume | None = None,
+) -> list[float]:
+    began = time.monotonic()
+    stored_after: list[float] = []
     try:
-        return render(on_its_mount(storage), job_id, chunk, blender=BLENDER)
+        render(
+            on_its_mount_alone(storage, volume),
+            job_id,
+            chunk,
+            blender=BLENDER,
+            on_frame=lambda frame: stored_after.append(time.monotonic() - began),
+        )
     except TimeoutError as error:
         raise ChunkTimedOutError(reason_of(error)) from error
+    return stored_after
 
 
 CHUNK_TASKS: dict[str, modal.Function] = {
@@ -255,21 +283,43 @@ def render_on_workers(
     tasks: Mapping[str, modal.Function] = CHUNK_TASKS,
     clock: Callable[[], float] = time.monotonic,
     look_for_the_end: Callable[[], object] = lambda: None,
+    keep: Callable[[Estimate], object] = lambda estimate: None,
 ) -> list[object]:
     if spec.blender_version not in tasks:
         raise no_worker_for(spec.blender_version, list(tasks))
     task = with_its_volume(tasks[spec.blender_version], storage, gpu)
+    volume = volume_to_hand_on(storage)
     meter = CostMeter(spec.max_cost, JOB_SECOND, worker_second(gpu), clock)
 
     def start(chunk: Chunk) -> ChunkCall:
-        return task.spawn(storage, job_id, chunk.start, chunk.end)
+        return task.spawn(storage, job_id, chunk.start, chunk.end, volume)
 
     def each_round(running: int) -> None:
         meter.count(running)
         look_for_the_end()
 
     workers = min(spec.max_workers, MAX_WORKERS)
-    return results_of(start, chunks, workers, each_round=each_round)
+    render = partial(results_of, start, at_once=workers, each_round=each_round)
+    first = first_frames(spec)
+    if first is not None:
+        began = clock()
+        (stored_after,) = render([first])
+        if isinstance(stored_after, Exception):
+            raise chunk_failed(first, ATTEMPTS, reason_of(stored_after))
+        estimate = estimate_from(
+            spec,
+            stored_after,
+            clock() - began,
+            workers,
+            worker_second(gpu),
+            JOB_SECOND,
+            meter.spent,
+        )
+        if estimate is not None:
+            keep(estimate)
+            if spec.max_cost is not None and estimate.cost > spec.max_cost:
+                raise above_the_limit(estimate, spec.max_cost)
+    return render(chunks)
 
 
 def run_job_on_workers(
@@ -288,6 +338,9 @@ def run_job_on_workers(
         gpu,
         tasks=tasks,
         look_for_the_end=EndWatch(here, job_id).look,
+        keep=lambda estimate: here.put(
+            estimate_key(job_id), estimate.to_json().encode()
+        ),
     )
 
     def work() -> str:
@@ -347,10 +400,27 @@ def sweep(register: str = REGISTER) -> dict[str, list[str]]:
     return sweep_jobs(register_named(register))
 
 
+def source_fingerprint(package: Path = PACKAGE_FOLDER) -> str:
+    built_from = hashlib.sha256()
+    files = (
+        path
+        for path in package.rglob("*")
+        if path.suffix in SOURCE_SUFFIXES and "__pycache__" not in path.parts
+    )
+    for path in sorted(files, key=lambda path: path.relative_to(package).as_posix()):
+        content = path.read_bytes()
+        name = path.relative_to(package).as_posix()
+        built_from.update(f"{name}\0{len(content)}\0".encode() + content)
+    for name in REQUIREMENTS:
+        built_from.update(f"{name}=={version(name)}\0".encode())
+    return built_from.hexdigest()[:FINGERPRINT_LENGTH]
+
+
 def stamp() -> dict[str, str]:
     return {
         VERSION_TAG: version(PACKAGE).partition("+")[0],
         BLENDERS_TAG: "_".join(sorted(CHUNK_TASKS)),
+        SOURCE_TAG: source_fingerprint(),
     }
 
 

@@ -143,7 +143,7 @@ def call_tool(
 
 
 def progress(status: dict[str, Any]) -> dict[str, Any]:
-    beside = (*TIMES, "rendered_on")
+    beside = (*TIMES, "rendered_on", "estimated_seconds", "estimated_cost")
     return {name: value for name, value in status.items() if name not in beside}
 
 

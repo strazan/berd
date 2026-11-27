@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from functools import cache
 from operator import attrgetter
 from pathlib import Path
-from typing import IO
+from typing import IO, Protocol
 
 import modal
 from modal.exception import AuthError, ConflictError, InvalidError, NotFoundError
@@ -351,6 +351,30 @@ def volumes_to_mount(storage: object) -> dict[str, modal.Volume]:
     return {}
 
 
+def volume_to_hand_on(storage: object) -> modal.Volume | None:
+    """The Volume of a storage, looked up, so that it can be an argument of a call.
+
+    A container that may ask Modal nothing else can still commit and reload the
+    Volume it mounts, through the Volume it was handed.
+    """
+    if isinstance(storage, ModalVolumeStorage):
+        with asking_modal():
+            return volume_named(storage.volume, create=False).hydrate()
+    return None
+
+
+def file_where_one_can_be(root: Path, key: str) -> bool:
+    validate_key(key)
+    path = root / key
+    if path.is_dir():
+        reason = "it is the start of some of them"
+    elif any(parent.is_file() for parent in path.parents):
+        reason = "it lies below one of them"
+    else:
+        return path.is_file()
+    raise ModalStorageError(BESIDE_THE_OTHER_KEYS.format(key=key, reason=reason))
+
+
 def commit(volume: str) -> None:
     volume_named(volume, create=False).commit()
 
@@ -430,18 +454,79 @@ class MountedVolumeStorage:
         return path.is_file()
 
     def _has_file_where_one_can_be(self, key: str) -> bool:
-        validate_key(key)
-        path = self.files.root / key
-        if path.is_dir():
-            reason = "it is the start of some of them"
-        elif any(parent.is_file() for parent in path.parents):
-            reason = "it lies below one of them"
-        else:
-            return path.is_file()
-        raise ModalStorageError(BESIDE_THE_OTHER_KEYS.format(key=key, reason=reason))
+        return file_where_one_can_be(self.files.root, key)
 
     def _commit(self) -> None:
         commit(self.through_modal.volume)
 
     def _reload(self) -> None:
         reload(self.through_modal.volume)
+
+
+class MountedVolume(Protocol):
+    def commit(self) -> object: ...
+
+    def reload(self) -> object: ...
+
+
+@dataclass(frozen=True)
+class MountOnlyStorage:
+    """The files of a mounted Volume, for a container that reaches nothing else of Modal.
+
+    It asks Modal to commit and to reload the Volume, through the Volume it was
+    handed, and never for the Dict. So it has no `create` and gives no links.
+    """
+
+    volume: MountedVolume
+    files: LocalFolderStorage
+
+    def put(self, key: str, data: bytes) -> None:
+        file_where_one_can_be(self.files.root, key)
+        self.files.put(key, data)
+        self.volume.commit()
+
+    def create(self, key: str, data: bytes) -> None:
+        validate_key(key)
+        raise ModalStorageError(
+            f"{key!r} cannot be created from here: which of several creates wins is "
+            "decided by the Dict of the Volume, and this container reaches only the "
+            "folder the Volume is mounted at."
+        )
+
+    def put_file(self, key: str, source: Path) -> None:
+        file_where_one_can_be(self.files.root, key)
+        self.files.put_file(key, source)
+        self.volume.commit()
+
+    def get(self, key: str) -> bytes:
+        self._reload_unless_there(key)
+        return self.files.get(key)
+
+    def get_file(self, key: str, destination: Path) -> None:
+        self._reload_unless_there(key)
+        self.files.get_file(key, destination)
+
+    def rename(self, source: str, destination: str) -> None:
+        file_where_one_can_be(self.files.root, destination)
+        self._reload_unless_there(source)
+        self.files.rename(source, destination)
+        if source != destination:
+            self.volume.commit()
+
+    def link(self, key: str, expires_in: timedelta) -> str:
+        validate_key(key)
+        validate_link_lifetime(expires_in)
+        raise NoLinkError(
+            "This container reaches only the folder its Volume is mounted at, "
+            "and links are made with the Dict of the Volume."
+        )
+
+    def list(self, prefix: str = "") -> Sequence[StoredObject]:
+        validate_prefix(prefix)
+        self.volume.reload()
+        return self.files.list(prefix)
+
+    def _reload_unless_there(self, key: str) -> None:
+        validate_key(key)
+        if not (self.files.root / key).is_file():
+            self.volume.reload()
