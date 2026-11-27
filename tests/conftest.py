@@ -23,13 +23,18 @@ import modal
 import pytest
 from azure.core.credentials import AccessToken
 
-from blendercloud import blender_executable
+from blendercloud import blender_executable, blender_scripts
 from blendercloud.backends import modal_app
 from blendercloud.backends.modal_app import APP_NAME
 from blendercloud.core import azure_storage, modal_storage
 from blendercloud.core.azure_storage import AzureBlobStorage
 from blendercloud.core.blender_lock import pinned_version
-from blendercloud.core.live_blender import HELLO, LiveBlender
+from blendercloud.core.live_blender import (
+    HELLO,
+    PORT_VARIABLE,
+    BlenderUnreachableError,
+    LiveBlender,
+)
 from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.modal_storage import ModalVolumeStorage, MountedVolumeStorage
 from blendercloud.core.storage import ObjectNotFoundError, Storage
@@ -39,6 +44,7 @@ from blendercloud.core.wire_formats import OFFICIAL
 BLENDER_OVERRIDE_VARIABLE = "BLENDERCLOUD_BLENDER"
 BLENDER_TIMEOUT_SECONDS = 120
 BLENDER_SCRIPTS = Path(__file__).resolve().parent / "blender_scripts"
+PYTHON_SOCKET = Path(blender_scripts.__file__).with_name("python_socket.py")
 XVFB_SCREEN = "-screen 0 1280x800x24"
 HELLO_REQUEST = OFFICIAL.request(HELLO)
 HELLO_ANSWER = b'{"status": "ok", "result": {}}\0'
@@ -775,3 +781,53 @@ def each_storage(request: pytest.FixtureRequest, tmp_path: Path) -> Storage:
     if request.param == MODAL_VOLUME:
         return request.getfixturevalue("modal_volume_storage")
     return request.getfixturevalue(AZURE_STORAGES[request.param])
+
+
+def serve_python_socket(
+    command: list[str | Path], folder: Path
+) -> Iterator[LiveBlender]:
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = listener.getsockname()[1]
+    log_file = folder / "blender.log"
+    with log_file.open("w") as log:
+        process = subprocess.Popen(
+            [*command, "--factory-startup", "--python", PYTHON_SOCKET],
+            env={**os.environ, PORT_VARIABLE: str(port)},
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    blender = LiveBlender(port=port)
+    try:
+        deadline = time.monotonic() + BLENDER_TIMEOUT_SECONDS
+        while True:
+            try:
+                blender.run("")
+                break
+            except BlenderUnreachableError:
+                if process.poll() is not None or time.monotonic() > deadline:
+                    pytest.fail(
+                        f"Blender did not answer on its port:\n{log_file.read_text()}"
+                    )
+                time.sleep(0.1)
+        yield blender
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGTERM)
+        process.wait()
+
+
+@pytest.fixture(scope="session")
+def blender_on_its_port(
+    blender: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[LiveBlender]:
+    folder = tmp_path_factory.mktemp("python-socket")
+    yield from serve_python_socket([blender, "--background"], folder)
+
+
+@pytest.fixture(scope="session")
+def windowed_blender_on_its_port(
+    blender: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[LiveBlender]:
+    folder = tmp_path_factory.mktemp("python-socket-window")
+    yield from serve_python_socket(on_a_display(blender), folder)

@@ -22,6 +22,7 @@ from blendercloud.operations import (
     MAX_WAIT_SECONDS,
     PREVIEW_SIZES,
 )
+from blendercloud.workstation_blender import chosen_blender
 
 LOOK_DESCRIPTION = (
     "Image of the scene that is open in Blender. Changes nothing in the scene.\n"
@@ -107,7 +108,7 @@ def on_a_thread[**P, T](work: Callable[P, T]) -> Callable[P, Awaitable[T]]:
 @server.tool(description=LOOK_DESCRIPTION, annotations=READS)
 @on_a_thread
 def look(mode: Mode) -> Image:
-    return Image(data=look_at_blender(mode).image, format="jpeg")
+    return Image(data=look_at_blender(mode, chosen_blender()).image, format="jpeg")
 
 
 @server.tool(
