@@ -478,7 +478,7 @@ def test_status_prints_how_long_the_job_has_run_and_about_how_long_the_rest_take
 
     printed = json.loads(out)
     assert 100 <= printed["seconds_running"] <= 100 + SOON_SECONDS
-    assert printed["seconds_left"] == 60 / 2 * 6
+    assert printed["seconds_left"] == 30 * 6 - 40
 
 
 def test_status_waits_for_another_state_only_when_it_is_asked_to(

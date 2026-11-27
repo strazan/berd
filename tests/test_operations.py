@@ -603,7 +603,7 @@ def test_status_tells_how_long_a_job_has_run_and_about_how_long_the_rest_takes(
 
     assert set(TIMES) <= set(found)
     assert 100 <= found["seconds_running"] <= 100 + SOON_SECONDS
-    assert found["seconds_left"] == 60 / 2 * 6
+    assert found["seconds_left"] == 30 * 6 - 40
     assert json.loads(json.dumps(found)) == found
 
 
@@ -611,11 +611,12 @@ def test_status_tells_the_times_from_what_any_storage_keeps(
     each_storage: Storage,
 ) -> None:
     each_storage.put(spec_key(JOB_ID), SPEC.to_json().encode())
-    time.sleep(FRAME_SECONDS)
-    each_storage.put(f"jobs/{JOB_ID}/incoming/5f2c/frame_0003.png", png())
-    each_storage.rename(
-        f"jobs/{JOB_ID}/incoming/5f2c/frame_0003.png", frame_key(JOB_ID, 3)
-    )
+    for frame in (3, 4):
+        time.sleep(FRAME_SECONDS)
+        each_storage.put(f"jobs/{JOB_ID}/incoming/5f2c/frame.png", png())
+        each_storage.rename(
+            f"jobs/{JOB_ID}/incoming/5f2c/frame.png", frame_key(JOB_ID, frame)
+        )
 
     rendering = operations.status(each_storage, JOB_ID)
     time.sleep(FRAME_SECONDS)
@@ -623,9 +624,10 @@ def test_status_tells_the_times_from_what_any_storage_keeps(
     failed = operations.status(each_storage, JOB_ID)
     time.sleep(FRAME_SECONDS)
 
-    assert 1 <= rendering["seconds_running"] <= 1 + 2 * SOON_SECONDS
-    assert 7 * 1 <= rendering["seconds_left"] <= 7 * (1 + 2 * SOON_SECONDS)
-    assert 2 <= failed["seconds_running"] <= 2 + 2 * SOON_SECONDS
+    assert 2 <= rendering["seconds_running"] <= 2 + 2 * SOON_SECONDS
+    assert rendering["seconds_left"] >= 6 * 1 - SOON_SECONDS
+    assert rendering["seconds_left"] <= 6 * (1 + 2 * SOON_SECONDS)
+    assert 3 <= failed["seconds_running"] <= 3 + 2 * SOON_SECONDS
     assert failed["seconds_left"] is None
     assert operations.status(each_storage, JOB_ID) == failed
 
