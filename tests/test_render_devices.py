@@ -59,6 +59,9 @@ import bpy
 bpy.context.scene.render.engine = engine
 bpy.ops.wm.save_as_mainfile(filepath=path)
 """
+MODAL_CARD_WITH_OPENGL = "NVIDIA RTX PRO 6000 Blackwell Server Edition/PCIe/SSE2"
+MODAL_CARD_WITH_VULKAN = "NVIDIA RTX PRO 6000 Blackwell Server Edition"
+MODAL_SOFTWARE = "llvmpipe (LLVM 19.1.7, 256 bits)"
 DRAWN_WITH = "drawn-with "
 SAY_WHAT_DRAWS_A_FRAME = f"""
 import json
@@ -153,9 +156,13 @@ def unused(device: Device) -> list[str | bool]:
 
 @pytest.fixture
 def machine(blender: Path, tmp_path: Path) -> Callable[..., Machine]:
-    def machine_with(*gpus: Device, preferences: Preferences) -> Machine:
+    def machine_with(
+        *gpus: Device, preferences: Preferences, draws_with: Device | None = None
+    ) -> Machine:
         settings, seen = tmp_path / "settings", tmp_path / "seen.jsonl"
         described = {"gpus": gpus, "preferences": preferences, "seen": str(seen)}
+        if draws_with:
+            described["draws_with"] = draws_with
         variables = {
             "BLENDER_SYSTEM_SCRIPTS": str(FAKED_DEVICES),
             "BLENDER_USER_RESOURCES": str(settings),
@@ -593,6 +600,43 @@ def test_record_of_a_scene_that_blender_draws_names_what_this_machine_draws_with
 
     assert draws_here.name
     assert device_records(storage) == [RenderedOn(1, 2, None, [draws_here], None)]
+
+
+@pytest.mark.parametrize(
+    ("says_it_draws_with", "recorded"),
+    [
+        (
+            ("NVIDIA", "OPENGL", MODAL_CARD_WITH_OPENGL),
+            RecordedDevice("OPENGL", MODAL_CARD_WITH_OPENGL),
+        ),
+        (
+            ("NVIDIA", "VULKAN", MODAL_CARD_WITH_VULKAN),
+            RecordedDevice("VULKAN", MODAL_CARD_WITH_VULKAN),
+        ),
+        (
+            ("SOFTWARE", "OPENGL", MODAL_SOFTWARE),
+            RecordedDevice("CPU", MODAL_SOFTWARE),
+        ),
+    ],
+    ids=["a-card-with-opengl", "a-card-with-vulkan", "software"],
+)
+def test_record_of_a_drawn_scene_names_a_card_by_the_way_blender_draws_with_it(
+    storage: Storage,
+    workbench_scene: Path,
+    draws_here: RecordedDevice,
+    machine: Callable[..., Machine],
+    says_it_draws_with: Device,
+    recorded: RecordedDevice,
+) -> None:
+    storage.put_file(scene_key(SNAPSHOT_ID), workbench_scene)
+    of_modal = machine(preferences=NEW_ON_LINUX, draws_with=says_it_draws_with)
+
+    assert render_chunk(storage, JOB_ID, Chunk(1, 2), blender=of_modal.blender) == [
+        1,
+        2,
+    ]
+
+    assert device_records(storage) == [RenderedOn(1, 2, None, [recorded], None)]
 
 
 def test_blender_that_drew_nothing_names_no_device(blender: Path) -> None:
