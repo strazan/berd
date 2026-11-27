@@ -323,14 +323,20 @@ def test_cancelled_job_keeps_its_frame_count(files: dict[str, bytes]) -> None:
     assert status_in(files) == JobStatus(JobState.CANCELLED, 8, 24)
 
 
-def test_cancel_outranks_a_failure_and_a_video_outranks_both(
-    files: dict[str, bytes],
-) -> None:
+def test_cancel_outranks_a_failure_and_a_video(files: dict[str, bytes]) -> None:
     files[error_key(JOB_ID)] = b"worker stopped"
     files[cancel_key(JOB_ID)] = b""
     assert status_in(files) == JobStatus(JobState.CANCELLED, 0, 24)
 
+    add_frames(files, SPEC.frames)
     files[video_key(JOB_ID)] = b"mp4"
+    assert status_in(files) == JobStatus(JobState.CANCELLED, 24, 24)
+
+
+def test_video_outranks_a_failure(files: dict[str, bytes]) -> None:
+    files[error_key(JOB_ID)] = b"worker stopped"
+    files[video_key(JOB_ID)] = b"mp4"
+
     assert status_in(files) == JobStatus(JobState.DONE, 24, 24)
 
 
