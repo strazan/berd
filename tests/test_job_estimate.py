@@ -7,10 +7,13 @@ import pytest
 from blendercloud.backends.base import job_status
 from blendercloud.backends.job_estimate import (
     TEST_FRAMES,
+    VIDEO_SECONDS,
+    VIDEO_SECONDS_A_FRAME,
     above_the_limit,
     estimate_from,
     first_frame_times,
     keep_frame_times,
+    video_seconds,
 )
 from blendercloud.backends.job_process import open_job
 from blendercloud.core.job import (
@@ -54,12 +57,13 @@ def test_whole_job_is_estimated_from_when_one_chunk_stored_its_first_three_frame
     start_of_blender = 30.0 - ten_seconds_a_frame
     frames_left = 240 - 4 * 3
     rendering = frames_left * ten_seconds_a_frame + (30 - 4) * start_of_blender
-    left = rendering / 4
+    video = 5 + 240 * 0.03
+    left = rendering / 4 + video
     cost = 0.07 + rendering * 0.001 + left * 0.0001
     assert estimate == Estimate(
         seconds=round(65 + left), cost=round(cost, 4), frames=3, seconds_per_frame=10.0
     )
-    assert (estimate.seconds, estimate.cost) == (765, 2.94)
+    assert (estimate.seconds, estimate.cost) == (777, 2.9412)
 
 
 def test_job_with_fewer_chunks_than_workers_is_estimated_on_as_many_as_it_has_chunks() -> (
@@ -69,7 +73,7 @@ def test_job_with_fewer_chunks_than_workers_is_estimated_on_as_many_as_it_has_ch
 
     estimate = estimate_from(two_chunks, [5.0, 6.0, 7.0], 10.0, 10, 0.0, 0.0)
 
-    assert estimate.seconds == 10 + (16 - 2 * 3) * 1.0 / 2
+    assert estimate.seconds == round(10 + (16 - 2 * 3) * 1.0 / 2 + video_seconds(16))
 
 
 def test_job_whose_first_chunks_hold_all_its_frames_has_nothing_left_but_them() -> None:
@@ -77,7 +81,34 @@ def test_job_whose_first_chunks_hold_all_its_frames_has_nothing_left_but_them() 
 
     estimate = estimate_from(one_chunk, [5.0, 6.0, 7.0], 10.0, 4, 0.001, 0.0001, 0.02)
 
-    assert (estimate.seconds, estimate.cost) == (10, 0.02)
+    assert video_seconds(3) == 5.09
+    assert (estimate.seconds, estimate.cost) == (15, 0.0205)
+
+
+@pytest.mark.parametrize(
+    ("frames", "seconds"), [(1, 5.03), (48, 6.44), (250, 12.5), (10_000, 305.0)]
+)
+def test_video_of_a_job_is_taken_to_need_five_seconds_and_some_for_each_frame(
+    frames: int, seconds: float
+) -> None:
+    assert (VIDEO_SECONDS, VIDEO_SECONDS_A_FRAME) == (5.0, 0.03)
+    assert video_seconds(frames) == pytest.approx(seconds)
+
+
+def test_estimate_counts_the_video_in_its_seconds_and_at_the_price_of_the_job_process() -> (
+    None
+):
+    forty_eight_frames = replace(SPEC, frame_start=1, frame_end=48)
+
+    estimate = estimate_from(
+        forty_eight_frames, [12.0, 14.0, 16.0], 20.0, 4, 0.001, 0.0001
+    )
+
+    rendering = (48 - 4 * 3) * 2.0 + (6 - 4) * 10.0
+    assert estimate.seconds == round(20 + rendering / 4 + 6.44)
+    assert estimate.cost == round(
+        rendering * 0.001 + (rendering / 4 + 6.44) * 0.0001, 4
+    )
 
 
 def test_estimate_above_the_limit_says_what_the_job_would_cost_and_how_to_go_on() -> (
@@ -90,6 +121,16 @@ def test_estimate_above_the_limit_says_what_the_job_would_cost_and_how_to_go_on(
         "about $3.17, which is above its cost limit of $1.00, so the job was "
         "stopped. To render the whole job, submit the snapshot again with a "
         "higher limit: `bcloud submit --max-cost`, or BLENDERCLOUD_MAX_COST."
+    )
+
+
+def test_estimate_above_the_limit_of_a_job_with_a_gpu_names_the_gpu() -> None:
+    estimate = Estimate(seconds=823, cost=3.1743, frames=3, seconds_per_frame=2.7)
+
+    assert str(above_the_limit(estimate, 1.0, "RTX-PRO-6000")).startswith(
+        "The first 3 frames took 2.7 seconds each on workers with the GPU "
+        "RTX-PRO-6000. At that rate the whole job costs about $3.17, which is "
+        "above its cost limit of $1.00, so the job was stopped."
     )
 
 

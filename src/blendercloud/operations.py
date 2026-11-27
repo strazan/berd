@@ -185,6 +185,7 @@ def submit(
         "frame_rate": spec.frame_rate,
         "max_workers": spec.max_workers,
         "max_cost": spec.max_cost,
+        "gpu": spec.gpu,
     }
 
 

@@ -23,6 +23,7 @@ from blendercloud.backends.job_process import closed_key, open_key
 from blendercloud.backends.local import (
     BLENDER_VARIABLE,
     FFMPEG_VARIABLE,
+    NO_GPU_TO_GIVE_HERE,
     LocalBackend,
 )
 from blendercloud.core.job import JobSpec, cancel_key, frame_key, spec_key, video_key
@@ -143,7 +144,7 @@ def call_tool(
 
 
 def progress(status: dict[str, Any]) -> dict[str, Any]:
-    beside = (*TIMES, "rendered_on", "estimated_seconds", "estimated_cost")
+    beside = (*TIMES, "rendered_on", "estimated_seconds", "estimated_cost", "gpu")
     return {name: value for name, value in status.items() if name not in beside}
 
 
@@ -295,6 +296,7 @@ def test_open_scene_goes_from_snapshot_to_a_video_link_through_the_tools(
         "frame_rate": 24,
         "max_workers": 1,
         "max_cost": None,
+        "gpu": None,
     }
     assert seen[-1] == operations.status(storage, job_id)
     assert progress(seen[-1]) == {
@@ -493,6 +495,26 @@ def test_submit_without_blender_or_ffmpeg_names_the_setting_and_starts_no_job(
         "MISSING", missing
     )
     assert keys(storage) == set()
+
+
+def test_submit_render_with_a_gpu_of_a_job_that_would_render_here_starts_no_job(
+    storage: Storage,
+    settings: Settings,
+    scene_file: Path,
+    blender_version: str,
+    unused_port: int,
+) -> None:
+    store_snapshot(storage, scene_file, blender_version)
+    before = keys(storage)
+
+    error = error_in(
+        call_tool(
+            unused_port, settings, "submit_render", snapshot_id=SNAPSHOT_ID, gpu=True
+        )
+    )
+
+    assert error == f"Error executing tool submit_render: {NO_GPU_TO_GIVE_HERE}"
+    assert keys(storage) == before
 
 
 def test_submit_without_a_blender_setting_takes_the_blender_that_bcloud_installed(

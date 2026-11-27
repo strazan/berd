@@ -124,6 +124,8 @@ from blendercloud.core.modal_storage import (
 from blendercloud.core.storage import Storage, StoredObject
 from blendercloud.worker.render_chunk import RenderError, render_chunk, scene_key
 
+from .test_stitch import png
+
 SNAPSHOT_ID = "launch-20261127"
 OTHER_BLENDER_VERSION = "4.5.0"
 GPU = "RTX-PRO-6000"
@@ -196,6 +198,10 @@ if [ ! -e "$0.failed" ]; then
 fi
 exec {ffmpeg} "$@"
 """
+
+
+def a_frame() -> bytes:
+    return png((90, 90, 90))
 
 
 class CountsListings(LocalFolderStorage):
@@ -498,6 +504,32 @@ def test_gpu_of_a_job_is_asked_of_the_worker_for_that_job_only(
     assert worker.with_those_options.calls == [(storage, "job-a", 1, 2, None)]
 
 
+@pytest.mark.parametrize(
+    ("workers_of_the_job", "containers_at_most"),
+    [(1, 1), (4, 4), (MAX_WORKERS, MAX_WORKERS), (MAX_WORKERS + 5, MAX_WORKERS)],
+)
+def test_worker_of_a_job_gets_no_more_containers_than_the_job_has_workers(
+    workers_of_the_job: int,
+    containers_at_most: int,
+    volume_is_looked_up: list[modal.Volume],
+    copied_inside_the_volume: list[tuple[str, str]],
+) -> None:
+    worker = WorkerStandIn([[1, 2]])
+    spec = replace(WIDE_SPEC, max_workers=workers_of_the_job)
+
+    render_on_workers(
+        ModalVolumeStorage("renders"),
+        "job-a",
+        None,
+        spec,
+        [Chunk(1, 2)],
+        tasks={"5.2.5": worker},
+    )
+
+    (asked_for,) = worker.asked_for
+    assert asked_for["max_containers"] == containers_at_most
+
+
 @pytest.fixture
 def volume_is_looked_up(monkeypatch: pytest.MonkeyPatch) -> list[modal.Volume]:
     looked_up = []
@@ -545,6 +577,7 @@ def test_worker_mounts_the_folder_of_its_job_alone_and_is_handed_the_volume(
     assert results == [[1, 2]]
     (asked_for,) = worker.asked_for
     assert asked_for["gpu"] is None
+    assert asked_for["max_containers"] == WIDE_SPEC.max_workers
     assert {
         folder: (volume.name, synchronizer._translate_in(volume)._mount_options)
         for folder, volume in asked_for["volumes"].items()
@@ -641,7 +674,9 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
     monkeypatch.setattr(
         modal_app,
         "stitch_staged",
-        lambda storage, job_id, ffmpeg, staged_video_key: given.append(storage),
+        lambda storage, job_id, ffmpeg, staged_video_key, tell, frames_from, fetched: (
+            given.extend([frames_from, storage])
+        ),
     )
 
     def render(
@@ -677,6 +712,7 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
     assert snapshots.readlink() == tmp_path / "renders" / "jobs" / "job-a" / "snapshots"
     for storage in (in_job_process[0], given[-1]):
         assert storage == MountedVolumeStorage(renders, storage.files)
+    assert given[-2] is renders
     for storage in (in_job_process[0], in_worker[0], given[-1]):
         assert storage.files.root == tmp_path / "renders"
     assert in_job_process[1] == "job-a"
@@ -1095,13 +1131,17 @@ def test_job_without_a_cost_limit_renders_however_long_it_takes(
     assert worker.stopped == []
 
 
-def test_worker_second_is_counted_at_the_most_a_worker_can_use_and_with_its_gpu() -> (
-    None
-):
+def test_worker_without_a_gpu_is_counted_at_the_most_cores_it_can_use() -> None:
     assert CHUNK_CPU_LIMIT == 20
     assert worker_second(None) == pytest.approx(0.00027976)
-    assert worker_second(GPU) == pytest.approx(0.00027976 + 0.000842)
     assert pytest.approx(0.00001754) == JOB_SECOND
+
+
+def test_worker_with_a_gpu_is_counted_at_its_gpu_and_the_cores_it_asks_for() -> None:
+    four_cores_and_eight_gib = 4 * 0.0000131 + 8 * 0.00000222
+    assert modal_app.CHUNK_CPU_CORES == 4
+    assert worker_second(GPU) == pytest.approx(0.000842 + four_cores_and_eight_gib)
+    assert worker_second(GPU) == pytest.approx(0.00091216)
 
 
 class WritesFrameTimes(SlowWorker):
@@ -1167,6 +1207,32 @@ def test_job_whose_estimate_is_above_its_cost_limit_stops_the_chunks_that_render
         "of $0.01, so the job was stopped."
     )
     assert status.estimated_cost > 0.01
+
+
+def test_job_with_a_gpu_is_estimated_at_the_price_of_its_gpu_and_its_stop_names_it(
+    storage: CountsListings, spec: JobSpec, no_pause: None
+) -> None:
+    many_frames = replace(
+        spec, frame_end=100_000, chunk_size=8, max_workers=2, max_cost=0.01
+    )
+    estimated = {}
+    for gpu in (None, GPU):
+        worker = WritesFrameTimes(rounds=1_000, stored_after=[4.0, 4.5, 5.0])
+        worker.with_options = lambda worker=worker, **options: worker
+        job_id = open_job(storage, replace(many_frames, gpu=gpu))
+        run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+        estimated[gpu] = job_status(storage, job_id)
+
+    assert estimated[GPU].last_error.startswith(
+        "The first 3 frames took 0.5 seconds each on workers with the GPU "
+        "RTX-PRO-6000. At that rate the whole job costs about "
+    )
+    assert estimated[None].last_error.startswith(
+        "The first 3 frames took 0.5 seconds each. At that rate"
+    )
+    dearer = estimated[GPU].estimated_cost / estimated[None].estimated_cost
+    assert 3.0 < dearer < worker_second(GPU) / worker_second(None) < 3.3
+    assert (estimated[GPU].gpu, estimated[None].gpu) == (GPU, None)
 
 
 def test_job_whose_chunks_write_no_frame_times_renders_without_an_estimate(
@@ -1575,6 +1641,38 @@ def test_worker_hands_the_render_the_claim_as_what_ends_its_job(
     rendered_chunk(storage, "job-a", Chunk(1, 2), render)
 
     assert handed == [["jobs/job-a/claim"]]
+
+
+def test_job_process_fetches_the_frames_while_its_chunks_render_and_none_again_after(
+    tmp_path: Path,
+    spec: JobSpec,
+    ffmpeg: Path,
+    probe_video: Callable[[Path], dict[str, Any]],
+) -> None:
+    storage = LocalFolderStorage(tmp_path / "storage")
+    through_requests = CountsReads(tmp_path / "storage")
+    job_id = open_job(storage, spec)
+    frames = [frame_key(job_id, frame) for frame in spec.frames]
+    read_while_it_rendered = []
+
+    def workers_render(spec: JobSpec, chunks: Sequence[Chunk]) -> list[list[int]]:
+        for key in frames:
+            storage.put(key, a_frame())
+        deadline = time.monotonic() + PROGRAM_SECONDS
+        while sorted(set(through_requests.read)) != frames:
+            assert time.monotonic() < deadline, "The frames were not fetched"
+            time.sleep(0.05)
+        read_while_it_rendered.extend(through_requests.read)
+        return [[] for _ in chunks]
+
+    staged = render_and_stitch(
+        storage, job_id, workers_render, ffmpeg, through_requests
+    )
+
+    assert sorted(read_while_it_rendered) == frames
+    assert through_requests.read == read_while_it_rendered
+    storage.get_file(staged, tmp_path / "render.mp4")
+    assert probe_video(tmp_path / "render.mp4")["nb_read_frames"] == "4"
 
 
 def test_job_process_outside_a_call_of_modal_writes_no_call(
