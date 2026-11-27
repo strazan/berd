@@ -26,6 +26,7 @@ Severity = Literal["error", "warning"]
 
 SCENE_NAME = "scene.blend"
 FILES_NAME = "files.tar.zst"
+SNAPSHOTS_FOLDER = "snapshots"
 MANIFEST_NAME = "manifest.json"
 BUILT_IN_ENGINES = frozenset({"BLENDER_EEVEE", "BLENDER_WORKBENCH", "CYCLES"})
 FRAME_RATE_BASE_DIGITS = 6
@@ -111,7 +112,7 @@ def new_snapshot_id() -> str:
 
 
 def snapshot_prefix(snapshot_id: str) -> str:
-    return f"snapshots/{snapshot_id}/"
+    return f"{SNAPSHOTS_FOLDER}/{snapshot_id}/"
 
 
 def scene_key(snapshot_id: str) -> str:

@@ -27,7 +27,7 @@ from blendercloud.backends.modal_app import (
     APP_NAME,
     SWEEP,
     chunk_task_name,
-    with_its_volume,
+    worker_of_a_job,
 )
 from blendercloud.backends.modal_backend import ModalBackend
 from blendercloud.backends.modal_call import call_key
@@ -395,10 +395,6 @@ def test_sweep_on_modal_ends_a_job_whose_call_was_cancelled_there_and_forgets_th
     one_long_chunk = replace(
         SPEC, blender_version=blender_version, frame_end=FRAMES, chunk_size=FRAMES
     )
-    worker = with_its_volume(
-        modal.Function.from_name(deployed_app, chunk_task_name(blender_version)),
-        storage,
-    )
 
     def rendered(job_id: str) -> int:
         return job_status(storage, job_id).frames_done
@@ -410,6 +406,13 @@ def test_sweep_on_modal_ends_a_job_whose_call_was_cancelled_there_and_forgets_th
         process_is_gone = open_job(storage, one_long_chunk)
         storage.put(call_key(process_is_gone), storage.get(call_key(cancelled)))
         register_named(register)[process_is_gone] = storage
+        worker = worker_of_a_job(
+            modal.Function.from_name(deployed_app, chunk_task_name(blender_version)),
+            storage,
+            None,
+            process_is_gone,
+            one_long_chunk.snapshot_id,
+        )
         chunk = worker.spawn(
             storage, process_is_gone, 1, FRAMES, volume_to_hand_on(storage)
         )

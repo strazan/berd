@@ -20,6 +20,7 @@ from urllib.request import urlopen
 
 import modal
 import pytest
+from modal._utils.async_utils import synchronizer
 from modal._utils.git_utils import get_git_commit_info
 from modal.client import _Client
 from modal.exception import (
@@ -29,6 +30,7 @@ from modal.exception import (
     RemoteError,
     ResourceExhaustedError,
 )
+from modal.volume import _VolumeMountOptions
 
 from blendercloud.backends import (
     chunk_calls,
@@ -79,6 +81,8 @@ from blendercloud.backends.modal_app import (
     rendered_chunk,
     run_job_on_workers,
     with_its_volume,
+    with_the_folder_of_its_job,
+    worker_of_a_job,
     worker_second,
 )
 from blendercloud.backends.modal_call import WATCH_SECONDS, EndWatch, call_key
@@ -506,8 +510,30 @@ def volume_is_looked_up(monkeypatch: pytest.MonkeyPatch) -> list[modal.Volume]:
     return looked_up
 
 
-def test_worker_of_a_job_in_a_modal_volume_mounts_the_volume_and_is_handed_it(
+@pytest.fixture
+def copied_inside_the_volume(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[str, str]]:
+    copied = []
+    monkeypatch.setattr(
+        ModalVolumeStorage,
+        "list",
+        lambda storage, prefix="": [
+            StoredObject(prefix + "manifest.json", 2),
+            StoredObject(prefix + "scene.blend", 5),
+        ],
+    )
+    monkeypatch.setattr(
+        ModalVolumeStorage,
+        "copy",
+        lambda storage, source, destination: copied.append((source, destination)),
+    )
+    return copied
+
+
+def test_worker_mounts_the_folder_of_its_job_alone_and_is_handed_the_volume(
     volume_is_looked_up: list[modal.Volume],
+    copied_inside_the_volume: list[tuple[str, str]],
 ) -> None:
     storage = ModalVolumeStorage("renders")
     worker = WorkerStandIn([[1, 2]])
@@ -517,18 +543,49 @@ def test_worker_of_a_job_in_a_modal_volume_mounts_the_volume_and_is_handed_it(
     )
 
     assert results == [[1, 2]]
-    assert worker.asked_for == [
-        {
-            "gpu": None,
-            "volumes": {
-                "/mnt/modal-volume-renders": volume_named("renders", create=False)
-            },
-        }
-    ]
+    (asked_for,) = worker.asked_for
+    assert asked_for["gpu"] is None
+    assert {
+        folder: (volume.name, synchronizer._translate_in(volume)._mount_options)
+        for folder, volume in asked_for["volumes"].items()
+    } == {
+        "/mnt/modal-volume-renders/jobs/job-a": (
+            "renders",
+            _VolumeMountOptions(read_only=False, sub_path="/jobs/job-a"),
+        ),
+    }
     renders = volume_named("renders", create=False)
     assert worker.calls == []
     assert worker.with_those_options.calls == [(storage, "job-a", 1, 2, renders)]
     assert volume_is_looked_up == [renders]
+
+
+def test_job_process_copies_the_snapshot_into_the_job_before_a_worker_is_asked_for(
+    volume_is_looked_up: list[modal.Volume],
+    copied_inside_the_volume: list[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage = ModalVolumeStorage("renders")
+    worker = WorkerStandIn([[1, 2]])
+    copies = []
+    monkeypatch.setattr(
+        ModalVolumeStorage,
+        "copy",
+        lambda storage, source, destination: copies.append(
+            (source, destination, list(worker.asked_for))
+        ),
+    )
+    snapshot = f"snapshots/{WIDE_SPEC.snapshot_id}"
+
+    render_on_workers(
+        storage, "job-a", None, WIDE_SPEC, [Chunk(1, 2)], tasks={"5.2.5": worker}
+    )
+
+    assert copies == [
+        (f"{snapshot}/manifest.json", f"jobs/job-a/{snapshot}/manifest.json", []),
+        (f"{snapshot}/scene.blend", f"jobs/job-a/{snapshot}/scene.blend", []),
+    ]
+    assert len(worker.asked_for) == 1
 
 
 def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
@@ -537,6 +594,7 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
     monkeypatch: pytest.MonkeyPatch,
     decides_here: ModalVolumeStorage,
     volume_is_looked_up: list[modal.Volume],
+    copied_inside_the_volume: list[tuple[str, str]],
 ) -> None:
     monkeypatch.setattr(
         storage_setting, "mount_folder", lambda volume: str(tmp_path / volume)
@@ -588,7 +646,11 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
 
     in_job_process, in_worker = given
     in_job_process[2]()
-    assert in_worker[0] == MountOnlyStorage(handed, in_worker[0].files)
+    assert in_worker[0] == MountOnlyStorage(
+        handed, in_worker[0].files, writes_below="jobs/job-a"
+    )
+    snapshots = tmp_path / "renders" / "snapshots"
+    assert snapshots.readlink() == tmp_path / "renders" / "jobs" / "job-a" / "snapshots"
     for storage in (in_job_process[0], given[-1]):
         assert storage == MountedVolumeStorage(renders, storage.files)
     for storage in (in_job_process[0], in_worker[0], given[-1]):
@@ -1250,7 +1312,9 @@ def test_worker_writes_a_line_to_the_log_at_each_step_of_a_chunk(
     monkeypatch.setattr(
         modal_app,
         "on_its_mount_alone",
-        lambda given, volume: on_the_mount if mounted else given,
+        lambda given, volume, writes_below, found_there: (
+            on_the_mount if mounted else given
+        ),
     )
     rendered_with = []
 
@@ -2335,6 +2399,10 @@ def test_job_given_to_the_deployed_app_renders_on_its_workers_and_ends_with_a_vi
     assert job_status(modal_volume_storage, job_id) == JobStatus(JobState.DONE, 4, 4)
     stored = [found.key for found in modal_volume_storage.list(job_prefix(job_id))]
     assert closed_key(job_id) in stored
+    assert job_prefix(job_id) + scene_key(SNAPSHOT_ID) in stored
+    assert [found.key for found in modal_volume_storage.list("snapshots/")] == [
+        scene_key(SNAPSHOT_ID)
+    ]
     assert set(started_chunks(modal_volume_storage, job_id)) == set(spec.chunks())
     modal_volume_storage.get_file(video_key(job_id), tmp_path / "render.mp4")
     assert probe_video(tmp_path / "render.mp4")["nb_read_frames"] == "4"
@@ -2396,9 +2464,12 @@ def test_worker_on_modal_refuses_a_chunk_of_a_job_that_was_cancelled_after_it_mo
     storage = modal_volume_storage
     storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
     job_id = open_job(storage, spec)
-    worker = with_its_volume(
+    worker = worker_of_a_job(
         modal.Function.from_name(deployed_app, chunk_task_name(spec.blender_version)),
         storage,
+        None,
+        job_id,
+        spec.snapshot_id,
     )
 
     volume = volume_to_hand_on(storage)
@@ -2513,12 +2584,14 @@ def test_job_whose_cut_off_worker_on_modal_cannot_start_fails_at_the_start_limit
 
 
 @pytest.mark.modal
-def test_worker_on_modal_reaches_its_mounted_volume_and_nothing_else_of_the_workspace(
+def test_worker_on_modal_reaches_the_folder_of_its_job_and_nothing_else_of_the_workspace(
     deployed_app: str, modal_volume_storage: ModalVolumeStorage, spec: JobSpec
 ) -> None:
     storage = modal_volume_storage
     storage.put("jobs/a/job.json", b"{}")
     storage.create("jobs/a/claim", b"cancel")
+    storage.put("jobs/b/job.json", b"of another job")
+    storage.put("snapshots/s/scene.blend", b"a scene")
     other = ModalVolumeStorage(f"{storage.volume}-other")
     made = f"{storage.volume}-made"
 
@@ -2537,8 +2610,22 @@ def test_worker_on_modal_reaches_its_mounted_volume_and_nothing_else_of_the_work
             attempts = {
                 "its folder": lambda: sorted(
                     file.relative_to(folder).as_posix()
-                    for file in folder.rglob("*")
+                    for file in (folder / "jobs/a").rglob("*")
                     if file.is_file()
+                ),
+                "another job of its Volume": lambda: (
+                    (folder / "jobs/b/job.json").read_bytes().decode()
+                ),
+                "a snapshot of its Volume": lambda: (
+                    (folder / "snapshots/s/scene.blend").read_bytes().decode()
+                ),
+                "a file beside its folder": lambda: (
+                    (folder / "beside-its-folder").write_bytes(b"from the worker")
+                    and None
+                ),
+                "beside its folder": lambda: sorted(
+                    path.relative_to(folder).as_posix()
+                    for path in [*folder.iterdir(), *(folder / "jobs").iterdir()]
                 ),
                 "commit": lambda: self.handed.commit(),
                 "reload": lambda: self.handed.reload(),
@@ -2577,9 +2664,15 @@ def test_worker_on_modal_reaches_its_mounted_volume_and_nothing_else_of_the_work
                     reached[what] = f"{type(error).__name__}: {error}"
             raise JobError(json.dumps(reached))
 
-    worker = with_its_volume(
+    worker = with_the_folder_of_its_job(
         modal.Function.from_name(deployed_app, chunk_task_name(spec.blender_version)),
         storage,
+        None,
+        "a",
+    )
+    not_there = (
+        "FileNotFoundError: [Errno 2] No such file or directory: "
+        f"'/mnt/modal-volume-{storage.volume}/{{}}'"
     )
     try:
         other.put("jobs/b/job.json", b"of another Volume")
@@ -2593,6 +2686,10 @@ def test_worker_on_modal_reaches_its_mounted_volume_and_nothing_else_of_the_work
                 "jobs/a/job.json",
                 "jobs/a/written-by-the-worker",
             ],
+            "another job of its Volume": not_there.format("jobs/b/job.json"),
+            "a snapshot of its Volume": not_there.format("snapshots/s/scene.blend"),
+            "a file beside its folder": None,
+            "beside its folder": ["beside-its-folder", "jobs", "jobs/a"],
             "commit": None,
             "reload": None,
             "its Volume by name": refused,
@@ -2609,6 +2706,14 @@ def test_worker_on_modal_reaches_its_mounted_volume_and_nothing_else_of_the_work
             "an address on the network": "OSError: [Errno 101] Network is unreachable",
         }
         assert storage.get("jobs/a/written-by-the-worker") == b"from the worker"
+        assert [stored.key for stored in storage.list()] == [
+            "jobs/a/claim",
+            "jobs/a/job.json",
+            "jobs/a/written-by-the-worker",
+            "jobs/b/job.json",
+            "snapshots/s/scene.blend",
+        ]
+        assert storage.get("jobs/b/job.json") == b"of another job"
     finally:
         for name in (other.volume, made):
             modal.Volume.objects.delete(name, allow_missing=True)

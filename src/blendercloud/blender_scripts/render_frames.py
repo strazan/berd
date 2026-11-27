@@ -74,6 +74,7 @@ def main() -> None:
     if scene_device and asked.gpu_backend:
         take_the_gpus_of(preferences, asked.gpu_backend)
         scene.cycles.device = GPU_COMPUTE
+        scene.cycles.denoising_use_gpu = True
     elif scene_device == GPU_COMPUTE:
         enable_gpus(preferences)
     scene.render.image_settings.media_type = "IMAGE"
