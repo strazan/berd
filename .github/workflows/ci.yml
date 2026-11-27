@@ -60,6 +60,6 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .cache/blender/*.tar.xz
-          key: blender-archive-${{ hashFiles('locks/versions.toml') }}
+          key: blender-archive-${{ hashFiles('src/blendercloud/locks/versions.toml') }}
       - run: uv run python scripts/fetch_blender.py
       - run: uv run pytest
