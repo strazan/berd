@@ -152,8 +152,9 @@ def build_library(path: Path) -> None:
 
 
 def main() -> None:
-    source, folder, report_file = sys.argv[sys.argv.index("--") + 1 :]
+    source, open_scene, folder, report_file = sys.argv[sys.argv.index("--") + 1 :]
     script = runpy.run_path(source)
+    files_not_there = runpy.run_path(open_scene)["files_not_there"]
     build_library(Path(folder) / "library" / "assets.blend")
     bpy.ops.wm.read_factory_settings()
     bpy.ops.wm.save_as_mainfile(filepath=str(Path(folder) / "scene.blend"))
@@ -173,7 +174,9 @@ def main() -> None:
     report["of_sequences"] = below_the_folder(
         script["files_of_sequences"](bpy.context.scene)
     )
-    report["not_there"] = below_the_folder(script["files_not_there"]())
+    report["not_there"] = below_the_folder(
+        files_not_there(script["files_of_sequences"])
+    )
     Path(report_file).write_text(json.dumps(report))
 
 

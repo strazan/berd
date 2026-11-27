@@ -53,6 +53,7 @@ from blendercloud.workstation import (
 PYTHON = "python"
 NO_WORKSTATION = "No workstation named"
 OPEN_SCENE = files(blender_scripts).joinpath("open_scene.py")
+SEQUENCE_FILES = files(blender_scripts).joinpath("sequence_files.py")
 PACKAGE_PARENT = str(PurePosixPath(SANDBOX.package).parent)
 RUN_SECONDS = DEFAULT_TIMEOUT + HANDSHAKE_TIMEOUT + ANSWER_SECONDS
 SNAPSHOT_SECONDS = 1800.0
@@ -103,7 +104,10 @@ class WorkstationBlender:
             "What was open there is still open. Try again.",
             partial(self._copy_into_the_workstation, [(scene, there)]),
         )
-        open_it = f"{OPEN_SCENE.read_text()}\n\nresult = open_scene({there!r})\n"
+        open_it = (
+            f"{SEQUENCE_FILES.read_text()}\n\n{OPEN_SCENE.read_text()}\n\n"
+            f"result = open_scene({there!r}, files_of_sequences)\n"
+        )
         opened = self.run(open_it)
         sent = Sent()
         for _ in range(scene_files.MAX_ROUNDS):
