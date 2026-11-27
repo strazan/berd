@@ -12,7 +12,12 @@ from pathlib import Path
 
 import bpy
 
-PREVIEW_SCRIPT = Path(__file__).with_name("preview.py")
+SCRIPTS = Path(__file__).parent
+PREVIEW_SCRIPT = SCRIPTS / "preview.py"
+kernel_features = runpy.run_path(str(SCRIPTS / "kernel_features.py"))
+features_of = kernel_features["features_of"]
+combinations_of = kernel_features["combinations_of"]
+add_features = kernel_features["add_features"]
 # Cycles keeps the kernels it compiles under the same folder, so both are lost together.
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
 STATE_FOLDER = CACHE / "blendercloud" / "gpu-warm-up"
@@ -63,12 +68,16 @@ def gpu_settings(
     }
 
 
+def kernel_set(settings: dict[str, object], features: list[str]) -> dict[str, object]:
+    return {**settings, "features": features} if features else settings
+
+
 def as_text(state: dict[str, object]) -> str:
     return json.dumps(state, indent=2, sort_keys=True, default=repr)
 
 
-def state_file_of(settings: dict[str, object]) -> Path:
-    name = hashlib.sha256(as_text(settings).encode()).hexdigest()[:16]
+def state_file_of(kernels: dict[str, object]) -> Path:
+    name = hashlib.sha256(as_text(kernels).encode()).hexdigest()[:16]
     return STATE_FOLDER / f"{name}.json"
 
 
@@ -94,9 +103,9 @@ def tried_lately(state_file: Path) -> bool:
     return age < RETRY_SECONDS
 
 
-def start_second_blender(state_file: Path, settings: dict[str, object]) -> None:
+def start_second_blender(state_file: Path, kernels: dict[str, object]) -> None:
     try:
-        write_state(state_file, {**settings, "state": WARMING})
+        write_state(state_file, {**kernels, "state": WARMING})
         second_blender = subprocess.Popen(
             [
                 bpy.app.binary_path,
@@ -118,13 +127,16 @@ def start_second_blender(state_file: Path, settings: dict[str, object]) -> None:
     threading.Thread(target=second_blender.wait, daemon=True).start()
 
 
-def warm_device(preferences: bpy.types.AddonPreferences, backend: str) -> str:
+def warm_device(
+    scene: bpy.types.Scene, preferences: bpy.types.AddonPreferences, backend: str
+) -> str:
     settings = gpu_settings(preferences, backend)
-    state_file = state_file_of(settings)
+    kernels = kernel_set(settings, features_of(scene, backend))
+    state_file = state_file_of(kernels)
     if is_warm(state_file):
         return backend
     if not tried_lately(state_file):
-        start_second_blender(state_file, settings)
+        start_second_blender(state_file, kernels)
     return "CPU"
 
 
@@ -140,29 +152,52 @@ def select_gpu(
         device.use = used.get((device.id, device.type), device.use)
 
 
+def render_on_gpu(backend: str) -> None:
+    render_preview = runpy.run_path(str(PREVIEW_SCRIPT))["render_preview"]
+    with tempfile.TemporaryDirectory() as folder:
+        preview = render_preview(Path(folder) / "preview.jpg", samples=1)
+    if preview["device"] != backend:
+        raise RuntimeError(
+            f"The second Blender rendered on {preview['device']}, not on {backend}."
+        )
+
+
 def warm_up(state_file: Path) -> None:
     limit = threading.Timer(LIMIT_SECONDS, os._exit, args=[1])
     limit.daemon = True
     limit.start()
-    settings = json.loads(state_file.read_text())
-    backend = settings["backend"]
+    asked = json.loads(state_file.read_text())
+    asked.pop("state", None)
+    features = asked.get("features", [])
+    settings = {name: value for name, value in asked.items() if name != "features"}
+    scene = bpy.context.scene
+    kernels = asked
     started = time.perf_counter()
     try:
         select_gpu(bpy.context.preferences.addons["cycles"].preferences, settings)
-        render = bpy.context.scene.render
-        render.resolution_x = render.resolution_y = PREVIEW_SIZE
-        render_preview = runpy.run_path(str(PREVIEW_SCRIPT))["render_preview"]
-        with tempfile.TemporaryDirectory() as folder:
-            preview = render_preview(Path(folder) / "preview.jpg", samples=1)
-        if preview["device"] != backend:
-            raise RuntimeError(
-                f"The second Blender rendered on {preview['device']}, not on {backend}."
-            )
-        outcome = {"state": READY}
+        scene.render.resolution_x = scene.render.resolution_y = PREVIEW_SIZE
+        switches = add_features(scene, features)
+        # Smallest first, and what was asked for last: a look takes the GPU for a
+        # scene only once every combination of its features has rendered on it.
+        for combination in combinations_of(features):
+            kernels = kernel_set(settings, combination)
+            if is_warm(state_file_of(kernels)):
+                continue
+            write_state(state_file_of(kernels), {**kernels, "state": WARMING})
+            started = time.perf_counter()
+            for feature, switch in switches.items():
+                switch(feature in combination)
+            render_on_gpu(settings["backend"])
+            seconds = round(time.perf_counter() - started, 2)
+            ready = {**kernels, "state": READY, "seconds": seconds}
+            write_state(state_file_of(kernels), ready)
     except Exception as error:
+        seconds = round(time.perf_counter() - started, 2)
         outcome = {"state": FAILED, "error": f"{type(error).__name__}: {error}"}
-    seconds = round(time.perf_counter() - started, 2)
-    write_state(state_file, {**settings, **outcome, "seconds": seconds})
+        for failed in (kernels, asked):
+            write_state(
+                state_file_of(failed), {**failed, **outcome, "seconds": seconds}
+            )
 
 
 if __name__ == "__main__":
