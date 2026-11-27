@@ -49,7 +49,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             ffmpeg \
-            libgl1 libgl1-mesa-dri libice6 libsm6 libx11-6 libxext6 libxfixes3 libxi6 libxkbcommon0 libxrender1 \
+            libegl1 libgl1 libgl1-mesa-dri libice6 libsm6 libx11-6 libxext6 libxfixes3 libxi6 libxkbcommon0 libxrender1 \
             libnss-wrapper openssh-server \
             xvfb
       - name: Install Azurite, the storage emulator the Azure Blob storage tests start
