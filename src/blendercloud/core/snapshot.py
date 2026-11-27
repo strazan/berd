@@ -308,6 +308,15 @@ def preflight(
                 f"Files the scene uses are missing: {listed(report['missing'])}.",
             )
         )
+    for sequence in report["sequences"]:
+        findings.append(
+            Finding(
+                "error",
+                "missing_file",
+                f"Files of the image sequence {sequence['sequence']} that the "
+                f"frames of the scene use are missing: {listed(sequence['missing'])}.",
+            )
+        )
     if report["simulations"]:
         findings.append(
             Finding(

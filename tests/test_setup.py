@@ -84,8 +84,8 @@ NOT_FOUND = (
 NOT_SET_UP = "Not set up yet: {names}. Its line above says what to do."
 FROM_A_SHELL = (
     "In a shell, `bcloud up` starts the same Blender, and `bcloud look` and "
-    "`bcloud python` see and change its scene with BLENDERCLOUD_WORKSTATION set "
-    "to the name that `bcloud up` prints."
+    "`bcloud python` see and change its scene: they find the workstation of this "
+    "machine by themselves."
 )
 ONLY_IN_THE_ENVIRONMENT = (
     f"{ACCEPTED} It is only in the environment: an AI client that does not pass "
@@ -1193,7 +1193,8 @@ def test_machine_with_no_display_is_told_of_the_commands_beside_the_tool(
     assert "the tool start_workstation" in last_line
     assert sorted(set(named)) == ["look", "python", "up"]
     assert set(named) <= set(commands)
-    assert f"with {workstation.WORKSTATION_VARIABLE} set to the name" in last_line
+    assert "they find the workstation of this machine by themselves" in last_line
+    assert workstation.WORKSTATION_VARIABLE not in last_line
 
 
 def test_machine_with_a_display_is_not_told_of_the_commands_of_a_workstation(
