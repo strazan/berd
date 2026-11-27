@@ -1,6 +1,7 @@
 import json
 from collections.abc import Callable
 from contextlib import AbstractContextManager
+from dataclasses import dataclass, field
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
@@ -204,3 +205,52 @@ def test_viewport_capture_that_cannot_be_put_in_place_leaves_nothing_behind(
     assert list(target.parent.iterdir()) == [target]
     assert list(target.iterdir()) == []
     assert windowed_blender.run(STATE) == before
+
+
+@dataclass
+class BlenderOnAnotherMachine:
+    codes: list[str] = field(default_factory=list)
+    files_read: list[str] = field(default_factory=list)
+
+    def script(self, name: str) -> str:
+        return f"/there/scripts/{name}"
+
+    def read_file(self, path: str) -> bytes:
+        self.files_read.append(path)
+        return b"image from there"
+
+    def run(self, code: str) -> dict[str, Any]:
+        self.codes.append(code)
+        return {"path": "/there/previews/latest.jpg", "seconds": 0.5}
+
+
+@pytest.mark.parametrize("mode", ["viewport", "render"])
+def test_look_reads_its_image_through_the_blender_it_asked(mode: str) -> None:
+    blender = BlenderOnAnotherMachine()
+
+    found = look(mode, blender)
+
+    assert found.image == b"image from there"
+    assert blender.files_read == ["/there/previews/latest.jpg"]
+    assert found.path == Path("/there/previews/latest.jpg")
+    assert found.seconds == 0.5
+
+
+def test_render_look_names_the_warm_up_script_where_its_blender_has_it() -> None:
+    blender = BlenderOnAnotherMachine()
+
+    look("render", blender)
+
+    [code] = blender.codes
+    assert code.endswith(
+        "\nresult = render_preview(warm_up_script='/there/scripts/warm_gpu.py')\n"
+    )
+
+
+def test_live_blender_has_its_scripts_and_files_on_this_machine(tmp_path: Path) -> None:
+    image = tmp_path / "latest.jpg"
+    image.write_bytes(b"image from here")
+    blender = LiveBlender()
+
+    assert blender.read_file(str(image)) == b"image from here"
+    assert blender.script("warm_gpu.py") == str(WARM_UP_SCRIPT)
