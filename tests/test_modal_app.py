@@ -1928,7 +1928,7 @@ def test_deploy_over_the_limit_of_scheduled_functions_says_so_and_what_to_do_in_
         raise InvalidError(SCHEDULE_LIMIT_OF_MODAL)
 
     monkeypatch.setattr(modal_app.app, "deploy", no_room)
-    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", dict)
+    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", NotEnded)
 
     with pytest.raises(ScheduleLimitError) as refused:
         modal_app.deploy("render-farm")
