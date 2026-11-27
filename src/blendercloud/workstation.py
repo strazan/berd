@@ -465,9 +465,9 @@ def add_commands(commands: Any, open_scene: OpenScene) -> None:
         metavar="FILE",
         help=(
             "a .blend file on this machine to open in the workstation, in place of "
-            "what is open there. Only this file is sent: files it takes from "
-            "beside it, such as textures and linked libraries, are missing there "
-            "unless they are packed into it"
+            "what is open there. Files it uses from its own folder and the folders "
+            "below it, such as textures and linked libraries, are sent with it; "
+            "files from anywhere else are not, and the answer names them"
         ),
     )
     down_command = commands.add_parser(
