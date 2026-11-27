@@ -74,7 +74,7 @@ Verb = Callable[[argparse.Namespace], dict[str, Any]]
 
 def serve_mcp(options: argparse.Namespace) -> int:
     if options.workstation:
-        use_workstation(options.workstation)
+        use_workstation(options.workstation, for_good=True)
     mcp_server.run()
     return 0
 

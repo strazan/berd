@@ -255,6 +255,8 @@ def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machine:
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PATH", str(tools))
     monkeypatch.setenv("BLENDER_USER_RESOURCES", str(settings))
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     for name in (
         "XDG_DATA_HOME",
         "CLAUDE_CONFIG_DIR",
@@ -325,7 +327,7 @@ def test_setup_with_a_token_in_the_environment_sets_everything_up_and_asks_nothi
         "Modal": ("ok", ONLY_IN_THE_ENVIRONMENT),
         "Blender": ("ok", f"5.2.5, {machine.blender}"),
         "Blender add-on": ("ok", f"enabled, in {machine.addon}"),
-        "MCP server": ("ok", f"{BCLOUD} mcp answers with 8 tools"),
+        "MCP server": ("ok", f"{BCLOUD} mcp answers with 10 tools"),
         "Cursor": ("ok", f"blendercloud in {machine.cursor_config}"),
         "Claude Desktop": ("ok", f"blendercloud in {machine.desktop_config}"),
         "Claude Code": ("skipped", "no claude on PATH. Once it is there: bcloud setup"),
@@ -817,6 +819,57 @@ def test_blender_named_in_the_environment_is_taken_and_named_to_the_server(
     )
 
 
+def test_machine_with_no_display_is_told_of_the_blender_on_modal_instead(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("DISPLAY")
+
+    assert bcloud_setup() == 0
+
+    output = capsys.readouterr().out
+    assert "Open Blender" not in output
+    assert output.endswith(
+        "\n\nThis machine has no display, so nobody can open Blender on it. Start "
+        "Cursor or Claude again. The AI client then gets a Blender on Modal with "
+        "the tool start_workstation, which costs money while it runs; the "
+        "render-flow skill says when and how.\n"
+    )
+
+
+@pytest.mark.parametrize("variable", ["DISPLAY", "WAYLAND_DISPLAY"])
+def test_machine_with_a_display_is_told_to_open_blender(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    variable: str,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("DISPLAY")
+    monkeypatch.setenv(variable, "wayland-0")
+
+    assert bcloud_setup() == 0
+
+    output = capsys.readouterr().out
+    assert "\nOpen Blender (" in output
+    assert "no display" not in output
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+def test_only_a_linux_machine_can_be_without_a_display(
+    monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert not setup.has_a_display()
+
+    monkeypatch.setattr(sys, "platform", platform)
+    assert setup.has_a_display()
+
+
 def test_blender_app_of_a_mac_is_found_and_opened_as_an_app(
     machine: Machine,
     capsys: pytest.CaptureFixture[str],
@@ -1008,7 +1061,7 @@ def test_check_starts_the_server_as_a_client_that_passes_no_environment_on(
     assert seen.read_text().splitlines() == ["absent", str(ffmpeg), str(machine.home)]
     assert check_of(capsys.readouterr().out)["MCP server"] == (
         "ok",
-        f"{wrapper} mcp answers with 8 tools",
+        f"{wrapper} mcp answers with 10 tools",
     )
 
 
@@ -1036,7 +1089,7 @@ def test_bcloud_setup_as_a_program_registers_the_path_it_was_started_by(
     }
     assert check_of(done.stdout)["MCP server"] == (
         "ok",
-        f"{link} mcp answers with 8 tools",
+        f"{link} mcp answers with 10 tools",
     )
 
 
