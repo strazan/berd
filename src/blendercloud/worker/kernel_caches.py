@@ -1,9 +1,11 @@
 import hashlib
 import shutil
+import sqlite3
 import tarfile
 import tempfile
 import time
 from collections.abc import Callable, Mapping
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -13,7 +15,9 @@ from blendercloud.core.storage import ObjectNotFoundError, Storage
 KERNELS_FOLDER = "kernels"
 KEPT_FOLDER = "kernels-kept"
 LOCKS = frozenset({".gclock"})
-MIB = 1024 * 1024
+MB = 1000 * 1000
+DATABASE = b"SQLite format 3\0"
+TIME_OF_LAST_USE = "timestamp"
 
 HELD_ALREADY = "this container holds kernel caches already, none is fetched"
 NONE_IN_STORAGE = "storage has no kernel caches, the driver compiles its kernels"
@@ -47,9 +51,52 @@ def fingerprint(folders: Folders) -> str | None:
         return None
     same_for_the_same_files = hashlib.sha256()
     for name, path in files:
-        content = path.read_bytes()
+        content = what_it_holds(path)
         same_for_the_same_files.update(f"{name}\0{len(content)}\0".encode() + content)
     return same_for_the_same_files.hexdigest()
+
+
+def what_it_holds(path: Path) -> bytes:
+    with path.open("rb") as file:
+        is_a_database = file.read(len(DATABASE)) == DATABASE
+    if is_a_database:
+        try:
+            return rows_without_the_time_of_last_use(path)
+        except sqlite3.Error:
+            pass
+    return path.read_bytes()
+
+
+def quoted(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def rows_without_the_time_of_last_use(database: Path) -> bytes:
+    """The rows of every table of an SQLite database, without the column `timestamp`.
+
+    The NVIDIA driver writes the time into that column of its OptiX cache at
+    every render, so the bytes of the file change while its kernels do not.
+    """
+    same_for_the_same_rows = hashlib.sha256()
+    as_it_is = f"{database.resolve().as_uri()}?mode=ro&immutable=1"
+    with closing(sqlite3.connect(as_it_is, uri=True)) as held:
+        tables = held.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
+        ).fetchall()
+        for (table,) in tables:
+            columns = [
+                quoted(column)
+                for _, column, *_ in held.execute(f"PRAGMA table_info({quoted(table)})")
+                if column != TIME_OF_LAST_USE
+            ]
+            chosen = ", ".join(columns)
+            rows = held.execute(
+                f"SELECT {chosen} FROM {quoted(table)} ORDER BY {chosen}"
+            )
+            same_for_the_same_rows.update(f"{table}\0{chosen}\0".encode())
+            for row in rows:
+                same_for_the_same_rows.update(repr(row).encode())
+    return same_for_the_same_rows.digest()
 
 
 def pack(folders: Folders, archive: Path) -> None:
@@ -76,7 +123,7 @@ def unpack(archive: Path, folders: Folders) -> None:
 
 
 def megabytes(archive: Path) -> str:
-    return f"{archive.stat().st_size / MIB:.1f} MB"
+    return f"{archive.stat().st_size / MB:.1f} MB"
 
 
 @dataclass

@@ -918,18 +918,74 @@ def test_kernel_caches_a_worker_kept_are_in_storage_for_the_next_job_with_a_gpu(
     run_job_on_workers(storage, job_id, GPU, tasks={spec.blender_version: worker})
 
     assert storage.get(kernels_key("OPTIX")) == b"what a worker kept"
+    assert list(storage.list(f"{job_prefix(job_id)}kernels-kept/")) == []
     assert KERNELS_TAKEN_OVER in lines_of(capsys.readouterr().out, job_id)
 
 
-def test_job_without_a_gpu_takes_over_no_kernel_caches(
-    storage: CountsListings, spec: JobSpec
+def test_job_whose_workers_kept_no_kernel_caches_says_nothing_of_them(
+    storage: CountsListings, spec: JobSpec, capsys: pytest.CaptureFixture[str]
 ) -> None:
     job_id = open_job(storage, spec)
-    worker = KeepsKernels([[], []])
+    worker = WorkerStandIn([[], []])
 
     run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
 
     assert list(storage.list("kernels/")) == []
+    assert not any(
+        "kernel" in line for line in lines_of(capsys.readouterr().out, job_id)
+    )
+
+
+class TakesOverOnItsMount(CountsListings):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.took_over: list[tuple[str, str, list[str]]] = []
+
+    def rename(self, source: str, destination: str) -> None:
+        if destination.startswith("kernels/"):
+            job = [stored.key for stored in super().list("jobs/")]
+            self.took_over.append((source, destination, job))
+        super().rename(source, destination)
+
+
+class TakesNothingOver(CountsListings):
+    def rename(self, source: str, destination: str) -> None:
+        if destination.startswith("kernels/"):
+            raise AssertionError("The kernel caches go through the SDK")
+        super().rename(source, destination)
+
+    def get_file(self, key: str, destination: Path) -> None:
+        if "kernels" in key:
+            raise AssertionError("The kernel caches go through the SDK")
+        super().get_file(key, destination)
+
+
+def test_kernel_caches_are_taken_over_on_the_mount_and_after_the_video(
+    tmp_path: Path,
+    spec: JobSpec,
+    scene_file: Path,
+    blender: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    through_the_sdk = TakesNothingOver(tmp_path / "storage")
+    on_the_mount = TakesOverOnItsMount(tmp_path / "storage")
+    monkeypatch.setattr(modal_app, "on_its_mount", lambda storage: on_the_mount)
+    through_the_sdk.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    job_id = open_job(through_the_sdk, spec)
+    through_the_sdk.put(kept_key(job_id, "OPTIX"), b"what a worker kept")
+    worker = RendersHere(blender)
+    worker.with_options = lambda **options: worker
+    renders_without_the_backend = worker.spawn
+    worker.spawn = lambda *chunk, **settings: renders_without_the_backend(*chunk)
+
+    run_job_on_workers(
+        through_the_sdk, job_id, GPU, tasks={spec.blender_version: worker}
+    )
+
+    ((kept, taken_as, job_then),) = on_the_mount.took_over
+    assert (kept, taken_as) == (kept_key(job_id, "OPTIX"), "kernels/OPTIX.tar")
+    assert {video_key(job_id), closed_key(job_id)} <= set(job_then)
+    assert through_the_sdk.get(kernels_key("OPTIX")) == b"what a worker kept"
 
 
 def test_job_with_a_gpu_whose_workers_kept_no_kernel_caches_leaves_storage_as_it_is(
@@ -948,10 +1004,10 @@ def test_job_with_a_gpu_whose_workers_kept_no_kernel_caches_leaves_storage_as_it
 
 
 class CannotStoreKernels(CountsListings):
-    def put_file(self, key: str, source: Path) -> None:
-        if key.startswith("kernels/"):
+    def rename(self, source: str, destination: str) -> None:
+        if destination.startswith("kernels/"):
             raise OSError("The connection was lost")
-        super().put_file(key, source)
+        super().rename(source, destination)
 
 
 def test_job_ends_with_its_video_although_its_kernel_caches_could_not_be_taken_over(
@@ -974,6 +1030,7 @@ def test_job_ends_with_its_video_although_its_kernel_caches_could_not_be_taken_o
 
     assert job_status(storage, job_id).state is JobState.DONE
     assert list(storage.list("kernels/")) == []
+    assert storage.get(kept_key(job_id, "OPTIX")) == b"what a worker kept"
     assert (
         lines_of(capsys.readouterr().out, job_id).count(
             f"{KERNELS_NOT_TAKEN_OVER} OSError('The connection was lost')"

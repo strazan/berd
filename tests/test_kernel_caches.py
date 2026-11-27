@@ -1,6 +1,9 @@
 import io
+import lzma
+import sqlite3
 import tarfile
 from collections.abc import Callable
+from contextlib import closing
 from itertools import count
 from pathlib import Path
 
@@ -33,6 +36,20 @@ AS_ON_MODAL = {
     "compute/34/0af9a99a00fd3a7b.bin": COMPILED_KERNEL,
     "compute/ac/76c39d35a7a2048f.bin": b"a smaller kernel",
 }
+
+
+REAL_DATABASES = Path(__file__).resolve().parent / "optix_cache_databases"
+KEPT_BY_JOB_1 = REAL_DATABASES / "kept-by-job-1-optix7cache.db.xz"
+LEFT_BY_JOB_2 = REAL_DATABASES / "left-by-job-2-optix7cache.db.xz"
+TIME_OF_LAST_USE = "SELECT timestamp FROM cache_info"
+REST_OF_THE_ENTRY = "SELECT key, optix_version, driver_version, size FROM cache_info"
+THE_DRIVER_USES_IT_AGAIN = "UPDATE cache_info SET timestamp = timestamp + 600"
+ANOTHER_KERNEL_OF_THE_SAME_SIZE = (
+    "UPDATE cache_data SET value = zeroblob(length(value))"
+)
+ONE_MORE_KERNEL = "INSERT INTO cache_data VALUES ('ptx-of-another-scene', x'00')"
+KERNEL_OF_A_NEW_DRIVER = "UPDATE cache_info SET driver_version = '621.00.01'"
+NO_KERNEL_LEFT = "DELETE FROM cache_info"
 
 
 class StorageDownError(Exception):
@@ -79,6 +96,27 @@ def compile_kernels(folders: Folders, files: dict[str, bytes] = AS_ON_MODAL) -> 
         path = folders[folder] / below
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
+
+
+def real_database(packed: Path) -> bytes:
+    return lzma.decompress(packed.read_bytes())
+
+
+def asked_of(database: Path, question: str) -> list[tuple]:
+    with closing(sqlite3.connect(database)) as held:
+        return held.execute(question).fetchall()
+
+
+def database_after(tmp_path: Path, statement: str) -> bytes:
+    scratch = tmp_path / "written-by-hand"
+    scratch.mkdir()
+    database = scratch / "optix7cache.db"
+    database.write_bytes(real_database(KEPT_BY_JOB_1))
+    with closing(sqlite3.connect(database)) as held:
+        held.execute(statement)
+        held.commit()
+    assert [left.name for left in scratch.iterdir()] == ["optix7cache.db"]
+    return database.read_bytes()
 
 
 def held_by(folders: Folders) -> dict[str, bytes]:
@@ -132,8 +170,8 @@ def test_what_one_container_compiled_is_what_the_next_container_of_the_job_start
     assert held_by(second) == AS_ON_MODAL
     assert storage.written == [kept_key(JOB_ID, BACKEND)]
     assert told[0] == NONE_IN_STORAGE
-    assert told[1].startswith("the kernel caches are kept in storage: 0.0 MB in ")
-    assert told[2].startswith("the kernel caches are fetched from storage: 0.0 MB in ")
+    assert told[1].startswith("the kernel caches are kept in storage: 0.1 MB in ")
+    assert told[2].startswith("the kernel caches are fetched from storage: 0.1 MB in ")
 
 
 def test_container_of_another_job_starts_with_the_caches_of_storage(
@@ -277,6 +315,115 @@ def test_fingerprint_is_the_same_for_the_same_files_and_none_for_no_file(
         {"optix": renamed["compute"], "compute": renamed["optix"]}
     )
     assert fingerprint(empty) is None
+
+
+def test_the_two_real_databases_differ_only_in_the_time_the_driver_last_used_them(
+    tmp_path: Path,
+) -> None:
+    first, second = tmp_path / "job-1.db", tmp_path / "job-2.db"
+    first.write_bytes(real_database(KEPT_BY_JOB_1))
+    second.write_bytes(real_database(LEFT_BY_JOB_2))
+
+    differing = sum(
+        one != other
+        for one, other in zip(first.read_bytes(), second.read_bytes(), strict=True)
+    )
+    assert differing == 3
+    assert asked_of(first, TIME_OF_LAST_USE) == [(1795820841,)]
+    assert asked_of(second, TIME_OF_LAST_USE) == [(1795821035,)]
+    assert asked_of(first, REST_OF_THE_ENTRY) == asked_of(second, REST_OF_THE_ENTRY)
+    assert asked_of(first, REST_OF_THE_ENTRY) == [
+        (
+            "ptx-538772-keydcc054837df4df9974e264fd7063071f-sm_120-rtc1-drv620.70.06",
+            "9.1.3",
+            "620.70.06",
+            520242,
+        )
+    ]
+
+
+def test_database_the_driver_only_wrote_the_time_into_has_the_same_fingerprint(
+    container: Callable[[], Folders],
+) -> None:
+    folders = container()
+    compile_kernels(folders, {"optix/optix7cache.db": real_database(KEPT_BY_JOB_1)})
+    after_job_1 = fingerprint(folders)
+    compile_kernels(folders, {"optix/optix7cache.db": real_database(LEFT_BY_JOB_2)})
+
+    assert fingerprint(folders) == after_job_1
+    assert sorted(path.name for path in folders["optix"].iterdir()) == [
+        "optix7cache.db"
+    ]
+
+
+def test_render_that_compiled_nothing_keeps_nothing_although_the_driver_wrote_the_time(
+    storage: CountsWrites, container: Callable[[], Folders], tmp_path: Path
+) -> None:
+    of_job_1, told = container(), []
+    compile_kernels(of_job_1, AS_ON_MODAL)
+    compile_kernels(of_job_1, {"optix/optix7cache.db": real_database(KEPT_BY_JOB_1)})
+    pack(of_job_1, tmp_path / "of-job-1.tar")
+    storage.put_file(kernels_key(BACKEND), tmp_path / "of-job-1.tar")
+    storage.written.clear()
+    folders = container()
+    caches = caches_of(storage, folders, told)
+
+    caches.fetch()
+    compile_kernels(folders, {"optix/optix7cache.db": real_database(LEFT_BY_JOB_2)})
+    caches.keep()
+
+    assert storage.written == []
+    assert told[1:] == [NOT_CHANGED]
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        ANOTHER_KERNEL_OF_THE_SAME_SIZE,
+        ONE_MORE_KERNEL,
+        KERNEL_OF_A_NEW_DRIVER,
+        NO_KERNEL_LEFT,
+    ],
+)
+def test_database_that_holds_other_kernels_has_another_fingerprint(
+    container: Callable[[], Folders], tmp_path: Path, statement: str
+) -> None:
+    folders = container()
+    compile_kernels(folders, {"optix/optix7cache.db": real_database(KEPT_BY_JOB_1)})
+    before = fingerprint(folders)
+
+    changed = database_after(tmp_path, statement)
+    compile_kernels(folders, {"optix/optix7cache.db": changed})
+
+    assert fingerprint(folders) != before
+
+
+def test_time_of_last_use_written_by_hand_is_no_change_either(
+    container: Callable[[], Folders], tmp_path: Path
+) -> None:
+    folders = container()
+    compile_kernels(folders, {"optix/optix7cache.db": real_database(KEPT_BY_JOB_1)})
+    before = fingerprint(folders)
+
+    used_again = database_after(tmp_path, THE_DRIVER_USES_IT_AGAIN)
+    compile_kernels(folders, {"optix/optix7cache.db": used_again})
+
+    assert used_again != real_database(KEPT_BY_JOB_1)
+    assert fingerprint(folders) == before
+
+
+def test_database_that_cannot_be_read_is_compared_byte_for_byte(
+    container: Callable[[], Folders],
+) -> None:
+    folders = container()
+    broken = real_database(KEPT_BY_JOB_1)[:5000]
+    compile_kernels(folders, {"optix/optix7cache.db": broken})
+    before = fingerprint(folders)
+    compile_kernels(folders, {"optix/optix7cache.db": broken})
+    same = fingerprint(folders)
+    compile_kernels(folders, {"optix/optix7cache.db": broken[:-1] + b"!"})
+
+    assert before == same != fingerprint(folders)
 
 
 def test_archive_puts_nothing_outside_the_folders_of_the_driver(

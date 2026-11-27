@@ -89,7 +89,7 @@ from blendercloud.core.modal_storage import (
     volumes_to_mount,
 )
 from blendercloud.core.snapshot import SNAPSHOTS_FOLDER, snapshot_prefix
-from blendercloud.core.storage import ObjectNotFoundError, Storage
+from blendercloud.core.storage import Storage
 from blendercloud.core.storage_setting import on_its_mount, on_its_mount_alone
 from blendercloud.worker.kernel_caches import (
     KERNELS_FOLDER,
@@ -495,13 +495,11 @@ def copy_the_kernels_into_the_job(storage: Storage, job_id: str, backend: str) -
 def take_over_the_kernels_of_the_job(
     storage: Storage, job_id: str, backend: str
 ) -> None:
+    kept = kept_key(job_id, backend)
     try:
-        with TemporaryDirectory() as scratch:
-            kept = Path(scratch) / "kernels.tar"
-            storage.get_file(kept_key(job_id, backend), kept)
-            storage.put_file(kernels_key(backend), kept)
-    except ObjectNotFoundError:
-        return
+        if kept not in [stored.key for stored in storage.list(kept)]:
+            return
+        storage.rename(kept, kernels_key(backend))
     except Exception as error:
         say(job_id, f"{KERNELS_NOT_TAKEN_OVER} {error!r}")
         return
@@ -599,11 +597,7 @@ def render_on_workers(
         if not estimates:
             estimate()
 
-    try:
-        return results_of(start, chunks, workers, each_round=each_round)
-    finally:
-        if gpu:
-            take_over_the_kernels_of_the_job(storage, job_id, GPU_BACKEND)
+    return results_of(start, chunks, workers, each_round=each_round)
 
 
 def run_job_on_workers(
@@ -648,6 +642,7 @@ def run_job_on_workers(
 
     job_process.run_job(here, job_id, work)
     remove_what_workers_left_aside(storage, job_id)
+    take_over_the_kernels_of_the_job(here, job_id, GPU_BACKEND)
 
 
 @app.function(
