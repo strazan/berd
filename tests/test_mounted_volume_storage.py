@@ -1,25 +1,34 @@
 import shutil
+from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 
 import modal
 import pytest
 
+from blendercloud.backends.job_process import open_job
 from blendercloud.core import modal_storage, storage_setting
+from blendercloud.core.job import JobSpec, frame_key, video_key
 from blendercloud.core.local_storage import STAGING_DIRECTORY, LocalFolderStorage
 from blendercloud.core.modal_storage import (
     ModalStorageError,
     ModalVolumeStorage,
     MountedVolumeStorage,
+    MountOnlyStorage,
+    NoLinkError,
     mount_folder,
+    volume_to_hand_on,
     volumes_to_mount,
 )
 from blendercloud.core.storage import (
+    InvalidKeyError,
     ObjectExistsError,
     ObjectNotFoundError,
     StoredObject,
 )
-from blendercloud.core.storage_setting import on_its_mount
+from blendercloud.core.storage_setting import on_its_mount, on_its_mount_alone
+from blendercloud.worker.render_chunk import render_chunk, scene_key
+from blendercloud.worker.stitch import stitch
 
 COMMIT = "commit"
 RELOAD = "reload"
@@ -313,3 +322,258 @@ def test_volume_of_a_storage_is_mounted_at_a_folder_with_its_name(
         "/mnt/modal-volume-renders": modal_storage.volume_named("renders", create=False)
     }
     assert volumes_to_mount(LocalFolderStorage(tmp_path)) == {}
+
+
+@dataclass
+class MountedCopy:
+    """The Volume as one container has it: a folder that commit and reload keep in step."""
+
+    view: Path
+    volume: Path
+    did: list[str] = field(default_factory=list)
+    known: set[str] = field(default_factory=set)
+
+    def commit(self) -> None:
+        self.did.append(COMMIT)
+        present = files_in(self.view)
+        for name in self.known - present:
+            (self.volume / name).unlink(missing_ok=True)
+        self._copy(present, self.view, self.volume)
+
+    def reload(self) -> None:
+        self.did.append(RELOAD)
+        present = files_in(self.volume)
+        for name in files_in(self.view) - present:
+            (self.view / name).unlink()
+        self._copy(present, self.volume, self.view)
+
+    def _copy(self, names: set[str], source: Path, destination: Path) -> None:
+        for name in names:
+            (destination / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source / name, destination / name)
+        self.known = set(names)
+
+
+def cut_off(tmp_path: Path, name: str) -> MountOnlyStorage:
+    volume = tmp_path / "volume"
+    volume.mkdir(exist_ok=True)
+    view = tmp_path / name
+    return MountOnlyStorage(MountedCopy(view, volume), LocalFolderStorage(view))
+
+
+@pytest.fixture
+def cut_off_containers(tmp_path: Path) -> tuple[MountOnlyStorage, MountOnlyStorage]:
+    return cut_off(tmp_path, "view-a"), cut_off(tmp_path, "view-b")
+
+
+def test_container_that_reaches_only_its_mount_commits_every_write(
+    cut_off_containers: tuple[MountOnlyStorage, MountOnlyStorage], tmp_path: Path
+) -> None:
+    writer, other = cut_off_containers
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"from a file")
+
+    writer.put("jobs/a/job.json", b"{}")
+    writer.put_file("jobs/a/video/render.mp4", source)
+    writer.rename("jobs/a/job.json", "jobs/a/moved.json")
+    writer.rename("jobs/a/moved.json", "jobs/a/moved.json")
+
+    assert writer.volume.did == [COMMIT, COMMIT, COMMIT]
+    assert files_in(writer.volume.volume) == {
+        "jobs/a/moved.json",
+        "jobs/a/video/render.mp4",
+    }
+    assert list(other.list("jobs/a/")) == [
+        StoredObject("jobs/a/moved.json", 2),
+        StoredObject("jobs/a/video/render.mp4", 11),
+    ]
+    assert other.volume.did == [RELOAD]
+
+
+def test_container_that_reaches_only_its_mount_reloads_for_an_object_it_has_not(
+    cut_off_containers: tuple[MountOnlyStorage, MountOnlyStorage], tmp_path: Path
+) -> None:
+    writer, reader = cut_off_containers
+    writer.put("jobs/a/job.json", b"first")
+    writer.put("jobs/a/frames/frame_0001.png", b"frame")
+    destination = tmp_path / "frame.png"
+
+    assert reader.get("jobs/a/job.json") == b"first"
+    reader.get_file("jobs/a/frames/frame_0001.png", destination)
+    writer.put("jobs/a/job.json", b"second")
+    writer.put("jobs/a/cancelled", b"")
+    as_it_was = reader.get("jobs/a/job.json")
+    listed = [stored.key for stored in reader.list("jobs/a/")]
+    reader.rename("jobs/a/frames/frame_0001.png", "jobs/a/frames/frame_0002.png")
+
+    assert destination.read_bytes() == b"frame"
+    assert as_it_was == b"first"
+    assert listed == [
+        "jobs/a/cancelled",
+        "jobs/a/frames/frame_0001.png",
+        "jobs/a/job.json",
+    ]
+    assert reader.get("jobs/a/job.json") == b"second"
+    assert reader.volume.did == [RELOAD, RELOAD, COMMIT]
+    assert "jobs/a/frames/frame_0002.png" in files_in(reader.volume.volume)
+
+
+def test_object_that_is_nowhere_is_not_found_after_one_reload(
+    cut_off_containers: tuple[MountOnlyStorage, MountOnlyStorage], tmp_path: Path
+) -> None:
+    storage, _ = cut_off_containers
+
+    for read in (
+        lambda: storage.get("jobs/a/job.json"),
+        lambda: storage.get_file("jobs/a/job.json", tmp_path / "job.json"),
+        lambda: storage.rename("jobs/a/job.json", "jobs/a/moved.json"),
+    ):
+        with pytest.raises(ObjectNotFoundError):
+            read()
+
+    assert storage.volume.did == [RELOAD, RELOAD, RELOAD]
+    assert files_in(storage.volume.volume) == set()
+    assert not (tmp_path / "job.json").exists()
+
+
+def test_container_that_reaches_only_its_mount_creates_nothing_and_gives_no_link(
+    cut_off_containers: tuple[MountOnlyStorage, MountOnlyStorage],
+) -> None:
+    storage, _ = cut_off_containers
+    storage.put("jobs/a/video/render.mp4", b"video")
+
+    with pytest.raises(ModalStorageError, match="decided by the Dict of the Volume"):
+        storage.create("jobs/a/claim", b"cancel")
+    with pytest.raises(NoLinkError, match="links are made with the Dict"):
+        storage.link("jobs/a/video/render.mp4", timedelta(minutes=5))
+
+    assert storage.volume.did == [COMMIT]
+    assert files_in(storage.volume.volume) == {"jobs/a/video/render.mp4"}
+
+
+def test_container_that_reaches_only_its_mount_refuses_what_is_not_a_key(
+    cut_off_containers: tuple[MountOnlyStorage, MountOnlyStorage], tmp_path: Path
+) -> None:
+    storage, _ = cut_off_containers
+    storage.put("jobs/a/job.json", b"{}")
+    outside = "jobs/../../outside"
+
+    for operation in (
+        lambda: storage.put(outside, b"data"),
+        lambda: storage.create(outside, b"data"),
+        lambda: storage.put_file(outside, tmp_path / "volume" / "jobs/a/job.json"),
+        lambda: storage.get(outside),
+        lambda: storage.get_file(outside, tmp_path / "taken"),
+        lambda: storage.rename(outside, "jobs/a/taken"),
+        lambda: storage.rename("jobs/a/job.json", outside),
+        lambda: storage.link(outside, timedelta(minutes=5)),
+        lambda: storage.list("jobs/../"),
+    ):
+        with pytest.raises(InvalidKeyError):
+            operation()
+    with pytest.raises(ValueError, match="lifetime"):
+        storage.link("jobs/a/job.json", timedelta(0))
+
+    assert storage.volume.did == [COMMIT]
+    assert files_in(tmp_path) == {"volume/jobs/a/job.json", "view-a/jobs/a/job.json"}
+
+
+def test_container_that_reaches_only_its_mount_keeps_objects_apart_from_folders(
+    cut_off_containers: tuple[MountOnlyStorage, MountOnlyStorage], tmp_path: Path
+) -> None:
+    storage, _ = cut_off_containers
+    storage.put("jobs/a/job.json", b"{}")
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"data")
+
+    for write in (
+        lambda: storage.put("jobs/a", b"data"),
+        lambda: storage.put("jobs/a/job.json/below", b"data"),
+        lambda: storage.put_file("jobs", source),
+        lambda: storage.rename("jobs/a/job.json", "jobs"),
+        lambda: storage.rename("jobs/a/job.json", "jobs/a/job.json/below"),
+    ):
+        with pytest.raises(ModalStorageError, match="beside the other keys"):
+            write()
+
+    assert storage.volume.did == [COMMIT]
+    assert storage.get("jobs/a/job.json") == b"{}"
+
+
+def test_chunk_is_rendered_and_the_job_stitched_by_containers_that_reach_only_their_mount(
+    cut_off_containers: tuple[MountOnlyStorage, MountOnlyStorage],
+    scene_file: Path,
+    blender: Path,
+    blender_version: str,
+    ffmpeg: Path,
+) -> None:
+    worker, stitcher = cut_off_containers
+    job = JobSpec(
+        snapshot_id="launch-20261127",
+        blender_version=blender_version,
+        frame_start=1,
+        frame_end=2,
+        frame_rate=24,
+    )
+    worker.put_file(scene_key(job.snapshot_id), scene_file)
+    job_id = open_job(worker, job)
+    worker.volume.did.clear()
+
+    rendered = render_chunk(worker, job_id, job.chunks()[0], blender=blender)
+    stitch(stitcher, job_id, ffmpeg=ffmpeg)
+
+    assert rendered == [1, 2]
+    assert set(worker.volume.did) == set(stitcher.volume.did) == {RELOAD, COMMIT}
+    assert worker.volume.did.count(COMMIT) >= 4
+    assert {frame_key(job_id, 1), frame_key(job_id, 2), video_key(job_id)} <= files_in(
+        worker.volume.volume
+    )
+
+
+def test_container_handed_its_volume_works_on_the_mount_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        storage_setting, "mount_folder", lambda volume: str(tmp_path / volume)
+    )
+    (tmp_path / "renders").mkdir()
+    renders = ModalVolumeStorage("renders")
+    folder = LocalFolderStorage(tmp_path / "folder")
+    handed = MountedCopy(tmp_path / "renders", tmp_path / "volume")
+
+    alone = on_its_mount_alone(renders, handed)
+
+    assert alone == MountOnlyStorage(handed, alone.files)
+    assert alone.files.root == tmp_path / "renders"
+    handed_nothing = on_its_mount_alone(renders, None)
+    assert handed_nothing == MountedVolumeStorage(renders, handed_nothing.files)
+    assert handed_nothing.files.root == tmp_path / "renders"
+    assert on_its_mount_alone(ModalVolumeStorage("not-mounted"), handed) == (
+        ModalVolumeStorage("not-mounted")
+    )
+    assert on_its_mount_alone(folder, handed) is folder
+
+
+def test_volume_to_hand_on_is_the_one_of_the_storage_looked_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    looked_up = []
+    monkeypatch.setattr(
+        modal.Volume, "hydrate", lambda volume: looked_up.append(volume) or volume
+    )
+
+    handed = volume_to_hand_on(ModalVolumeStorage("renders"))
+
+    assert handed is modal_storage.volume_named("renders", create=False)
+    assert looked_up == [handed]
+    assert volume_to_hand_on(LocalFolderStorage(tmp_path)) is None
+    assert looked_up == [handed]
+
+
+def test_volume_to_hand_on_without_a_token_says_what_the_storage_needs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    with pytest.raises(ModalStorageError, match="needs a token of Modal"):
+        volume_to_hand_on(ModalVolumeStorage("renders-without-a-token"))

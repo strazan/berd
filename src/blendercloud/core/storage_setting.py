@@ -6,7 +6,9 @@ from modal.config import config
 from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.modal_storage import (
     ModalVolumeStorage,
+    MountedVolume,
     MountedVolumeStorage,
+    MountOnlyStorage,
     mount_folder,
 )
 from blendercloud.core.storage import Storage
@@ -29,6 +31,14 @@ def on_its_mount(storage: Storage) -> Storage:
         if folder.is_dir():
             return MountedVolumeStorage(storage, LocalFolderStorage(folder))
     return storage
+
+
+def on_its_mount_alone(storage: Storage, volume: MountedVolume | None) -> Storage:
+    if volume is not None and isinstance(storage, ModalVolumeStorage):
+        folder = Path(mount_folder(storage.volume))
+        if folder.is_dir():
+            return MountOnlyStorage(volume, LocalFolderStorage(folder))
+    return on_its_mount(storage)
 
 
 def modal_token_found() -> bool:
