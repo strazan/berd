@@ -38,6 +38,7 @@ from blendercloud.backends.job_process import (
 )
 from blendercloud.backends.modal_call import EndWatch, call_key, has_ended
 from blendercloud.backends.modal_links import WsgiApplication, serve_links
+from blendercloud.backends.modal_log import of_chunk, say
 from blendercloud.backends.modal_prices import container_second
 from blendercloud.backends.modal_sweep import (
     REGISTER,
@@ -128,6 +129,19 @@ class ChunkTimedOutError(Exception):
     pass
 
 
+CHUNK_RECEIVED = "the chunk is received"
+VOLUME_MOUNTED = "the Volume is mounted"
+NO_VOLUME_MOUNTED = "no Volume is mounted, storage goes through requests"
+CALL_STARTS = "the job process starts the call of the chunk"
+CALL_STARTED = "the call of the chunk is started,"
+JOB_PROCESS_RUNS = "the job process runs, its call is"
+CALL_ID_WRITTEN = "the id of the call is written to storage"
+
+
+def id_of(call: object) -> str:
+    return getattr(call, "object_id", "without an id")
+
+
 app = modal.App(APP_NAME, include_source=False)
 
 
@@ -202,19 +216,28 @@ def rendered_chunk(
     volume: MountedVolume | None = None,
     frame_times: bool = False,
 ) -> list[int]:
-    here = on_its_mount_alone(storage, volume)
+    def tell(what: str) -> None:
+        say(job_id, of_chunk(chunk, what))
+
+    tell(CHUNK_RECEIVED)
     began = time.monotonic()
     stored_after: list[float] = []
-
-    def on_frame(frame: int) -> None:
-        stored_after.append(time.monotonic() - began)
-        if frame_times and len(stored_after) == TEST_FRAMES:
-            keep_frame_times(here, job_id, chunk, stored_after)
-
     try:
-        return render(here, job_id, chunk, blender=BLENDER, on_frame=on_frame)
+        here = on_its_mount_alone(storage, volume)
+        tell(VOLUME_MOUNTED if here is not storage else NO_VOLUME_MOUNTED)
+
+        def on_frame(frame: int) -> None:
+            stored_after.append(time.monotonic() - began)
+            if frame_times and len(stored_after) == TEST_FRAMES:
+                keep_frame_times(here, job_id, chunk, stored_after)
+
+        frames = render(
+            here, job_id, chunk, blender=BLENDER, on_frame=on_frame, tell=tell
+        )
     except TimeoutError as error:
         raise ChunkTimedOutError(reason_of(error)) from error
+    tell(f"{len(stored_after)} frames are stored, the chunk is done")
+    return frames
 
 
 CHUNK_TASKS: dict[str, modal.Function] = {
@@ -306,7 +329,8 @@ def render_on_workers(
     looked: list[float] = []
 
     def start(chunk: Chunk) -> ChunkCall:
-        return task.spawn(
+        say(job_id, of_chunk(chunk, CALL_STARTS))
+        call = task.spawn(
             storage,
             job_id,
             chunk.start,
@@ -314,6 +338,8 @@ def render_on_workers(
             volume,
             frame_times=not estimates,
         )
+        say(job_id, of_chunk(chunk, f"{CALL_STARTED} {id_of(call)}"))
+        return call
 
     def estimate() -> None:
         if looked and clock() - looked[-1] < FRAME_TIMES_LOOK_SECONDS:
@@ -371,8 +397,10 @@ def run_job_on_workers(
     def work() -> str:
         try:
             call_id = own_call()
+            say(job_id, f"{JOB_PROCESS_RUNS} {call_id}")
             if call_id:
                 here.put(call_key(job_id), call_id.encode())
+                say(job_id, CALL_ID_WRITTEN)
             if has_ended(here, job_id):
                 raise JobCancelledError
             return render_and_stitch(here, job_id, render_chunks, ffmpeg)
