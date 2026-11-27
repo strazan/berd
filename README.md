@@ -746,6 +746,7 @@ Snapshots, frames and videos are objects in a storage, each under a key such as 
 | `create(key, data)` | Writes an object only where there is none, and raises `ObjectExistsError` otherwise. Of several calls for one key at the same time, one succeeds |
 | `get(key)`, `get_file(key, file)` | Reads an object |
 | `rename(source, destination)` | Moves an object and replaces the one at the destination |
+| `delete(key)` | Removes an object. The key can be written and created again afterwards |
 | `link(key, expires_in)` | Gives an address that serves this one object |
 | `list(prefix)` | Lists the objects whose keys start with the prefix, in key order, each with its size and the time it was written |
 
@@ -787,7 +788,7 @@ A job whose storage is a Modal Volume renders on Modal as well: see [the Modal b
 - **Token.** Every call goes through the Modal client, which signs in with `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, or with the token `modal token new` wrote. `MODAL_ENVIRONMENT` picks another environment of the workspace than its default. Inside a Modal container the client signs in as the container, with no token in the environment.
 - **The first write makes the Volume**, as a Volume of version 2. Reading from a Volume that does not exist finds no object and makes nothing. A Volume of version 1 is refused for writing: it allows about five writers at once and 500,000 files.
 - **`create` is decided by a Dict.** A Volume cannot write a file only where there is none: of several writers at the same moment, several succeed. So a Modal Dict with the name of the Volume takes each created key with a write that only one caller wins, and keeps the data. The winner then writes the file. `get` and `get_file` read the file, and where there is none yet, what the Dict keeps, so an object is there for every reader from the moment `create` is decided, also when its creator stops before the file is written. The first `create` makes the Dict.
-- **What the Dict costs.** A created object is held twice, and Modal keeps a Dict entry for 7 days after its last read or write, so `create` is for small objects such as the claim of a job. `list` shows a created object once its file is written. `rename` takes the key out of the Dict, and the key can then be created again. An object that was created and is deleted in the Volume by other means stays readable until its entry expires.
+- **What the Dict costs.** A created object is held twice, and Modal keeps a Dict entry for 7 days after its last read or write, so `create` is for small objects such as the claim of a job. `list` shows a created object once its file is written. `rename` takes the key out of the Dict, and the key can then be created again. `delete` removes the file and takes the key out of the Dict. An object that was created and is deleted in the Volume by other means stays readable until its entry expires.
 - **`rename` copies, then removes.** In between, both keys hold the object, and two renames of one object at the same time can both succeed. Where only one of two may win, use `create`.
 - **Links come from the Modal app.** Modal has no address that serves one file of a Volume, so a function of [the Modal app](#the-modal-app) serves them, and `bcloud deploy` has to have run once in the workspace. `link` finds the address of that function by the name of the app. Without the app it raises `NoLinkError`, an `OSError` that says to deploy. See [Links](#links-to-objects-in-a-modal-volume).
 - **A key cannot be both an object and the start of other keys**, as in a folder. Writing one raises `ModalStorageError`.
@@ -813,7 +814,7 @@ A job whose storage is a Modal Volume renders on Modal as well: see [the Modal b
 - **Cost.** A file written on the mount is not billed as network egress. An upload through the SDK from inside a container is.
 - **One thread at a time.** What a reload does to a write that another thread of the container has under way was not tried.
 
-**A container that reaches only its mount** uses `MountOnlyStorage`: the folder, and the Volume it was handed as an argument, of which it asks two things, to commit and to reload. A worker that renders a chunk needs no more.
+**A container that reaches only its mount** uses `MountOnlyStorage`: the folder, and the Volume it was handed as an argument, of which it asks two things, to commit and to reload. A worker that renders a chunk needs no more. Its `delete` removes the file and cannot take the key out of the Dict, so a key that was created stays taken there.
 
 - **Same as above:** every write commits, `list` reloads first, and so does a `get`, a `get_file` or a `rename` of an object the container does not have.
 - **No Dict.** `create` raises `ModalStorageError` and `link` raises `NoLinkError`: both are decided with the Dict of the Volume. An object that only the Dict holds yet is not found.

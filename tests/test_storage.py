@@ -176,6 +176,8 @@ def test_a_missing_object_cannot_be_read_renamed_or_linked(
     with pytest.raises(ObjectNotFoundError):
         storage.rename("missing.bin", "renamed.bin")
     with pytest.raises(ObjectNotFoundError):
+        storage.delete("missing.bin")
+    with pytest.raises(ObjectNotFoundError):
         storage.link("missing.bin", LINK_LIFETIME)
 
     assert not destination.exists()
@@ -187,6 +189,10 @@ def test_the_start_of_a_key_is_not_an_object(storage: Storage) -> None:
 
     with pytest.raises(ObjectNotFoundError):
         storage.get("jobs/a")
+    with pytest.raises(ObjectNotFoundError):
+        storage.delete("jobs/a")
+
+    assert storage.get("jobs/a/job.json") == b"{}"
 
 
 def test_list_returns_keys_and_sizes_in_key_order(storage: Storage) -> None:
@@ -286,6 +292,35 @@ def test_rename_onto_the_same_key_keeps_the_object(storage: Storage) -> None:
     assert storage.get("jobs/a/frames/0001.png") == b"frame"
 
 
+def test_delete_removes_one_object_and_leaves_the_others(storage: Storage) -> None:
+    storage.put("jobs/a/frames/0001.png", b"first")
+    storage.put("jobs/a/frames/0002.png", b"second")
+    storage.put("jobs/a/job.json", b"{}")
+
+    storage.delete("jobs/a/frames/0001.png")
+
+    assert keys(storage.list()) == ["jobs/a/frames/0002.png", "jobs/a/job.json"]
+    with pytest.raises(ObjectNotFoundError):
+        storage.get("jobs/a/frames/0001.png")
+    with pytest.raises(ObjectNotFoundError):
+        storage.delete("jobs/a/frames/0001.png")
+    assert storage.get("jobs/a/frames/0002.png") == b"second"
+
+
+@pytest.mark.parametrize("write", ["put", "create"])
+def test_key_of_a_deleted_object_can_be_created_again(
+    storage: Storage, write: str
+) -> None:
+    getattr(storage, write)("jobs/a/claim", b"cancel")
+
+    storage.delete("jobs/a/claim")
+    storage.create("jobs/a/claim", b"result")
+
+    assert storage.get("jobs/a/claim") == b"result"
+    with pytest.raises(ObjectExistsError):
+        storage.create("jobs/a/claim", b"cancel")
+
+
 @pytest.mark.parametrize("publish", [put_directly, put_then_rename])
 def test_a_reader_sees_an_object_being_replaced_only_as_a_whole(
     storage: Storage, publish: Callable[[Storage, str, bytes], None]
@@ -350,6 +385,8 @@ def test_every_operation_rejects_an_invalid_key(
         storage.rename("../valid.bin", "renamed.bin")
     with pytest.raises(InvalidKeyError):
         storage.rename("valid.bin", "../escape.bin")
+    with pytest.raises(InvalidKeyError):
+        storage.delete("../valid.bin")
     with pytest.raises(InvalidKeyError):
         storage.link("../valid.bin", LINK_LIFETIME)
     with pytest.raises(InvalidKeyError):
