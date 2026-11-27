@@ -30,10 +30,11 @@ from modal.exception import (
     ConflictError,
     InvalidError,
     NotFoundError,
+    ResourceExhaustedError,
 )
 
 from blendercloud import workstation
-from blendercloud.backends import modal_app
+from blendercloud.backends import modal_app, modal_rate_limit
 from blendercloud.backends.modal_app import BLENDER, WORKER_PLATFORM
 from blendercloud.backends.modal_prices import (
     SANDBOX_CPU_CORE_HOUR,
@@ -42,7 +43,7 @@ from blendercloud.backends.modal_prices import (
 from blendercloud.cli import main
 from blendercloud.core.blender_lock import pinned_blenders
 from blendercloud.core.live_blender import LiveBlender
-from blendercloud.core.modal_sign_in import NO_TOKEN
+from blendercloud.core.modal_sign_in import NO_TOKEN, token_found
 from blendercloud.core.storage_setting import STORAGE_VARIABLE
 from blendercloud.workstation import (
     APP_NAME,
@@ -63,6 +64,7 @@ from blendercloud.workstation import (
     workstation_image,
 )
 
+pytestmark = pytest.mark.usefixtures("machine_has_a_modal_token")
 PROGRAM_SECONDS = 120
 WINDOW_SECONDS = 120
 ENDS_WITHIN = timedelta(seconds=WINDOW_SECONDS)
@@ -612,6 +614,7 @@ class WorkspaceStandIn:
         self.apps: list[tuple[str, bool]] = []
         self.new_sandbox = SandboxStandIn
         self.started_meanwhile: SandboxStandIn | None = None
+        self.refusals: list[str] = []
         self.silence = Silence()
 
     def from_name(self, app_name: str, name: str) -> SandboxStandIn:
@@ -624,6 +627,8 @@ class WorkspaceStandIn:
     def lookup(self, name: str, *, create_if_missing: bool = False) -> str:
         self.silence.answer(LOOKUP_OF_THE_APP)
         self.apps.append((name, create_if_missing))
+        if self.refusals:
+            raise ResourceExhaustedError(self.refusals.pop(0))
         return f"app of {name}"
 
     def create(self, *command: str, **options: Any) -> SandboxStandIn:
@@ -847,6 +852,108 @@ def test_workstations_of_two_names_are_two_sandboxes(
     up("agent-1")
 
     assert [options["name"] for _, options in workspace.created] == ["bert", "agent-1"]
+
+
+TOO_FAST = "App create rate limit exceeded. Please wait and retry."
+OUT_OF_CREDIT = "The workspace has used all of its credit."
+TRIES_AGAIN = (
+    f"Modal limits how fast a workspace makes apps: {TOO_FAST} "
+    "Trying again in {seconds} seconds.\n"
+)
+
+
+@pytest.fixture
+def waited(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    waits: list[float] = []
+    monkeypatch.setattr(modal_rate_limit, "wait_a_while", waits.append)
+    return waits
+
+
+def test_up_waits_and_tries_again_while_modal_says_apps_are_made_too_fast(
+    workspace: WorkspaceStandIn,
+    waited: list[float],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    workspace.refusals = [TOO_FAST, TOO_FAST]
+
+    started = up("bert", "studio")
+
+    assert started["state"] == "running"
+    assert workspace.apps == [("studio", True)] * 3
+    assert len(workspace.created) == 1
+    assert waited == [10, 20]
+    assert capsys.readouterr().err == (
+        TRIES_AGAIN.format(seconds=10) + TRIES_AGAIN.format(seconds=20)
+    )
+
+
+def test_up_gives_up_with_what_modal_said_when_the_limit_does_not_lift(
+    workspace: WorkspaceStandIn, waited: list[float]
+) -> None:
+    workspace.refusals = [TOO_FAST] * 10
+
+    with pytest.raises(ResourceExhaustedError, match="App create rate limit exceeded"):
+        up("bert")
+
+    assert len(workspace.apps) == 4
+    assert workspace.created == []
+    assert waited == [10, 20, 30]
+
+
+def test_waits_for_the_limit_fit_in_the_time_a_start_may_take() -> None:
+    waits = sum(modal_rate_limit.WAITS_FOR_THE_RATE_LIMIT)
+
+    assert waits < workstation.START_SECONDS
+
+
+def test_up_does_not_wait_for_a_limit_that_waiting_does_not_lift(
+    workspace: WorkspaceStandIn, waited: list[float]
+) -> None:
+    workspace.refusals = [OUT_OF_CREDIT]
+
+    with pytest.raises(ResourceExhaustedError, match="used all of its credit"):
+        up("bert")
+
+    assert len(workspace.apps) == 1
+    assert workspace.created == []
+    assert waited == []
+
+
+def test_up_command_tells_the_wait_on_stderr_and_the_json_stays_alone_on_stdout(
+    workspace: WorkspaceStandIn,
+    waited: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.delenv(STORAGE_VARIABLE, raising=False)
+    workspace.refusals = [TOO_FAST]
+
+    status = main(["up", "--name", "bert"])
+
+    captured = capsys.readouterr()
+    assert status == 0
+    assert json.loads(captured.out)["workstation"] == "bert"
+    assert captured.err == TRIES_AGAIN.format(seconds=10)
+
+
+def test_up_command_ends_in_one_line_when_the_limit_does_not_lift(
+    workspace: WorkspaceStandIn,
+    waited: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.delenv(STORAGE_VARIABLE, raising=False)
+    workspace.refusals = [TOO_FAST] * 10
+
+    status = main(["up", "--name", "bert"])
+
+    captured = capsys.readouterr()
+    assert status == 1
+    assert captured.out == ""
+    assert captured.err.splitlines() == [
+        *[TRIES_AGAIN.format(seconds=seconds).rstrip() for seconds in (10, 20, 30)],
+        f"bcloud up: {TOO_FAST}",
+    ]
 
 
 def test_up_stops_a_workstation_whose_window_does_not_open_in_time(
@@ -1331,6 +1438,72 @@ def test_workstation_whose_name_file_is_lost_still_ends_when_idle(
     assert options["timeout"] == LIFETIME.total_seconds()
 
 
+@pytest.fixture
+def machine_without_a_modal_token(
+    machine_has_a_modal_token: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(workstation, "token_found", token_found)
+
+
+@pytest.mark.usefixtures("machine_without_a_modal_token")
+@pytest.mark.parametrize("command", [["up"], ["down"], ["up", "--scene", "no.blend"]])
+def test_command_without_a_modal_token_makes_no_name_and_says_the_one_line_of_the_token(
+    command: list[str],
+    named: list[tuple[str, str]],
+    machine_name_file: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    status = main(command)
+
+    captured = capsys.readouterr()
+    assert status == 1
+    assert named == []
+    assert captured.out == ""
+    assert captured.err == f"bcloud {command[0]}: {NO_TOKEN}\n"
+    assert not machine_name_file.exists()
+    assert not machine_name_file.parent.exists()
+
+
+@pytest.mark.usefixtures("machine_without_a_modal_token")
+def test_command_without_a_modal_token_goes_on_with_a_name_that_is_kept_or_given(
+    named: list[tuple[str, str]],
+    machine_name_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    main(["up", "--name", "bert"])
+    monkeypatch.setenv(WORKSTATION_VARIABLE, "of-the-setting")
+    main(["up"])
+    monkeypatch.delenv(WORKSTATION_VARIABLE)
+    assert not machine_name_file.exists()
+    machine_name_file.parent.mkdir(parents=True)
+    machine_name_file.write_text("ws-0a1b2c3d\n")
+
+    main(["down"])
+
+    assert named == [("up", "bert"), ("up", "of-the-setting"), ("down", "ws-0a1b2c3d")]
+    assert machine_name_file.read_text() == "ws-0a1b2c3d\n"
+
+
+@pytest.mark.usefixtures("machine_without_a_modal_token")
+def test_token_line_names_the_variable_that_is_set_alone(
+    named: list[tuple[str, str]],
+    machine_name_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("MODAL_TOKEN_ID", "ak-made-up")
+
+    assert main(["up"]) == 1
+
+    told = capsys.readouterr().err
+    assert told.startswith(
+        "bcloud up: No Modal token was found: MODAL_TOKEN_ID is set in the "
+        "environment bcloud was started with and MODAL_TOKEN_SECRET is not"
+    )
+    assert told.count("\n") == 1
+    assert not machine_name_file.exists()
+
+
 def test_down_prints_what_it_stopped(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1459,6 +1632,8 @@ def test_command_without_a_modal_token_exits_1_and_names_the_variables_to_set(
     assert completed.returncode == 1
     assert completed.stdout == ""
     assert completed.stderr == f"bcloud {command}: {NO_TOKEN}\n"
+    assert not list((tmp_path / "data").rglob("workstation-name"))
+    assert not list(tmp_path.rglob("workstation-name"))
 
 
 SMALL = {"cpu": 0.5, "memory": 1024}

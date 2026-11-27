@@ -84,7 +84,12 @@ NOT_FOUND = (
 )
 NOT_SET_UP = "Not set up yet: {names}. Its line above says what to do."
 OPEN_BLENDER = (
-    "Open Blender ({way}) and start Cursor or Claude again. The AI client then {does}"
+    "Open Blender ({way}) and start {clients} again. The AI client then {does}"
+)
+OPEN_BLENDER_AND_NO_CLIENT = (
+    "Open Blender ({way}). No AI client was found on this machine: one that is "
+    "installed later then {does} In a shell, `bcloud look`, `bcloud python`, "
+    "`bcloud snapshot` and `bcloud submit` do the same."
 )
 RENDERS = "sees and renders the scene that is open."
 RENDERS_HERE = (
@@ -106,6 +111,24 @@ FROM_A_SHELL = (
     "`bcloud python` see and change its scene: they find the workstation of this "
     "machine by themselves."
 )
+NO_DISPLAY = (
+    "This machine has no display, so nobody can open Blender on it. {start} "
+    "{clients} again. The AI client then gets a Blender on Modal with the tool "
+    "start_workstation, which costs money while it runs; the render-flow skill says "
+    f"when and how. {FROM_A_SHELL}"
+)
+NO_DISPLAY_AND_NO_CLIENT = (
+    "This machine has no display, so nobody can open Blender on it, and no AI "
+    "client was found on it. {in_a_shell} the commands of bcloud take a scene to a "
+    "video on Modal, in this order: `bcloud up`, `bcloud look`, `bcloud python`, "
+    "`bcloud snapshot`, `bcloud down`, `bcloud submit`, `bcloud status`, `bcloud "
+    "preview` and `bcloud video`. `bcloud up` starts a Blender on Modal, which costs "
+    "money while it runs; `bcloud down` stops it. The README has each step with what "
+    'it takes, as step 5 of "An agent with only a Modal token". An AI client that is '
+    "installed later does the same with the tool start_workstation; the render-flow "
+    "skill says when and how."
+)
+README = Path(__file__).resolve().parent.parent / "README.md"
 ONLY_IN_THE_ENVIRONMENT = (
     f"{ACCEPTED} It is only in the environment: an AI client that does not pass "
     "its environment on to its MCP servers has no token then. "
@@ -352,8 +375,16 @@ def check_of(output: str) -> dict[str, tuple[str, str]]:
     return check
 
 
-def last_line(machine: Machine, does: str) -> str:
-    return OPEN_BLENDER.format(way=setup.way_to_open(machine.blender), does=does)
+def last_line(machine: Machine, does: str, clients: str | None = None) -> str:
+    way = setup.way_to_open(machine.blender)
+    if clients is None:
+        return OPEN_BLENDER_AND_NO_CLIENT.format(way=way, does=does)
+    return OPEN_BLENDER.format(way=way, clients=clients, does=does)
+
+
+def no_display(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("DISPLAY")
 
 
 def cannot_draw(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -419,11 +450,7 @@ def test_setup_with_a_token_in_the_environment_sets_everything_up_and_asks_nothi
         ),
         **DRAWING_ON_THIS_SYSTEM,
     }
-    assert output.endswith(
-        f"\n\nOpen Blender ({setup.way_to_open(machine.blender)}) and start Cursor "
-        "or Claude again. "
-        "The AI client then sees and renders the scene that is open.\n"
-    )
+    assert output.endswith(f"\n\n{last_line(machine, RENDERS)}\n")
 
 
 def test_second_run_changes_no_file_and_makes_no_backup(
@@ -1184,8 +1211,7 @@ def test_blender_named_in_the_environment_is_taken_and_named_to_the_server(
         "env": {"BLENDERCLOUD_BLENDER": str(theirs)},
     }
     assert output.endswith(
-        f"Open Blender ('{theirs}') and start Cursor or Claude again. "
-        "The AI client then sees and renders the scene that is open.\n"
+        f"\n{OPEN_BLENDER_AND_NO_CLIENT.format(way=f"'{theirs}'", does=RENDERS)}\n"
     )
 
 
@@ -1202,10 +1228,7 @@ def test_machine_with_no_display_is_told_of_the_blender_on_modal_instead(
     output = capsys.readouterr().out
     assert "Open Blender" not in output
     assert output.endswith(
-        "\n\nThis machine has no display, so nobody can open Blender on it. Start "
-        "Cursor or Claude again. The AI client then gets a Blender on Modal with "
-        "the tool start_workstation, which costs money while it runs; the "
-        f"render-flow skill says when and how. {FROM_A_SHELL}\n"
+        f"\n\n{NO_DISPLAY_AND_NO_CLIENT.format(in_a_shell='In a shell,')}\n"
     )
 
 
@@ -1222,12 +1245,10 @@ def test_machine_with_no_display_and_no_token_is_told_what_the_token_is_for(
 
     output = capsys.readouterr().out
     assert "Open Blender" not in output
+    in_a_shell = "Once Modal has a token, in a shell,"
     assert output.endswith(
         f"\n\n{NOT_SET_UP.format(names='Modal')}\n"
-        "This machine has no display, so nobody can open Blender on it. Once Modal "
-        "has a token, start Cursor or Claude again. The AI client then gets a "
-        "Blender on Modal with the tool start_workstation, which costs money while "
-        f"it runs; the render-flow skill says when and how. {FROM_A_SHELL}\n"
+        f"{NO_DISPLAY_AND_NO_CLIENT.format(in_a_shell=in_a_shell)}\n"
     )
 
 
@@ -1246,10 +1267,7 @@ def test_machine_with_no_display_whose_token_is_there_is_not_told_to_get_one(
 
     assert capsys.readouterr().out.endswith(
         f"\n\n{NOT_SET_UP.format(names='Skills')}\n"
-        "This machine has no display, so nobody can open Blender on it. Start "
-        "Cursor or Claude again. The AI client then gets a Blender on Modal with "
-        "the tool start_workstation, which costs money while it runs; the "
-        f"render-flow skill says when and how. {FROM_A_SHELL}\n"
+        f"{NO_DISPLAY_AND_NO_CLIENT.format(in_a_shell='In a shell,')}\n"
     )
 
 
@@ -1293,6 +1311,7 @@ def test_machine_with_no_display_is_told_of_the_commands_beside_the_tool(
 ) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.delenv("DISPLAY")
+    machine.tool("cursor", "#!/bin/sh\n")
     bcloud_setup()
     last_line = capsys.readouterr().out.splitlines()[-1]
     with pytest.raises(SystemExit):
@@ -1450,6 +1469,172 @@ def test_another_part_that_is_missing_leaves_the_promise_of_a_render_as_it_is(
     )
 
 
+def with_cursor(machine: Machine) -> None:
+    machine.tool("cursor-agent", "#!/bin/sh\n")
+
+
+def with_claude_desktop(machine: Machine) -> None:
+    settings_of_claude_desktop(machine, machine.desktop_config.parent.parent)
+
+
+def with_claude_code(machine: Machine) -> None:
+    machine.install_claude()
+
+
+CLIENTS_FOUND = [
+    ([with_cursor], "Cursor"),
+    ([with_claude_desktop], "Claude Desktop"),
+    ([with_claude_code], "Claude Code"),
+    ([with_cursor, with_claude_desktop], "Cursor and Claude Desktop"),
+    ([with_claude_code, with_cursor], "Cursor and Claude Code"),
+    (
+        [with_cursor, with_claude_desktop, with_claude_code],
+        "Cursor, Claude Desktop and Claude Code",
+    ),
+]
+
+
+@pytest.mark.parametrize(("found", "named"), CLIENTS_FOUND)
+def test_machine_with_a_display_is_told_to_start_only_the_clients_that_were_found(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    found: list[Callable[[Machine], None]],
+    named: str,
+) -> None:
+    for client in found:
+        client(machine)
+
+    assert bcloud_setup() == 0
+
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        f"Open Blender ({setup.way_to_open(machine.blender)}) and start {named} "
+        "again. The AI client then sees and renders the scene that is open."
+    )
+
+
+@pytest.mark.parametrize(("found", "named"), CLIENTS_FOUND)
+@pytest.mark.parametrize(
+    ("token", "start"),
+    [(IN_THE_CONFIG, "Start"), (NO_TOKEN, "Once Modal has a token, start")],
+)
+def test_machine_with_no_display_is_told_to_start_only_the_clients_that_were_found(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    found: list[Callable[[Machine], None]],
+    named: str,
+    token: Token,
+    start: str,
+) -> None:
+    no_display(monkeypatch)
+    machine.modal.token = token
+    for client in found:
+        client(machine)
+
+    bcloud_setup()
+
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        NO_DISPLAY.format(start=start, clients=named)
+    )
+
+
+def test_machine_with_a_display_and_no_client_is_told_what_a_later_one_and_a_shell_do(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert bcloud_setup() == 0
+
+    output = capsys.readouterr().out
+    assert check_of(output)["Cursor"][1].endswith(NOT_FOUND.format(client="Cursor"))
+    assert output.splitlines()[-1] == (
+        f"Open Blender ({setup.way_to_open(machine.blender)}). No AI client was "
+        "found on this machine: one that is installed later then sees and renders "
+        "the scene that is open. In a shell, `bcloud look`, `bcloud python`, "
+        "`bcloud snapshot` and `bcloud submit` do the same."
+    )
+    assert "start" not in output.splitlines()[-1].replace("start_workstation", "")
+
+
+@pytest.mark.parametrize(
+    ("token", "in_a_shell"),
+    [
+        (IN_THE_CONFIG, "In a shell,"),
+        (NO_TOKEN, "Once Modal has a token, in a shell,"),
+    ],
+)
+def test_machine_with_no_display_and_no_client_is_told_the_way_through_a_shell(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    token: Token,
+    in_a_shell: str,
+) -> None:
+    no_display(monkeypatch)
+    machine.modal.token = token
+
+    bcloud_setup()
+
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert last == NO_DISPLAY_AND_NO_CLIENT.format(in_a_shell=in_a_shell)
+    assert "Cursor" not in last
+    assert "Claude" not in last
+
+
+def test_way_through_a_shell_is_the_one_of_step_5_of_the_readme(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    no_display(monkeypatch)
+    bcloud_setup()
+    last = capsys.readouterr().out.splitlines()[-1]
+    with pytest.raises(SystemExit):
+        main(["--help"])
+    commands = capsys.readouterr().out.split("positional arguments:")[1].split()
+    readme = README.read_text()
+    heading = "## An agent with only a Modal token\n"
+    step_5 = readme.split(heading)[1].split("\n5. ")[1].split("\n6. ")[0]
+    rows = [line for line in step_5.splitlines() if line.lstrip().startswith("| ")]
+    in_the_readme = [
+        command
+        for row in rows[2:]
+        for command in re.findall(r"`bcloud (\w+)", row.split(" | ")[-1])
+    ]
+
+    named = re.findall(r"`bcloud (\w+)`", last.split(". `bcloud up` starts")[0])
+    assert named == list(dict.fromkeys(in_the_readme))
+    assert set(named) <= set(commands)
+    assert f"{heading.strip('# \n')}" in last
+
+
+def test_client_that_was_found_and_is_not_set_up_is_named_all_the_same(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with_cursor(machine)
+    machine.cursor_config.parent.mkdir()
+    machine.cursor_config.write_text("{")
+
+    assert bcloud_setup() == 1
+
+    assert capsys.readouterr().out.endswith(
+        f"\n\n{NOT_SET_UP.format(names='Cursor')}\n"
+        f"{last_line(machine, RENDERS, 'Cursor')}\n"
+    )
+
+
+def test_what_waits_for_modal_and_ffmpeg_is_said_of_the_clients_that_were_found(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with_cursor(machine)
+    with_claude_desktop(machine)
+    machine.modal.token = NO_TOKEN
+
+    assert bcloud_setup() == 1
+
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        last_line(machine, RENDERS_NO_VIDEO, "Cursor and Claude Desktop")
+    )
+
+
 @pytest.mark.parametrize("variable", ["DISPLAY", "WAYLAND_DISPLAY"])
 def test_machine_with_a_display_is_told_to_open_blender(
     machine: Machine,
@@ -1501,7 +1686,7 @@ def test_blender_app_of_a_mac_is_found_and_opened_as_an_app(
     assert servers_in(desktop_config)["blendercloud"]["env"] == {
         "BLENDERCLOUD_BLENDER": str(in_the_app)
     }
-    assert f"\nOpen Blender (open {app}) and start Cursor or Claude again." in output
+    assert f"\nOpen Blender (open {app}). No AI client was found" in output
 
 
 @pytest.fixture
@@ -1640,10 +1825,7 @@ def test_machine_with_no_display_that_renders_on_modal_downloads_no_blender(
     assert check["MCP server"][0] == "ok"
     assert servers_in(only_modal.cursor_config) == {"blendercloud": SERVER}
     assert captured.out.endswith(
-        "\n\nThis machine has no display, so nobody can open Blender on it. Start "
-        "Cursor or Claude again. The AI client then gets a Blender on Modal with "
-        "the tool start_workstation, which costs money while it runs; the "
-        f"render-flow skill says when and how. {FROM_A_SHELL}\n"
+        f"\n\n{NO_DISPLAY_AND_NO_CLIENT.format(in_a_shell='In a shell,')}\n"
     )
 
 

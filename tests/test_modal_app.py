@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tarfile
@@ -36,6 +37,7 @@ from blendercloud.backends import (
     modal_app,
     modal_backend,
     modal_deploy,
+    modal_rate_limit,
 )
 from blendercloud.backends.base import job_status
 from blendercloud.backends.chunk_start import mark_started, started_chunks
@@ -1661,6 +1663,18 @@ def test_workers_are_declared_cut_off_from_modal_and_the_job_process_is_not(
     }
 
 
+def test_workers_are_declared_without_network_and_no_other_function_is(
+    tmp_path: Path,
+) -> None:
+    assert declared_with("block_network", tmp_path) == {
+        **{chunk_task_name(version): True for version in CHUNK_TASKS},
+        JOB_PROCESS: False,
+        LINKS_FUNCTION: False,
+        SWEEP: False,
+        EXPIRY: False,
+    }
+
+
 def test_app_has_one_scheduled_function_and_it_is_the_sweep(tmp_path: Path) -> None:
     scheduled = {
         function: schedule
@@ -1782,7 +1796,7 @@ def test_wait_for_the_rate_limit_is_told_on_stderr_and_the_json_stays_alone_on_s
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     modal_refuses(TOO_FAST)
-    monkeypatch.setattr(modal_app, "wait_a_while", lambda seconds: None)
+    monkeypatch.setattr(modal_rate_limit, "wait_a_while", lambda seconds: None)
     monkeypatch.setattr(modal_deploy, "jobs_on_the_app", NotEnded)
 
     status = main(["deploy"])
@@ -1802,7 +1816,7 @@ def test_deploy_command_ends_in_one_line_when_the_limit_does_not_lift(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     modal_refuses(*[TOO_FAST] * 10)
-    monkeypatch.setattr(modal_app, "wait_a_while", lambda seconds: None)
+    monkeypatch.setattr(modal_rate_limit, "wait_a_while", lambda seconds: None)
     monkeypatch.setattr(modal_deploy, "jobs_on_the_app", NotEnded)
 
     status = main(["deploy"])
@@ -2469,9 +2483,12 @@ def test_worker_on_modal_reaches_its_mounted_volume_and_nothing_else_of_the_work
                     modal.Function.from_name(deployed_app, JOB_PROCESS).hydrate()
                     and None
                 ),
-                "the network": lambda: (
+                "a name on the network": lambda: (
                     urlopen("https://example.com", timeout=30).status
                 ),
+                "an address on the network": lambda: socket.create_connection(
+                    ("1.1.1.1", 443), timeout=10
+                ).close(),
             }
             reached = {}
             for what, attempt in attempts.items():
@@ -2506,7 +2523,11 @@ def test_worker_on_modal_reaches_its_mounted_volume_and_nothing_else_of_the_work
             "a new Dict": refused,
             "a new Volume": refused,
             "the job process of its app": refused,
-            "the network": 200,
+            "a name on the network": (
+                "URLError: <urlopen error [Errno -3] "
+                "Temporary failure in name resolution>"
+            ),
+            "an address on the network": "OSError: [Errno 101] Network is unreachable",
         }
         assert storage.get("jobs/a/written-by-the-worker") == b"from the worker"
     finally:
