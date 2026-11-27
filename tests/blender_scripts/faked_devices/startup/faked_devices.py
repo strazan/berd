@@ -40,6 +40,7 @@ def tell_what_cycles_is_given(scene: bpy.types.Scene, *_: object) -> None:
     preferences = cycles_preferences()
     given = {
         "scene_device": scene.cycles.device,
+        "denoises_on_the_gpu": scene.cycles.denoising_use_gpu,
         "compute_device_type": preferences.compute_device_type,
         "devices": [
             [device.name, device.type, device.use] for device in preferences.devices
