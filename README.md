@@ -144,7 +144,7 @@ The tests start two emulators themselves, on free ports of `127.0.0.1`, with the
 - one that takes the account key every Azurite has, a public value that is no secret;
 - one that takes a signed-in identity, over https. The tests make its certificate with `openssl` and sign in with a token they write themselves, which Azurite accepts.
 
-The tests in `tests/test_storage.py` run against a storage folder and against an Azure Blob storage on each of the two emulators. Each test gets a container of its own.
+The tests in `tests/test_storage.py` run against a storage folder and against an Azure Blob storage on each of the two emulators. Each test gets a container of its own. With a Modal token they also run against a Modal Volume; see [Tests that need Modal](#tests-that-need-modal).
 
 No test signs in to Azure, and a test that tries fails. To run the same tests against a storage account in Azure as well, sign in with `az login` as someone who may create containers in that account and make links (the roles Storage Blob Data Contributor and Storage Blob Delegator on the account), and name the account:
 
@@ -172,6 +172,12 @@ def test_job_renders_on_modal() -> None: ...
 ```bash
 MODAL_TOKEN_ID=... MODAL_TOKEN_SECRET=... uv run pytest -m modal
 ```
+
+The tests in `tests/test_storage.py` carry the marker for the [Modal Volume storage](#modal-volume), as `[modal]`, and `tests/test_modal_storage.py` holds the tests of that storage alone.
+
+- Each test gets a Volume named `blendercloud-test-` and 12 hex digits, and removes it and the Dict of that name afterwards. Before the first of them, a run removes such Volumes and Dicts that are older than an hour: what a run that was stopped left behind.
+- They start no container, so they cost time and no money: about two minutes for all of them.
+- `test_link_serves_the_object[modal]` is an expected failure while the storage gives no links. It turns into a failure the day `link` works, so that the mark is taken out then.
 
 ## Snapshot
 
