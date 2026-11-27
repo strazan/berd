@@ -1,8 +1,6 @@
 import argparse
-import contextlib
 import time
-import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, get_protocol_members
@@ -65,7 +63,9 @@ DEPLOYING = (
 )
 GPU = "RTX-PRO-6000"
 CALL_ID = "fc-01KBACKENDTEST"
-JOB_SECONDS = 600
+JOB_SECONDS = 120
+FRAMES = 20
+SLOW_FRAMES = 60
 CALL_ENDS_SECONDS = 60
 LAST_FRAME_SECONDS = 10
 POLL_SECONDS = 1
@@ -593,17 +593,9 @@ def has_ended(job_id: str, storage: Storage) -> None:
         call.get(timeout=CALL_ENDS_SECONDS)
 
 
-@pytest.fixture
-def app_not_deployed_yet() -> Iterator[str]:
-    name = f"{APP_NAME}-test-{uuid.uuid4().hex[:12]}"
-    yield name
-    with contextlib.suppress(NotFoundError):
-        modal.App.lookup(name).stop()
-
-
 @pytest.mark.modal
 def test_job_submitted_where_no_app_is_deployed_gets_the_app_and_ends_with_a_video(
-    app_not_deployed_yet: str,
+    modal_app_name: str,
     modal_volume_storage: ModalVolumeStorage,
     blender_version: str,
     scene_file: Path,
@@ -611,17 +603,17 @@ def test_job_submitted_where_no_app_is_deployed_gets_the_app_and_ends_with_a_vid
     tmp_path: Path,
 ) -> None:
     modal_volume_storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
-    backend = ModalBackend(modal_volume_storage, app=app_not_deployed_yet)
+    backend = ModalBackend(modal_volume_storage, app=modal_app_name)
     spec = job(blender_version)
     with pytest.raises(CannotRunJobError, match="has no worker with Blender 4"):
         backend.check(replace(spec, blender_version=OTHER_BLENDER_VERSION))
     backend.check(spec)
     with pytest.raises(NotFoundError):
-        modal.App.lookup(app_not_deployed_yet)
+        modal.App.lookup(modal_app_name)
 
     job_id = backend.submit(spec)
 
-    assert modal.App.lookup(app_not_deployed_yet).get_tags() == modal_app.stamp()
+    assert modal.App.lookup(modal_app_name).get_tags() == modal_app.stamp()
     done = wait_until(lambda status: status.state not in RUNNING, backend, job_id)
     assert done == JobStatus(JobState.DONE, 4, 4)
     volume = modal.Volume.from_name(modal_volume_storage.volume)
@@ -637,12 +629,12 @@ def test_job_cancelled_on_modal_while_it_renders_stops_rendering(
     deployed_app: str,
     modal_volume_storage: ModalVolumeStorage,
     blender_version: str,
-    scene_file: Path,
+    slow_scene_file: Path,
 ) -> None:
-    modal_volume_storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    modal_volume_storage.put_file(scene_key(SNAPSHOT_ID), slow_scene_file)
     backend = ModalBackend(modal_volume_storage, app=deployed_app)
     job_id = backend.submit(
-        replace(job(blender_version), frame_end=400, chunk_size=400)
+        replace(job(blender_version), frame_end=SLOW_FRAMES, chunk_size=SLOW_FRAMES)
     )
     wait_until(lambda status: status.frames_done > 0, backend, job_id)
 
@@ -654,7 +646,11 @@ def test_job_cancelled_on_modal_while_it_renders_stops_rendering(
     time.sleep(LAST_FRAME_SECONDS)
     after_the_last_frame = backend.status(job_id)
     time.sleep(LAST_FRAME_SECONDS)
-    assert backend.status(job_id).frames_done == after_the_last_frame.frames_done < 400
+    assert (
+        backend.status(job_id).frames_done
+        == after_the_last_frame.frames_done
+        < SLOW_FRAMES
+    )
     assert after_the_last_frame.state is JobState.CANCELLED
 
 
@@ -670,7 +666,7 @@ def test_submit_deploys_over_an_older_app_on_modal_and_a_job_cancelled_before_it
     modal.App.lookup(deployed_app).set_tags(older)
     backend = ModalBackend(modal_volume_storage, app=deployed_app)
     job_id = backend.submit(
-        replace(job(blender_version), frame_end=400, chunk_size=400)
+        replace(job(blender_version), frame_end=FRAMES, chunk_size=FRAMES)
     )
 
     backend.cancel(job_id)
