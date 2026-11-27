@@ -23,6 +23,7 @@ from blendercloud.backends.job_process import (
     JobCancelledError,
     JobFailedError,
     chunk_failed,
+    is_cancelled,
     new_staged_video_key,
     stitch_failed,
     stitch_staged,
@@ -30,6 +31,12 @@ from blendercloud.backends.job_process import (
 from blendercloud.backends.modal_call import EndWatch, call_key, has_ended
 from blendercloud.backends.modal_links import WsgiApplication, serve_links
 from blendercloud.backends.modal_prices import container_second
+from blendercloud.backends.modal_sweep import (
+    REGISTER,
+    STOPPED_ON_MODAL,
+    register_named,
+)
+from blendercloud.backends.modal_sweep import sweep as sweep_jobs
 from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
 from blendercloud.core.job import Chunk, JobSpec, spec_key
 from blendercloud.core.modal_storage import (
@@ -46,6 +53,7 @@ APP_NAME = LINKS_APP
 VERSION_TAG = "blendercloud-version"
 BLENDERS_TAG = "blender-versions"
 JOB_PROCESS = "run_job"
+SWEEP = "sweep"
 GIT_FOLDER = "GIT_DIR"
 WORKER_PLATFORM = "linux-x86_64"
 PYTHON_VERSION = "3.13"
@@ -93,6 +101,10 @@ LINKS_TIMEOUT = timedelta(hours=1)
 LINKS_IDLE_SECONDS = 60
 LINKS_AT_ONCE = 4
 MAX_LINK_CONTAINERS = 2
+SWEEP_CPU_CORES = 0.125
+SWEEP_MEMORY_MIB = 256
+SWEEP_TIMEOUT = timedelta(minutes=4)
+SWEEP_MINUTES = 5
 
 RenderChunks = Callable[[JobSpec, Sequence[Chunk]], Sequence[object]]
 
@@ -256,11 +268,8 @@ def render_on_workers(
         meter.count(running)
         look_for_the_end()
 
-    try:
-        workers = min(spec.max_workers, MAX_WORKERS)
-        return results_of(start, chunks, workers, each_round=each_round)
-    except InputCancellation as cancelled:
-        raise JobCancelledError from cancelled
+    workers = min(spec.max_workers, MAX_WORKERS)
+    return results_of(start, chunks, workers, each_round=each_round)
 
 
 def run_job_on_workers(
@@ -282,12 +291,17 @@ def run_job_on_workers(
     )
 
     def work() -> str:
-        call_id = own_call()
-        if call_id:
-            here.put(call_key(job_id), call_id.encode())
-        if has_ended(here, job_id):
-            raise JobCancelledError
-        return render_and_stitch(here, job_id, render_chunks, ffmpeg)
+        try:
+            call_id = own_call()
+            if call_id:
+                here.put(call_key(job_id), call_id.encode())
+            if has_ended(here, job_id):
+                raise JobCancelledError
+            return render_and_stitch(here, job_id, render_chunks, ffmpeg)
+        except InputCancellation as stopped:
+            if is_cancelled(here, job_id):
+                raise JobCancelledError from stopped
+            raise JobFailedError(STOPPED_ON_MODAL) from stopped
 
     job_process.run_job(here, job_id, work)
 
@@ -317,6 +331,20 @@ def run_job(storage: Storage, job_id: str, gpu: str | None = None) -> None:
 @modal.wsgi_app()
 def links() -> WsgiApplication:
     return serve_links()
+
+
+@app.function(
+    name=SWEEP,
+    image=links_image(),
+    cpu=SWEEP_CPU_CORES,
+    memory=SWEEP_MEMORY_MIB,
+    timeout=int(SWEEP_TIMEOUT.total_seconds()),
+    scaledown_window=IDLE_SECONDS,
+    max_containers=1,
+    schedule=modal.Period(minutes=SWEEP_MINUTES),
+)
+def sweep(register: str = REGISTER) -> dict[str, list[str]]:
+    return sweep_jobs(register_named(register))
 
 
 def stamp() -> dict[str, str]:
@@ -383,6 +411,8 @@ def add_command(commands: Any) -> None:
             f"Deploy the Modal app {APP_NAME}: the job process, and for each pinned "
             "Blender version a worker with that Blender. Modal builds the images the "
             "first time, which takes about a minute. Deploying again replaces the "
-            "app. Nothing runs, and nothing costs, until a job is submitted."
+            "app. Nothing runs until a job is submitted, except a sweep of a few "
+            "seconds every five minutes that ends jobs whose process is gone; it "
+            "costs about a cent a day."
         ),
     ).set_defaults(run=run)

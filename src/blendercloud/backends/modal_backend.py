@@ -33,6 +33,7 @@ from blendercloud.backends.modal_app import (
 )
 from blendercloud.backends.modal_call import call_key
 from blendercloud.backends.modal_prices import NoPriceError, gpu_second
+from blendercloud.backends.modal_sweep import Register, register_named
 from blendercloud.core.blender_lock import pinned_blenders
 from blendercloud.core.job import JobError, JobSpec, JobStatus
 from blendercloud.core.storage import Storage
@@ -100,6 +101,7 @@ class ModalBackend:
     find_call: Callable[[str], Any] = modal.FunctionCall.from_id
     find_app: Callable[[str], Any] = modal.App.lookup
     deploy: Callable[[str], Any] = modal_app.deploy
+    open_register: Callable[[], Register] = register_named
 
     def check(self, job: JobSpec) -> None:
         self._with_limits(job)
@@ -136,6 +138,7 @@ class ModalBackend:
         self._deploy_if_behind()
         job_id = open_job(self.storage, job)
         try:
+            self.open_register()[job_id] = self.storage
             job_process = self.find_function(self.app, JOB_PROCESS)
             call = with_its_volume(job_process, self.storage).spawn(
                 self.storage, job_id, self.gpu
