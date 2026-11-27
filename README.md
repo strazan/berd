@@ -374,6 +374,52 @@ bcloud status <job id>
 - **Times in the status.** `seconds_left` counts the time from the submit as time spent on frames, so the start of the containers makes the first estimates too long. With 48 small frames it said 210 seconds after the first 3 frames, when about 30 were left.
 
 Four tests in `tests/test_modal_backend.py` carry the marker `modal`. Three deploy the app under a name of their own and stop it afterwards: one renders four small frames into a video, one cancels a job while it renders and expects the frames to stop, and one cancels a job before its process has started. They start CPU containers for a few seconds each, which together cost under a cent. The fourth asks about an app that was never deployed and starts nothing. The other tests of the file use a stand-in for Modal.
+## Workstation on Modal
+
+A workstation is a Blender with a window that runs in a [Modal](https://modal.com) sandbox, for a machine that has no Blender or no screen. Its window is seen in a browser tab.
+
+```bash
+bcloud up
+bcloud down
+```
+
+`bcloud up` starts the workstation in the Modal workspace of the token in `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, waits until Blender has opened its window, and prints:
+
+```json
+{
+  "workstation": "workstation",
+  "state": "running",
+  "viewer": "https://<address>.w.modal.host/vnc.html?autoconnect=1&resize=scale&_modal_connect_token=<token>#password=<password>",
+  "watch": "https://<address>.w.modal.host/vnc.html?autoconnect=1&resize=scale&view_only=1&_modal_connect_token=<token>#password=<password>",
+  "ends_at": "2026-11-27T20:25:06+00:00",
+  "idle_minutes": 10
+}
+```
+
+| Link | Opens |
+| --- | --- |
+| `viewer` | Blender's window in a browser tab, with the mouse and the keyboard |
+| `watch` | The same window, to look at only. The workstation ignores input from whoever came in with this link |
+
+`bcloud down` stops the workstation, waits until it has ended and prints `"state": "stopped"`, or `"state": "not running"` when there was none. What was not saved outside the workstation is lost.
+
+| Option | Command | Default | Sets |
+| --- | --- | --- | --- |
+| `--name NAME` | both | `workstation` | Which workstation. Each name is a workstation of its own, so two designers, or two agents with the same token, pick two names. 1 to 63 letters, digits, dots, dashes and underscores |
+
+- **Starting twice leaves one.** `bcloud up` for a name that is running starts nothing: it prints the links of the running workstation again, with the same passwords and a new token. Modal takes each name once, so of two `bcloud up` at the same moment one starts the sandbox and the other finds it.
+- **It ends on its own.** A workstation ends when nothing has been connected to it for 10 minutes, 8 hours after its start at the latest (`ends_at`), when Blender quits, and with `bcloud down`. Connected means a browser tab that shows it, or a command that runs in it. A tab left open keeps it running until `ends_at`.
+- **It costs while it runs,** at Modal's price for a sandbox of 2 cores and 4 GiB without a GPU, and nothing after it has ended. The app `blendercloud-workstations`, which holds the sandboxes, stays in the workspace and costs nothing.
+- **Who can open a link.** Whoever has the whole link, and nobody else:
+  - The address answers only to a request that carries the token: Modal turns every other request away with 401 before it reaches the workstation. The token is made by Modal for this one sandbox and this one port, and is valid for 24 hours or until the workstation ends, whichever comes first. The workstation has no other address: no port of it is open to the internet.
+  - The screen then asks for the password after the `#`. It has two, made of 8 random letters and digits when the workstation starts: one that may control, one that may only watch. A browser keeps the part after `#` to itself; it is sent neither to Modal nor to the workstation's web server.
+  - Whoever holds the Modal token can run `bcloud up` and get both links.
+  - A link cannot be withdrawn while the workstation runs. `bcloud down` ends every link; the next workstation has a new address and new passwords.
+- **Errors.** Without a token, or when Modal refuses, the commands print `bcloud up: <reason>` on one line and exit 1. When Blender does not open its window within 120 seconds, `bcloud up` stops the workstation and says where Modal keeps its output.
+- **What runs in it.** The pinned Blender of the [worker image](#the-modal-app) on a virtual display of 1920x1080 (Xvfb), `x11vnc` showing that display to the machine itself, and `websockify` serving the noVNC page and the screen on port 6080. Blender draws with the CPU. The package is in the image as on a worker. The first `bcloud up` builds the image on Modal; with the worker image already built that took 34 s, and a start after that 9 s.
+- **Not there yet:** the MCP servers of the workstation, a way to move a scene in or out, a GPU. The sandbox mounts no storage, so a scene made in it ends with it.
+
+The start command of the sandbox is tested on the machine of the tests: `tests/test_workstation.py` runs it with a real Xvfb and the pinned Blender, with stand-ins for `x11vnc` and `websockify`, so it needs `Xvfb` on `PATH` (`sudo apt-get install xvfb`) and runs on Linux only. `bcloud up` and `bcloud down` are tested with stand-ins for Modal. Two tests carry the marker `modal`: each starts a sandbox of half a core in an app named `blendercloud-test-` and 12 hex digits, for under half a minute, and stops the app afterwards.
 
 ## Storage
 
