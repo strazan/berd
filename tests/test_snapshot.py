@@ -35,7 +35,6 @@ from blendercloud.worker.stitch import MAX_FRAME_RATE_DENOMINATOR
 
 JOB_ID = "5c07d2e9a1b4"
 BLENDER_TIMEOUT_SECONDS = 120
-BLENDER_SCRIPTS = Path(__file__).resolve().parent / "blender_scripts"
 WINDOW = "bpy.context.window_manager.windows[0]"
 OPEN = """
 import bpy
@@ -150,31 +149,6 @@ class RecordsWrites(LocalFolderStorage):
 class TakesNoManifest(LocalFolderStorage):
     def put(self, key: str, data: bytes) -> None:
         raise OSError("The storage is full.")
-
-
-@pytest.fixture(scope="session")
-def project_template(
-    blender: Path, scene_size: tuple[int, int], tmp_path_factory: pytest.TempPathFactory
-) -> Path:
-    project = tmp_path_factory.mktemp("project-template") / "project"
-    subprocess.run(
-        [
-            blender,
-            "--background",
-            "--factory-startup",
-            "--python-exit-code",
-            "1",
-            "--python",
-            BLENDER_SCRIPTS / "build_project.py",
-            "--",
-            project,
-            *map(str, scene_size),
-        ],
-        check=True,
-        capture_output=True,
-        timeout=BLENDER_TIMEOUT_SECONDS,
-    )
-    return project
 
 
 @pytest.fixture
