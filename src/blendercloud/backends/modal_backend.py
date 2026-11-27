@@ -1,12 +1,16 @@
 import math
 import os
+import sys
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from importlib.metadata import version
 from typing import Any
 
 import modal
 from modal.exception import AuthError, NotFoundError
+from packaging.version import InvalidVersion, Version
 
+from blendercloud.backends import modal_app
 from blendercloud.backends.base import CannotRunJobError, job_status
 from blendercloud.backends.job_process import (
     cancel_job,
@@ -17,8 +21,11 @@ from blendercloud.backends.job_process import (
 )
 from blendercloud.backends.modal_app import (
     APP_NAME,
+    BLENDERS_TAG,
     JOB_PROCESS,
     MAX_WORKERS,
+    PACKAGE,
+    VERSION_TAG,
     WORKER_PLATFORM,
     chunk_task_name,
     reason_of,
@@ -53,6 +60,36 @@ def modal_said(error: Exception) -> str:
     return said
 
 
+def package_version() -> str:
+    return version(PACKAGE)
+
+
+def pinned_for_modal() -> list[str]:
+    return [blender.version for blender in pinned_blenders(WORKER_PLATFORM)]
+
+
+def listed(blender_versions: list[str]) -> str:
+    return ", ".join(blender_versions)
+
+
+UNSTAMPED = Version("0")
+
+
+@dataclass(frozen=True)
+class DeployedApp:
+    version: Version
+    blenders: tuple[str, ...]
+
+    @classmethod
+    def stamped(cls, stamp: dict[str, str]) -> "DeployedApp":
+        try:
+            deployed_by = Version(stamp.get(VERSION_TAG, ""))
+        except InvalidVersion:
+            deployed_by = UNSTAMPED
+        blenders = tuple(filter(None, stamp.get(BLENDERS_TAG, "").split("_")))
+        return cls(deployed_by, blenders)
+
+
 @dataclass(frozen=True)
 class ModalBackend:
     storage: Storage
@@ -60,8 +97,11 @@ class ModalBackend:
     gpu: str | None = None
     max_workers: int = DEFAULT_MAX_WORKERS
     max_cost: float = DEFAULT_MAX_COST
+    version: str = field(default_factory=package_version)
     find_function: Callable[[str, str], Any] = modal.Function.from_name
     find_call: Callable[[str], Any] = modal.FunctionCall.from_id
+    find_app: Callable[[str], Any] = modal.App.lookup
+    deploy: Callable[[str], Any] = modal_app.deploy
 
     def check(self, job: JobSpec) -> None:
         self._with_limits(job)
@@ -74,16 +114,29 @@ class ModalBackend:
             gpu_second(self.gpu)
         except NoPriceError as error:
             raise CannotRunJobError(str(error)) from error
+        try:
+            deployed = self._deployed()
+        except modal.exception.Error as error:
+            raise CannotRunJobError(modal_said(error)) from error
+        if self._is_behind(deployed):
+            self._check_a_deploy_harms_no_job(deployed)
+            if job.blender_version not in pinned_for_modal():
+                raise CannotRunJobError(
+                    self._no_worker(job.blender_version, pinned_for_modal())
+                )
+            return
         self._look_up(
-            JOB_PROCESS,
-            f"The app {self.app} is not in the Modal workspace of the token. {DEPLOY}",
+            JOB_PROCESS, f"The app {self.app} on Modal has no job process. {DEPLOY}"
         )
         self._look_up(
-            chunk_task_name(job.blender_version), self._no_worker(job.blender_version)
+            chunk_task_name(job.blender_version),
+            self._no_worker_in(deployed, job.blender_version),
         )
 
     def submit(self, job: JobSpec) -> str:
-        job_id = open_job(self.storage, self._with_limits(job))
+        job = self._with_limits(job)
+        self._deploy_if_behind()
+        job_id = open_job(self.storage, job)
         try:
             call = self.find_function(self.app, JOB_PROCESS).spawn(
                 self.storage, job_id, self.gpu
@@ -134,15 +187,67 @@ class ModalBackend:
         except modal.exception.Error as error:
             raise CannotRunJobError(modal_said(error)) from error
 
-    def _no_worker(self, blender_version: str) -> str:
-        pinned = [blender.version for blender in pinned_blenders(WORKER_PLATFORM)]
-        no_worker = f"The app {self.app} on Modal has no worker with Blender"
-        if blender_version in pinned:
-            return f"{no_worker} {blender_version}. {DEPLOY}"
+    def _deployed(self) -> DeployedApp | None:
+        try:
+            return DeployedApp.stamped(self.find_app(self.app).get_tags())
+        except NotFoundError:
+            return None
+
+    def _is_behind(self, deployed: DeployedApp | None) -> bool:
+        return deployed is None or deployed.version < Version(self.version)
+
+    def _check_a_deploy_harms_no_job(self, deployed: DeployedApp | None) -> None:
+        if deployed is None:
+            return
+        taken_away = sorted(set(deployed.blenders) - set(pinned_for_modal()))
+        if taken_away:
+            raise CannotRunJobError(
+                f"The app {self.app} on Modal is from bcloud {deployed.version} and "
+                f"has workers with Blender {listed(taken_away)}, which bcloud "
+                f"{self.version} has none for. A deploy takes those workers away, "
+                "and a job that renders on them fails. Run `bcloud deploy` when no "
+                "job is rendering, then submit again."
+            )
+
+    def _deploy_if_behind(self) -> None:
+        try:
+            deployed = self._deployed()
+            if not self._is_behind(deployed):
+                return
+            self._check_a_deploy_harms_no_job(deployed)
+            print(
+                f"Deploying the app {self.app} to Modal before the job is submitted. "
+                "The first deploy to a workspace takes about a minute.",
+                file=sys.stderr,
+            )
+            self.deploy(self.app)
+        except CannotRunJobError as error:
+            raise ModalBackendError(str(error)) from error
+        except modal.exception.Error as error:
+            raise ModalBackendError(
+                f"Modal did not take the app {self.app}, so nothing renders. "
+                f"{modal_said(error)}"
+            ) from error
+
+    def _no_worker_in(self, deployed: DeployedApp, blender_version: str) -> str:
+        if deployed.version > Version(self.version):
+            return (
+                f"The app {self.app} on Modal is from bcloud {deployed.version}, "
+                f"which is newer than this one. "
+                f"{self._no_worker(blender_version, list(deployed.blenders))}"
+            )
+        if blender_version in pinned_for_modal():
+            return (
+                f"The app {self.app} on Modal has no worker with Blender "
+                f"{blender_version}. {DEPLOY}"
+            )
+        return self._no_worker(blender_version, pinned_for_modal())
+
+    def _no_worker(self, blender_version: str, renders_with: list[str]) -> str:
         return (
-            f"{no_worker} {blender_version}, which saved the snapshot. A snapshot "
-            "renders with the version that saved it. Save the snapshot from a "
-            f"Blender that Modal renders with: {', '.join(pinned)}."
+            f"Modal has no worker with Blender {blender_version}, which saved the "
+            "snapshot. A snapshot renders with the version that saved it. Save the "
+            f"snapshot from a Blender that Modal renders with: {listed(renders_with)}."
         )
 
 

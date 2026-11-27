@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP, Image
-from mcp.types import ToolAnnotations
+from mcp.types import Tool, ToolAnnotations
 
 from blendercloud import operations
 from blendercloud.backends.backend_choice import backend_for
@@ -22,6 +22,7 @@ from blendercloud.operations import (
     MAX_WAIT_SECONDS,
     PREVIEW_SIZES,
 )
+from blendercloud.workstation_blender import chosen_blender
 
 LOOK_DESCRIPTION = (
     "Image of the scene that is open in Blender. Changes nothing in the scene.\n"
@@ -72,7 +73,28 @@ READS = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 ADDS = ToolAnnotations(destructiveHint=False, openWorldHint=False)
 STOPS = ToolAnnotations(destructiveHint=True, idempotentHint=True, openWorldHint=False)
 
-server = FastMCP("blendercloud")
+
+class Server(FastMCP):
+    async def list_tools(self) -> list[Tool]:
+        return [
+            tool.model_copy(update={"inputSchema": without_titles(tool.inputSchema)})
+            for tool in await super().list_tools()
+        ]
+
+
+def without_titles(schema: Any) -> Any:
+    if isinstance(schema, list):
+        return [without_titles(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    return {
+        key: without_titles(value)
+        for key, value in schema.items()
+        if key != "title" or not isinstance(value, str)
+    }
+
+
+server = Server("blendercloud")
 
 
 def on_a_thread[**P, T](work: Callable[P, T]) -> Callable[P, Awaitable[T]]:
@@ -86,7 +108,7 @@ def on_a_thread[**P, T](work: Callable[P, T]) -> Callable[P, Awaitable[T]]:
 @server.tool(description=LOOK_DESCRIPTION, annotations=READS)
 @on_a_thread
 def look(mode: Mode) -> Image:
-    return Image(data=look_at_blender(mode).image, format="jpeg")
+    return Image(data=look_at_blender(mode, chosen_blender()).image, format="jpeg")
 
 
 @server.tool(
