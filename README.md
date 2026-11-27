@@ -481,7 +481,7 @@ The machine that submits needs neither Blender nor ffmpeg: `--blender`, `--ffmpe
 | Is not there | Deploys it, then submits. The first deploy to a workspace builds the images and takes about a minute; after that a deploy takes a second or two |
 | Was built from other source than this `bcloud`, and is of the same version or an older one, or has no stamp | Deploys over it, then submits. Jobs that are rendering go on, as [measured](#the-modal-app) |
 | As the row above, and has a worker with a Blender version that this `bcloud` has none for | Refuses, and deploys nothing: a deploy would take that worker away and fail the jobs that render on it. Run `bcloud deploy` when no job is rendering |
-| Was built from other source, and is of a newer version | Refuses, and deploys nothing: an older `bcloud` does not replace a newer app, and a job from it may not fit that app. Upgrade `bcloud`, or put this one on Modal for everyone with `bcloud deploy` |
+| Was built from other source, and is of a newer version | Refuses, and deploys nothing: an older `bcloud` does not replace a newer app, and a job from it may not fit that app. The line says to upgrade `bcloud`. `bcloud deploy` from the older one would replace the app for everyone on the workspace, so the line does not name it |
 | Was built from the same source as this `bcloud` | Submits to it as it is |
 
 - While it deploys, the command writes one line to stderr that says so. The JSON on stdout is the same.

@@ -395,8 +395,7 @@ def test_newer_app_built_from_other_source_is_not_deployed_over_and_gets_no_job(
     message = (
         "The app blendercloud on Modal is from bcloud 0.10.0, which is newer than "
         "this bcloud 0.2.0, so a job from here may not fit it. Upgrade bcloud, "
-        "then submit again. To put this bcloud on Modal for everyone instead, run "
-        "`bcloud deploy`."
+        "then submit again."
     )
 
     with pytest.raises(CannotRunJobError) as refused:

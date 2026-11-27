@@ -283,8 +283,7 @@ class ModalBackend:
             raise CannotRunJobError(
                 f"The app {self.app} on Modal is from bcloud {deployed.version}, which "
                 f"is newer than this bcloud {self.version}, so a job from here may "
-                "not fit it. Upgrade bcloud, then submit again. To put this bcloud "
-                "on Modal for everyone instead, run `bcloud deploy`."
+                "not fit it. Upgrade bcloud, then submit again."
             )
 
     def _check_a_deploy_harms_no_job(self, deployed: DeployedApp | None) -> None:
