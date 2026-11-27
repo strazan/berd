@@ -57,6 +57,7 @@ from blendercloud.core.storage import Storage
 CALL_ID = "fc-01KSWEEPTEST"
 FRAMES = 400
 FIRST_FRAME_SECONDS = 90
+EXPIRY_SECONDS = 60
 WORKER_STOPS_SECONDS = 30
 LAST_FRAME_SECONDS = 4
 SPEC = JobSpec(
@@ -352,6 +353,7 @@ def test_sweep_on_modal_called_as_its_schedule_calls_it_sweeps_the_registers_of_
     storage.put(closed_key(closed), b"")
     jobs, storages = registers_of(deployed_app)
     register_named(jobs)[closed] = storage
+    storages_named(storages)[storage] = 0
 
     def of_the_workspace() -> set[str]:
         real = set(registers_of(APP_NAME))
@@ -364,6 +366,10 @@ def test_sweep_on_modal_called_as_its_schedule_calls_it_sweeps_the_registers_of_
     assert (jobs, storages) == (f"{deployed_app}-jobs", f"{deployed_app}-storages")
     assert swept["forgotten"] == [closed]
     assert list(register_named(jobs).keys()) == []
+    deadline = time.monotonic() + EXPIRY_SECONDS
+    while storage.list(job_prefix(closed)):
+        assert time.monotonic() < deadline, "The expiry of the app removed nothing"
+        time.sleep(1)
     started = storages_named(storages).get(EXPIRY_STARTED)
     assert abs(datetime.now(UTC) - started) < timedelta(minutes=5)
     assert of_the_workspace() == before
