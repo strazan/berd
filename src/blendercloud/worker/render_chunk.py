@@ -3,7 +3,7 @@ import subprocess
 import tempfile
 import uuid
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 
 from blendercloud import blender_scripts
@@ -47,6 +47,16 @@ class RenderError(Exception):
     pass
 
 
+class JobEndedError(JobError):
+    pass
+
+
+def has_ended(job_id: str) -> JobEndedError:
+    return JobEndedError(
+        f"Job {job_id} has ended, and a job that has ended renders no frames"
+    )
+
+
 def render_chunk(
     storage: Storage,
     job_id: str,
@@ -55,6 +65,7 @@ def render_chunk(
     blender: Path | str = "blender",
     on_frame: Callable[[int], object] = lambda frame: None,
     tell: Callable[[str], object] = tell_nobody,
+    ended_by: Collection[str] = (),
 ) -> list[int]:
     spec = JobSpec.from_json(storage.get(spec_key(job_id)))
     if not (
@@ -72,6 +83,8 @@ def render_chunk(
         raise JobError(
             f"Job {job_id} is cancelled, and a cancelled job renders no frames"
         )
+    if any(key in keys for key in ended_by):
+        raise has_ended(job_id)
     done = rendered_frames(job_id, spec, keys)
     frames = [frame for frame in chunk.frames if frame not in done]
     if not frames:

@@ -9,6 +9,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,7 @@ from blendercloud.core.live_blender import PORT_VARIABLE
 from blendercloud.core.modal_storage import ModalVolumeStorage, volume_named
 from blendercloud.core.storage import SEGMENT
 from blendercloud.core.storage_setting import MODAL_VOLUME, chosen_storage
+from blendercloud.core.time_limit import TookTooLongError, within
 
 APP_NAME = "blendercloud-workstations"
 DEFAULT_NAME = "workstation"
@@ -51,6 +53,8 @@ MEMORY_MIB = 4096
 LIFETIME = timedelta(hours=8)
 IDLE = timedelta(minutes=10)
 READY_SECONDS = 120
+ANSWER_SECONDS = 60.0
+START_SECONDS = 900.0
 TOKEN_QUERY = "_modal_connect_token"
 
 
@@ -207,6 +211,17 @@ def start(
         return modal.Sandbox.from_name(app_name, name)
 
 
+def asked[Answer](
+    seconds: float, what: str, then: str, work: Callable[[], Answer]
+) -> Answer:
+    try:
+        return within(seconds, work)
+    except TookTooLongError as error:
+        raise WorkstationError(
+            f"Modal did not answer within {seconds:g} seconds when {what}. {then}"
+        ) from error
+
+
 def output_of(sandbox: modal.Sandbox, *command: str) -> str:
     process = sandbox.exec(*command)
     output = process.stdout.read()
@@ -229,24 +244,68 @@ def up(
     ready_seconds: int = READY_SECONDS,
     volume: str | None = None,
 ) -> dict[str, Any]:
-    sandbox = running(app_name, name) or start(
-        app_name, name, cpu, memory, lifetime, idle, volume
+    commands = (
+        f"run `bcloud up --name {name}` again for its links, or "
+        f"`bcloud down --name {name}` to stop it."
+    )
+    runs = f"Workstation {name} runs and costs until it ends: {commands}"
+    sandbox = asked(
+        ANSWER_SECONDS,
+        f"workstation {name} was looked for",
+        "Nothing was started. Try again.",
+        partial(running, app_name, name),
+    ) or asked(
+        START_SECONDS,
+        f"workstation {name} was to be started",
+        f"A workstation that started all the same runs and costs: {commands}",
+        partial(start, app_name, name, cpu, memory, lifetime, idle, volume),
     )
     try:
-        sandbox.wait_until_ready(timeout=ready_seconds)
+        asked(
+            ready_seconds + ANSWER_SECONDS,
+            "the window of Blender was waited for",
+            runs,
+            partial(sandbox.wait_until_ready, timeout=ready_seconds),
+        )
     except (modal.exception.TimeoutError, ConflictError) as error:
-        output = f"Its output is at {sandbox.get_dashboard_url()}."
-        if sandbox.poll() is not None:
+        output, status = asked(
+            ANSWER_SECONDS,
+            "the workstation was asked whether it has ended",
+            runs,
+            lambda: (
+                f"Its output is at {sandbox.get_dashboard_url()}.",
+                sandbox.poll(),
+            ),
+        )
+        if status is not None:
             raise WorkstationError(
                 f"Workstation {name} ended before its viewer was ready. {output}"
             ) from error
-        sandbox.terminate(wait=True)
+        asked(
+            ANSWER_SECONDS,
+            "the workstation was to be stopped, because Blender did not open its "
+            "window",
+            runs,
+            partial(sandbox.terminate, wait=True),
+        )
         raise WorkstationError(
             f"Blender did not open its window in workstation {name} within "
             f"{ready_seconds} seconds, so the workstation was stopped. {output}"
         ) from error
-    session = json.loads(output_of(sandbox, "cat", SANDBOX.session_file))
-    viewer = sandbox.create_connect_token(port=SANDBOX.viewer_port)
+    session = json.loads(
+        asked(
+            ANSWER_SECONDS,
+            "the session of the workstation was read",
+            runs,
+            partial(output_of, sandbox, "cat", SANDBOX.session_file),
+        )
+    )
+    viewer = asked(
+        ANSWER_SECONDS,
+        "a link to the workstation was asked for",
+        runs,
+        partial(sandbox.create_connect_token, port=SANDBOX.viewer_port),
+    )
     ends_at = datetime.fromtimestamp(session["ends_at"], UTC)
     return {
         "workstation": name,
@@ -270,10 +329,20 @@ def dollars_per_hour(session: dict[str, Any]) -> float | None:
 
 
 def down(name: str = DEFAULT_NAME, app_name: str = APP_NAME) -> dict[str, Any]:
-    sandbox = running(app_name, name)
+    sandbox = asked(
+        ANSWER_SECONDS,
+        f"workstation {name} was looked for",
+        "Nothing was stopped. Try again.",
+        partial(running, app_name, name),
+    )
     if sandbox is None:
         return {"workstation": name, "state": "not running"}
-    sandbox.terminate(wait=True)
+    asked(
+        ANSWER_SECONDS,
+        f"workstation {name} was to be stopped",
+        f"It may still run and cost: run `bcloud down --name {name}` again.",
+        partial(sandbox.terminate, wait=True),
+    )
     return {"workstation": name, "state": "stopped"}
 
 
