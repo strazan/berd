@@ -1,5 +1,6 @@
 import os
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -7,6 +8,7 @@ from pathlib import Path
 import modal
 import pytest
 
+from blendercloud.backends import expiry
 from blendercloud.backends.expiry import expire
 from blendercloud.backends.modal_app import EXPIRY, SWEEP
 from blendercloud.backends.modal_expiry import (
@@ -93,6 +95,41 @@ def test_job_that_nothing_was_written_for_in_the_days_it_is_kept_is_removed_whol
         *sorted(f"jobs/recent/{name}" for name in JOB),
         "snapshots/launch/manifest.json",
     ]
+
+
+def test_what_workers_left_aside_is_removed_from_a_job_before_its_objects_are(
+    storage: RecordsDeletes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_job(storage, "old", days_ago=31)
+    write_job(storage, "recent", days_ago=29)
+    removed = []
+    monkeypatch.setattr(
+        expiry,
+        "remove_staged",
+        lambda storage, folder: removed.append((folder, list(storage.deleted))),
+    )
+
+    assert expire(storage, KEEP) == ["old"]
+
+    assert removed == [("jobs/old", [])]
+    assert len(storage.deleted) == len(JOB)
+
+
+def test_job_whose_leftovers_cannot_be_removed_keeps_its_objects_for_the_next_expiry(
+    storage: RecordsDeletes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_job(storage, "old", days_ago=31)
+
+    def refuses(storage: RecordsDeletes, folder: str) -> None:
+        raise OSError("Modal did not answer")
+
+    monkeypatch.setattr(expiry, "remove_staged", refuses)
+
+    with pytest.raises(OSError, match="Modal did not answer"):
+        expire(storage, KEEP)
+
+    assert storage.deleted == []
+    assert keys(storage) == sorted(f"jobs/old/{name}" for name in JOB)
 
 
 def test_job_goes_unknown_first_so_that_it_never_reads_as_one_that_renders(
@@ -300,11 +337,15 @@ def test_sweep_on_modal_starts_the_expiry_once_and_not_again_at_the_next_sweep(
 
 @pytest.mark.modal
 def test_expiry_on_modal_removes_the_jobs_of_a_registered_volume_and_keeps_its_snapshots(
-    deployed_app: str, modal_volume_storage: ModalVolumeStorage
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    leave_aside: Callable[[ModalVolumeStorage, str], str],
+    left_aside: Callable[[ModalVolumeStorage, str], list[str]],
 ) -> None:
     storage = modal_volume_storage
     for name in JOB[:6]:
         storage.put(f"jobs/old/{name}", b"data")
+    leave_aside(storage, "jobs/old")
     storage.create("jobs/old/claim", b"result")
     storage.put("snapshots/launch/manifest.json", b"{}")
     register = f"{deployed_app}-storages"
@@ -319,4 +360,5 @@ def test_expiry_on_modal_removes_the_jobs_of_a_registered_volume_and_keeps_its_s
     assert [stored.key for stored in storage.list()] == [
         "snapshots/launch/manifest.json"
     ]
+    assert left_aside(storage, "jobs/old") == []
     storage.create("jobs/old/claim", b"cancel")
