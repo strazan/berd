@@ -18,6 +18,7 @@ from blendercloud import blender_addon, skills
 from blendercloud.ai_clients import (
     ClientError,
     Server,
+    app_folders,
     backed_up,
     claude_code_config,
     claude_code_servers,
@@ -65,7 +66,6 @@ STORE_STEP = f"`{COMMAND} {STORE_OPTION}`"
 ONLY_IN_THE_SHELL = ("MODAL_CONFIG_PATH", "MODAL_PROFILE")
 NO_ANSWER = (OSError, subprocess.TimeoutExpired, ValueError, IndexError, TypeError)
 MAC_APP = FORMATS[".dmg"].executable
-MAC_APP_FOLDERS = (Path("/Applications"), Path("~/Applications"))
 FFMPEG_ON_PATH = "ffmpeg"
 DRAWING = "EEVEE"
 OK = "ok"
@@ -303,11 +303,7 @@ def version_of(blender: Path) -> str | None:
 def blenders_of_this_machine() -> list[Path]:
     named = os.environ.get(BLENDER_VARIABLE)
     on_path = shutil.which(BLENDER_ON_PATH)
-    apps = (
-        [folder.expanduser() / MAC_APP for folder in MAC_APP_FOLDERS]
-        if sys.platform == "darwin"
-        else []
-    )
+    apps = [folder / MAC_APP for folder in app_folders(sys.platform)]
     found = [named, installed_blender(), *apps, on_path]
     return list(dict.fromkeys(Path(blender) for blender in found if blender))
 
@@ -573,8 +569,7 @@ def next_step(blender: Path | None, modal_is_missing: bool) -> str | None:
 
 def run(options: argparse.Namespace) -> int:
     home = Path.home()
-    app_folders = MAC_APP_FOLDERS if sys.platform == "darwin" else ()
-    claude_desktop = has_claude_desktop(home, sys.platform, app_folders)
+    claude_desktop = has_claude_desktop(home, sys.platform)
     files = client_files(home)
     parts = [modal_part(options.store_token)]
     blender_state, blender = blender_part(parts[0], home)
@@ -588,7 +583,7 @@ def run(options: argparse.Namespace) -> int:
             "Cursor",
             files["Cursor"],
             variables,
-            has_cursor(home, sys.platform, app_folders),
+            has_cursor(home, sys.platform),
         ),
         file_part(
             "Claude Desktop",
