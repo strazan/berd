@@ -12,8 +12,8 @@ from blendercloud.backends.modal_app import APP_NAME, reason_of
 from blendercloud.backends.modal_backend import ANSWER_SECONDS
 from blendercloud.backends.modal_jobs import STOP_JOBS, jobs_not_ended, not_ended_on
 from blendercloud.backends.modal_sweep import register_named
-from blendercloud.backends.time_limit import TookTooLongError, within
 from blendercloud.core.storage import Storage
+from blendercloud.core.time_limit import TookTooLongError, within
 
 
 class JobsNotEndedError(Exception):
