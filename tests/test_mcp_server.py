@@ -320,6 +320,22 @@ def test_an_argument_named_title_stays_in_a_schema_without_titles() -> None:
     }
 
 
+def test_submit_render_gives_a_job_no_gpu_unless_it_is_asked_to(
+    unused_port: int,
+) -> None:
+    listing = in_session(unused_port, lambda session: session.list_tools())
+
+    submit_render = {tool.name: tool for tool in listing.tools}["submit_render"]
+    assert submit_render.inputSchema["properties"]["gpu"] == {
+        "default": False,
+        "type": "boolean",
+    }
+    assert submit_render.inputSchema["required"] == ["snapshot_id"]
+    assert "gpu: on Modal, a Cycles scene renders on a GPU." in (
+        submit_render.description
+    )
+
+
 def test_job_status_does_not_wait_unless_it_is_asked_to(unused_port: int) -> None:
     listing = in_session(unused_port, lambda session: session.list_tools())
 
