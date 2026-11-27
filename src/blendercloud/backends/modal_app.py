@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import modal
-from modal.exception import InputCancellation, InvalidError
+from modal.exception import InputCancellation, InvalidError, RemoteError
 
 from blendercloud.backends import job_process
 from blendercloud.backends.chunk_calls import ChunkCall, results_of
@@ -347,6 +347,16 @@ def reason_of(error: BaseException) -> str:
     return str(error) or type(error).__name__
 
 
+def ended_on_modal(chunk: Chunk, error: RemoteError) -> JobFailedError:
+    said = " ".join(str(error).split()).rstrip(".")
+    return JobFailedError(
+        f"Modal ended the worker for frames {chunk.start} to {chunk.end} before it "
+        "had rendered them. That happens when the app is stopped while a job "
+        "renders, or the call is cancelled there."
+        f"{f' Modal said: {said}.' if said else ''} Submit the snapshot again."
+    )
+
+
 def no_worker_for(blender_version: str, pinned: Sequence[str]) -> JobFailedError:
     return JobFailedError(
         f"The job needs Blender {blender_version}, and this app has workers for "
@@ -364,6 +374,8 @@ def render_and_stitch(
     chunks = spec.chunks()
     results = render_chunks(spec, chunks)
     for chunk, result in zip(chunks, results, strict=True):
+        if isinstance(result, RemoteError):
+            raise ended_on_modal(chunk, result)
         if isinstance(result, Exception):
             raise chunk_failed(chunk, ATTEMPTS, reason_of(result))
     staged_video_key = new_staged_video_key(job_id)
