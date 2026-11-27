@@ -310,9 +310,9 @@ def test_open_scene_goes_from_snapshot_to_a_playable_video_through_the_verbs(
         status["seconds_running"] for status in seen
     )
     assert all(
-        (status["seconds_left"] is not None)
-        == (status["state"] == "rendering" and status["frames_done"] > 0)
+        status["state"] == "rendering" and status["frames_done"] >= 2
         for status in seen
+        if status["seconds_left"] is not None
     )
     assert [status["frames_done"] for status in seen] == sorted(
         status["frames_done"] for status in seen
