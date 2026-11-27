@@ -15,6 +15,7 @@ from mcp.types import TextContent
 from PIL import Image
 
 from blendercloud import cli, mcp_server, operations, workstation
+from blendercloud.backends.job_estimate import above_the_limit
 from blendercloud.backends.local import (
     BLENDER_VARIABLE,
     FFMPEG_VARIABLE,
@@ -25,7 +26,14 @@ from blendercloud.backends.modal_backend import (
     START_MINUTES_VARIABLE,
 )
 from blendercloud.connect import BlenderHost, servers_on
-from blendercloud.core.job import JobSpec, JobState, frame_key, spec_key, video_key
+from blendercloud.core.job import (
+    Estimate,
+    JobSpec,
+    JobState,
+    frame_key,
+    spec_key,
+    video_key,
+)
 from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
 from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.look import Look, Mode
@@ -42,7 +50,7 @@ README = AGENT_DIR.parent.parent.parent / "README.md"
 CODE_OF_THE_SHORT_JOB = " " * 11
 FIRST_LINE_OF_A_CODE = "import bpy\n"
 WHAT_THE_SHORT_JOB_RESTS_ON = [
-    "more than 48 frames",
+    "stopped at its estimate",
     "24 frames at half the size",
     "250 frames at 1920 by 1080",
     "6.3 seconds a frame",
@@ -51,6 +59,8 @@ WHAT_THE_SHORT_JOB_RESTS_ON = [
     "about 10 seconds of a worker and $0.003",
     "nobody to ask",
 ]
+STOPPED_AT_ITS_ESTIMATE = "**A job that was stopped at its estimate.**"
+WHAT_SUCH_A_JOB_SAYS = ["the whole job costs", "its cost limit"]
 SCENE_TO_SHORTEN = """
 import bpy
 scene = bpy.context.scene
@@ -386,6 +396,18 @@ def test_short_job_of_the_skill_shortens_the_scene_and_puts_it_back(
     assert changed == {"frame_end": 130, "percentage": 80}
     assert short == [11, 34, 40]
     assert back == [11, 130, 80]
+
+
+def test_skill_knows_a_job_that_was_stopped_at_its_estimate_by_what_it_says() -> None:
+    estimate = Estimate(seconds=600, cost=4.2, frames=3, seconds_per_frame=12.4)
+    stopped = str(above_the_limit(estimate, 1.0))
+    [told] = [
+        line for line in skill()[1].splitlines() if STOPPED_AT_ITS_ESTIMATE in line
+    ]
+
+    for words in WHAT_SUCH_A_JOB_SAYS:
+        assert words in stopped
+        assert words in told
 
 
 def test_readme_gives_the_short_job_as_the_skill_does() -> None:

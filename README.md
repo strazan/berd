@@ -75,19 +75,20 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
    | Start a Blender on Modal, here with a scene file | `start_workstation`, with `scene` | `bcloud up --scene FILE` |
    | See the scene, change it | `look`, `run_python` | `bcloud look`, `bcloud python -c CODE` |
    | Save a snapshot of the scene | `save_snapshot` | `bcloud snapshot` |
-   | For a long scene, save a snapshot of a short job as well | `run_python`, `save_snapshot`, `run_python`, with the two codes below | `bcloud python FILE`, `bcloud snapshot`, `bcloud python FILE`, with a code in each file |
-   | Stop the workstation, which a job does not need | `stop_workstation` | `bcloud down` |
-   | Start the job, the short one first | `submit_render` | `bcloud submit <snapshot id>` |
-   | Follow it until it has ended, which is `state` `done` when it went well | `job_status`, with `wait_seconds` 30 | `bcloud status <job id> --wait 30` |
+   | Start the job, of the whole scene | `submit_render` | `bcloud submit <snapshot id>` |
+   | Follow it until it has its estimate, `estimated_cost`, or has ended | `job_status`, with `wait_seconds` 30 | `bcloud status <job id> --wait 30` |
+   | Only for a job that was stopped at its estimate: save a snapshot of a short job, and start that | `run_python`, `save_snapshot`, `run_python`, with the two codes below, then `submit_render` | `bcloud python FILE`, `bcloud snapshot`, `bcloud python FILE`, with a code in each file, then `bcloud submit <snapshot id>` |
+   | Stop the workstation, which the job no longer needs | `stop_workstation` | `bcloud down` |
+   | Follow the job until it has ended, which is `state` `done` when it went well | `job_status`, with `wait_seconds` 30 | `bcloud status <job id> --wait 30` |
    | Look at a frame | `fetch_preview_frame` | `bcloud preview <job id>` |
    | Get the link to the video | `fetch_video` | `bcloud video <job id>` |
 
-   - **A long scene gets a short job first.** A job on Modal renders on CPUs, and it is stopped when it has cost $1, unless its limit is set to another amount. The scene Blender starts with has 250 frames at 1920 by 1080 and renders with EEVEE. Measured on Modal on 27 November 2026, on one CPU worker: it rendered at 6.3 seconds a frame, and the estimate of its job for the whole scene was 40 minutes of a worker and $0.72, which on the four workers a job has is about 10 minutes and $0.68. That scene stays under the limit; a scene with more in it takes longer for each frame, and can pass it. [The render-flow skill](agent/README.md#render-flow) therefore has an agent do this when the job renders on Modal, the user named no frames and no size, and the snapshot has more than 48 frames:
-     - **Say what the scene as it is comes to,** as a first figure: for a scene as simple as a new one, at 1920 by 1080 with EEVEE, each frame is about 10 seconds of a worker and $0.003, the starts of Blender counted in, and four workers take a quarter of the time.
-     - **Offer a short job first,** 24 frames at half the size. An agent with nobody to ask renders the short job first and says so, and renders the whole scene after it only when its task asks for the whole video.
-     - **Frames and a size the user named are rendered as they are.**
+   - **A long scene is submitted whole.** A job on Modal renders on CPUs, and it is stopped when it has cost $1, unless its limit is set to another amount. It need not be made short beforehand: from its first three frames the job works out what the whole scene costs, `estimated_cost` in its status, and when that is above the limit it stops itself there, for the cost of those frames. The scene Blender starts with has 250 frames at 1920 by 1080 and renders with EEVEE. Measured on Modal on 27 November 2026, on one CPU worker: it rendered at 6.3 seconds a frame, and the estimate of its job for the whole scene was 40 minutes of a worker and $0.72, which on the four workers a job has is about 10 minutes and $0.68. So for a scene as simple as a new one, at 1920 by 1080 with EEVEE, each frame is about 10 seconds of a worker and $0.003, the starts of Blender counted in, and four workers take a quarter of the time. A scene with more in it takes longer for each frame.
+   - **A job that was stopped at its estimate** is `failed`, and its `last_error` says what the whole job costs and that this is above its cost limit. [The render-flow skill](agent/README.md#render-flow) has an agent do this then, and only then:
+     - **Offer the two ways on:** a higher limit, which is the user's decision, or a short job first, 24 frames at half the size. An agent with nobody to ask renders the short job, and says so.
+     - **The workstation stays until then.** A short job needs the scene once more, so the workstation is stopped once the job has its estimate or has ended, not before.
      - **When the short job is done,** `seconds_running` and `estimated_cost` in its status say how long it ran and about what it cost. The whole scene has so many times its frames, at four times the pixels.
-     - **The short job is a second snapshot.** The first code below shortens the scene and returns the two values it changed. After the snapshot, the second puts them back, with the two values in the place of 250 and 100. The scene is then as it was. The first snapshot is the whole scene, for the job after the short one. From a shell, `bcloud python` runs each code, from a file or after `-c`.
+     - **The short job is a second snapshot.** The first code below shortens the scene and returns the two values it changed. After the snapshot, the second puts them back, with the two values in the place of 250 and 100. The scene is then as it was. The first snapshot is the whole scene, for a job with a higher limit. From a shell, `bcloud python` runs each code, from a file or after `-c`.
 
      ```python
      import bpy
