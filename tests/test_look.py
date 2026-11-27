@@ -15,6 +15,7 @@ JPEG_MAGIC = b"\xff\xd8\xff"
 MAX_VIEWPORT_SIZE = 1024
 SCRIPTS = files("blendercloud.blender_scripts")
 VIEWPORT_SOURCE = SCRIPTS.joinpath("viewport.py").read_text()
+PREVIEW_SOURCE = SCRIPTS.joinpath("preview.py").read_text()
 WARM_UP_SCRIPT = Path(str(SCRIPTS.joinpath("warm_gpu.py")))
 BYTES_THE_BLENDER_LAB_ADDON_READS_AT_ONCE = 4096
 LONG_PATH_OF_AN_INSTALLED_SCRIPT = 200
@@ -38,6 +39,28 @@ SHOW = f"""
 {VIEWPORT}
 window.scene.render.engine = {{engine!r}}
 space.shading.type = {{shading!r}}
+"""
+
+ON_A_MACHINE_WITH_A_GPU = f"""
+{PREVIEW_SOURCE}
+import sys
+
+hidden = sys.modules["hide_the_gpus"]
+of_this_machine = hidden.devices_of_this_machine
+cpu = ("CPU", "CPU", "CPU", False, False, True, False, True)
+hidden.devices_of_this_machine = lambda backend: (
+    ("A GPU", backend, "GPU", False, False, True, False, True),
+    cpu,
+)
+preferences = bpy.context.preferences.addons["cycles"].preferences
+try:
+    preferences.refresh_devices()
+    result = {{
+        "listed": sorted({{device.type for device in preferences.devices}}),
+        "picked": pick_device(preferences),
+    }}
+finally:
+    hidden.devices_of_this_machine = of_this_machine
 """
 
 DescribeImage = Callable[[bytes], dict[str, Any]]
@@ -73,6 +96,19 @@ def test_render_look_is_a_half_resolution_jpeg_of_the_scene(
     description = describe_image(seen.image)
     assert description["size"] == preview_size
     assert description["brightness"] > 0.1
+
+
+@pytest.mark.parametrize(
+    "fixture", ["live_blender", "windowed_blender", "community_blender"]
+)
+def test_look_in_a_blender_of_the_tests_takes_no_gpu_of_the_machine_it_runs_on(
+    request: pytest.FixtureRequest, fixture: str
+) -> None:
+    blender = request.getfixturevalue(fixture)
+
+    found = blender.run(ON_A_MACHINE_WITH_A_GPU)
+
+    assert found == {"listed": ["CPU"], "picked": "CPU"}
 
 
 def requests_of_a_look(

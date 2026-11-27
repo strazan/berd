@@ -26,6 +26,7 @@ from modal.exception import (
     InputCancellation,
     InvalidError,
     RemoteError,
+    ResourceExhaustedError,
 )
 
 from blendercloud.backends import (
@@ -33,6 +34,7 @@ from blendercloud.backends import (
     chunk_start,
     job_process,
     modal_app,
+    modal_backend,
     modal_deploy,
 )
 from blendercloud.backends.base import job_status
@@ -78,6 +80,7 @@ from blendercloud.backends.modal_app import (
     worker_second,
 )
 from blendercloud.backends.modal_call import WATCH_SECONDS, EndWatch, call_key
+from blendercloud.backends.modal_jobs import NotEnded
 from blendercloud.backends.modal_sweep import STOPPED_ON_MODAL
 from blendercloud.backends.modal_sweep import sweep as sweep_jobs
 from blendercloud.cli import main
@@ -1648,6 +1651,120 @@ def test_help_names_the_deploy_command(capsys: pytest.CaptureFixture[str]) -> No
     assert "deploy" in capsys.readouterr().out
 
 
+TOO_FAST = "App create rate limit exceeded. Please wait and retry."
+OUT_OF_CREDIT = "The workspace has used all of its credit."
+
+
+class RefusesAtFirst:
+    def __init__(self, *refusals: str) -> None:
+        self.refusals = list(refusals)
+        self.asked = 0
+
+    def __call__(self, *, name: str, strategy: str) -> None:
+        self.asked += 1
+        if self.refusals:
+            raise ResourceExhaustedError(self.refusals.pop(0))
+
+
+@pytest.fixture
+def modal_refuses(monkeypatch: pytest.MonkeyPatch) -> Callable[..., RefusesAtFirst]:
+    def refusing(*refusals: str) -> RefusesAtFirst:
+        deploys = RefusesAtFirst(*refusals)
+        monkeypatch.setattr(modal_app.app, "deploy", deploys)
+        monkeypatch.setattr(modal_app.app, "set_tags", lambda tags: None)
+        monkeypatch.setattr(modal_app.links, "get_web_url", lambda: "")
+        return deploys
+
+    return refusing
+
+
+def test_deploy_waits_and_tries_again_while_modal_says_apps_are_made_too_fast(
+    modal_refuses: Callable[..., RefusesAtFirst],
+) -> None:
+    deploys = modal_refuses(TOO_FAST, TOO_FAST)
+    waited: list[float] = []
+    told: list[str] = []
+
+    deployed = modal_app.deploy("render-farm", pause=waited.append, tell=told.append)
+
+    assert deployed["app"] == "render-farm"
+    assert deploys.asked == 3
+    assert waited == [10, 20]
+    assert told == [
+        "Modal limits how fast a workspace makes apps: App create rate limit "
+        "exceeded. Please wait and retry. Trying again in 10 seconds.",
+        "Modal limits how fast a workspace makes apps: App create rate limit "
+        "exceeded. Please wait and retry. Trying again in 20 seconds.",
+    ]
+
+
+def test_deploy_gives_up_with_what_modal_said_when_the_limit_does_not_lift(
+    modal_refuses: Callable[..., RefusesAtFirst],
+) -> None:
+    deploys = modal_refuses(*[TOO_FAST] * 10)
+    waited: list[float] = []
+
+    with pytest.raises(ResourceExhaustedError, match="App create rate limit exceeded"):
+        modal_app.deploy("render-farm", pause=waited.append, tell=lambda line: None)
+
+    assert deploys.asked == 4
+    assert waited == [10, 20, 30]
+    assert sum(waited) < modal_backend.DEPLOY_SECONDS
+
+
+def test_deploy_does_not_wait_for_a_limit_that_waiting_does_not_lift(
+    modal_refuses: Callable[..., RefusesAtFirst],
+) -> None:
+    deploys = modal_refuses(OUT_OF_CREDIT)
+    waited: list[float] = []
+
+    with pytest.raises(ResourceExhaustedError, match="used all of its credit"):
+        modal_app.deploy("render-farm", pause=waited.append, tell=lambda line: None)
+
+    assert deploys.asked == 1
+    assert waited == []
+
+
+def test_wait_for_the_rate_limit_is_told_on_stderr_and_the_json_stays_alone_on_stdout(
+    modal_refuses: Callable[..., RefusesAtFirst],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    modal_refuses(TOO_FAST)
+    monkeypatch.setattr(modal_app, "wait_a_while", lambda seconds: None)
+    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", NotEnded)
+
+    status = main(["deploy"])
+
+    captured = capsys.readouterr()
+    assert status == 0
+    assert json.loads(captured.out)["app"] == APP_NAME
+    assert captured.err == (
+        "Modal limits how fast a workspace makes apps: App create rate limit "
+        "exceeded. Please wait and retry. Trying again in 10 seconds.\n"
+    )
+
+
+def test_deploy_command_ends_in_one_line_when_the_limit_does_not_lift(
+    modal_refuses: Callable[..., RefusesAtFirst],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    modal_refuses(*[TOO_FAST] * 10)
+    monkeypatch.setattr(modal_app, "wait_a_while", lambda seconds: None)
+    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", NotEnded)
+
+    status = main(["deploy"])
+
+    captured = capsys.readouterr()
+    assert status == 1
+    assert captured.out == ""
+    assert captured.err.splitlines()[-1] == (
+        "bcloud deploy: App create rate limit exceeded. Please wait and retry."
+    )
+    assert len(captured.err.splitlines()) == 4
+
+
 def test_deploy_puts_the_app_under_the_given_name_and_tells_what_is_in_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1895,7 +2012,7 @@ def test_deploy_prints_what_it_deployed(
 ) -> None:
     deployed = {"app": APP_NAME, "job_process": JOB_PROCESS, "workers": {}}
     monkeypatch.setattr(modal_app, "deploy", lambda: deployed)
-    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", dict)
+    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", NotEnded)
 
     status = main(["deploy"])
 
@@ -1910,7 +2027,7 @@ def test_deploy_that_modal_refuses_exits_1_with_what_modal_said(
         raise ImageBuildError("Image build for im-1 failed.", "im-1")
 
     monkeypatch.setattr(modal_app, "deploy", image_does_not_build)
-    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", dict)
+    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", NotEnded)
 
     status = main(["deploy"])
 
@@ -1927,7 +2044,7 @@ def test_deploy_over_the_limit_of_scheduled_functions_says_so_and_what_to_do_in_
         raise InvalidError(SCHEDULE_LIMIT_OF_MODAL)
 
     monkeypatch.setattr(modal_app.app, "deploy", no_room)
-    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", dict)
+    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", NotEnded)
 
     with pytest.raises(ScheduleLimitError) as refused:
         modal_app.deploy("render-farm")
@@ -1973,7 +2090,7 @@ def test_deploy_that_modal_never_answers_exits_1_in_time_and_says_to_deploy_agai
 ) -> None:
     answers_after_all = threading.Event()
     monkeypatch.setattr(modal_app, "deploy", lambda: answers_after_all.wait(20))
-    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", dict)
+    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", NotEnded)
     monkeypatch.setattr(modal_deploy, "DEPLOY_SECONDS", 0.3)
     began = time.monotonic()
 
