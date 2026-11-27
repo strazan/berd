@@ -2,7 +2,6 @@ import hashlib
 import os
 import re
 import shlex
-import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -14,7 +13,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import modal
-from modal.exception import InputCancellation, InvalidError, ResourceExhaustedError
+from modal.exception import InputCancellation, InvalidError
 
 from blendercloud.backends import job_process
 from blendercloud.backends.chunk_calls import ChunkCall, results_of
@@ -56,6 +55,7 @@ from blendercloud.backends.modal_expiry import (
 from blendercloud.backends.modal_links import WsgiApplication, serve_links
 from blendercloud.backends.modal_log import of_chunk, say
 from blendercloud.backends.modal_prices import container_second
+from blendercloud.backends.modal_rate_limit import trying_again_when_made_too_fast
 from blendercloud.backends.modal_registers import (
     APP_TAG,
     named_by,
@@ -88,8 +88,6 @@ VERSION_TAG = "blendercloud-version"
 BLENDERS_TAG = "blender-versions"
 SOURCE_TAG = "blendercloud-source"
 DEPLOY_STRATEGY = "recreate"
-RATE_LIMIT = "rate limit"
-WAITS_FOR_THE_RATE_LIMIT = (10.0, 20.0, 30.0)
 SCHEDULE_LIMIT = re.compile(r"reached limit of (\d+) scheduled functions")
 PACKAGE_FOLDER = Path(__file__).resolve().parent.parent
 SOURCE_SUFFIXES = (".py", ".toml")
@@ -127,6 +125,7 @@ DOWNLOAD_TOOLS = ("ca-certificates", "curl", "xz-utils")
 REQUIREMENTS = ("zstandard",)
 ATTEMPTS = 3
 MAX_WORKERS = 10
+GPU_BACKEND = "OPTIX"
 CHUNK_CPU_CORES = 4.0
 CHUNK_CPU_LIMIT = CHUNK_CPU_CORES + 16
 CHUNK_MEMORY_MIB = 8192
@@ -234,9 +233,15 @@ def render_chunk_task(
     end: int,
     volume: MountedVolume | None = None,
     frame_times: bool = False,
+    gpu_backend: str | None = None,
 ) -> list[int]:
     return rendered_chunk(
-        storage, job_id, Chunk(start, end), volume=volume, frame_times=frame_times
+        storage,
+        job_id,
+        Chunk(start, end),
+        volume=volume,
+        frame_times=frame_times,
+        gpu_backend=gpu_backend,
     )
 
 
@@ -249,6 +254,7 @@ def rendered_chunk(
     frame_times: bool = False,
     clock: Callable[[], float] = time.monotonic,
     every: float = WATCH_SECONDS,
+    gpu_backend: str | None = None,
 ) -> list[int]:
     def tell(what: str) -> None:
         say(job_id, of_chunk(chunk, what))
@@ -289,6 +295,7 @@ def rendered_chunk(
             ended_by=[claim_key(job_id)],
             on_clock=look_for_the_end,
             every=every,
+            gpu_backend=gpu_backend,
         )
     except JobEndedError:
         tell(f"{JOB_HAS_ENDED} after {len(stored)} frames")
@@ -312,6 +319,7 @@ CHUNK_TASKS: dict[str, modal.Function] = {
         max_containers=MAX_WORKERS,
         scaledown_window=IDLE_SECONDS,
         restrict_modal_access=True,
+        block_network=True,
     )(render_chunk_task)
     for blender in pinned_blenders(WORKER_PLATFORM)
 }
@@ -399,6 +407,7 @@ def render_on_workers(
             chunk.end,
             volume,
             frame_times=not estimates,
+            gpu_backend=GPU_BACKEND if gpu else None,
         )
         say(job_id, of_chunk(chunk, f"{CALL_STARTED} {id_of(call)}"))
         if starts:
@@ -610,16 +619,14 @@ def no_room_for_a_schedule(name: str, refusal: Exception) -> ScheduleLimitError 
     )
 
 
-def made_too_fast(error: ResourceExhaustedError) -> bool:
-    return RATE_LIMIT in str(error).lower()
-
-
-def tell_on_stderr(line: str) -> None:
-    print(line, file=sys.stderr, flush=True)
-
-
-def wait_a_while(seconds: float) -> None:
-    time.sleep(seconds)
+def put_on_modal(name: str) -> None:
+    try:
+        app.deploy(name=name, strategy=DEPLOY_STRATEGY)
+    except InvalidError as refusal:
+        no_room = no_room_for_a_schedule(name, refusal)
+        if no_room is None:
+            raise
+        raise no_room from refusal
 
 
 def deploy(
@@ -627,27 +634,9 @@ def deploy(
     pause: Callable[[float], object] | None = None,
     tell: Callable[[str], object] | None = None,
 ) -> dict[str, Any]:
-    pause, tell = pause or wait_a_while, tell or tell_on_stderr
     stamped = stamp()
     with no_checkout_for_git():
-        for wait in (*WAITS_FOR_THE_RATE_LIMIT, None):
-            try:
-                app.deploy(name=name, strategy=DEPLOY_STRATEGY)
-            except InvalidError as refusal:
-                no_room = no_room_for_a_schedule(name, refusal)
-                if no_room is None:
-                    raise
-                raise no_room from refusal
-            except ResourceExhaustedError as error:
-                if wait is None or not made_too_fast(error):
-                    raise
-                tell(
-                    f"Modal limits how fast a workspace makes apps: {reason_of(error)} "
-                    f"Trying again in {wait:g} seconds."
-                )
-                pause(wait)
-            else:
-                break
+        trying_again_when_made_too_fast(partial(put_on_modal, name), pause, tell)
     app.set_tags({**stamped, APP_TAG: name})
     return {
         "app": name,

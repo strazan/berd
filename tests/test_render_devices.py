@@ -8,18 +8,20 @@ from typing import Any
 
 import pytest
 
+from blendercloud.blender_executable import why_it_cannot_draw
 from blendercloud.core.job import (
     NO_GPU,
     Chunk,
     JobSpec,
     RenderedOn,
     devices_prefix,
+    frames_prefix,
     rendered_on,
     spec_key,
 )
 from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.storage import Storage
-from blendercloud.worker.render_chunk import render_chunk, scene_key
+from blendercloud.worker.render_chunk import RenderError, render_chunk, scene_key
 
 JOB_ID = "3f9a1c0b77e2"
 SNAPSHOT_ID = "launch-20261125"
@@ -37,6 +39,19 @@ SECOND_OPTIX_GPU = (
 CPU = ("CPU of the tests", "CPU", "CPU")
 NEW_ON_LINUX = {"compute_device_type": "NONE", "devices": []}
 NEW_ON_A_MAC = {"compute_device_type": "METAL", "devices": []}
+CUDA_IN_USE = {"compute_device_type": "CUDA", "devices": [[*CUDA_GPU, True]]}
+OPTIX_SWITCHED_OFF = {
+    "compute_device_type": "OPTIX",
+    "devices": [[*OPTIX_GPU, False], [*SECOND_OPTIX_GPU, False]],
+}
+SET_WORKBENCH = """
+import sys
+
+import bpy
+
+bpy.context.scene.render.engine = "BLENDER_WORKBENCH"
+bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
+"""
 LIST_THE_GPUS_AND_SAVE = """
 import bpy
 
@@ -54,8 +69,19 @@ class Machine:
     settings: Path
     seen: Path
 
-    def given_to_cycles(self) -> list[dict[str, Any]]:
+    def renders(self) -> list[dict[str, Any]]:
+        if not self.seen.exists():
+            return []
         return [json.loads(render) for render in self.seen.read_text().splitlines()]
+
+    def given_to_cycles(self) -> list[dict[str, Any]]:
+        return [
+            {name: held for name, held in render.items() if name != "scene_device"}
+            for render in self.renders()
+        ]
+
+    def scene_devices(self) -> list[str]:
+        return [render["scene_device"] for render in self.renders()]
 
 
 def used(device: Device) -> list[str | bool]:
@@ -116,6 +142,11 @@ def storage(tmp_path: Path, gpu_scene_file: Path, blender_version: str) -> Stora
 def device_records(storage: Storage) -> list[RenderedOn]:
     records = [stored.key for stored in storage.list(devices_prefix(JOB_ID))]
     return rendered_on(JOB_ID, records, storage.get)
+
+
+def stored_for_the_job(storage: Storage) -> list[str]:
+    job = [*storage.list(frames_prefix(JOB_ID)), *storage.list(devices_prefix(JOB_ID))]
+    return [stored.key for stored in job]
 
 
 def files_in(folder: Path) -> dict[Path, tuple[bytes, int]]:
@@ -230,8 +261,7 @@ def test_scene_on_the_cpu_leaves_the_preferences_alone_and_lists_no_device(
 def test_gpu_the_preferences_use_already_stays_as_the_user_set_it(
     storage: Storage, machine: Callable[..., Machine]
 ) -> None:
-    in_use = {"compute_device_type": "CUDA", "devices": [[*CUDA_GPU, True]]}
-    nvidia = machine(CUDA_GPU, OPTIX_GPU, preferences=in_use)
+    nvidia = machine(CUDA_GPU, OPTIX_GPU, preferences=CUDA_IN_USE)
 
     render_chunk(storage, JOB_ID, Chunk(1, 1), blender=nvidia.blender)
 
@@ -289,3 +319,163 @@ def test_job_leaves_the_saved_preferences_of_the_user_as_they_are(
     assert given["compute_device_type"] == "OPTIX"
     assert [path.name for path in saved] == ["userpref.blend"]
     assert files_in(nvidia.settings) == saved
+
+
+@pytest.mark.parametrize(
+    "preferences",
+    [NEW_ON_LINUX, NEW_ON_A_MAC, CUDA_IN_USE, OPTIX_SWITCHED_OFF],
+    ids=[
+        "no-backend-as-new-on-linux",
+        "metal-as-new-on-a-mac",
+        "cuda-in-use",
+        "optix-switched-off",
+    ],
+)
+def test_job_with_a_gpu_takes_every_optix_gpu_whatever_the_preferences_use(
+    storage: Storage, machine: Callable[..., Machine], preferences: Preferences
+) -> None:
+    nvidia = machine(CUDA_GPU, OPTIX_GPU, SECOND_OPTIX_GPU, preferences=preferences)
+
+    with pytest.raises(RenderError):
+        render_chunk(
+            storage, JOB_ID, Chunk(1, 1), blender=nvidia.blender, gpu_backend="OPTIX"
+        )
+
+    (given,) = nvidia.given_to_cycles()
+    assert given["compute_device_type"] == "OPTIX"
+    used_by_cycles = [device for device in given["devices"] if device[2]]
+    assert sorted(used_by_cycles) == sorted(
+        [used(OPTIX_GPU), used(SECOND_OPTIX_GPU)]
+        + ([used(CUDA_GPU)] if preferences is CUDA_IN_USE else [])
+    )
+
+
+def test_frame_of_a_job_with_a_gpu_that_cycles_did_not_render_with_optix_is_not_stored(
+    storage: Storage, machine: Callable[..., Machine], new_preferences: Preferences
+) -> None:
+    lists_a_gpu_cycles_does_not_find = machine(OPTIX_GPU, preferences=new_preferences)
+
+    with pytest.raises(RenderError) as refusal:
+        render_chunk(
+            storage,
+            JOB_ID,
+            Chunk(1, 2),
+            blender=lists_a_gpu_cycles_does_not_find.blender,
+            gpu_backend="OPTIX",
+        )
+
+    assert str(refusal.value).startswith(
+        "The job renders on a GPU with OPTIX, and Cycles rendered frame 1 on CPU "
+    )
+    assert str(refusal.value).endswith(". The frame is not stored.")
+    assert stored_for_the_job(storage) == []
+
+
+@pytest.mark.parametrize(
+    ("gpus", "listed"),
+    [
+        ([CUDA_GPU], 'METAL lists no GPU; CUDA lists "NVIDIA GPU of the tests".'),
+        ([], "METAL lists no GPU; CUDA lists no GPU."),
+    ],
+    ids=["cuda-alone", "no-gpu"],
+)
+def test_job_with_a_gpu_renders_nothing_where_blender_finds_no_optix_device(
+    storage: Storage,
+    machine: Callable[..., Machine],
+    new_preferences: Preferences,
+    gpus: list[Device],
+    listed: str,
+) -> None:
+    without_optix = machine(*gpus, preferences=new_preferences)
+
+    with pytest.raises(RenderError) as refusal:
+        render_chunk(
+            storage,
+            JOB_ID,
+            Chunk(1, 2),
+            blender=without_optix.blender,
+            gpu_backend="OPTIX",
+        )
+
+    assert str(refusal.value).startswith("Blender exited with status 1:")
+    assert str(refusal.value).endswith(
+        "The job renders on a GPU with OPTIX, and Blender finds no OPTIX device on "
+        f"this worker, so it renders nothing here. {listed}"
+    )
+    assert without_optix.renders() == []
+    assert stored_for_the_job(storage) == []
+
+
+def test_scene_on_the_cpu_is_rendered_on_the_gpu_by_a_job_with_a_gpu(
+    storage: Storage,
+    scene_file: Path,
+    machine: Callable[..., Machine],
+    new_preferences: Preferences,
+) -> None:
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    nvidia = machine(OPTIX_GPU, preferences=new_preferences)
+
+    with pytest.raises(RenderError):
+        render_chunk(
+            storage, JOB_ID, Chunk(1, 1), blender=nvidia.blender, gpu_backend="OPTIX"
+        )
+
+    assert nvidia.scene_devices() == ["GPU"]
+    assert nvidia.given_to_cycles() == [
+        {
+            "compute_device_type": "OPTIX",
+            "devices": [used(OPTIX_GPU), unused(CPU)],
+            "asked_for": ["OPTIX"],
+        }
+    ]
+
+
+def test_scene_on_the_cpu_stays_on_the_cpu_in_a_job_without_a_gpu(
+    storage: Storage, scene_file: Path, machine: Callable[..., Machine]
+) -> None:
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    nvidia = machine(OPTIX_GPU, preferences=NEW_ON_LINUX)
+
+    render_chunk(storage, JOB_ID, Chunk(1, 1), blender=nvidia.blender)
+
+    assert nvidia.scene_devices() == ["CPU"]
+
+
+def test_scene_of_another_engine_than_cycles_is_asked_for_no_device_by_a_job_with_a_gpu(
+    storage: Storage,
+    blender: Path,
+    scene_file: Path,
+    tmp_path: Path,
+    machine: Callable[..., Machine],
+    new_preferences: Preferences,
+) -> None:
+    cannot_draw = why_it_cannot_draw(blender)
+    if cannot_draw:
+        pytest.skip(
+            f"Workbench draws its frames, and Blender cannot here: {cannot_draw}"
+        )
+    drawn = tmp_path / "workbench.blend"
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            scene_file,
+            "--python-expr",
+            SET_WORKBENCH,
+            "--",
+            drawn,
+        ],
+        check=True,
+        capture_output=True,
+        timeout=BLENDER_TIMEOUT_SECONDS,
+    )
+    storage.put_file(scene_key(SNAPSHOT_ID), drawn)
+    without_optix = machine(preferences=new_preferences)
+
+    rendered = render_chunk(
+        storage, JOB_ID, Chunk(1, 1), blender=without_optix.blender, gpu_backend="OPTIX"
+    )
+
+    assert rendered == [1]
+    assert without_optix.given_to_cycles() == [{**new_preferences, "asked_for": []}]
+    assert device_records(storage) == []
