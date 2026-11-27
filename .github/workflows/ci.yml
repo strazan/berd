@@ -62,4 +62,8 @@ jobs:
           path: .cache/blender/*.tar.xz
           key: blender-archive-${{ hashFiles('locks/versions.toml') }}
       - run: uv run python scripts/fetch_blender.py
-      - run: uv run pytest
+      - name: Run the tests. Those that need Modal run only when the repository has both secrets, and are named as not run otherwise
+        run: uv run pytest
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
