@@ -32,10 +32,11 @@ from blendercloud.backends.modal_app import (
     reason_of,
     with_its_volume,
 )
+from blendercloud.backends.modal_call import call_key
 from blendercloud.backends.modal_prices import NoPriceError, gpu_second
 from blendercloud.backends.time_limit import TookTooLongError, within
 from blendercloud.core.blender_lock import pinned_blenders
-from blendercloud.core.job import JobError, JobSpec, JobStatus, job_prefix
+from blendercloud.core.job import JobError, JobSpec, JobStatus
 from blendercloud.core.storage import Storage
 
 DEPLOY = "Run `bcloud deploy`, then submit again."
@@ -50,10 +51,6 @@ MAX_COST_VARIABLE = "BLENDERCLOUD_MAX_COST"
 
 class ModalBackendError(OSError):
     pass
-
-
-def call_key(job_id: str) -> str:
-    return job_prefix(job_id) + "modal-call"
 
 
 def modal_said(error: Exception) -> str:
