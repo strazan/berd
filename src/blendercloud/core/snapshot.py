@@ -12,7 +12,7 @@ from importlib.resources import files
 from importlib.util import find_spec
 from operator import attrgetter, itemgetter
 from pathlib import Path
-from typing import Any, BinaryIO, Literal, Self
+from typing import Any, BinaryIO, Literal, Protocol, Self
 
 import zstandard
 
@@ -123,8 +123,14 @@ def manifest_key(snapshot_id: str) -> str:
     return snapshot_prefix(snapshot_id) + MANIFEST_NAME
 
 
+class TakesFiles(Protocol):
+    def put(self, key: str, data: bytes) -> None: ...
+
+    def put_file(self, key: str, source: Path) -> None: ...
+
+
 def save_snapshot(
-    storage: Storage,
+    storage: TakesFiles,
     blender: LiveBlender | None = None,
     *,
     project: Path | None = None,

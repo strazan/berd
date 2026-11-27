@@ -39,7 +39,7 @@ from blendercloud.core.snapshot import (
     SnapshotError,
     read_manifest,
 )
-from blendercloud.core.storage import StoredObject
+from blendercloud.core.storage import InvalidKeyError, StoredObject
 from blendercloud.workstation import (
     APP_NAME,
     SANDBOX,
@@ -473,6 +473,37 @@ def volume(
 
 def keys_of(storage: VolumeOnThisMachine) -> list[str]:
     return [found.key for found in storage.list()]
+
+
+def test_side_in_the_workstation_writes_plain_files_into_the_mounted_folder(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source"
+    source.write_bytes(b"a scene")
+    mounted = in_workstation.MountedFolder(tmp_path / "mounted")
+
+    mounted.put("snapshots/abc/manifest.json", b"{}")
+    mounted.put_file("snapshots/abc/scene.blend", source)
+
+    assert {
+        path.relative_to(mounted.folder).as_posix(): path.read_bytes()
+        for path in mounted.folder.rglob("*")
+        if path.is_file()
+    } == {"snapshots/abc/manifest.json": b"{}", "snapshots/abc/scene.blend": b"a scene"}
+
+
+@pytest.mark.parametrize("key", ["../outside", "/etc/outside", "snapshots/../../x", ""])
+def test_side_in_the_workstation_writes_nothing_outside_the_mounted_folder(
+    tmp_path: Path, key: str
+) -> None:
+    mounted = in_workstation.MountedFolder(tmp_path / "mounted")
+
+    with pytest.raises(InvalidKeyError):
+        mounted.put(key, b"")
+    with pytest.raises(InvalidKeyError):
+        mounted.put_file(key, tmp_path)
+
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_snapshot_of_a_workstation_is_saved_in_its_sandbox_and_then_put_where_jobs_look(

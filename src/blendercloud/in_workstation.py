@@ -1,8 +1,9 @@
 import json
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -11,14 +12,31 @@ from blendercloud.core.live_blender import (
     BlenderUnreachableError,
     LiveBlender,
 )
-from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.snapshot import PreflightError, SnapshotError, save_snapshot
+from blendercloud.core.storage import validate_key
 
 BLENDER_FAILED = "blender"
 BLENDER_UNREACHABLE = "unreachable"
 OTHER_VOLUME = "other volume"
 NOT_READY = "not ready"
 SNAPSHOT_FAILED = "snapshot"
+
+
+@dataclass(frozen=True)
+class MountedFolder:
+    folder: Path
+
+    def put(self, key: str, data: bytes) -> None:
+        self._path(key).write_bytes(data)
+
+    def put_file(self, key: str, source: Path) -> None:
+        shutil.copyfile(source, self._path(key))
+
+    def _path(self, key: str) -> Path:
+        validate_key(key)
+        path = self.folder / key
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
 
 
 def asking_blender(work: Callable[[str], dict[str, Any]]) -> Callable[[str], Any]:
@@ -51,7 +69,7 @@ def save_snapshot_here(request: str) -> dict[str, Any]:
     project = asked["project"]
     try:
         manifest = save_snapshot(
-            LocalFolderStorage(Path(asked["folder"])),
+            MountedFolder(Path(asked["folder"])),
             LiveBlender.from_environment(),
             project=Path(project).expanduser() if project else None,
             force=asked["force"],
