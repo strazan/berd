@@ -139,6 +139,7 @@ The tests of `bcloud connect` run MCP sessions through an SSH server they start 
 - **The Modal client is required, at one exact version.** Every install then runs the version of `modal` the code was checked with, and a newer client arrives only with a change of that line in `pyproject.toml`. The [Modal Volume storage](#modal-volume) calls it, and [the Modal app](#the-modal-app) is defined with it. Importing it needs no Modal token; using either does.
 - **The Azure packages are the extra `azure`.** A plain install leaves out `azure-identity`, `azure-storage-blob` and the packages only they need; see [Azure Blob](#azure-blob). `uv sync` installs them, because the `dev` group names `blendercloud[azure]`, so the tests of the Azure Blob storage run in every checkout and in CI.
 - **`certifi` is required by name.** The download of `bcloud blender install` trusts the certificate authorities of `certifi` on top of those of the system, so it also works on a machine that has none, such as a bare container. The Modal client installs `certifi` anyway, so this adds no package.
+- **`packaging` is required by name.** It compares the version of this `bcloud` with the one that deployed [the Modal app](#the-modal-backend). It is one small package without requirements of its own.
 - **A plain install is tested.** `tests/test_install.py` installs the package from `uv.lock` into a new environment, without the `dev` group and without the extra. There it checks that no Azure package is present, that every module imports, that `bcloud` and `bcloud-worker` start, that `bcloud blender install` finds its pins and the Blender it installed, that `modal` imports, and that making an `AzureBlobStorage` says what to install. `uv` takes the packages from its cache, where `uv sync` put them.
 
 ### Blender
@@ -395,6 +396,7 @@ The machine that submits needs neither Blender nor ffmpeg: `--blender`, `--ffmpe
 - **Times in the status.** `seconds_left` counts the time from the submit as time spent on frames, so the start of the containers makes the first estimates too long. With 48 small frames it said 210 seconds after the first 3 frames, when about 30 were left.
 
 Four tests in `tests/test_modal_backend.py` carry the marker `modal`. Each has an app under a name of its own and stops it afterwards. One submits four small frames where no app is deployed, and expects the app and the video. One cancels a job while it renders and expects the frames to stop. One stamps the app as older, submits, expects a new deploy, and cancels the job before its process has started. They start CPU containers for a few seconds each, which together cost under a cent. The fourth stamps the app with a worker this `bcloud` has none for, expects a refusal and starts nothing. The other tests of the file use a stand-in for Modal.
+
 ## Workstation on Modal
 
 A workstation is a Blender with a window that runs in a [Modal](https://modal.com) sandbox, for a machine that has no Blender or no screen. Its window is seen in a browser tab.
