@@ -29,7 +29,7 @@ from blendercloud.backends.modal_rate_limit import trying_again_when_made_too_fa
 from blendercloud.blender_executable import DATA_HOME_VARIABLE, data_folder
 from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
 from blendercloud.core.live_blender import PORT_VARIABLE
-from blendercloud.core.modal_sign_in import not_signed_in
+from blendercloud.core.modal_sign_in import no_token, not_signed_in, token_found
 from blendercloud.core.modal_storage import ModalVolumeStorage, volume_named
 from blendercloud.core.storage import SEGMENT
 from blendercloud.core.storage_setting import MODAL_VOLUME, chosen_storage
@@ -392,8 +392,10 @@ def name_of_this_machine() -> str:
     made = NAME_OF_A_MACHINE.format(digits=secrets.token_hex(NAME_HEX_BYTES))
     new = kept.with_name(f"{kept.name}.{made}")
     try:
-        kept.parent.mkdir(parents=True, exist_ok=True)
         if not kept.exists():
+            if not token_found():
+                raise WorkstationError(no_token())
+            kept.parent.mkdir(parents=True, exist_ok=True)
             new.write_text(made + "\n")
             with contextlib.suppress(FileExistsError):
                 os.link(new, kept)
