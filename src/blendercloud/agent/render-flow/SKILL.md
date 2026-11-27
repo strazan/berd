@@ -80,6 +80,7 @@ An error says what is wrong. What to do about it:
 | `last_error` says the job reached its cost limit | A job that renders in the cloud is stopped when it has cost what one job may. Tell the user, with how many frames are done. Raising the limit is the user's decision, never yours: it is `BLENDERCLOUD_MAX_COST`, in dollars, in the env block of the `blendercloud` server in the MCP configuration of their client, and in a shell `bcloud submit <snapshot id> --max-cost <dollars>` sets it for one job. A new job starts at the first frame |
 | No Blender is listening | Blender is not open, or its MCP add-on is off. Ask the user to open Blender |
 | Blender did not answer in time | Blender is busy. Call again |
+| Modal did not answer in time | The call gave up instead of waiting for good. Do what the error says, which is mostly to call again. If it happens three times in a row, tell the user |
 | There is no such snapshot or job | Check the id. If you do not have the right one, ask the user |
 | A frame is not rendered yet, or the job has no video yet | Follow the job and try again later |
 | The client gives up on a call to `job_status` before it answers | The client allows one call less time than you asked the call to wait. Call again with a smaller `wait_seconds`. The job is not touched by this |

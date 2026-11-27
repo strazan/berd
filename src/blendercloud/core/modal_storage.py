@@ -5,18 +5,18 @@ import re
 import secrets
 import time
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from functools import cache
+from functools import cache, partial
 from operator import attrgetter
 from pathlib import Path
 from typing import IO, Protocol
 
 import modal
 from modal.exception import AuthError, ConflictError, InvalidError, NotFoundError
-from modal.volume import FileEntryType
+from modal.volume import FileEntry, FileEntryType, VolumeUploadContextManager2
 
 from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.storage import (
@@ -28,6 +28,7 @@ from blendercloud.core.storage import (
     validate_link_lifetime,
     validate_prefix,
 )
+from blendercloud.core.time_limit import Moving, TookTooLongError, within
 
 VOLUME_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
 VOLUME_VERSION = 2
@@ -41,6 +42,8 @@ MAX_LINK_HOURS = 24
 SIGNING_KEY = ".key-that-signs-links"
 SIGNING_KEY_BYTES = 32
 NOTHING_THERE = (FileNotFoundError, NotFoundError)
+ANSWER_SECONDS = 60.0
+BYTES_FOR_A_SECOND_MORE = 1024 * 1024
 BESIDE_THE_OTHER_KEYS = "{key!r} cannot be an object beside the other keys: {reason}"
 
 
@@ -49,6 +52,10 @@ class ModalStorageError(OSError):
 
 
 class NoLinkError(ModalStorageError):
+    pass
+
+
+class NoAnswerError(ModalStorageError):
     pass
 
 
@@ -125,6 +132,24 @@ def links_address(app: str) -> str:
     return address.rstrip("/")
 
 
+class StillReadByAnUpload(io.BytesIO):
+    def close(self) -> None:
+        with suppress(BufferError):
+            super().close()
+
+
+def upload(
+    volume: modal.Volume,
+    source: IO[bytes] | Path,
+    path: str,
+    moved: Callable[..., object],
+) -> None:
+    with VolumeUploadContextManager2(
+        volume.object_id, volume.client, progress_cb=moved, force=True
+    ) as batch:
+        batch.put_file(source, path)
+
+
 @dataclass(frozen=True)
 class ModalVolumeStorage:
     volume: str
@@ -138,25 +163,25 @@ class ModalVolumeStorage:
 
     def put(self, key: str, data: bytes) -> None:
         validate_key(key)
-        self._upload(key, io.BytesIO(data))
+        self._upload(key, StillReadByAnUpload(data), len(data))
 
     def create(self, key: str, data: bytes) -> None:
         validate_key(key)
         self._volume_to_write()
         if self._has_file_where_one_can_be(key) or not self._decide(key, data):
             raise ObjectExistsError(f"There is already an object at {key!r}")
-        self._upload(key, io.BytesIO(data))
+        self._upload(key, StillReadByAnUpload(data), len(data))
 
     def put_file(self, key: str, source: Path) -> None:
         validate_key(key)
         # By its path: an upload of an open file of 100 MiB never ended (modal 1.6.4).
-        self._upload(key, source)
+        self._upload(key, source, source.stat().st_size)
 
     def get(self, key: str) -> bytes:
         validate_key(key)
         try:
             with reading(key):
-                return b"".join(self._volume.read_file(key))
+                return self._read(key, io.BytesIO()).getvalue()
         except ObjectNotFoundError:
             return self._created(key)
 
@@ -167,7 +192,7 @@ class ModalVolumeStorage:
             with staged.open("wb") as file:
                 try:
                     with reading(key):
-                        self._volume.read_file_into_fileobj(key, file)
+                        self._read(key, file)
                 except ObjectNotFoundError:
                     file.write(self._created(key))
             staged.replace(destination)
@@ -184,12 +209,14 @@ class ModalVolumeStorage:
         self._has_file_where_one_can_be(destination)
         try:
             with reading(source):
-                self._volume.copy_files([source], destination)
+                self._ask(
+                    f"{source!r} was copied to {destination!r} in",
+                    partial(self._volume.copy_files, [source], destination),
+                )
         except ObjectNotFoundError:
             self.put(destination, self._created(source))
         else:
-            with asking_modal(), suppress(*NOTHING_THERE):
-                self._volume.remove_file(source)
+            self._remove(source)
         self._forget(source)
 
     def link(self, key: str, expires_in: timedelta) -> str:
@@ -201,7 +228,9 @@ class ModalVolumeStorage:
                 f"not {expires_in}"
             )
         self._require(key)
-        address = links_address(LINKS_APP)
+        address = self._ask(
+            "the address of a link was looked up for", partial(links_address, LINKS_APP)
+        )
         expires = int(time.time() + expires_in.total_seconds()) + 1
         signed = signature(self._signing_key(), self.volume, key, expires)
         return f"{address}/{self.volume}/{key}?expires={expires}&signature={signed}"
@@ -245,7 +274,9 @@ class ModalVolumeStorage:
         folder = prefix.rpartition("/")[0]
         try:
             with reading(folder):
-                entries = self._volume.listdir(f"/{folder}", recursive=True)
+                entries = self._listed(
+                    f"the objects under {prefix!r} were listed in", folder, True
+                )
         except ObjectNotFoundError:
             return []
         objects = [
@@ -269,21 +300,65 @@ class ModalVolumeStorage:
         volume = volume_named(self.volume, create=True)
         try:
             with asking_modal():
-                return volume.hydrate()
+                return self._ask("a write looked up", volume.hydrate)
         except InvalidError as error:
             raise ModalStorageError(
                 f"Modal has no Volume {self.volume!r} that this storage can write to: "
                 f"{error}"
             ) from error
 
-    def _upload(self, key: str, source: IO[bytes] | Path) -> None:
+    def _ask[Answer](
+        self,
+        what: str,
+        work: Callable[[], Answer],
+        moving: Moving | None = None,
+        more_seconds: float = 0,
+    ) -> Answer:
+        seconds = ANSWER_SECONDS + more_seconds
+        try:
+            return within(seconds, work, moving=moving)
+        except TookTooLongError as error:
+            raise NoAnswerError(
+                f"Modal did not answer within {seconds:g} seconds when {what} the "
+                f"Volume {self.volume}. Try again."
+            ) from error
+
+    def _upload(self, key: str, source: IO[bytes] | Path, size: int) -> None:
         volume = self._volume_to_write()
-        with writing(key), volume.batch_upload(force=True) as batch:
-            batch.put_file(source, f"/{key}")
+        moving = Moving()
+        with writing(key):
+            self._ask(
+                f"{key!r} was written to",
+                partial(upload, volume, source, f"/{key}", moving),
+                moving,
+                size // BYTES_FOR_A_SECOND_MORE,
+            )
+
+    def _read[File: IO[bytes]](self, key: str, file: File) -> File:
+        moving = Moving()
+        self._ask(
+            f"{key!r} was read from",
+            partial(self._volume.read_file_into_fileobj, key, file, moving),
+            moving,
+        )
+        return file
+
+    def _listed(
+        self, what: str, folder: str, recursive: bool = False
+    ) -> Sequence[FileEntry]:
+        return self._ask(
+            what, partial(self._volume.listdir, f"/{folder}", recursive=recursive)
+        )
+
+    def _remove(self, key: str) -> None:
+        with asking_modal(), suppress(*NOTHING_THERE):
+            self._ask(
+                f"{key!r} was removed from", partial(self._volume.remove_file, key)
+            )
 
     def _found(self, key: str) -> FileEntryType | None:
         try:
-            entries = self._volume.listdir(f"/{key}")
+            entries = self._listed(f"{key!r} was looked for in", key)
         except NOTHING_THERE:
             return None
         if any(entry.path == key for entry in entries):
@@ -308,28 +383,35 @@ class ModalVolumeStorage:
             self._created(key)
 
     def _decide(self, key: str, data: bytes) -> bool:
+        decides = created_in(self.volume, create=True)
         with asking_modal():
-            return created_in(self.volume, create=True).put(
-                key, data, skip_if_exists=True
+            return self._ask(
+                f"{key!r} was created in",
+                partial(decides.put, key, data, skip_if_exists=True),
             )
 
     def _signing_key(self) -> bytes:
-        with asking_modal():
+        def kept_key() -> bytes:
             kept = created_in(self.volume, create=True)
             fresh = secrets.token_bytes(SIGNING_KEY_BYTES)
             kept.put(SIGNING_KEY, fresh, skip_if_exists=True)
             return kept.get(SIGNING_KEY)
 
+        with asking_modal():
+            return self._ask("a link was signed for", kept_key)
+
     def _created(self, key: str) -> bytes:
+        created = created_in(self.volume, create=False)
         with reading(key):
-            data = created_in(self.volume, create=False).get(key)
+            data = self._ask(f"{key!r} was read from", partial(created.get, key))
         if data is None:
             raise ObjectNotFoundError(f"No object at {key!r}")
         return data
 
     def _forget(self, key: str) -> None:
+        created = created_in(self.volume, create=False)
         with asking_modal(), suppress(NotFoundError):
-            created_in(self.volume, create=False).pop(key, None)
+            self._ask(f"{key!r} was removed from", partial(created.pop, key, None))
 
 
 def mount_folder(volume: str) -> str:
