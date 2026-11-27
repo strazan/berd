@@ -314,7 +314,7 @@ def test_look_of_the_server_takes_the_blender_of_the_named_workstation(
 def test_mcp_command_names_the_workstation_for_the_server(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv(WORKSTATION_VARIABLE, raising=False)
+    monkeypatch.setenv(WORKSTATION_VARIABLE, "")
     served_with = []
     monkeypatch.setattr(
         mcp_server, "run", lambda: served_with.append(os.environ[WORKSTATION_VARIABLE])
@@ -323,7 +323,6 @@ def test_mcp_command_names_the_workstation_for_the_server(
     assert main(["mcp", "--workstation", "agent-1"]) == 0
 
     assert served_with == ["agent-1"]
-    monkeypatch.delenv(WORKSTATION_VARIABLE)
 
 
 def test_mcp_command_without_a_workstation_leaves_the_setting_as_it_is(
