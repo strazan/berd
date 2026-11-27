@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from blendercloud.workstation_blender import OPEN_SCENE
+from blendercloud.workstation_blender import OPEN_SCENE, SEQUENCE_FILES
 
 SCENARIO = Path(__file__).resolve().parent / "blender_scripts" / "sequence_scenario.py"
 BLENDER_SECONDS = 120
@@ -25,6 +25,7 @@ def sequences(blender: Path, tmp_path_factory: pytest.TempPathFactory) -> Any:
             "--python",
             SCENARIO,
             "--",
+            str(SEQUENCE_FILES),
             str(OPEN_SCENE),
             folder,
             report,
