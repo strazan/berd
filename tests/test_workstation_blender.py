@@ -1770,8 +1770,11 @@ def test_workstation_that_was_started_without_a_volume_says_how_to_get_one(
 
 
 def test_snapshot_of_a_workstation_goes_into_no_storage_but_a_modal_volume(
-    sandbox: SandboxOnThisMachine, tmp_path: Path
+    sandbox: SandboxOnThisMachine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("MODAL_TOKEN_ID", "ak-of-this-machine")
+    monkeypatch.setenv("MODAL_TOKEN_SECRET", "as-of-this-machine")
+
     with pytest.raises(SnapshotError) as failure:
         WorkstationBlender("bert").save_snapshot(LocalFolderStorage(tmp_path))
 

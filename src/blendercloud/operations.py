@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from modal.exception import AuthError
 from PIL import Image
 
 from blendercloud.backends.base import CannotRunJobError, RenderBackend, job_status
@@ -30,6 +31,7 @@ from blendercloud.core.live_blender import (
 )
 from blendercloud.core.look import Look, Mode
 from blendercloud.core.look import look as look_at_blender
+from blendercloud.core.modal_sign_in import not_signed_in
 from blendercloud.core.modal_storage import NoAnswerError
 from blendercloud.core.snapshot import (
     Manifest,
@@ -75,6 +77,8 @@ def naming_a_way_to_a_blender[**P, T](
         def named(*arguments: P.args, **options: P.kwargs) -> T:
             try:
                 return work(*arguments, **options)
+            except AuthError as error:
+                raise OperationError(not_signed_in(error)) from error
             except BlenderUnreachableError as error:
                 told = str(error)
                 if told.startswith(NOTHING_LISTENS):
