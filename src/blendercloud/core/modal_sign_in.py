@@ -15,6 +15,7 @@ NONE_FOUND = (
     "set in the environment bcloud was started with, and Modal's config holds none."
 )
 NO_TOKEN = f"{NONE_FOUND} {HOW_TO_GIVE_ONE}"
+THEN_AGAIN = "An AI client that is running then has to start its server again."
 TOKEN_REFUSED = f"Modal refuses the Modal token bcloud found. {HOW_TO_GIVE_ONE}"
 REFUSED_IN_A_CONTAINER = "Modal did not accept the request."
 
@@ -30,12 +31,15 @@ def only_one_is_set() -> str | None:
     [missing] = [name for name in VARIABLES if name not in there]
     return (
         f"No Modal token was found: {there[0]} is set in the environment bcloud was "
-        f"started with and {missing} is not, and Modal's config holds none."
+        f"started with and {missing} is not, and Modal's config holds none. Set "
+        f"{missing} as well and run `bcloud setup --store-token`, or unset {there[0]} "
+        "and run `bcloud setup` in a terminal to sign in to Modal with the browser."
     )
 
 
 def no_token() -> str:
-    return f"{only_one_is_set() or NONE_FOUND} {HOW_TO_GIVE_ONE}"
+    one_of_the_two = only_one_is_set()
+    return f"{one_of_the_two} {THEN_AGAIN}" if one_of_the_two else NO_TOKEN
 
 
 def not_signed_in(error: BaseException) -> str:
