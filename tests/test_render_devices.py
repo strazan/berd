@@ -59,6 +59,17 @@ bpy.context.preferences.addons["cycles"].preferences.refresh_devices()
 bpy.ops.wm.save_userpref()
 """
 
+OF_THE_SCENE = ("scene_device", "denoises_on_the_gpu")
+SET_THE_DENOISER = """
+import sys
+
+import bpy
+
+*_, on_the_gpu, path = sys.argv
+bpy.context.scene.cycles.denoising_use_gpu = on_the_gpu == "on-the-gpu"
+bpy.ops.wm.save_as_mainfile(filepath=path)
+"""
+
 Device = tuple[str, str, str]
 Preferences = dict[str, Any]
 
@@ -76,12 +87,15 @@ class Machine:
 
     def given_to_cycles(self) -> list[dict[str, Any]]:
         return [
-            {name: held for name, held in render.items() if name != "scene_device"}
+            {name: held for name, held in render.items() if name not in OF_THE_SCENE}
             for render in self.renders()
         ]
 
     def scene_devices(self) -> list[str]:
         return [render["scene_device"] for render in self.renders()]
+
+    def denoises_on_the_gpu(self) -> list[bool]:
+        return [render["denoises_on_the_gpu"] for render in self.renders()]
 
 
 def used(device: Device) -> list[str | bool]:
@@ -479,3 +493,55 @@ def test_scene_of_another_engine_than_cycles_is_asked_for_no_device_by_a_job_wit
     assert rendered == [1]
     assert without_optix.given_to_cycles() == [{**new_preferences, "asked_for": []}]
     assert device_records(storage) == []
+
+
+@pytest.fixture
+def scene_that_denoises(
+    blender: Path, gpu_scene_file: Path, tmp_path: Path
+) -> Callable[[str], Path]:
+    def scene(where: str) -> Path:
+        path = tmp_path / f"denoises-{where}.blend"
+        with_the_denoiser_set = ["--python-expr", SET_THE_DENOISER, "--", where, path]
+        subprocess.run(
+            [blender, "--background", gpu_scene_file, *with_the_denoiser_set],
+            check=True,
+            capture_output=True,
+            timeout=BLENDER_TIMEOUT_SECONDS,
+        )
+        return path
+
+    return scene
+
+
+def test_job_with_a_gpu_denoises_on_the_gpu_a_scene_that_denoises_on_the_cpu(
+    storage: Storage,
+    scene_that_denoises: Callable[[str], Path],
+    machine: Callable[..., Machine],
+) -> None:
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_that_denoises("on-the-cpu"))
+    nvidia = machine(OPTIX_GPU, preferences=NEW_ON_LINUX)
+
+    with pytest.raises(RenderError):
+        render_chunk(
+            storage, JOB_ID, Chunk(1, 1), blender=nvidia.blender, gpu_backend="OPTIX"
+        )
+
+    assert nvidia.denoises_on_the_gpu() == [True]
+
+
+@pytest.mark.parametrize(
+    ("where", "on_the_gpu"), [("on-the-cpu", False), ("on-the-gpu", True)]
+)
+def test_job_without_a_gpu_denoises_where_the_scene_says(
+    storage: Storage,
+    scene_that_denoises: Callable[[str], Path],
+    machine: Callable[..., Machine],
+    where: str,
+    on_the_gpu: bool,
+) -> None:
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_that_denoises(where))
+    nvidia = machine(OPTIX_GPU, preferences=NEW_ON_LINUX)
+
+    render_chunk(storage, JOB_ID, Chunk(1, 1), blender=nvidia.blender)
+
+    assert nvidia.denoises_on_the_gpu() == [on_the_gpu]
