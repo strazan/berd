@@ -27,6 +27,10 @@ class LocalFolderStorage:
         self._root = root.resolve()
         self._staging = self._root / STAGING_DIRECTORY
 
+    @property
+    def root(self) -> Path:
+        return self._root
+
     def put(self, key: str, data: bytes) -> None:
         with self._staged_write(key) as staged:
             staged.write(data)

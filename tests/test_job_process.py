@@ -1,3 +1,5 @@
+import os
+import time
 from pathlib import Path
 
 import pytest
@@ -6,6 +8,7 @@ from blendercloud.backends.base import job_status
 from blendercloud.backends.job_process import (
     CANCEL,
     JobCancelledError,
+    cancel_job,
     claim,
     closed_key,
     open_job,
@@ -69,3 +72,31 @@ def test_job_process_marks_a_cancel_it_sees_before_it_closes_the_job(
     run_job(storage, job_id, sees_the_cancel)
 
     assert storage.written == [cancel_key(job_id), closed_key(job_id)]
+
+
+def test_cancel_of_a_cancelled_job_writes_nothing_so_the_time_it_ran_stays(
+    storage: RecordsWrites, tmp_path: Path
+) -> None:
+    job_id = open_job(storage, SPEC)
+    cancel_job(storage, job_id)
+    a_minute_ago = time.time() - 60
+    for stored in storage.list():
+        os.utime(tmp_path / "storage" / stored.key, (a_minute_ago, a_minute_ago))
+    storage.written.clear()
+
+    cancel_job(storage, job_id)
+
+    assert storage.written == []
+    assert job_status(storage, job_id).seconds_running == 0
+
+
+def test_job_process_that_sees_a_cancel_that_is_marked_only_closes_the_job(
+    storage: RecordsWrites,
+) -> None:
+    job_id = open_job(storage, SPEC)
+    cancel_job(storage, job_id)
+    storage.written.clear()
+
+    run_job(storage, job_id, sees_the_cancel)
+
+    assert storage.written == [closed_key(job_id)]
