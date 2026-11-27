@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tarfile
 import uuid
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from functools import partial
 from importlib.metadata import packages_distributions, version
@@ -38,11 +38,13 @@ from blendercloud.backends.modal_app import (
     KERNEL_CACHE,
     REQUIREMENTS,
     WORKER_PLATFORM,
+    ChunkTimedOutError,
     chunk_task_name,
     fetch_blender,
     no_checkout_for_git,
     render_and_stitch,
     render_on_workers,
+    rendered_chunk,
     run_job_on_workers,
 )
 from blendercloud.cli import main
@@ -65,7 +67,7 @@ from blendercloud.core.modal_storage import (
     MountedVolumeStorage,
     volume_named,
 )
-from blendercloud.core.storage import StoredObject
+from blendercloud.core.storage import Storage, StoredObject
 from blendercloud.worker.render_chunk import RenderError, render_chunk, scene_key
 
 SNAPSHOT_ID = "launch-20261127"
@@ -119,18 +121,29 @@ class WorkerStandIn:
         self.options = options
         self.asked_for: list[dict[str, Any]] = []
         self.with_those_options: WorkerStandIn | None = None
-        self.calls: list[tuple[list[tuple[Any, ...]], bool]] = []
+        self.calls: list[tuple[Any, ...]] = []
 
     def with_options(self, **options: Any) -> "WorkerStandIn":
         self.asked_for.append(options)
         self.with_those_options = WorkerStandIn(self.results, options)
         return self.with_those_options
 
-    def starmap(
-        self, inputs: Sequence[tuple[Any, ...]], *, return_exceptions: bool
-    ) -> Iterator[object]:
-        self.calls.append((list(inputs), return_exceptions))
-        return iter(self.results)
+    def spawn(self, *arguments: Any) -> "CallStandIn":
+        self.calls.append(arguments)
+        return CallStandIn(self.results[len(self.calls) - 1])
+
+
+class CallStandIn:
+    def __init__(self, result: object) -> None:
+        self.result = result
+
+    def get(self, timeout: float) -> object:
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+    def cancel(self) -> None:
+        pass
 
 
 class RendersHere(WorkerStandIn):
@@ -138,14 +151,9 @@ class RendersHere(WorkerStandIn):
         super().__init__()
         self.blender = blender
 
-    def starmap(
-        self, inputs: Sequence[tuple[Any, ...]], *, return_exceptions: bool
-    ) -> Iterator[object]:
-        return iter(
-            [
-                render_chunk(storage, job_id, Chunk(start, end), blender=self.blender)
-                for storage, job_id, start, end in inputs
-            ]
+    def spawn(self, storage: Storage, job_id: str, start: int, end: int) -> CallStandIn:
+        return CallStandIn(
+            render_chunk(storage, job_id, Chunk(start, end), blender=self.blender)
         )
 
 
@@ -163,9 +171,7 @@ class StoresTheFirstVideoThenFails(CountsListings):
 
 
 class CancelledWorker(WorkerStandIn):
-    def starmap(
-        self, inputs: Sequence[tuple[Any, ...]], *, return_exceptions: bool
-    ) -> Iterator[object]:
+    def spawn(self, *arguments: Any) -> CallStandIn:
         raise InputCancellation
 
 
@@ -344,9 +350,7 @@ def test_chunks_go_to_the_worker_of_the_blender_version_without_a_gpu(
     )
 
     assert results == [[1, 2], failure]
-    assert worker.calls == [
-        ([(storage, "job-a", 1, 2), (storage, "job-a", 3, 4)], True)
-    ]
+    assert worker.calls == [(storage, "job-a", 1, 2), (storage, "job-a", 3, 4)]
     assert worker.asked_for == []
     assert other.calls == []
 
@@ -363,7 +367,7 @@ def test_gpu_of_a_job_is_asked_of_the_worker_for_that_job_only(
     assert results == [[1, 2]]
     assert worker.asked_for == [{"gpu": GPU, "volumes": {}}]
     assert worker.calls == []
-    assert worker.with_those_options.calls == [([(storage, "job-a", 1, 2)], True)]
+    assert worker.with_those_options.calls == [(storage, "job-a", 1, 2)]
 
 
 def test_worker_of_a_job_in_a_modal_volume_is_asked_to_mount_the_volume() -> None:
@@ -384,7 +388,7 @@ def test_worker_of_a_job_in_a_modal_volume_is_asked_to_mount_the_volume() -> Non
         }
     ]
     assert worker.calls == []
-    assert worker.with_those_options.calls == [([(storage, "job-a", 1, 2)], True)]
+    assert worker.with_those_options.calls == [(storage, "job-a", 1, 2)]
 
 
 def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
@@ -406,18 +410,16 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
     )
     monkeypatch.setattr(
         modal_app,
-        "render_chunk",
-        lambda storage, job_id, chunk, blender: given.append((storage, job_id, chunk)),
-    )
-    monkeypatch.setattr(
-        modal_app,
         "stitch_staged",
         lambda storage, job_id, ffmpeg, staged_video_key: given.append(storage),
     )
 
+    def render(storage: Storage, job_id: str, chunk: Chunk, blender: str) -> None:
+        given.append((storage, job_id, chunk))
+
     run_job_on_workers(renders, "job-a", tasks={spec.blender_version: worker})
-    modal_app.render_chunk_task(renders, "job-a", 1, 2)
-    modal_app.render_chunk_task(ModalVolumeStorage("elsewhere"), "job-a", 1, 2)
+    rendered_chunk(renders, "job-a", Chunk(1, 2), render)
+    rendered_chunk(ModalVolumeStorage("elsewhere"), "job-a", Chunk(1, 2), render)
 
     in_job_process, in_worker, without_the_mount = given
     in_job_process[2]()
@@ -428,7 +430,8 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
     assert in_worker[1:] == ("job-a", Chunk(1, 2))
     assert without_the_mount == (ModalVolumeStorage("elsewhere"), "job-a", Chunk(1, 2))
     assert worker.with_those_options.calls == [
-        ([(renders, "job-a", 1, 2), (renders, "job-a", 3, 4)], True)
+        (renders, "job-a", 1, 2),
+        (renders, "job-a", 3, 4),
     ]
 
 
@@ -441,7 +444,7 @@ def test_job_process_asks_for_no_gpu_unless_it_is_given_one(
     run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
 
     assert worker.asked_for == []
-    assert len(worker.calls) == 1
+    assert len(worker.calls) == 2
 
 
 def test_job_process_given_a_gpu_asks_the_worker_for_it(
@@ -454,7 +457,7 @@ def test_job_process_given_a_gpu_asks_the_worker_for_it(
 
     assert worker.asked_for == [{"gpu": GPU, "volumes": {}}]
     assert worker.calls == []
-    assert len(worker.with_those_options.calls) == 1
+    assert len(worker.with_those_options.calls) == 2
 
 
 def test_job_for_a_blender_version_without_a_worker_fails_and_names_the_versions(
@@ -497,6 +500,24 @@ def test_cancelled_call_ends_the_work_as_a_cancelled_job() -> None:
             [Chunk(1, 2)],
             tasks={"5.2.5": CancelledWorker()},
         )
+
+
+def test_chunk_that_ends_with_a_timeout_of_its_own_is_not_taken_for_one_still_running(
+    storage: CountsListings,
+) -> None:
+    def times_out(*arguments: Any, **settings: Any) -> list[int]:
+        raise TimeoutError("The read operation timed out")
+
+    with pytest.raises(
+        ChunkTimedOutError, match="The read operation timed out"
+    ) as ended:
+        rendered_chunk(storage, "job-a", Chunk(1, 2), times_out)
+
+    assert not isinstance(ended.value, TimeoutError)
+    assert rendered_chunk(storage, "job-a", Chunk(1, 2), lambda *a, **b: [1, 2]) == [
+        1,
+        2,
+    ]
 
 
 def test_missing_worker_is_a_failure_of_the_job_not_an_unexpected_error() -> None:

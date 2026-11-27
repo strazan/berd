@@ -16,6 +16,7 @@ import modal
 from modal.exception import AuthError, InputCancellation
 
 from blendercloud.backends import job_process
+from blendercloud.backends.chunk_calls import ChunkCall, results_of
 from blendercloud.backends.job_process import (
     JobCancelledError,
     JobFailedError,
@@ -89,6 +90,11 @@ MAX_LINK_CONTAINERS = 2
 
 RenderChunks = Callable[[str, Sequence[Chunk]], Sequence[object]]
 
+
+class ChunkTimedOutError(Exception):
+    pass
+
+
 app = modal.App(APP_NAME, include_source=False)
 
 
@@ -143,9 +149,19 @@ def chunk_task_name(blender_version: str) -> str:
 
 
 def render_chunk_task(storage: Storage, job_id: str, start: int, end: int) -> list[int]:
-    return render_chunk(
-        on_its_mount(storage), job_id, Chunk(start, end), blender=BLENDER
-    )
+    return rendered_chunk(storage, job_id, Chunk(start, end))
+
+
+def rendered_chunk(
+    storage: Storage,
+    job_id: str,
+    chunk: Chunk,
+    render: Callable[..., list[int]] = render_chunk,
+) -> list[int]:
+    try:
+        return render(on_its_mount(storage), job_id, chunk, blender=BLENDER)
+    except TimeoutError as error:
+        raise ChunkTimedOutError(reason_of(error)) from error
 
 
 CHUNK_TASKS: dict[str, modal.Function] = {
@@ -219,9 +235,12 @@ def render_on_workers(
     if blender_version not in tasks:
         raise no_worker_for(blender_version, list(tasks))
     task = with_its_volume(tasks[blender_version], storage, gpu)
-    inputs = [(storage, job_id, chunk.start, chunk.end) for chunk in chunks]
+
+    def start(chunk: Chunk) -> ChunkCall:
+        return task.spawn(storage, job_id, chunk.start, chunk.end)
+
     try:
-        return list(task.starmap(inputs, return_exceptions=True))
+        return results_of(start, chunks, MAX_WORKERS)
     except InputCancellation as cancelled:
         raise JobCancelledError from cancelled
 
