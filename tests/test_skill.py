@@ -15,7 +15,11 @@ from mcp.types import TextContent
 from PIL import Image
 
 from blendercloud import cli, mcp_server, operations
-from blendercloud.backends.local import LocalBackend
+from blendercloud.backends.local import (
+    BLENDER_VARIABLE,
+    FFMPEG_VARIABLE,
+    LocalBackend,
+)
 from blendercloud.connect import BlenderHost, servers_on
 from blendercloud.core.job import JobSpec, JobState, frame_key, spec_key, video_key
 from blendercloud.core.live_blender import PORT_VARIABLE
@@ -23,12 +27,7 @@ from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.look import Look, Mode
 from blendercloud.core.snapshot import Manifest, PackedFile, manifest_key
 from blendercloud.core.storage_setting import STORAGE_VARIABLE
-from blendercloud.operations import (
-    BLENDER_VARIABLE,
-    FFMPEG_VARIABLE,
-    MAX_WAIT_SECONDS,
-    OperationError,
-)
+from blendercloud.operations import MAX_WAIT_SECONDS, OperationError
 
 AGENT_DIR = Path(__file__).resolve().parent.parent / "src" / "blendercloud" / "agent"
 SKILL = AGENT_DIR / "render-flow" / "SKILL.md"
@@ -186,7 +185,7 @@ def finished_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     monkeypatch.setattr(mcp_server, "look_at_blender", lambda mode: looked)
     monkeypatch.setattr(operations, "save_snapshot", lambda *_, **__: MANIFEST)
-    monkeypatch.setattr(operations, "check_tools", lambda *_: None)
+    monkeypatch.setattr(LocalBackend, "check", lambda backend, job: None)
     monkeypatch.setattr(LocalBackend, "submit", lambda backend, job: JOB_ID)
 
 
