@@ -14,6 +14,7 @@ from blendercloud import cli, operations
 from blendercloud.backends import modal_app
 from blendercloud.backends.backend_choice import backend_for
 from blendercloud.backends.base import CannotRunJobError, RenderBackend, job_status
+from blendercloud.backends.chunk_start import DEFAULT_START_MINUTES
 from blendercloud.backends.job_process import (
     CANCEL,
     RESULT,
@@ -39,6 +40,7 @@ from blendercloud.backends.modal_backend import (
     KEEP_DAYS_VARIABLE,
     MAX_COST_VARIABLE,
     MAX_WORKERS_VARIABLE,
+    START_MINUTES_VARIABLE,
     ModalBackend,
     ModalBackendError,
     call_key,
@@ -345,7 +347,7 @@ def test_submit_deploys_the_app_first_where_none_is_deployed(
     job_id = on_modal.backend(storage).submit(job())
 
     assert on_modal.deploys == [APP_NAME]
-    assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None)]
+    assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None, 10.0)]
     assert capsys.readouterr() == ("", DEPLOYING)
 
 
@@ -362,7 +364,7 @@ def test_submit_deploys_over_an_app_from_an_older_bcloud_or_one_without_a_stamp(
 
     assert on_modal.deploys == [APP_NAME]
     assert on_modal.stamps[APP_NAME][VERSION_TAG] == THIS_BCLOUD
-    assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None)]
+    assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None, 10.0)]
 
 
 def test_submit_deploys_over_an_app_of_the_same_version_that_was_built_from_other_source(
@@ -377,7 +379,7 @@ def test_submit_deploys_over_an_app_of_the_same_version_that_was_built_from_othe
 
     assert on_modal.deploys == [APP_NAME]
     assert on_modal.stamps[APP_NAME][SOURCE_TAG] == THIS_SOURCE
-    assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None)]
+    assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None, 10.0)]
     assert capsys.readouterr() == ("", DEPLOYING)
 
 
@@ -500,7 +502,7 @@ def test_submit_leaves_an_app_that_was_built_from_this_source_as_it_is(
 
     assert on_modal.deploys == []
     assert on_modal.stamps[APP_NAME][VERSION_TAG] == deployed_by
-    assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None)]
+    assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None, 10.0)]
     assert capsys.readouterr() == ("", "")
 
 
@@ -632,7 +634,7 @@ def test_submit_starts_the_job_process_of_the_app_and_keeps_its_call(
 ) -> None:
     job_id = backend.submit(job())
 
-    assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None)]
+    assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None, 10.0)]
     assert storage.get(call_key(job_id)) == CALL_ID.encode()
     assert on_modal.register == {job_id: storage}
     assert on_modal.storages == {storage: 30}
@@ -707,6 +709,33 @@ def test_days_to_keep_jobs_come_from_what_is_given_then_the_variable_then_30(
         modal_backend(storage, environment={KEEP_DAYS_VARIABLE: "never"})
 
 
+def test_job_process_is_told_how_long_a_chunk_may_wait_for_a_worker_to_start(
+    storage: LocalFolderStorage, on_modal: ModalStandIn
+) -> None:
+    job_id = on_modal.backend(storage, start_minutes=2.5).submit(job())
+
+    assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None, 2.5)]
+
+
+def test_minutes_to_wait_for_a_start_come_from_what_is_given_then_the_variable_then_10(
+    storage: LocalFolderStorage,
+) -> None:
+    variable = {START_MINUTES_VARIABLE: "45"}
+
+    assert DEFAULT_START_MINUTES == 10
+    assert modal_backend(storage, environment={}).start_minutes == 10
+    assert modal_backend(storage, environment=variable).start_minutes == 45
+    assert (
+        modal_backend(storage, start_minutes=0.5, environment=variable).start_minutes
+        == 0.5
+    )
+    assert backend_for(ModalVolumeStorage("renders"), start_minutes=3) == ModalBackend(
+        ModalVolumeStorage("renders"), start_minutes=3
+    )
+    with pytest.raises(JobError, match="BLENDERCLOUD_START_MINUTES is 'soon'"):
+        modal_backend(storage, environment={START_MINUTES_VARIABLE: "soon"})
+
+
 def test_limits_come_from_what_is_given_then_the_variables_then_the_defaults(
     storage: LocalFolderStorage,
 ) -> None:
@@ -762,7 +791,7 @@ def test_job_process_of_a_job_in_a_modal_volume_is_started_with_the_volume_mount
     job_id = backend.submit(job())
 
     assert on_modal.options == [{"gpu": None, "volumes": volumes}]
-    assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None)]
+    assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None, 10.0)]
 
 
 def test_gpu_of_the_backend_goes_to_the_job_process(
@@ -771,7 +800,7 @@ def test_gpu_of_the_backend_goes_to_the_job_process(
     job_id = on_modal.backend(storage, gpu=GPU).submit(job())
 
     assert on_modal.options == []
-    assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, GPU)]
+    assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, GPU, 10.0)]
 
 
 def test_job_that_modal_does_not_start_is_cancelled_and_closed(
