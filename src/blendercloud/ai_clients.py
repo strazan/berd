@@ -86,7 +86,8 @@ def claude_code_servers(config: Path) -> dict[str, Any]:
 def backed_up(path: Path) -> Path:
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
     backup = path.with_name(f"{path.name}.{BACKUP}-{stamp}")
-    with backup.open("xb") as file:
+    private = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(private, "wb") as file:
         file.write(path.read_bytes())
     shutil.copystat(path, backup)
     return backup
