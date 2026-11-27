@@ -4,10 +4,10 @@ import math
 import sys
 import tempfile
 from collections.abc import Callable, Sequence
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import modal
 
@@ -36,6 +36,7 @@ from blendercloud.backends.modal_backend import (
 from blendercloud.backends.modal_expiry import DEFAULT_KEEP_DAYS
 from blendercloud.core.job import JobError, frame_name
 from blendercloud.core.live_blender import BlenderError
+from blendercloud.core.look import Mode
 from blendercloud.core.snapshot import PreflightError, SnapshotError
 from blendercloud.core.storage import InvalidKeyError, ObjectNotFoundError
 from blendercloud.core.storage_setting import (
@@ -60,6 +61,16 @@ from blendercloud.workstation import (
 from blendercloud.workstation_blender import open_scene, use_workstation
 
 PREVIEW_FOLDER = "blendercloud-previews"
+LOOK_FOLDER = "blendercloud-looks"
+STANDARD_INPUT = "-"
+NO_BLENDER_ON_THIS_MACHINE = (
+    " On a machine with no Blender to open, `bcloud up` starts one on Modal, which "
+    "costs money while it runs."
+)
+NO_WORKSTATION_ANY_MORE = (
+    " It then has Blender's default scene, or the file after --scene: what was "
+    "open in the workstation is gone."
+)
 WHERE_A_JOB_RENDERS = (
     " The storage decides where the job renders: on Modal when it is a Modal "
     "Volume, on this machine when it is a folder. A machine with a Modal token "
@@ -79,6 +90,46 @@ def serve_mcp(options: argparse.Namespace) -> int:
     return 0
 
 
+with_a_way_to_a_blender = operations.naming_a_way_to_a_blender(
+    NO_BLENDER_ON_THIS_MACHINE, NO_WORKSTATION_ANY_MORE
+)
+
+
+@with_a_way_to_a_blender
+def look(options: argparse.Namespace) -> dict[str, Any]:
+    found = operations.look(options.mode)
+    image = options.output
+    if image is None:
+        folder = Path(tempfile.gettempdir()) / LOOK_FOLDER
+        folder.mkdir(parents=True, exist_ok=True)
+        image = folder / f"{options.mode}-{datetime.now(UTC):%Y%m%d-%H%M%S-%f}.jpg"
+    image.write_bytes(found.image)
+    return {
+        "image": str(image.absolute()),
+        "mode": options.mode,
+        "seconds": round(found.seconds, 2),
+    }
+
+
+def code_of(options: argparse.Namespace) -> str:
+    if (options.code is None) == (options.file is None):
+        raise OperationError(
+            "Give the Python once: as a file, as - to read it from the standard "
+            "input, or after -c."
+        )
+    if options.code is not None:
+        return options.code
+    if options.file == STANDARD_INPUT:
+        return sys.stdin.read()
+    return Path(options.file).read_text()
+
+
+@with_a_way_to_a_blender
+def python(options: argparse.Namespace) -> dict[str, Any]:
+    return operations.run_python(code_of(options))
+
+
+@with_a_way_to_a_blender
 def snapshot(options: argparse.Namespace) -> dict[str, Any]:
     storage = chosen_storage(options.storage)
     try:
@@ -211,6 +262,56 @@ def minutes_to_wait(value: str) -> float:
     if not 0 < amount < math.inf:
         raise argparse.ArgumentTypeError(f"{value!r} is not a number of minutes")
     return amount
+
+
+def add_scene_commands(commands: Any) -> None:
+    which_blender = (
+        " The Blender is the one that is open on this machine with an MCP add-on, "
+        f"or the workstation ${WORKSTATION_VARIABLE} names."
+    )
+    command = commands.add_parser(
+        "look",
+        help="write an image of the scene that is open in Blender to a file",
+        description=(
+            "Write an image of the scene that is open in Blender to a JPEG file "
+            "and print its path. Changes nothing in the scene. With --mode "
+            "viewport the image is the 3D viewport as it is drawn now, which "
+            "needs a Blender with a window. With --mode render it is a preview "
+            "render through the scene camera with Cycles, at half resolution and "
+            f"few samples.{which_blender}"
+        ),
+    )
+    command.add_argument(
+        "--mode",
+        choices=get_args(Mode),
+        default="render",
+        help="what the image shows (default: render)",
+    )
+    command.add_argument(
+        "--output",
+        type=Path,
+        metavar="FILE",
+        help=f"where to write the image (default: {LOOK_FOLDER}/ in the temporary directory)",
+    )
+    command.set_defaults(run=partial(report, "look", look))
+    command = commands.add_parser(
+        "python",
+        help="run Python in the Blender that is open, to change the scene",
+        description=(
+            "Run Python in the Blender that is open, with bpy, and print as "
+            "result what the code put in the dict result, which must be JSON "
+            "values. The code can do whatever Blender can. An error of the code "
+            f"is printed with its traceback, and the command exits 1.{which_blender}"
+        ),
+    )
+    command.add_argument(
+        "file",
+        nargs="?",
+        metavar="FILE",
+        help=f"file with the Python, or {STANDARD_INPUT} to read it from the standard input",
+    )
+    command.add_argument("-c", dest="code", metavar="CODE", help="the Python itself")
+    command.set_defaults(run=partial(report, "python", python))
 
 
 def add_render_commands(commands: Any) -> None:
@@ -380,6 +481,7 @@ def command_line() -> argparse.ArgumentParser:
     connect.add_command(commands)
     skills.add_command(commands)
     blender_addon.add_command(blender_executable.add_command(commands))
+    add_scene_commands(commands)
     add_render_commands(commands)
     modal_deploy.add_command(commands)
     workstation.add_commands(commands, open_scene)
