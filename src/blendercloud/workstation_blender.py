@@ -32,7 +32,7 @@ from blendercloud.core.snapshot import (
 )
 from blendercloud.core.storage import Storage
 from blendercloud.core.storage_setting import MODAL_VOLUME, modal_token_found
-from blendercloud.scene_files import Sent, not_sent, to_send
+from blendercloud.scene_files import Folder, Sent, not_sent, to_send
 from blendercloud.workstation import (
     ANSWER_SECONDS,
     APP_NAME,
@@ -82,8 +82,11 @@ class WorkstationBlender:
         return self._checked(answer)["result"]
 
     def open_scene(self, scene: Path) -> dict[str, Any]:
-        folder = f"{SANDBOX.scenes}/{secrets.token_hex(SCENE_FOLDER_HEX_BYTES)}"
-        there = f"{folder}/{scene.name}"
+        folder = Folder(
+            here=scene.parent,
+            there=f"{SANDBOX.scenes}/{secrets.token_hex(SCENE_FOLDER_HEX_BYTES)}",
+        )
+        there = f"{folder.there}/{scene.name}"
         asked(
             SCENE_SECONDS,
             f"{scene} was sent to workstation {self.name}",
@@ -94,7 +97,7 @@ class WorkstationBlender:
         opened = self.run(open_it)
         sent = Sent()
         for _ in range(scene_files.MAX_ROUNDS):
-            sending = to_send(scene, folder, opened["missing_files"], sent)
+            sending = to_send(folder, opened["missing_files"], sent)
             if not sending:
                 break
             asked(
@@ -106,7 +109,7 @@ class WorkstationBlender:
             opened = self.run(open_it)
         return opened | {
             "files_sent": sent.files,
-            "not_sent": not_sent(scene, folder, opened["missing_files"], sent),
+            "not_sent": not_sent(folder, opened["missing_files"], sent),
         }
 
     def save_snapshot(
