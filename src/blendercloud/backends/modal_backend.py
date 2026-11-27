@@ -216,14 +216,17 @@ class ModalBackend:
         call_id = content(self.storage, call_key(job_id))
         if call_id is None:
             return
+        call = call_id.decode()
+        not_stopped = (
+            f"Job {job_id} is cancelled, and its call {call} on Modal was not "
+            "stopped, so it may still render. Cancel the job again."
+        )
         try:
-            self.find_call(call_id.decode()).cancel()
+            self._ask(lambda: self.find_call(call).cancel())
+        except TookTooLongError as error:
+            raise ModalBackendError(f"{not_stopped} {self._no_answer()}.") from error
         except modal.exception.Error as error:
-            raise ModalBackendError(
-                f"Job {job_id} is cancelled, and its call {call_id.decode()} on Modal "
-                f"was not stopped, so it may still render. Cancel the job again. "
-                f"{modal_said(error)}"
-            ) from error
+            raise ModalBackendError(f"{not_stopped} {modal_said(error)}") from error
         self.storage.put(closed_key(job_id), b"")
 
     def _ask[Answer](

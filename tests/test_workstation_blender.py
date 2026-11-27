@@ -4,6 +4,8 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
+import time
 import uuid
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
@@ -95,6 +97,13 @@ import bpy
 bpy.data.images.remove(bpy.data.images["gone"])
 """
 SMALL = {"cpu": 0.5, "memory": 2048}
+PATIENCE = 0.3
+HANG_SECONDS = 20
+LOOKUP_OF_THE_WORKSTATION = "lookup of the workstation"
+START_OF_THE_COMMAND = "start of the command"
+OUTPUT_OF_THE_COMMAND = "output of the command"
+COPY_OF_THE_FILE = "copy of the file"
+NO_ANSWER = "Modal did not answer within 0.3 seconds when"
 
 
 def asked_in_the_workstation(port: int, code: str) -> dict[str, Any]:
@@ -223,6 +232,157 @@ class SandboxOnThisMachine:
             ProcessOnThisMachine([program, *command[1:]], text, self.port)
         )
         return self.processes[-1]
+
+
+class SilentSandbox:
+    def __init__(self) -> None:
+        self.never_answers: set[str] = set()
+        self.answers_after_all = threading.Event()
+        self.stdin = StdinStandIn()
+        self.stderr = StreamStandIn("")
+
+    def answer(self, request: str) -> None:
+        if request in self.never_answers:
+            self.answers_after_all.wait(HANG_SECONDS)
+
+    def running(self, app: str, name: str) -> "SilentSandbox":
+        self.answer(LOOKUP_OF_THE_WORKSTATION)
+        return self
+
+    def exec(self, *command: str, **options: Any) -> "SilentSandbox":
+        self.answer(START_OF_THE_COMMAND)
+        return self
+
+    @property
+    def filesystem(self) -> "SilentSandbox":
+        return self
+
+    def copy_from_local(self, local_path: Path, remote_path: str) -> None:
+        self.answer(COPY_OF_THE_FILE)
+
+    @property
+    def stdout(self) -> StreamStandIn:
+        self.answer(OUTPUT_OF_THE_COMMAND)
+        return StreamStandIn(json.dumps({"status": "ok", "result": {}}))
+
+    def wait(self) -> int:
+        return 0
+
+
+@pytest.fixture
+def silent_sandbox(monkeypatch: pytest.MonkeyPatch) -> Iterator[SilentSandbox]:
+    silent = SilentSandbox()
+    monkeypatch.setattr(workstation_blender, "running", silent.running)
+    for seconds in (
+        "ANSWER_SECONDS",
+        "RUN_SECONDS",
+        "SNAPSHOT_SECONDS",
+        "SCENE_SECONDS",
+    ):
+        monkeypatch.setattr(workstation_blender, seconds, PATIENCE)
+    yield silent
+    silent.answers_after_all.set()
+
+
+RUN_OF_PYTHON = (
+    f"{NO_ANSWER} the Blender of workstation bert was to run Python. The code may "
+    "have run there, or still run: look at the scene before you run it again."
+)
+ASKED_OF_A_WORKSTATION = {
+    "run": (lambda blender: blender.run("result = {}"), RUN_OF_PYTHON),
+    "read_file": (
+        lambda blender: blender.read_file("/tmp/look.jpg"),
+        f"{NO_ANSWER} /tmp/look.jpg of workstation bert was read. Try again.",
+    ),
+    "save_snapshot": (
+        lambda blender: blender.save_snapshot(ModalVolumeStorage("scenes")),
+        f"{NO_ANSWER} workstation bert was to save a snapshot. No snapshot was "
+        "saved. What the workstation wrote for it stays under workstations/bert/ of "
+        "the Volume. Saving again is safe: it makes a new snapshot.",
+    ),
+}
+
+
+@pytest.mark.parametrize("asked", ASKED_OF_A_WORKSTATION)
+@pytest.mark.parametrize(
+    "request_to_modal",
+    [LOOKUP_OF_THE_WORKSTATION, START_OF_THE_COMMAND, OUTPUT_OF_THE_COMMAND],
+)
+def test_workstation_whose_request_modal_never_answers_fails_in_time_with_one_line(
+    silent_sandbox: SilentSandbox, asked: str, request_to_modal: str
+) -> None:
+    work, line = ASKED_OF_A_WORKSTATION[asked]
+    silent_sandbox.never_answers = {request_to_modal}
+    began = time.monotonic()
+
+    with pytest.raises(WorkstationError) as failure:
+        work(WorkstationBlender("bert"))
+
+    assert time.monotonic() - began < HANG_SECONDS / 2
+    assert str(failure.value) == line
+
+
+@pytest.mark.parametrize(
+    "request_to_modal", [LOOKUP_OF_THE_WORKSTATION, COPY_OF_THE_FILE]
+)
+def test_scene_that_modal_never_takes_fails_in_time_and_says_what_is_still_open(
+    silent_sandbox: SilentSandbox, tmp_path: Path, request_to_modal: str
+) -> None:
+    scene = tmp_path / "launch.blend"
+    silent_sandbox.never_answers = {request_to_modal}
+    began = time.monotonic()
+
+    with pytest.raises(WorkstationError) as failure:
+        WorkstationBlender("bert").open_scene(scene)
+
+    assert time.monotonic() - began < HANG_SECONDS / 2
+    assert str(failure.value) == (
+        f"{NO_ANSWER} {scene} was sent to workstation bert. What was open there is "
+        "still open. Try again."
+    )
+
+
+def test_blender_of_a_workstation_that_modal_answers_for_in_time_gives_its_result(
+    silent_sandbox: SilentSandbox,
+) -> None:
+    assert WorkstationBlender("bert").run("result = {}") == {}
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [("run_python", {"code": "result = {}"}), ("look", {"mode": "viewport"})],
+)
+def test_tool_whose_workstation_modal_never_answers_fails_with_one_line(
+    silent_sandbox: SilentSandbox,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    arguments: dict[str, str],
+) -> None:
+    monkeypatch.setenv(WORKSTATION_VARIABLE, "bert")
+    silent_sandbox.never_answers = {LOOKUP_OF_THE_WORKSTATION}
+
+    with pytest.raises(ToolError) as failed:
+        asyncio.run(mcp_server.server.call_tool(tool, arguments))
+
+    assert str(failed.value) == f"Error executing tool {tool}: {RUN_OF_PYTHON}"
+
+
+def test_snapshot_command_whose_workstation_modal_never_answers_exits_1_with_one_line(
+    silent_sandbox: SilentSandbox,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv(WORKSTATION_VARIABLE, "bert")
+    silent_sandbox.never_answers = {START_OF_THE_COMMAND}
+
+    status = main(["snapshot", "--storage", "modal://scenes"])
+
+    captured = capsys.readouterr()
+    assert status == 1
+    assert captured.out == ""
+    assert captured.err == (
+        f"bcloud snapshot: {ASKED_OF_A_WORKSTATION['save_snapshot'][1]}\n"
+    )
 
 
 @pytest.fixture

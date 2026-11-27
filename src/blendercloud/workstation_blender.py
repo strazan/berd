@@ -1,6 +1,7 @@
 import json
 import os
 from dataclasses import dataclass
+from functools import partial
 from importlib.resources import files
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -9,6 +10,8 @@ import modal
 
 from blendercloud import blender_scripts, in_workstation
 from blendercloud.core.live_blender import (
+    DEFAULT_TIMEOUT,
+    HANDSHAKE_TIMEOUT,
     PORT_VARIABLE,
     BlenderError,
     BlenderUnreachableError,
@@ -27,10 +30,12 @@ from blendercloud.core.snapshot import (
 from blendercloud.core.storage import Storage
 from blendercloud.core.storage_setting import MODAL_VOLUME
 from blendercloud.workstation import (
+    ANSWER_SECONDS,
     APP_NAME,
     SANDBOX,
     WORKSTATION_VARIABLE,
     WorkstationError,
+    asked,
     running,
     staging_prefix,
 )
@@ -38,6 +43,9 @@ from blendercloud.workstation import (
 PYTHON = "python"
 OPEN_SCENE = files(blender_scripts).joinpath("open_scene.py")
 PACKAGE_PARENT = str(PurePosixPath(SANDBOX.package).parent)
+RUN_SECONDS = DEFAULT_TIMEOUT + HANDSHAKE_TIMEOUT + ANSWER_SECONDS
+SNAPSHOT_SECONDS = 1800.0
+SCENE_SECONDS = 1800.0
 
 
 @dataclass(frozen=True)
@@ -49,21 +57,31 @@ class WorkstationBlender:
         return f"{SANDBOX.package}/blender_scripts/{name}"
 
     def read_file(self, path: str) -> bytes:
-        process = self._sandbox().exec("cat", path, text=False)
-        data = process.stdout.read()
-        if process.wait() != 0:
-            raise WorkstationError(
-                f"Workstation {self.name} could not read {path}: "
-                f"{process.stderr.read().decode(errors='replace').strip()}"
-            )
-        return data
+        return asked(
+            ANSWER_SECONDS,
+            f"{path} of workstation {self.name} was read",
+            "Try again.",
+            partial(self._read_file, path),
+        )
 
     def run(self, code: str) -> dict[str, Any]:
-        return self._checked(self._ask("run", code))["result"]
+        answer = asked(
+            RUN_SECONDS,
+            f"the Blender of workstation {self.name} was to run Python",
+            "The code may have run there, or still run: look at the scene before "
+            "you run it again.",
+            partial(self._ask, "run", code),
+        )
+        return self._checked(answer)["result"]
 
     def open_scene(self, scene: Path) -> dict[str, Any]:
         there = f"{SANDBOX.scenes}/{scene.name}"
-        self._sandbox().filesystem.copy_from_local(scene, there)
+        asked(
+            SCENE_SECONDS,
+            f"{scene} was sent to workstation {self.name}",
+            "What was open there is still open. Try again.",
+            partial(self._copy_into_the_workstation, scene, there),
+        )
         return self.run(f"{OPEN_SCENE.read_text()}\n\nresult = open_scene({there!r})\n")
 
     def save_snapshot(
@@ -75,14 +93,22 @@ class WorkstationBlender:
                 "which the workstation mounts. Set BLENDERCLOUD_STORAGE to "
                 f"{MODAL_VOLUME}<volume> for `bcloud up` and for this command."
             )
-        asked = {
+        wanted = {
             "volume": storage.volume,
             "session_file": SANDBOX.session_file,
             "folder": SANDBOX.storage,
             "project": project and project.as_posix(),
             "force": force,
         }
-        answer = self._checked(self._ask("snapshot", json.dumps(asked)))
+        answer = asked(
+            SNAPSHOT_SECONDS,
+            f"workstation {self.name} was to save a snapshot",
+            f"No snapshot was saved. What the workstation wrote for it stays under "
+            f"{staging_prefix(self.name)} of the Volume. Saving again is safe: it "
+            "makes a new snapshot.",
+            partial(self._ask, "snapshot", json.dumps(wanted)),
+        )
+        answer = self._checked(answer)
         if answer["status"] == in_workstation.OTHER_VOLUME:
             raise SnapshotError(self._saves_elsewhere(answer["volume"], storage.volume))
         if answer["status"] == in_workstation.NOT_READY:
@@ -129,6 +155,19 @@ class WorkstationBlender:
                 f"In workstation {self.name}: {answer['message']}"
             )
         return answer
+
+    def _copy_into_the_workstation(self, scene: Path, there: str) -> None:
+        self._sandbox().filesystem.copy_from_local(scene, there)
+
+    def _read_file(self, path: str) -> bytes:
+        process = self._sandbox().exec("cat", path, text=False)
+        data = process.stdout.read()
+        if process.wait() != 0:
+            raise WorkstationError(
+                f"Workstation {self.name} could not read {path}: "
+                f"{process.stderr.read().decode(errors='replace').strip()}"
+            )
+        return data
 
     def _sandbox(self) -> modal.Sandbox:
         sandbox = running(self.app_name, self.name)
