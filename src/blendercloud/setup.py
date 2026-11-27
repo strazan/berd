@@ -18,6 +18,7 @@ from blendercloud import blender_addon, skills
 from blendercloud.ai_clients import (
     ClientError,
     Server,
+    app_folders,
     backed_up,
     claude_code_config,
     claude_code_servers,
@@ -65,7 +66,6 @@ STORE_STEP = f"`{COMMAND} {STORE_OPTION}`"
 ONLY_IN_THE_SHELL = ("MODAL_CONFIG_PATH", "MODAL_PROFILE")
 NO_ANSWER = (OSError, subprocess.TimeoutExpired, ValueError, IndexError, TypeError)
 MAC_APP = FORMATS[".dmg"].executable
-MAC_APP_FOLDERS = (Path("/Applications"), Path("~/Applications"))
 FFMPEG_ON_PATH = "ffmpeg"
 DRAWING = "EEVEE"
 OK = "ok"
@@ -322,11 +322,7 @@ def version_of(blender: Path) -> str | None:
 def blenders_of_this_machine() -> list[Path]:
     named = os.environ.get(BLENDER_VARIABLE)
     on_path = shutil.which(BLENDER_ON_PATH)
-    apps = (
-        [folder.expanduser() / MAC_APP for folder in MAC_APP_FOLDERS]
-        if sys.platform == "darwin"
-        else []
-    )
+    apps = [folder / MAC_APP for folder in app_folders(sys.platform)]
     found = [named, installed_blender(), *apps, on_path]
     return list(dict.fromkeys(Path(blender) for blender in found if blender))
 
@@ -514,19 +510,18 @@ def skills_part(home: Path, claude_desktop: bool) -> Part:
             "now. Fix: bcloud skills --force",
         )
     clients = "Cursor and Claude Code" if claude_code else "Cursor"
-    zip_files = f"the zip files in {home / skills.ZIP_FOLDER}"
+    folder = home / skills.ZIP_FOLDER
     if claude_desktop:
         return Part(
             "Skills",
             OK,
-            f"for {clients}. Claude Desktop takes them as an upload: {zip_files}, "
-            "under Customize, Skills",
+            f"for {clients}. Claude Desktop takes them as an upload: the zip files "
+            f"in {folder}, under Customize, Skills",
         )
     return Part(
         "Skills",
         OK,
-        f"for {clients}. No Claude Desktop was found on this machine: {zip_files} "
-        "are for one that is installed later.",
+        f"for {clients}. {skills.NO_CLAUDE_DESKTOP.format(folder=folder)}",
     )
 
 
@@ -600,8 +595,7 @@ def next_step(blender: Path | None, parts: Sequence[Part]) -> str | None:
 
 def run(options: argparse.Namespace) -> int:
     home = Path.home()
-    app_folders = MAC_APP_FOLDERS if sys.platform == "darwin" else ()
-    claude_desktop = has_claude_desktop(home, sys.platform, app_folders)
+    claude_desktop = has_claude_desktop(home, sys.platform)
     files = client_files(home)
     parts = [modal_part(options.store_token)]
     blender_state, blender = blender_part(parts[0], home)
@@ -615,7 +609,7 @@ def run(options: argparse.Namespace) -> int:
             "Cursor",
             files["Cursor"],
             variables,
-            has_cursor(home, sys.platform, app_folders),
+            has_cursor(home, sys.platform),
         ),
         file_part(
             "Claude Desktop",
