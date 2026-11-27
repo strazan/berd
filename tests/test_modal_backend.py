@@ -45,6 +45,7 @@ from blendercloud.backends.modal_app import (
 from blendercloud.backends.modal_backend import (
     DEFAULT_MAX_COST,
     DEFAULT_MAX_WORKERS,
+    JOB_GPU,
     KEEP_DAYS_VARIABLE,
     MAX_COST_VARIABLE,
     MAX_WORKERS_VARIABLE,
@@ -54,6 +55,7 @@ from blendercloud.backends.modal_backend import (
     call_key,
     modal_backend,
 )
+from blendercloud.backends.modal_prices import GPU_SECOND
 from blendercloud.backends.modal_registers import APP_TAG
 from blendercloud.core.blender_lock import pinned_blenders, pinned_version
 from blendercloud.core.job import (
@@ -72,7 +74,7 @@ from blendercloud.core.job import (
 from blendercloud.core.local_storage import STAGING_DIRECTORY, LocalFolderStorage
 from blendercloud.core.modal_sign_in import NO_TOKEN
 from blendercloud.core.modal_storage import ModalVolumeStorage
-from blendercloud.core.snapshot import scene_key
+from blendercloud.core.snapshot import Manifest, PackedFile, manifest_key, scene_key
 from blendercloud.core.storage import ObjectNotFoundError, Storage, StoredObject
 
 SNAPSHOT_ID = "launch-20261127"
@@ -770,6 +772,92 @@ def test_gpu_whose_price_is_not_known_is_refused_because_its_cost_has_no_limit(
         on_modal.backend(storage, gpu="RTX-9090").check(job())
 
     assert on_modal.spawned == []
+
+
+def snapshot_that_renders_with(storage: Storage, engine: str) -> None:
+    manifest = Manifest(
+        snapshot_id=SNAPSHOT_ID,
+        created_at="2026-11-27T22:00:00+00:00",
+        blender_version=PINNED_BLENDER_VERSION,
+        source=None,
+        scene="Scene",
+        engine=engine,
+        frame_start=1,
+        frame_end=4,
+        frame_step=1,
+        frame_rate=24,
+        resolution=(16, 16),
+        size=5,
+        sha256="ab" * 32,
+        files=(PackedFile(path="scene.blend", size=5, sha256="cd" * 32),),
+        findings=(),
+    )
+    storage.put(manifest_key(SNAPSHOT_ID), manifest.to_json().encode())
+
+
+@pytest.mark.parametrize(
+    ("engine", "name"),
+    [
+        ("BLENDER_WORKBENCH", "Workbench"),
+        ("AN_ADDON_ENGINE", "AN_ADDON_ENGINE"),
+    ],
+)
+def test_gpu_is_refused_for_a_snapshot_of_an_engine_not_measured_on_a_gpu(
+    storage: LocalFolderStorage, on_modal: ModalStandIn, engine: str, name: str
+) -> None:
+    snapshot_that_renders_with(storage, engine)
+
+    with pytest.raises(CannotRunJobError) as refusal:
+        on_modal.backend(storage, gpu=GPU).check(job())
+
+    assert str(refusal.value) == (
+        f"The snapshot renders with {name}, and a job is given a GPU on Modal for "
+        "Cycles and EEVEE only: those two were measured there on a GPU, and no "
+        "other engine was run on one yet. Submit the snapshot without a GPU, and "
+        "it renders on CPU workers."
+    )
+    assert on_modal.spawned == []
+    assert list(storage.list("jobs/")) == []
+
+
+@pytest.mark.parametrize("engine", ["CYCLES", "BLENDER_EEVEE"])
+def test_gpu_is_taken_for_a_snapshot_that_renders_with_cycles_or_eevee(
+    storage: LocalFolderStorage, on_modal: ModalStandIn, engine: str
+) -> None:
+    snapshot_that_renders_with(storage, engine)
+
+    on_modal.backend(storage, gpu=GPU).check(job())
+
+
+def test_job_without_a_gpu_is_not_asked_which_engine_renders_it(
+    storage: LocalFolderStorage, backend: ModalBackend
+) -> None:
+    snapshot_that_renders_with(storage, "BLENDER_WORKBENCH")
+
+    backend.check(job())
+
+
+def test_submit_of_a_job_with_a_gpu_answers_with_the_gpu_and_the_status_says_it(
+    storage: LocalFolderStorage, on_modal: ModalStandIn
+) -> None:
+    snapshot_that_renders_with(storage, "CYCLES")
+    on_a_gpu = on_modal.backend(storage, gpu=GPU)
+
+    with_a_gpu = operations.submit(storage, on_a_gpu, SNAPSHOT_ID)
+    without = operations.submit(storage, on_modal.backend(storage), SNAPSHOT_ID)
+
+    assert (with_a_gpu["gpu"], without["gpu"]) == ("RTX-PRO-6000", None)
+    assert operations.status(storage, with_a_gpu["job_id"])["gpu"] == "RTX-PRO-6000"
+    assert operations.status(storage, without["job_id"])["gpu"] is None
+    assert [spawned[4] for spawned in on_modal.spawned] == ["RTX-PRO-6000", None]
+
+
+def test_modal_backend_of_a_storage_gets_the_one_gpu_a_job_was_measured_on() -> None:
+    renders = ModalVolumeStorage("renders")
+
+    assert modal_backend(renders, gpu=True).gpu == JOB_GPU == "RTX-PRO-6000"
+    assert modal_backend(renders).gpu is None
+    assert JOB_GPU in GPU_SECOND
 
 
 @pytest.mark.parametrize("limits", [{"max_workers": 0}, {"max_cost": 0}])

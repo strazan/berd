@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import version
 from pathlib import Path
@@ -19,7 +20,11 @@ from PIL import Image
 
 from blendercloud import cli, operations, workstation_blender
 from blendercloud.backends.job_process import closed_key, open_key
-from blendercloud.backends.local import BLENDER_VARIABLE, FFMPEG_VARIABLE
+from blendercloud.backends.local import (
+    BLENDER_VARIABLE,
+    FFMPEG_VARIABLE,
+    NO_GPU_TO_GIVE_HERE,
+)
 from blendercloud.backends.modal_app import SOURCE_TAG, VERSION_TAG, stamp
 from blendercloud.cli import main
 from blendercloud.core.job import (
@@ -141,7 +146,7 @@ def store_job(storage: Storage, frames: tuple[int, ...] = ()) -> None:
 
 
 def progress(status: dict[str, Any]) -> dict[str, Any]:
-    beside = (*TIMES, "rendered_on", "estimated_seconds", "estimated_cost")
+    beside = (*TIMES, "rendered_on", "estimated_seconds", "estimated_cost", "gpu")
     return {name: value for name, value in status.items() if name not in beside}
 
 
@@ -522,6 +527,7 @@ def test_open_scene_goes_from_snapshot_to_a_playable_video_through_the_verbs(
         "frame_rate": 24 / 1.001,
         "max_workers": 1,
         "max_cost": None,
+        "gpu": None,
     }
     assert seen[0]["state"] == "rendering"
     assert progress(seen[-1]) == {
@@ -810,8 +816,10 @@ def test_limits_of_submit_go_to_the_backend_that_renders_the_job(
     wait = ["--start-minutes", "0.5"]
     assert main(["submit", SNAPSHOT_ID, *limits, *wait]) == 0
     assert main(["submit", SNAPSHOT_ID]) == 0
+    assert main(["submit", SNAPSHOT_ID, "--gpu"]) == 0
 
-    assert asked == [(None, None, 8, 2.5, 7, 0.5), (None,) * 6]
+    without_a_gpu, with_a_gpu = (*(None,) * 6, False), (*(None,) * 6, True)
+    assert asked == [(None, None, 8, 2.5, 7, 0.5, False), without_a_gpu, with_a_gpu]
 
 
 def test_storage_option_names_another_folder_than_the_variable(
@@ -877,6 +885,30 @@ def test_submit_without_blender_or_ffmpeg_exits_1_and_starts_no_job(
     assert (exit_status, out) == (1, "")
     assert error.startswith("bcloud submit: " + message.replace("MISSING", missing))
     assert storage.list("jobs/") == []
+
+
+def test_submit_with_a_gpu_of_a_job_that_would_render_here_exits_1_and_starts_no_job(
+    storage: Storage, bcloud: Bcloud, blender_version: str
+) -> None:
+    store_snapshot(storage, blender_version)
+
+    exit_status, out, error = bcloud("submit", SNAPSHOT_ID, "--gpu")
+
+    assert (exit_status, out) == (1, "")
+    assert error == f"bcloud submit: {NO_GPU_TO_GIVE_HERE}\n"
+    assert error.count("\n") == 1
+    assert storage.list("jobs/") == []
+
+
+def test_status_prints_the_gpu_of_a_job_that_has_one_and_null_for_one_without(
+    storage: Storage, bcloud: Bcloud
+) -> None:
+    storage.put(spec_key(JOB_ID), replace(SPEC, gpu="RTX-PRO-6000").to_json().encode())
+    with_a_gpu = json.loads(bcloud("status", JOB_ID)[1])
+    store_job(storage)
+    without = json.loads(bcloud("status", JOB_ID)[1])
+
+    assert (with_a_gpu["gpu"], without["gpu"]) == ("RTX-PRO-6000", None)
 
 
 def test_submit_without_a_blender_setting_takes_the_blender_that_bcloud_installed(
