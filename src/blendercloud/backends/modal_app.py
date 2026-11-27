@@ -93,13 +93,17 @@ def with_the_package(image: modal.Image) -> modal.Image:
     )
 
 
-def worker_image(blender: PinnedBlender) -> modal.Image:
-    return with_the_package(
+def blender_image(blender: PinnedBlender) -> modal.Image:
+    return (
         modal.Image.debian_slim(python_version=PYTHON_VERSION)
         .apt_install(*DOWNLOAD_TOOLS, *BLENDER_LIBRARIES)
         .run_commands(fetch_blender(blender), f"mkdir -p {KERNEL_CACHE}")
         .env({"OPTIX_CACHE_PATH": f"{KERNEL_CACHE}/optix"})
     )
+
+
+def worker_image(blender: PinnedBlender) -> modal.Image:
+    return with_the_package(blender_image(blender))
 
 
 def job_image() -> modal.Image:
