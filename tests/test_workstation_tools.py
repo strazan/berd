@@ -32,6 +32,7 @@ from blendercloud.workstation_blender import (
     use_workstation,
 )
 
+pytestmark = pytest.mark.usefixtures("machine_has_a_modal_token")
 NO_WAIT = 0.05
 LONG = 20.0
 
@@ -311,6 +312,25 @@ def test_start_without_a_modal_token_says_how_the_tools_get_one(
         workstation_tools.start()
 
     assert str(failure.value) == NO_TOKEN
+
+
+@pytest.mark.parametrize("tool", ["start_workstation", "stop_workstation"])
+def test_tool_without_a_modal_token_makes_no_name_and_says_the_one_line_of_the_token(
+    modal_here: Modal,
+    machine_name_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+) -> None:
+    monkeypatch.setattr(workstation, "token_found", lambda: False)
+
+    with pytest.raises(ToolError) as failure:
+        asyncio.run(mcp_server.server.call_tool(tool, {}))
+
+    assert str(failure.value) == f"Error executing tool {tool}: {NO_TOKEN}"
+    assert (modal_here.ups, modal_here.downs) == ([], [])
+    assert not machine_name_file.exists()
+    assert not machine_name_file.parent.exists()
+    assert workstation_tools.UNDER_WAY.starts == {}
 
 
 def test_stop_stops_the_workstation_and_the_tools_use_the_blender_of_the_machine_again(

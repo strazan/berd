@@ -215,7 +215,9 @@ def answer_of_command(step: Step, capsys: pytest.CaptureFixture[str]) -> dict[st
 
 
 @pytest.fixture
-def finished_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def finished_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, machine_has_a_modal_token: None
+) -> None:
     storage = LocalFolderStorage(tmp_path / "storage")
     storage.put(manifest_key(SNAPSHOT_ID), MANIFEST.to_json().encode())
     storage.put(spec_key(JOB_ID), SPEC.to_json().encode())
@@ -287,6 +289,7 @@ def test_every_command_line_in_the_skill_is_one_bcloud_understands() -> None:
     assert {step.command for step in steps() if step.command} <= set(commands)
 
 
+@pytest.mark.usefixtures("machine_has_a_modal_token")
 def test_command_of_a_step_does_the_work_of_its_tool(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
