@@ -31,7 +31,16 @@ RENDER_SCRIPT = Path(blender_scripts.__file__).with_name("render_frames.py")
 FRAME_MARKER = "blendercloud-frame "
 LOG_TAIL_LINES = 20
 
+JOB_READ = "the job is read from storage"
+SCENE_FETCHED = "the scene is fetched"
+BLENDER_STARTS = "Blender starts"
+FIRST_FRAME_STORED = "the first frame is stored"
+
 OnFrame = Callable[[int, Path, str | None, Sequence[Device]], None]
+
+
+def tell_nobody(what: str) -> None:
+    pass
 
 
 class RenderError(Exception):
@@ -45,6 +54,7 @@ def render_chunk(
     *,
     blender: Path | str = "blender",
     on_frame: Callable[[int], object] = lambda frame: None,
+    tell: Callable[[str], object] = tell_nobody,
 ) -> list[int]:
     spec = JobSpec.from_json(storage.get(spec_key(job_id)))
     if not (
@@ -57,6 +67,7 @@ def render_chunk(
             f"the job's frames {spec.frame_start} to {spec.frame_end}"
         )
     keys = [stored.key for stored in storage.list(job_prefix(job_id))]
+    tell(JOB_READ)
     if cancel_key(job_id) in keys:
         raise JobError(
             f"Job {job_id} is cancelled, and a cancelled job renders no frames"
@@ -77,9 +88,13 @@ def render_chunk(
         store_frame(storage, job_id, frame, image, incoming)
         stored.append(frame)
         on_frame(frame)
+        if len(stored) == 1:
+            tell(FIRST_FRAME_STORED)
 
     with tempfile.TemporaryDirectory() as directory:
         scene = fetch_snapshot(storage, spec.snapshot_id, Path(directory) / "snapshot")
+        tell(SCENE_FETCHED)
+        tell(BLENDER_STARTS)
         run_blender(
             [
                 str(blender),
