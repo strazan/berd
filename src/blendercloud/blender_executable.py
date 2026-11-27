@@ -280,9 +280,9 @@ def run_install(options: argparse.Namespace) -> int:
     return 0
 
 
-def add_command(commands: Any) -> None:
+def add_command(commands: Any) -> Any:
     blender = commands.add_parser(
-        "blender", help="install the Blender that bcloud is pinned to"
+        "blender", help="install the Blender that bcloud is pinned to, and its add-on"
     )
     blender_commands = blender.add_subparsers(metavar="command", required=True)
     blender_commands.add_parser(
@@ -295,3 +295,4 @@ def add_command(commands: Any) -> None:
             "Does nothing when that Blender is already there."
         ),
     ).set_defaults(run=run_install)
+    return blender_commands

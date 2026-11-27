@@ -477,6 +477,11 @@ def on_a_display(blender: Path) -> list[str | Path]:
 
 
 @pytest.fixture(scope="session")
+def blender_with_a_window(blender: Path) -> list[str | Path]:
+    return on_a_display(blender)
+
+
+@pytest.fixture(scope="session")
 def windowed_blender(
     blender: Path, tmp_path_factory: pytest.TempPathFactory
 ) -> Iterator[LiveBlender]:

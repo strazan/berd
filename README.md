@@ -40,7 +40,7 @@ Every command prints one JSON object and exits 0. When it cannot do its work it 
 | `--output FILE` | `preview` | `blendercloud-previews/<job id>_frame_0001.jpg` in the temporary directory | Where the JPEG is written |
 | `--expires-in MINUTES` | `video` | 60 | How long the link stays valid. A link into a storage folder is a `file://` address and does not expire |
 
-`bcloud snapshot` talks to the Blender that `look` talks to: it must be open with the MCP add-on enabled, on the port in `BLENDER_MCP_PORT` (default 9876). When the pre-flight check finds an error, the command prints every finding, saves nothing and exits 1.
+`bcloud snapshot` talks to the Blender that `look` talks to: it must be open with an MCP add-on enabled, on the port in `BLENDER_MCP_PORT` (default 9876). [`bcloud blender addon`](#the-add-on-of-bcloud) puts the add-on of `bcloud` into Blender. When the pre-flight check finds an error, the command prints every finding, saves nothing and exits 1.
 
 `bcloud submit` refuses a job that cannot finish, before anything is written or started:
 
@@ -162,6 +162,25 @@ bcloud blender install
 - **It starts the Blender it installed** with `--version`. When that Blender does not start, the command exits 1 with what Blender said. On Linux it then names the system libraries Blender loads and the `apt-get` line that installs them on Debian and Ubuntu. That line needs root, which the command never asks for. Blender stays installed, and a second run checks it again.
 - **macOS.** The build is a disk image. The command mounts it with `hdiutil`, without showing it in Finder, copies `Blender.app` out with `ditto` and detaches it. Both tools are part of macOS. This path has not run on a Mac yet: the tests run it against stand-ins for the two tools.
 - **Not installed:** ffmpeg, and a Blender for Windows.
+
+### The add-on of `bcloud`
+
+`look`, `run_python` and `bcloud snapshot` reach the Blender that is open through an add-on that listens on a port of the machine. `bcloud` brings one of its own:
+
+```bash
+bcloud blender addon
+```
+
+- **What it does.** It installs the add-on `blendercloud` in Blender and switches it on, through Blender's own command for extensions (`blender --command extension install-file`). The add-on is three files of the package: a manifest and two scripts. Nothing is downloaded.
+- **Which Blender.** The one `--blender` names, or else the one `bcloud` renders with: `BLENDERCLOUD_BLENDER`, then the Blender that `bcloud blender install` installed, then `blender` on `PATH`. Blender keeps add-ons per user and per version, in its own settings folder, so every Blender of that version on the machine has it afterwards.
+- **What the add-on does.** A Blender with a window listens on `127.0.0.1`, on the port in `BLENDER_MCP_PORT` (default 9876), from its start. It runs the Python that `bcloud` sends there and answers with the result, in the format of the MCP add-on of Blender Lab. It needs no online access in Blender's preferences, since it reaches nothing outside the machine. A Blender in the background, such as the one that renders a job, does not listen.
+- **A port that is taken.** When another Blender, or another MCP add-on in the same Blender, holds the port, the add-on says so once in Blender's console and tries again every two seconds. `bcloud` works with whichever add-on answers on the port.
+- **What it prints.** One JSON object: `blender` (the executable), `addon` (the folder the add-on is in) and `changed`. It then exits 0. When Blender does not take the add-on, the command exits 1 with what Blender said.
+- **A second run does nothing**, and prints `changed` as `false`. The command starts Blender in the background to ask which add-ons it has, about a second, and installs only when the add-on is missing, switched off, or not the one this `bcloud` ships. So after an update of `bcloud`, the same command updates the add-on.
+- **A Blender that is open** while the command runs has the add-on from its next start.
+- **Switching it off.** In Blender, under Preferences, Add-ons, as any add-on. The port closes at once.
+- **Whoever can connect to the port runs Python as the user.** That is every program of this machine, and no other machine: the port is open on `127.0.0.1` only. The MCP add-ons of Blender Lab and of `mcp-for-blender` work the same way. A request has to start with the JSON itself, which a web page cannot send: a browser puts the lines of HTTP first.
+- **Licence.** Blender refuses an extension whose manifest names no licence. The manifest names GPL-3.0-or-later, the licence of Blender, whose Python API the two scripts import.
 
 ## Preview page
 
