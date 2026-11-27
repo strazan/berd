@@ -41,36 +41,42 @@ Mode `viewport`:
 Mode `render`:
 
 - **Settings.** Everything under the scene's render settings, its Cycles settings and the Cycles preferences is put back, including what Blender changes on its own when the output format changes. One exception: an output color space that was never set cannot be unset again and keeps the default Blender gives it.
-- **Device.** A GPU that is enabled in the Cycles preferences is used as configured. When the preferences select no device, the first of OptiX, CUDA and Metal with an enabled GPU is selected for this render only. Otherwise the render runs on the CPU.
+- **Device.** A GPU that is enabled in the Cycles preferences is used as configured. When the preferences select no device, the first of OptiX, CUDA and Metal with an enabled GPU is selected for this render only. Otherwise the render runs on the CPU. On Metal the look renders without hardware ray tracing (MetalRT), whatever the preferences say: see [The first render on a GPU](#the-first-render-on-a-gpu).
 - **A GPU that has not compiled the kernels of the scene yet.** The look renders on the CPU, and a second Blender compiles them in the background. See [The first render on a GPU](#the-first-render-on-a-gpu).
 - **Engine.** Always Cycles, also for a scene set to another engine.
 
 ### The first render on a GPU
 
-The first time Cycles renders on a GPU, it compiles its kernels, and Blender answers nothing meanwhile. It compiles again the first time a scene has a feature that needs other kernels. Measured on an Apple M5 Max with Metal: about 160 seconds for the first render, 157 for the first with motion blur, 59 for the first with an ambient occlusion node. An AI client gives up on a tool call after about one minute, so `look` waits for none of it:
+The first time Cycles renders on a GPU, it compiles its kernels, and Blender answers nothing meanwhile. It compiles again the first time a scene needs kernels it has not compiled. Measured on an Apple M5 Max with Metal, without MetalRT: about 160 seconds for the first render, 49 for the first with an ambient occlusion node, 64 for the first with caustics. An AI client gives up on a tool call after about one minute, so `look` waits for none of it:
 
 - **Until the GPU has rendered with the kernels the open scene needs, a look renders on the CPU.** The first such look also starts a second Blender in the background, which renders 32-pixel images on the GPU and so compiles the kernels.
 - **Once those renders have succeeded, looks use the GPU.** Cycles keeps the compiled kernels on disk, so this holds after Blender is restarted.
-- **The second Blender** is the same executable, started with `--background --factory-startup` and given the Cycles preferences of the first. It has a scene of its own and changes nothing in the first: no setting, no file, not the latest image. It goes on when the first Blender is closed, and ends itself after an hour at the latest.
+- **The second Blender** is the same executable, started with `--background --factory-startup` and given the Cycles preferences the look renders with. It has a scene of its own and changes nothing in the first: no setting, no file, not the latest image. It goes on when the first Blender is closed, and ends itself after an hour at the latest.
+- **On Metal a look renders without hardware ray tracing.** It switches MetalRT off for its render and puts the preference back afterwards. The reason is what the open Blender can take over from the second one:
+  - Without MetalRT, Cycles keeps every kernel it compiles as a file. The open Blender reads the files the second Blender wrote. On the M5 Max its first look on Metal then took about a second.
+  - With MetalRT, Cycles keeps seven kernels out of its files and leaves them to a cache of macOS. What the second Blender compiled of those did not reach the Blender that was already open: its first look on Metal compiled them again and took 19 to 65 seconds, however long it waited before.
+  - The image is the same. A heavy scene may render slower than with MetalRT; how much is not measured. Final renders are not affected: a job renders with the preferences as they are.
 
-These features need other kernels:
+These features of a file count, on Metal and on OptiX:
 
-| Feature | The file has it when | Metal | OptiX |
-| --- | --- | --- | --- |
-| `motion_blur` | Motion blur is on in the render settings and in a view layer | Yes | Yes |
-| `ray_tracing` | A material, a world, a light or a node group has an Ambient Occlusion, Bevel or Raycast node | Yes | Yes |
-| `caustics` | A light or the world casts shadow caustics, one object casts them and one receives them | Yes | Yes |
-| `thick_hair`, `ribbon_hair` | There are hair curves or hair particles. Thick: the curve shape of the scene is not Rounded Ribbons, or there are hair curves, which Cycles renders thick when they are of the poly type. Ribbons: the curve shape is Rounded Ribbons | No | Yes |
-| `point_clouds` | There is a point cloud | No | Yes |
+| Feature | The file has it when |
+| --- | --- |
+| `motion_blur` | Motion blur is on in the render settings and in a view layer |
+| `ray_tracing` | A material, a world, a light or a node group has an Ambient Occlusion, Bevel or Raycast node |
+| `caustics` | A light or the world casts shadow caustics, one object casts them and one receives them |
+| `thick_hair`, `ribbon_hair` | There are hair curves or hair particles. Thick: the curve shape of the scene is not Rounded Ribbons, or there are hair curves, which Cycles renders thick when they are of the poly type. Ribbons: the curve shape is Rounded Ribbons |
+| `point_clouds` | There is a point cloud |
 
+- **Which of them compile.** By the source of Cycles, OptiX compiles for each of them. Metal without MetalRT compiles for `ray_tracing` and `caustics` only. The others count on Metal all the same, so that no look takes the GPU for a kind of scene the second Blender has not rendered; where nothing compiles, that render takes about a second.
 - **A feature counts when the file has it, used or not.** A node that is linked to nothing counts, and so does a hair object that is hidden. So a look never takes the GPU for kernels it has not seen compiled, and sometimes waits for kernels the render does not use.
 - **Every combination is rendered.** For the features of the open scene, the second Blender renders a scene with each combination of them, the smallest first: four renders for motion blur with an occlusion node. A look takes the GPU once all of them have succeeded. A combination that has succeeded before is not rendered again.
 - **What is known about a GPU** is kept in `blendercloud/gpu-warm-up/` under `XDG_CACHE_HOME`, or under `~/.cache` when that is not set. Cycles keeps its kernels under the same folder, in `cycles/kernels/`. There is one JSON file per GPU setup and combination of features, with the `features`, a `state` of `warming`, `ready` or `failed`, the `seconds` its render took and the `error` of one that failed.
-- **A warm-up counts for one setup:** one build of Blender, one version of the system and of the NVIDIA driver, and one state of the Cycles preferences and their devices. When any of them changes, looks render on the CPU until a second Blender has rendered again. With the kernels still on disk that takes seconds.
+- **A warm-up counts for one setup:** one build of Blender, one version of the system and of the NVIDIA driver, and one state of the Cycles preferences and their devices, with MetalRT off on Metal. When any of them changes, looks render on the CPU until a second Blender has rendered again. With the kernels still on disk that takes seconds.
 - **A warm-up that failed or was cut off** is started again by the first look that comes 15 minutes later. Until one succeeds, looks stay on the CPU.
 - **Other GPU backends.** CUDA and HIP ship their kernels compiled. For them and for oneAPI only the first render is warmed up.
+- **One slower look remains on a Mac.** The first look on Metal after the very first warm-up loads all the kernel files at once. That took 10 seconds on the M5 Max, once.
 
-Not covered, so compiled inside the look: OSL shaders; with OptiX, hair and point clouds that geometry nodes make; with Metal, a scene with more than 16 million instances. What OptiX compiles is taken from the source of Cycles and has not been run on a GPU.
+Not covered, so compiled inside the look: OSL shaders; with OptiX, hair and point clouds that geometry nodes make. What OptiX compiles is taken from the source of Cycles and has not been run on a GPU.
 
 ### How it reaches Blender
 

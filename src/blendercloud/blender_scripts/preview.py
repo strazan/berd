@@ -63,14 +63,14 @@ def render_preview(
     render, image, cycles = scene.render, scene.render.image_settings, scene.cycles
     preferences = bpy.context.preferences.addons["cycles"].preferences
     device = pick_device(preferences)
-    if warm_up_script and device != "CPU":
-        warm_device = runpy.run_path(warm_up_script)["warm_device"]
-        device = warm_device(scene, preferences, device)
     saved = snapshot(render) + snapshot(cycles) + snapshot(preferences)
     target = Path(path or DEFAULT_PATH)
     partial = target.with_name(f".{target.name}.{os.getpid()}.part")
     started = time.perf_counter()
     try:
+        if warm_up_script and device != "CPU":
+            warm_device = runpy.run_path(warm_up_script)["warm_device"]
+            device = warm_device(scene, preferences, device)
         if device not in {"CPU", preferences.compute_device_type}:
             preferences.compute_device_type = device
         render.engine = "CYCLES"
