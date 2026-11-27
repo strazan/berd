@@ -651,7 +651,7 @@ def a_job_that_is_done(storage: ModalVolumeStorage) -> None:
             LIST,
             f"the objects under 'jobs/{JOB_ID}/frames/' were listed in",
         ),
-        (["cancel"], READ, f"{spec_key(JOB_ID)!r} was read from"),
+        (["cancel"], LIST, f"the objects under 'jobs/{JOB_ID}/' were listed in"),
     ],
 )
 def test_command_whose_storage_modal_never_answers_fails_with_one_line(
@@ -685,7 +685,7 @@ def test_command_whose_storage_modal_never_answers_fails_with_one_line(
             "the address of a link was looked up for",
         ),
         ("fetch_preview_frame", READ, f"{spec_key(JOB_ID)!r} was read from"),
-        ("cancel_job", READ, f"{spec_key(JOB_ID)!r} was read from"),
+        ("cancel_job", LIST, f"the objects under 'jobs/{JOB_ID}/' were listed in"),
     ],
 )
 def test_tool_whose_storage_modal_never_answers_fails_with_one_line(

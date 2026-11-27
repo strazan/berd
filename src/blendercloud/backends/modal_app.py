@@ -1,5 +1,6 @@
 import hashlib
 import os
+import re
 import shlex
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -12,7 +13,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import modal
-from modal.exception import InputCancellation
+from modal.exception import InputCancellation, InvalidError
 
 from blendercloud.backends import job_process
 from blendercloud.backends.chunk_calls import ChunkCall, results_of
@@ -75,6 +76,7 @@ VERSION_TAG = "blendercloud-version"
 BLENDERS_TAG = "blender-versions"
 SOURCE_TAG = "blendercloud-source"
 DEPLOY_STRATEGY = "recreate"
+SCHEDULE_LIMIT = re.compile(r"reached limit of (\d+) scheduled functions")
 PACKAGE_FOLDER = Path(__file__).resolve().parent.parent
 SOURCE_SUFFIXES = (".py", ".toml")
 FINGERPRINT_LENGTH = 16
@@ -554,10 +556,33 @@ def no_checkout_for_git() -> Iterator[None]:
                 os.environ[GIT_FOLDER] = before
 
 
+class ScheduleLimitError(InvalidError):
+    pass
+
+
+def no_room_for_a_schedule(name: str, refusal: Exception) -> ScheduleLimitError | None:
+    limit = SCHEDULE_LIMIT.search(str(refusal))
+    if limit is None:
+        return None
+    return ScheduleLimitError(
+        f"The Modal workspace may have {limit[1]} functions with a schedule over all "
+        f"its apps, and with the app {name} it would have more, so the app was not "
+        "deployed. Stop an app that is not needed (`modal app list`, then `modal app "
+        "stop <app>`), or move the workspace to a plan that allows more. Modal "
+        f"said: {str(refusal).splitlines()[0]}"
+    )
+
+
 def deploy(name: str = APP_NAME) -> dict[str, Any]:
     stamped = stamp()
     with no_checkout_for_git():
-        app.deploy(name=name, strategy=DEPLOY_STRATEGY)
+        try:
+            app.deploy(name=name, strategy=DEPLOY_STRATEGY)
+        except InvalidError as refusal:
+            no_room = no_room_for_a_schedule(name, refusal)
+            if no_room is None:
+                raise
+            raise no_room from refusal
     app.set_tags(stamped)
     return {
         "app": name,
