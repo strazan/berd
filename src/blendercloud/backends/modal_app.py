@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import os
 import shlex
@@ -54,6 +55,10 @@ PACKAGE = "blendercloud"
 APP_NAME = LINKS_APP
 VERSION_TAG = "blendercloud-version"
 BLENDERS_TAG = "blender-versions"
+SOURCE_TAG = "blendercloud-source"
+PACKAGE_FOLDER = Path(__file__).resolve().parent.parent
+SOURCE_SUFFIXES = (".py", ".toml")
+FINGERPRINT_LENGTH = 16
 JOB_PROCESS = "run_job"
 SWEEP = "sweep"
 GIT_FOLDER = "GIT_DIR"
@@ -358,10 +363,27 @@ def sweep(register: str = REGISTER) -> dict[str, list[str]]:
     return sweep_jobs(register_named(register))
 
 
+def source_fingerprint(package: Path = PACKAGE_FOLDER) -> str:
+    built_from = hashlib.sha256()
+    files = (
+        path
+        for path in package.rglob("*")
+        if path.suffix in SOURCE_SUFFIXES and "__pycache__" not in path.parts
+    )
+    for path in sorted(files, key=lambda path: path.relative_to(package).as_posix()):
+        content = path.read_bytes()
+        name = path.relative_to(package).as_posix()
+        built_from.update(f"{name}\0{len(content)}\0".encode() + content)
+    for name in REQUIREMENTS:
+        built_from.update(f"{name}=={version(name)}\0".encode())
+    return built_from.hexdigest()[:FINGERPRINT_LENGTH]
+
+
 def stamp() -> dict[str, str]:
     return {
         VERSION_TAG: version(PACKAGE).partition("+")[0],
         BLENDERS_TAG: "_".join(sorted(CHUNK_TASKS)),
+        SOURCE_TAG: source_fingerprint(),
     }
 
 
