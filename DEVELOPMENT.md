@@ -241,6 +241,8 @@ bcloud deploy
 }
 ```
 
+`links` is the address Modal gives the function that serves [the links](#links-to-objects-in-a-modal-volume). In the default environment of a workspace it starts with the name of the workspace. In another environment the name of the environment follows it: `https://<workspace>-<environment>--blendercloud-links.us-east.modal.run`, as a deploy into an environment named `owed-bf0d` printed on 27 Nov 2026.
+
 The first deploy builds the images on Modal, which took 45 s when it was tried. After that a deploy takes about 2 s and replaces the app. A deployed app runs nothing until a job is submitted, except [the sweep](#the-sweep), a few seconds every five minutes, which costs about a cent a day, and [the expiry](#expiry-of-old-jobs) once a day. It works the same from a checkout and from an installed `bcloud`.
 
 - **The app takes one of the scheduled functions a workspace may have.** Modal limits how many functions with a schedule a workspace has deployed, over all its apps and environments: 5 on Modal's free plan, the plan this was built on, as Modal's refusal said on 27 November 2026. The app has one, the sweep, so five apps are the most there, and fewer when the workspace has other scheduled functions. Modal refuses a deploy over the limit with `Deployment failed: reached limit of 5 scheduled functions (# already deployed => 4, # in this app => 2). Please upgrade your workspace plan and re-deploy: https://modal.com/settings/<workspace>/plans`. That refusal was seen when the app still had two scheduled functions, the sweep and the expiry.
@@ -585,6 +587,8 @@ A job whose storage is a Modal Volume renders on Modal as well: see [the Modal b
 ```
 https://<workspace>--blendercloud-links.us-east.modal.run/<volume>/<key>?expires=<time>&signature=<signature>
 ```
+
+That is the address in the default environment of a workspace. In another environment the link starts with `https://<workspace>-<environment>--blendercloud-links.us-east.modal.run`. Nothing in `bcloud` builds the address: `link` asks Modal for the address of the function, so a link is right in either.
 
 | What a link does | How |
 | --- | --- |
