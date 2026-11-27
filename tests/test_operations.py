@@ -991,6 +991,24 @@ def test_video_link_lasts_an_hour_unless_told_otherwise(storage: Storage) -> Non
     assert timedelta(minutes=59) < lifetime <= timedelta(hours=1)
 
 
+def test_video_of_a_cancelled_job_is_refused_also_when_a_video_is_in_storage(
+    tmp_path: Path,
+) -> None:
+    storage = RecordsLinks(tmp_path / "storage")
+    store_job(storage, frames=SPEC.frames)
+    storage.put(video_key(JOB_ID), b"video")
+    storage.put(cancel_key(JOB_ID), b"")
+
+    with pytest.raises(OperationError) as refused:
+        operations.fetch_video(storage, JOB_ID)
+
+    assert str(refused.value) == (
+        f"Job {JOB_ID} has no video: it was cancelled after 8 of 8 frames."
+    )
+    assert storage.asked == []
+    assert operations.status(storage, JOB_ID)["state"] == "cancelled"
+
+
 @pytest.mark.parametrize(
     ("frames", "marker", "message"),
     [

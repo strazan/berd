@@ -737,6 +737,43 @@ def test_video_of_a_job_that_is_still_rendering_exits_1_and_says_how_far_it_is(
     )
 
 
+def test_video_of_a_cancelled_job_exits_1_also_when_a_video_is_in_storage(
+    storage: Storage, bcloud: Bcloud
+) -> None:
+    store_job(storage, frames=tuple(SPEC.frames))
+    storage.put(video_key(JOB_ID), b"video")
+    storage.put(cancel_key(JOB_ID), b"")
+
+    assert bcloud("video", JOB_ID) == (
+        1,
+        "",
+        f"bcloud video: Job {JOB_ID} has no video: "
+        "it was cancelled after 8 of 8 frames.\n",
+    )
+    assert json.loads(bcloud("status", JOB_ID)[1])["state"] == "cancelled"
+
+
+def test_cancel_of_a_done_job_prints_it_as_done_and_marks_nothing(
+    storage: Storage, bcloud: Bcloud
+) -> None:
+    store_job(storage, frames=tuple(SPEC.frames))
+    storage.put(open_key(JOB_ID), b"")
+    storage.put(video_key(JOB_ID), b"video")
+    before = keys(storage, JOB_ID)
+
+    exit_status, out, _ = bcloud("cancel", JOB_ID)
+
+    assert exit_status == 0
+    assert progress(json.loads(out)) == {
+        "job_id": JOB_ID,
+        "state": "done",
+        "frames_done": 8,
+        "frames_total": 8,
+        "last_error": None,
+    }
+    assert keys(storage, JOB_ID) == before
+
+
 def test_cancel_marks_the_job_as_cancelled_and_prints_its_state(
     storage: Storage, bcloud: Bcloud
 ) -> None:

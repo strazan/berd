@@ -119,9 +119,16 @@ def open_job(storage: Storage, job: JobSpec) -> str:
     return job_id
 
 
+def has_its_video(storage: Storage, job_id: str) -> bool:
+    key = video_key(job_id)
+    return any(stored.key == key for stored in storage.list(key))
+
+
 def cancel_job(storage: Storage, job_id: str) -> None:
     storage.get(spec_key(job_id))
     if content(storage, open_key(job_id)) is None:
+        return
+    if has_its_video(storage, job_id) and not is_cancelled(storage, job_id):
         return
     claim(storage, job_id, CANCEL)
     mark_if_cancelled(storage, job_id)

@@ -609,6 +609,20 @@ def test_cancel_leaves_a_job_that_already_has_its_result_alone(
     assert closed_key(job_id) not in keys_of(storage, job_id)
 
 
+def test_cancel_of_a_done_job_returns_it_as_done_and_asks_nothing_of_modal(
+    storage: LocalFolderStorage, on_modal: ModalStandIn, backend: ModalBackend
+) -> None:
+    job_id = backend.submit(job())
+    storage.put(video_key(job_id), b"video")
+    before = keys_of(storage, job_id)
+
+    cancelled = operations.cancel(backend, job_id)
+
+    assert cancelled["state"] == "done"
+    assert on_modal.cancelled == []
+    assert keys_of(storage, job_id) == before
+
+
 def test_cancel_that_modal_refuses_says_so_and_stops_the_call_when_tried_again(
     storage: LocalFolderStorage, on_modal: ModalStandIn, backend: ModalBackend
 ) -> None:
