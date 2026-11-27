@@ -13,6 +13,8 @@ from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import Any
 
+from blendercloud.ai_clients import has_claude_desktop
+
 SKILL_FILE = "SKILL.md"
 CLAUDE_CODE_RULE = ".md"
 CURSOR_RULE = ".mdc"
@@ -27,6 +29,10 @@ REPLACED = "Replaced"
 UNCHANGED = "Unchanged"
 KEPT = "Kept"
 WRITES = (WROTE, UPDATED, REPLACED)
+NO_CLAUDE_DESKTOP = (
+    "No Claude Desktop was found on this machine: the zip files in {folder} are "
+    "for one that is installed later."
+)
 
 
 def shipped() -> Traversable:
@@ -192,10 +198,13 @@ def run(options: argparse.Namespace) -> int:
             "Cursor reads rules from a project folder only. For the fast-preview "
             "rule in a project: bcloud skills --project FOLDER"
         )
-    say(
-        "Claude Desktop reads no folder. Upload the zip files in "
-        f"{home / ZIP_FOLDER} under Customize, Skills."
-    )
+    if has_claude_desktop(home, sys.platform):
+        say(
+            "Claude Desktop reads no folder. Upload the zip files in "
+            f"{home / ZIP_FOLDER} under Customize, Skills."
+        )
+    else:
+        say(NO_CLAUDE_DESKTOP.format(folder=home / ZIP_FOLDER))
     if kept:
         files_kept = "1 file was" if kept == 1 else f"{kept} files were"
         print(
