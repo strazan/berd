@@ -58,6 +58,7 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
    | --- | --- | --- |
    | Start a Blender on Modal, here with a scene file | `start_workstation`, with `scene` | `bcloud up --scene FILE`, which prints the name of the workstation as `workstation` |
    | See the scene, change it | `look`, `run_python` | None |
+   | Make the first job a short one | `run_python`, with the code below | None: a job renders the frames and the size the scene file has |
    | Save a snapshot of the scene | `save_snapshot` | `BLENDERCLOUD_WORKSTATION=<name> bcloud snapshot`, with that name |
    | Stop the workstation, which a job does not need | `stop_workstation` | `bcloud down` |
    | Start the job | `submit_render` | `bcloud submit <snapshot id>` |
@@ -65,6 +66,17 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
    | Look at a frame | `fetch_preview_frame` | `bcloud preview <job id>` |
    | Get the link to the video | `fetch_video` | `bcloud video <job id>` |
 
+   - **Keep the first job short.** A job renders every frame of the scene at its full size, and on Modal it renders on CPUs. The scene Blender starts with has 250 frames at 1920 by 1080 and renders with EEVEE: on 4 cores of the worker image, not on Modal itself, a frame of it took 14 to 24 seconds, which makes the whole job about $1.00 to $1.70 as a job counts its cost, so the limit of $1 can stop it. This code, given to `run_python` before the snapshot, leaves one second of video at half the size:
+
+     ```python
+     import bpy
+
+     scene = bpy.context.scene
+     scene.frame_end = scene.frame_start + 23
+     scene.render.resolution_percentage = 50
+     ```
+
+     No command changes a scene, so from a shell the job is as long as the scene file is. `estimated_cost` in the status of a job says, after its first three frames, what the whole job costs.
    - Without a scene file, `start_workstation` and `bcloud up` show the scene Blender starts with, and `run_python` builds a scene from there.
    - [The render-flow skill](agent/README.md#render-flow), which step 2 installed, says for each step what to read in the answer, what to tell the user and what to do when it fails.
    - The steps in detail: [Workstation on Modal](#workstation-on-modal), [Rendering a scene](#rendering-a-scene) and [As MCP tools](#as-mcp-tools).
