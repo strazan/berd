@@ -1,6 +1,8 @@
 import os
 import subprocess
 import sys
+import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import modal
@@ -11,8 +13,13 @@ THIS_FILE = Path(__file__).relative_to(REPOSITORY).as_posix()
 SIGNS_IN = f"{THIS_FILE}::test_modal_token_of_the_environment_signs_in"
 SEES_NO_TOKEN = f"{THIS_FILE}::test_test_without_the_marker_sees_no_modal_token"
 TOKEN_VARIABLES = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
+TAKES_TOO_LONG = f"{THIS_FILE}::test_modal_test_takes_as_long_as_it_is_told_to"
+SETUP_TAKES_TOO_LONG = f"{THIS_FILE}::test_setup_of_a_modal_test_takes_as_long_as_told"
 NOT_RUN = "NOT RUN: 1 test that needs Modal"
 PYTEST_SECONDS = 120
+SECONDS_TO_TAKE_VARIABLE = "BLENDERCLOUD_TEST_SECONDS_TO_TAKE"
+LEFT_BEHIND_VARIABLE = "BLENDERCLOUD_TEST_LEFT_BEHIND"
+ANY_TOKEN = {"MODAL_TOKEN_ID": "ak-any", "MODAL_TOKEN_SECRET": "as-any"}
 
 
 def run_pytest(test: str, *options: str, **variables: str) -> tuple[int, str]:
@@ -39,6 +46,36 @@ def counts_of(output: str) -> str:
 @pytest.mark.modal
 def test_modal_token_of_the_environment_signs_in() -> None:
     assert modal.Workspace.from_context().hydrate().name
+
+
+def take_the_time_told() -> None:
+    time.sleep(float(os.environ.get(SECONDS_TO_TAKE_VARIABLE, "0")))
+
+
+@pytest.fixture
+def cleans_up() -> Iterator[None]:
+    try:
+        yield
+    finally:
+        left_behind = os.environ.get(LEFT_BEHIND_VARIABLE)
+        if left_behind:
+            Path(left_behind).unlink(missing_ok=True)
+
+
+@pytest.fixture
+def slow_to_set_up(cleans_up: None) -> Iterator[None]:
+    take_the_time_told()
+    yield
+
+
+@pytest.mark.modal(seconds=1)
+def test_modal_test_takes_as_long_as_it_is_told_to(cleans_up: None) -> None:
+    take_the_time_told()
+
+
+@pytest.mark.modal(seconds=1)
+def test_setup_of_a_modal_test_takes_as_long_as_told(slow_to_set_up: None) -> None:
+    pass
 
 
 def test_test_without_the_marker_sees_no_modal_token() -> None:
@@ -123,3 +160,47 @@ def test_modal_token_of_the_environment_is_hidden_from_a_test_without_the_marker
 
     assert status == 0
     assert counts_of(output) == "1 passed"
+
+
+@pytest.mark.parametrize(
+    ("test", "part"),
+    [(TAKES_TOO_LONG, "body"), (SETUP_TAKES_TOO_LONG, "setup")],
+    ids=["body", "setup"],
+)
+def test_modal_test_that_takes_too_long_is_stopped_and_its_fixtures_still_clean_up(
+    tmp_path: Path, test: str, part: str
+) -> None:
+    left_behind = tmp_path / "left-behind"
+    left_behind.touch()
+
+    status, output = run_pytest(
+        test,
+        **ANY_TOKEN,
+        **{SECONDS_TO_TAKE_VARIABLE: "60", LEFT_BEHIND_VARIABLE: str(left_behind)},
+    )
+
+    assert status == 1
+    assert counts_of(output) in ("1 failed", "1 error")
+    assert (
+        f"The {part} of this test that needs Modal took longer than 1 seconds "
+        "and was stopped."
+    ) in output
+    assert "take_the_time_told" in output
+    assert not left_behind.exists()
+
+
+def test_modal_test_that_ends_in_time_passes_under_its_limit(tmp_path: Path) -> None:
+    left_behind = tmp_path / "left-behind"
+    left_behind.touch()
+
+    status, output = run_pytest(
+        THIS_FILE,
+        "-k",
+        "as_it_is_told_to or as_long_as_told",
+        **ANY_TOKEN,
+        **{LEFT_BEHIND_VARIABLE: str(left_behind)},
+    )
+
+    assert status == 0
+    assert counts_of(output).startswith("2 passed")
+    assert not left_behind.exists()

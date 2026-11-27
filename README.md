@@ -214,6 +214,8 @@ def test_job_renders_on_modal() -> None: ...
 - **CI passes the repository's secrets `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` to the tests.** While the repository has no such secrets the variables are empty there: the tests are skipped, CI stays green, and the run carries a warning with the same title as the section. Once the secrets exist the tests run, with no change to the workflow.
 - **A test without the marker never sees a token.** Both variables are taken out of its environment, so it does the same on a machine with a token as in CI without one. A test that needs Modal and lacks the marker fails everywhere.
 - **A test that needs Modal makes what it needs under a name of its own and removes it afterwards**: apps, Volumes, Dicts. Runs then do not meet each other, and nothing is left running.
+- **A test that needs Modal has a hard time limit**: 300 seconds for its setup, for its body and for its teardown each, or what the marker says, `@pytest.mark.modal(seconds=60)`. A part that takes longer is stopped and fails, and the traceback ends at what it was waiting for. The fixtures still clean up after it, so an app that a test deployed is stopped also when the test fails or runs out of time. The limit needs `SIGALRM`, so it is not there on Windows.
+- **A job that a test starts on Modal ends by itself**, in about a minute at most. A test that stops before it has cancelled its job then leaves no render running for long. On 27 Nov 2026 a test with a job of 400 frames stalled before its cancel, and the job rendered for 14 minutes.
 
 ```bash
 MODAL_TOKEN_ID=... MODAL_TOKEN_SECRET=... uv run pytest -m modal
@@ -420,7 +422,7 @@ The machine that submits needs neither Blender nor ffmpeg: `--blender`, `--ffmpe
 - **Errors.** `ModalBackendError` is an `OSError`. Whatever else the Modal client raises in a command is printed as one line as well: `bcloud submit: Could not connect to the Modal server.`
 - **Times in the status.** `seconds_left` counts the time from the submit as time spent on frames, so the start of the containers makes the first estimates too long. With 48 small frames it said 210 seconds after the first 3 frames, when about 30 were left.
 
-Four tests in `tests/test_modal_backend.py` carry the marker `modal`. Each has an app under a name of its own and stops it afterwards. One submits four small frames where no app is deployed, and expects the app and the video. One cancels a job while it renders and expects the frames to stop. One stamps the app as older, submits, expects a new deploy, and cancels the job before its process has started. They start CPU containers for a few seconds each, which together cost under a cent. The fourth stamps the app with a worker this `bcloud` has none for, expects a refusal and starts nothing. The other tests of the file use a stand-in for Modal.
+Four tests in `tests/test_modal_backend.py` carry the marker `modal`. Each has an app under a name of its own and stops it afterwards. One submits four small frames where no app is deployed, and expects the app and the video. One cancels a job of 20 frames while it renders and expects the frames to stop. One stamps the app as older, submits a job of 20 frames, expects a new deploy, and cancels the job before its process has started. They start CPU containers for a few seconds each, which together cost under a cent. The fourth stamps the app with a worker this `bcloud` has none for, expects a refusal and starts nothing. The other tests of the file use a stand-in for Modal.
 
 ## Workstation on Modal
 

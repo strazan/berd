@@ -17,11 +17,13 @@ from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import FrameType
 from typing import Any
 
 import modal
 import pytest
 from azure.core.credentials import AccessToken
+from modal.exception import NotFoundError
 
 from blendercloud import blender_executable, blender_scripts
 from blendercloud.backends import modal_app
@@ -101,6 +103,7 @@ MODAL_MARKER = "modal"
 MODAL_TOKEN_VARIABLES = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
 NO_MODAL_TOKEN = f"needs Modal: set {' and '.join(MODAL_TOKEN_VARIABLES)} to run it"
 NOT_RUN_FOR_MODAL = pytest.StashKey[list[str]]()
+MODAL_TEST_SECONDS = 300
 MODAL_VOLUME = "modal"
 MOUNTED_VOLUME = "mounted-volume"
 MODAL_TEST_NAME = "blendercloud-test-"
@@ -159,6 +162,48 @@ def pytest_terminal_summary(
             f"::warning title={title}::{reason} in this run, "
             "so nothing was checked against Modal."
         )
+
+
+@contextmanager
+def ending_in_time(item: pytest.Item, part: str) -> Iterator[None]:
+    marker = item.get_closest_marker(MODAL_MARKER)
+    if marker is None or not hasattr(signal, "SIGALRM"):
+        yield
+        return
+    seconds = marker.kwargs.get("seconds", MODAL_TEST_SECONDS)
+
+    def stop_the_test(signal_number: int, frame: FrameType | None) -> None:
+        pytest.fail(
+            f"The {part} of this test that needs Modal took longer than {seconds} "
+            "seconds and was stopped. What it was waiting for is the last line of "
+            "the traceback."
+        )
+
+    before = signal.signal(signal.SIGALRM, stop_the_test)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, before)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup(item: pytest.Item) -> Iterator[None]:
+    with ending_in_time(item, "setup"):
+        return (yield)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item: pytest.Item) -> Iterator[None]:
+    with ending_in_time(item, "body"):
+        return (yield)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item: pytest.Item) -> Iterator[None]:
+    with ending_in_time(item, "teardown"):
+        return (yield)
 
 
 @pytest.fixture(autouse=True)
@@ -651,11 +696,11 @@ def no_modal_leftovers() -> None:
 @pytest.fixture(scope="session")
 def modal_app_that_serves_links() -> Iterator[str]:
     name = f"{MODAL_TEST_NAME}{uuid.uuid4().hex[:12]}"
-    modal_app.deploy(name)
     try:
+        modal_app.deploy(name)
         yield name
     finally:
-        modal.App.lookup(name).stop()
+        stop_modal_app(name)
 
 
 @pytest.fixture
@@ -722,14 +767,24 @@ def mounted_volume_storage(
     return MountedVolumeStorage(decides_here, files)
 
 
+def stop_modal_app(name: str) -> None:
+    with contextlib.suppress(NotFoundError):
+        modal.App.lookup(name).stop()
+
+
 @pytest.fixture
-def deployed_app() -> Iterator[str]:
+def modal_app_name() -> Iterator[str]:
     name = f"{APP_NAME}-test-{uuid.uuid4().hex[:12]}"
-    modal_app.deploy(name)
     try:
         yield name
     finally:
-        modal.App.lookup(name).stop()
+        stop_modal_app(name)
+
+
+@pytest.fixture
+def deployed_app(modal_app_name: str) -> str:
+    modal_app.deploy(modal_app_name)
+    return modal_app_name
 
 
 @pytest.fixture(
