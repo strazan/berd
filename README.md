@@ -54,7 +54,7 @@ It does five things, each with a command that already exists, and goes on with t
 - **The server entry.** `command` is the full path of the `bcloud` that ran the setup, because an app that is not started from a shell does not search the shell's `PATH`, and `args` is `["mcp"]`. In its `env` block the setup sets two variables and removes them when they are not needed: `BLENDERCLOUD_BLENDER`, when the Blender it found is not the one `bcloud` finds by itself, and `BLENDERCLOUD_FFMPEG`, the ffmpeg on `PATH`. Other variables someone put into that block stay.
 - **Nothing else in a client's configuration changes.** Other servers and settings stay as they are, and a file whose JSON says the same already is not rewritten. A configuration that is not valid JSON is left alone and named as missing.
 - **Every file is backed up before it changes.** The copy lies next to the file as `<name>.before-bcloud-<date>-<time>`, with the same mode. It is made readable by its owner alone and gets the mode of the file once it is complete, so what a configuration holds is at no moment open to more users than the file is. That includes `~/.claude.json`, which Claude Code itself rewrites when the server is registered. A file that is created has no backup.
-- **A second run changes nothing.** Every line then says `Unchanged` or `Found`, no file is written and no backup is made. After an update of `bcloud`, the same command updates the skills, the add-on and the server entry.
+- **A second run changes nothing.** Every line then says `Unchanged` or `Found`, no file is written and no backup is made. After [an update of `bcloud`](#which-bcloud-is-installed-and-updating-it), the same command updates the skills, the add-on and the server entry.
 - **A server entry of `bcloud connect` is replaced.** `bcloud connect` points the entry `blendercloud` at a Blender on another machine; `bcloud setup` points it at this machine again. The backup holds the other one.
 - **Still by hand:** open Blender; start the AI client again, so that it starts the server; and in Claude Desktop, upload the skills, because it reads no folder.
 
@@ -205,7 +205,7 @@ The storage decides it, and nothing else does.
 - **`job_status` can wait, for 30 seconds at most.** With `wait_seconds` it answers when the state of the job changes, and otherwise after that many seconds, with the frames done as they are then. A frame that gets done does not end the wait, so a client follows a job with one call per half minute, also a client without a shell. A job that has ended is answered at once. The most is 30 seconds because an AI client gives up on a tool call that takes too long: the shortest such limit found for Cursor, Claude Desktop and Claude Code is 60 seconds, and the wait stays at half of it. A longer wait is refused. Without `wait_seconds` the tool answers at once, as before.
 - **Errors.** A tool that cannot do its work returns an error with the reason its command prints, such as `Error executing tool submit_render: Blender was not found as 'blender'. Set BLENDERCLOUD_BLENDER to the Blender executable. Without that setting, bcloud takes the Blender that `bcloud blender install` installs.` When the pre-flight check finds an error, `save_snapshot` saves nothing and returns every finding on a line of its own. Its `force` argument saves the snapshot anyway.
 - **Settings.** The server takes one option, [`--workstation`](#the-blender-of-a-workstation-as-the-blender-of-bcloud-mcp). It reads `BLENDERCLOUD_STORAGE`, `BLENDERCLOUD_BLENDER`, `BLENDERCLOUD_FFMPEG`, `BLENDERCLOUD_MAX_WORKERS`, `BLENDERCLOUD_MAX_COST`, `BLENDERCLOUD_KEEP_DAYS`, `BLENDERCLOUD_START_MINUTES`, `BLENDER_MCP_PORT` and `BLENDERCLOUD_WORKSTATION` from its environment and falls back to the defaults of the commands. So it renders with the Blender that `bcloud blender install` installed when nothing names another one. With a Modal token it keeps the files on Modal and `submit_render` renders there, unless `BLENDERCLOUD_STORAGE` names a folder; see [Where a job renders](#where-a-job-renders). An AI client starts the server with the environment its configuration gives it, which is not the one of a shell: a token that is only in the variables of a shell may not reach the server. The token in `~/.modal.toml` does, and [`bcloud setup --store-token`](#an-agent-with-a-modal-token) puts the token of the variables there.
-- **Version.** The server tells a client the version of the `blendercloud` package it runs from, as the version of the server `blendercloud`. A client that shows the versions of its servers shows which `bcloud` answers.
+- **Version.** The server tells a client the version of the `blendercloud` package it runs from, as the version of the server `blendercloud`. A client that shows the versions of its servers shows which `bcloud` answers. In a shell, [`bcloud --version`](#which-bcloud-is-installed-and-updating-it) prints it.
 - **Where the files are.** The tools run on the machine `bcloud mcp` runs on. With a storage folder, the link of `fetch_video` is a `file://` address on that machine. With a Modal Volume it is an `https://` address that opens anywhere.
 - **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job`, `run_python`, `start_workstation` and `stop_workstation` as destructive: a start with a `scene` replaces what is open in the workstation, and a stop loses it.
 - **Size.** The definitions of all ten tools together stay under 4,800 characters, so they cost a client little context. A test fails when they grow past that. They are at 4,793. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
@@ -443,6 +443,41 @@ With the workstation named, `bcloud snapshot` and the tool `save_snapshot` save 
 `tests/test_workstation_blender.py` runs `WorkstationBlender` against the pinned Blender with a window on the machine of the tests, with a stand-in for the sandbox that runs each command on that machine, and a folder in the place of the Volume. One test with the marker `modal` does the same against a sandbox of half a core and a Volume, which it removes afterwards; it also sends a scene file in and opens it.
 
 The start command of the sandbox is tested on the machine of the tests: `tests/test_workstation.py` runs it with a real Xvfb and the pinned Blender, with stand-ins for `x11vnc` and `websockify`, so it needs `Xvfb` on `PATH` (`sudo apt-get install xvfb`) and runs on Linux only. `bcloud up` and `bcloud down` are tested with stand-ins for Modal. Two tests carry the marker `modal`: each starts a sandbox of half a core in an app named `blendercloud-test-` and 12 hex digits, for under half a minute, and stops the app afterwards.
+
+## Which `bcloud` is installed, and updating it
+
+```bash
+bcloud --version
+```
+
+```text
+bcloud 0.1.0 (source 50ef79ca3ad780cb)
+```
+
+- **The version** is the one of the `blendercloud` package, which `bcloud mcp` also tells a client as the version of its server.
+- **The source** is a fingerprint of the code this `bcloud` was built from, the same one [a deploy stamps the app on Modal with](DEVELOPMENT.md#the-modal-app). Between two releases the version stays and the source changes, so compare the whole line: two machines that print the same line run the same `bcloud`. A checkout and an install made from it print the same line.
+- **It reaches nothing.** The command starts no Blender and asks Modal nothing, prints the one line and exits 0. It is an option of `bcloud` itself, so it comes before a command, or without one.
+
+To update a `bcloud` that was installed from a checkout:
+
+```bash
+git pull
+uv tool install --reinstall .
+bcloud --version
+bcloud setup
+```
+
+| Step | Does |
+| --- | --- |
+| `git pull` | Brings the checkout to the newest commit |
+| `uv tool install --reinstall .` | Builds the package from the checkout again and puts it in the place of the installed one, with the packages it needs. For the Azure Blob storage: `'.[azure]'` in place of `.` |
+| `bcloud --version` | Prints another source than before, when the code changed |
+| [`bcloud setup`](#setting-up-a-machine) | Updates the skills, the add-on and the server entry, and installs the Blender the new `bcloud` is pinned to when that changed. What is up to date already stays as it is |
+
+- **Start the AI client again afterwards**, or the server in it: the server it started is still the `bcloud` from before the update. In Claude Desktop, upload a skill again when its zip file was `Updated`.
+- **The app on Modal follows by itself.** The next `bcloud submit` or `submit_render` sees that the app was built from other source and deploys over it once no job on it is left that has not ended; see [the Modal backend](DEVELOPMENT.md#the-modal-backend). `bcloud deploy` does it at once.
+- **With `bcloud connect`**, update the `bcloud` on the Blender host as well: the tools are those of the host, and the skills those of this machine. `bcloud --version` prints the same line on both when they match.
+- **Without `--reinstall`**, `uv tool install .` also replaced the installed `bcloud` when it was tried with uv 0.13.10 after the checkout had changed. The option does it whatever uv finds changed.
 
 ## How it works inside
 
