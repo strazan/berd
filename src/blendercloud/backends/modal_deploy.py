@@ -37,7 +37,7 @@ def add_command(commands: Any) -> None:
             "Blender version a worker with that Blender. Modal builds the images the "
             "first time, which takes about a minute. Deploying again replaces the "
             "app. Nothing runs until a job is submitted, except a sweep of a few "
-            "seconds every five minutes that ends jobs whose process is gone; it "
-            "costs about a cent a day."
+            "seconds every five minutes that ends jobs whose process is gone, which "
+            "costs about a cent a day, and once a day the removal of old jobs."
         ),
     ).set_defaults(run=run)

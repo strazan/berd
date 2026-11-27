@@ -36,6 +36,7 @@ from blendercloud.backends.modal_app import (
 from blendercloud.backends.modal_backend import (
     DEFAULT_MAX_COST,
     DEFAULT_MAX_WORKERS,
+    KEEP_DAYS_VARIABLE,
     MAX_COST_VARIABLE,
     MAX_WORKERS_VARIABLE,
     ModalBackend,
@@ -152,6 +153,7 @@ class ModalStandIn:
         self.spawned: list[tuple[object, ...]] = []
         self.cancelled: list[str] = []
         self.register: dict[str, Storage] = {}
+        self.storages: dict[Storage, float] = {}
         self.never_answers: set[str] = set()
         self.answers_after_all = threading.Event()
 
@@ -225,6 +227,7 @@ class ModalStandIn:
             find_app=self.app,
             deploy=self.deploy,
             open_register=self.open_register,
+            open_storages=lambda: self.storages,
             **{"answer_seconds": PATIENCE, "deploy_seconds": PATIENCE, **settings},
         )
 
@@ -560,6 +563,7 @@ def test_submit_starts_the_job_process_of_the_app_and_keeps_its_call(
     assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None)]
     assert storage.get(call_key(job_id)) == CALL_ID.encode()
     assert on_modal.register == {job_id: storage}
+    assert on_modal.storages == {storage: 30}
     assert backend.status(job_id) == job_status(storage, job_id)
     assert backend.status(job_id).state is JobState.RENDERING
 
@@ -611,6 +615,26 @@ def test_limit_that_is_none_is_refused_before_anything_is_written(
     assert on_modal.spawned == []
 
 
+def test_storage_of_a_job_is_registered_with_the_days_its_jobs_are_kept(
+    storage: LocalFolderStorage, on_modal: ModalStandIn
+) -> None:
+    on_modal.backend(storage, keep_days=7).submit(job())
+
+    assert on_modal.storages == {storage: 7}
+
+
+def test_days_to_keep_jobs_come_from_what_is_given_then_the_variable_then_30(
+    storage: LocalFolderStorage,
+) -> None:
+    variable = {KEEP_DAYS_VARIABLE: "7"}
+
+    assert modal_backend(storage, environment={}).keep_days == 30
+    assert modal_backend(storage, environment=variable).keep_days == 7
+    assert modal_backend(storage, keep_days=2, environment=variable).keep_days == 2
+    with pytest.raises(JobError, match="BLENDERCLOUD_KEEP_DAYS is 'never'"):
+        modal_backend(storage, environment={KEEP_DAYS_VARIABLE: "never"})
+
+
 def test_limits_come_from_what_is_given_then_the_variables_then_the_defaults(
     storage: LocalFolderStorage,
 ) -> None:
@@ -622,7 +646,7 @@ def test_limits_come_from_what_is_given_then_the_variables_then_the_defaults(
     assert modal_backend(storage, environment=variables) == ModalBackend(
         storage, max_workers=8, max_cost=12.5
     )
-    assert modal_backend(storage, 2, 0.5, variables) == ModalBackend(
+    assert modal_backend(storage, 2, 0.5, environment=variables) == ModalBackend(
         storage, max_workers=2, max_cost=0.5
     )
     assert modal_backend(

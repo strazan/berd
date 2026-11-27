@@ -28,9 +28,11 @@ from blendercloud.backends.local import BLENDER_VARIABLE, FFMPEG_VARIABLE
 from blendercloud.backends.modal_backend import (
     DEFAULT_MAX_COST,
     DEFAULT_MAX_WORKERS,
+    KEEP_DAYS_VARIABLE,
     MAX_COST_VARIABLE,
     MAX_WORKERS_VARIABLE,
 )
+from blendercloud.backends.modal_expiry import DEFAULT_KEEP_DAYS
 from blendercloud.core.job import JobError, frame_name
 from blendercloud.core.live_blender import BlenderError
 from blendercloud.core.snapshot import PreflightError, SnapshotError
@@ -95,6 +97,7 @@ def submit(options: argparse.Namespace) -> dict[str, Any]:
         options.ffmpeg,
         options.max_workers,
         options.max_cost,
+        options.keep_days,
     )
     return operations.submit(storage, backend, options.snapshot)
 
@@ -191,6 +194,12 @@ def dollars(value: str) -> float:
     return amount
 
 
+def days(value: str) -> int:
+    if not value.isdecimal() or int(value) < 1:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a number of days")
+    return int(value)
+
+
 def add_render_commands(commands: Any) -> None:
     def add(
         name: str, verb: Verb, help: str, more: str = ""
@@ -263,6 +272,16 @@ def add_render_commands(commands: Any) -> None:
         help=(
             "most a job on Modal may cost before it is stopped, in US dollars "
             f"(default: ${MAX_COST_VARIABLE}, then {DEFAULT_MAX_COST:g})"
+        ),
+    )
+    command.add_argument(
+        "--keep-days",
+        type=days,
+        metavar="DAYS",
+        help=(
+            "days after which Modal removes the jobs of this storage that nothing "
+            f"was written for since (default: ${KEEP_DAYS_VARIABLE}, then "
+            f"{DEFAULT_KEEP_DAYS})"
         ),
     )
     command = add("status", status, "show how far a job is")
