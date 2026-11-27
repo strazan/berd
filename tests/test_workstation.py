@@ -30,10 +30,11 @@ from modal.exception import (
     ConflictError,
     InvalidError,
     NotFoundError,
+    ResourceExhaustedError,
 )
 
 from blendercloud import workstation
-from blendercloud.backends import modal_app
+from blendercloud.backends import modal_app, modal_rate_limit
 from blendercloud.backends.modal_app import BLENDER, WORKER_PLATFORM
 from blendercloud.backends.modal_prices import (
     SANDBOX_CPU_CORE_HOUR,
@@ -613,6 +614,7 @@ class WorkspaceStandIn:
         self.apps: list[tuple[str, bool]] = []
         self.new_sandbox = SandboxStandIn
         self.started_meanwhile: SandboxStandIn | None = None
+        self.refusals: list[str] = []
         self.silence = Silence()
 
     def from_name(self, app_name: str, name: str) -> SandboxStandIn:
@@ -625,6 +627,8 @@ class WorkspaceStandIn:
     def lookup(self, name: str, *, create_if_missing: bool = False) -> str:
         self.silence.answer(LOOKUP_OF_THE_APP)
         self.apps.append((name, create_if_missing))
+        if self.refusals:
+            raise ResourceExhaustedError(self.refusals.pop(0))
         return f"app of {name}"
 
     def create(self, *command: str, **options: Any) -> SandboxStandIn:
@@ -848,6 +852,108 @@ def test_workstations_of_two_names_are_two_sandboxes(
     up("agent-1")
 
     assert [options["name"] for _, options in workspace.created] == ["bert", "agent-1"]
+
+
+TOO_FAST = "App create rate limit exceeded. Please wait and retry."
+OUT_OF_CREDIT = "The workspace has used all of its credit."
+TRIES_AGAIN = (
+    f"Modal limits how fast a workspace makes apps: {TOO_FAST} "
+    "Trying again in {seconds} seconds.\n"
+)
+
+
+@pytest.fixture
+def waited(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    waits: list[float] = []
+    monkeypatch.setattr(modal_rate_limit, "wait_a_while", waits.append)
+    return waits
+
+
+def test_up_waits_and_tries_again_while_modal_says_apps_are_made_too_fast(
+    workspace: WorkspaceStandIn,
+    waited: list[float],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    workspace.refusals = [TOO_FAST, TOO_FAST]
+
+    started = up("bert", "studio")
+
+    assert started["state"] == "running"
+    assert workspace.apps == [("studio", True)] * 3
+    assert len(workspace.created) == 1
+    assert waited == [10, 20]
+    assert capsys.readouterr().err == (
+        TRIES_AGAIN.format(seconds=10) + TRIES_AGAIN.format(seconds=20)
+    )
+
+
+def test_up_gives_up_with_what_modal_said_when_the_limit_does_not_lift(
+    workspace: WorkspaceStandIn, waited: list[float]
+) -> None:
+    workspace.refusals = [TOO_FAST] * 10
+
+    with pytest.raises(ResourceExhaustedError, match="App create rate limit exceeded"):
+        up("bert")
+
+    assert len(workspace.apps) == 4
+    assert workspace.created == []
+    assert waited == [10, 20, 30]
+
+
+def test_waits_for_the_limit_fit_in_the_time_a_start_may_take() -> None:
+    waits = sum(modal_rate_limit.WAITS_FOR_THE_RATE_LIMIT)
+
+    assert waits < workstation.START_SECONDS
+
+
+def test_up_does_not_wait_for_a_limit_that_waiting_does_not_lift(
+    workspace: WorkspaceStandIn, waited: list[float]
+) -> None:
+    workspace.refusals = [OUT_OF_CREDIT]
+
+    with pytest.raises(ResourceExhaustedError, match="used all of its credit"):
+        up("bert")
+
+    assert len(workspace.apps) == 1
+    assert workspace.created == []
+    assert waited == []
+
+
+def test_up_command_tells_the_wait_on_stderr_and_the_json_stays_alone_on_stdout(
+    workspace: WorkspaceStandIn,
+    waited: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.delenv(STORAGE_VARIABLE, raising=False)
+    workspace.refusals = [TOO_FAST]
+
+    status = main(["up", "--name", "bert"])
+
+    captured = capsys.readouterr()
+    assert status == 0
+    assert json.loads(captured.out)["workstation"] == "bert"
+    assert captured.err == TRIES_AGAIN.format(seconds=10)
+
+
+def test_up_command_ends_in_one_line_when_the_limit_does_not_lift(
+    workspace: WorkspaceStandIn,
+    waited: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.delenv(STORAGE_VARIABLE, raising=False)
+    workspace.refusals = [TOO_FAST] * 10
+
+    status = main(["up", "--name", "bert"])
+
+    captured = capsys.readouterr()
+    assert status == 1
+    assert captured.out == ""
+    assert captured.err.splitlines() == [
+        *[TRIES_AGAIN.format(seconds=seconds).rstrip() for seconds in (10, 20, 30)],
+        f"bcloud up: {TOO_FAST}",
+    ]
 
 
 def test_up_stops_a_workstation_whose_window_does_not_open_in_time(

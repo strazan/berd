@@ -25,6 +25,7 @@ from blendercloud.backends.modal_app import (
     with_the_package,
 )
 from blendercloud.backends.modal_prices import sandbox_hour
+from blendercloud.backends.modal_rate_limit import trying_again_when_made_too_fast
 from blendercloud.blender_executable import DATA_HOME_VARIABLE, data_folder
 from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
 from blendercloud.core.live_blender import PORT_VARIABLE
@@ -198,12 +199,15 @@ def start(
         volumes[SANDBOX.storage] = volume_named(volume, create=True).with_mount_options(
             sub_path=staging
         )
+    app = trying_again_when_made_too_fast(
+        partial(modal.App.lookup, app_name, create_if_missing=True)
+    )
     try:
         return modal.Sandbox.create(
             "bash",
             "-c",
             start_command(lifetime, idle, volume=volume, cpu=cpu, memory=memory),
-            app=modal.App.lookup(app_name, create_if_missing=True),
+            app=app,
             name=name,
             image=workstation_image(blender),
             cpu=cpu,
