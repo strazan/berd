@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+import fetch_blender
 from blendercloud.core.azure_storage import AzureBlobStorage
 
 REPOSITORY = Path(__file__).resolve().parent.parent
@@ -35,6 +36,13 @@ for module in pkgutil.walk_packages(blendercloud.__path__, "blendercloud."):
     if not module.name.startswith(RUN_INSIDE_BLENDER):
         importlib.import_module(module.name)
         print(module.name)
+"""
+READ_THE_BLENDER_LOCK = """
+import tomllib
+from importlib.resources import files
+
+lock = tomllib.loads(files("blendercloud").joinpath("locks", "versions.toml").read_text())
+print(lock["blender"]["version"])
 """
 IMPORT_THE_MODAL_CLIENT = """
 import modal
@@ -154,6 +162,14 @@ def test_command_of_a_plain_install_starts(
 
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout.startswith(f"usage: {command} ")
+
+
+def test_plain_install_carries_the_blender_lock_of_the_checkout(
+    plain_install: Path, tmp_path: Path
+) -> None:
+    answer = answer_of(plain_install, READ_THE_BLENDER_LOCK, cwd=tmp_path)
+
+    assert answer == f"{fetch_blender.pinned_version()}\n"
 
 
 def test_modal_client_of_a_plain_install_imports_without_a_token(
