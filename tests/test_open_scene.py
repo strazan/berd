@@ -72,6 +72,7 @@ PATHS_THE_SCENE_HOLDS = [
     "plates/gobo_7.png",
     "plates/grain_01.png",
     "plates/loose_0001.png",
+    "plates/picked_01.png",
     "plates/plate_0100.png",
     "plates/sky.0010.exr",
     "plates/still_0001.png",

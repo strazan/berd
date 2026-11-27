@@ -133,7 +133,9 @@ def build_users() -> None:
     noise.use_nodes = True
     cloud = image_node(noise.node_tree, "TextureNodeImage", "cloud_a1.png")
     set_frames(cloud.image_user, 9, 1)
-    for block in (material, world, group, texture, lamp, line, noise):
+    geometry = bpy.data.node_groups.new("Scatter", "GeometryNodeTree")
+    image_node(geometry, "GeometryNodeInputImage", "picked_01.png")
+    for block in (material, world, group, texture, lamp, line, noise, geometry):
         block.use_fake_user = True
 
 
