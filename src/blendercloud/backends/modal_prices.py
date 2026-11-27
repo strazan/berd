@@ -16,6 +16,9 @@ GPU_SECOND = {
     "H200": 0.001261,
     "B200": 0.001736,
 }
+SANDBOX_RATES_READ_WITH = "modal billing rates"
+SANDBOX_CPU_CORE_HOUR = 0.1419
+SANDBOX_MEMORY_GIB_HOUR = 0.024
 MIB_IN_A_GIB = 1024
 
 
@@ -32,6 +35,13 @@ def gpu_second(gpu: str | None) -> float:
             f"cannot be limited. Priced are {', '.join(GPU_SECOND)}."
         )
     return GPU_SECOND[gpu]
+
+
+def sandbox_hour(cpu_cores: float, memory_mib: int) -> float:
+    return (
+        cpu_cores * SANDBOX_CPU_CORE_HOUR
+        + memory_mib / MIB_IN_A_GIB * SANDBOX_MEMORY_GIB_HOUR
+    )
 
 
 def container_second(
