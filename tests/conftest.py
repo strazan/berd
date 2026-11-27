@@ -24,6 +24,8 @@ import pytest
 from azure.core.credentials import AccessToken
 
 import fetch_blender
+from blendercloud.backends import modal_app
+from blendercloud.backends.modal_app import APP_NAME
 from blendercloud.core import azure_storage
 from blendercloud.core.azure_storage import AzureBlobStorage
 from blendercloud.core.blender_lock import pinned_version
@@ -633,6 +635,16 @@ def modal_volume_storage(
     name = f"{MODAL_TEST_NAME}{uuid.uuid4().hex[:12]}"
     yield storage_named(f"modal://{name}")
     remove_from_modal(name)
+
+
+@pytest.fixture
+def deployed_app() -> Iterator[str]:
+    name = f"{APP_NAME}-test-{uuid.uuid4().hex[:12]}"
+    modal_app.deploy(name)
+    try:
+        yield name
+    finally:
+        modal.App.lookup(name).stop()
 
 
 @pytest.fixture(
