@@ -90,7 +90,8 @@ def add_command(commands: Any) -> None:
             "app and ends every container of the old one, so the command refuses "
             "while a job on the app has not ended. Nothing runs until a job is "
             "submitted, except a sweep of a few seconds every five minutes that "
-            "ends jobs whose process is gone; it costs about a cent a day."
+            "ends jobs whose process is gone, which costs about a cent a day, and "
+            "once a day the removal of old jobs."
         ),
     )
     command.add_argument(

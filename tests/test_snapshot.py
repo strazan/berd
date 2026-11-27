@@ -147,6 +147,11 @@ class RecordsWrites(LocalFolderStorage):
         super().put_file(key, source)
 
 
+class TakesNoManifest(LocalFolderStorage):
+    def put(self, key: str, data: bytes) -> None:
+        raise OSError("The storage is full.")
+
+
 @pytest.fixture(scope="session")
 def project_template(
     blender: Path, scene_size: tuple[int, int], tmp_path_factory: pytest.TempPathFactory
@@ -509,6 +514,17 @@ def test_simulation_baked_to_a_disk_cache_stops_the_snapshot(
     blender_with_project.run(BAKE_CLOTH.format(disk_cache=True))
 
     with pytest.raises(PreflightError, match="Cube: Cloth is baked to a disk cache"):
+        save_snapshot(storage, blender_with_project)
+
+    assert stored(storage) == {}
+
+
+def test_snapshot_whose_manifest_cannot_be_stored_leaves_nothing_of_it_in_storage(
+    blender_with_project: LiveBlender, tmp_path: Path
+) -> None:
+    storage = TakesNoManifest(tmp_path / "storage")
+
+    with pytest.raises(OSError, match="The storage is full"):
         save_snapshot(storage, blender_with_project)
 
     assert stored(storage) == {}

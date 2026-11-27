@@ -22,6 +22,7 @@ from blendercloud.core.job import (
     video_key,
 )
 from blendercloud.core.live_blender import LiveBlender
+from blendercloud.core.modal_storage import NoAnswerError
 from blendercloud.core.snapshot import (
     Manifest,
     PreflightError,
@@ -38,6 +39,7 @@ JPEG_QUALITY = 85
 MAX_WAIT_SECONDS = 30
 WAITS = range(MAX_WAIT_SECONDS + 1)
 WAIT_POLL_SECONDS = 0.5
+SAVE_AGAIN = "No snapshot was saved, and saving again is safe: it makes a new snapshot."
 
 
 class OperationError(Exception):
@@ -65,10 +67,15 @@ def snapshot(
             blender = chosen_blender()
         except ValueError as error:
             raise OperationError(str(error)) from error
-    if isinstance(blender, WorkstationBlender):
-        return summary(blender.save_snapshot(storage, project=project, force=force))
-    here = project and project.expanduser()
-    return summary(save_snapshot(storage, blender, project=here, force=force))
+    try:
+        if isinstance(blender, WorkstationBlender):
+            saved = blender.save_snapshot(storage, project=project, force=force)
+        else:
+            here = project and project.expanduser()
+            saved = save_snapshot(storage, blender, project=here, force=force)
+    except NoAnswerError as error:
+        raise OperationError(f"{error} {SAVE_AGAIN}") from error
+    return summary(saved)
 
 
 def summary(manifest: Manifest) -> dict[str, Any]:

@@ -32,6 +32,9 @@ class MountedFolder:
     def put_file(self, key: str, source: Path) -> None:
         shutil.copyfile(source, self._path(key))
 
+    def delete(self, key: str) -> None:
+        self._path(key).unlink()
+
     def _path(self, key: str) -> Path:
         validate_key(key)
         path = self.folder / key

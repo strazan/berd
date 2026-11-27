@@ -20,6 +20,7 @@ from blendercloud.core.snapshot import (
     Manifest,
     PreflightError,
     SnapshotError,
+    remove_what_is_there,
     snapshot_prefix,
 )
 from blendercloud.core.storage import Storage
@@ -87,8 +88,12 @@ class WorkstationBlender:
         keys = [
             found.key.removeprefix(staged) for found in storage.list(staged + saved)
         ]
-        for key in sorted(keys, key=lambda key: key.endswith("/" + MANIFEST_NAME)):
-            storage.rename(staged + key, key)
+        try:
+            for key in sorted(keys, key=lambda key: key.endswith("/" + MANIFEST_NAME)):
+                storage.rename(staged + key, key)
+        except Exception:
+            remove_what_is_there(storage, [*(staged + key for key in keys), *keys])
+            raise
         return manifest
 
     def _saves_elsewhere(self, mounted: str | None, asked: str) -> str:
