@@ -29,6 +29,7 @@ from blendercloud import blender_executable, blender_scripts, workstation
 from blendercloud.backends import modal_app
 from blendercloud.backends.modal_app import APP_NAME
 from blendercloud.backends.modal_expiry import STORAGES
+from blendercloud.backends.modal_registers import registers_of
 from blendercloud.backends.modal_sweep import REGISTER
 from blendercloud.core import azure_storage, modal_storage
 from blendercloud.core.azure_storage import AzureBlobStorage
@@ -357,6 +358,31 @@ def scene_file(blender: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
     return build_scene(
         blender, tmp_path_factory.mktemp("scene") / "scene.blend", SCENE_SIZE
     )
+
+
+@pytest.fixture(scope="session")
+def project_template(
+    blender: Path, scene_size: tuple[int, int], tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    project = tmp_path_factory.mktemp("project-template") / "project"
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+            BLENDER_SCRIPTS / "build_project.py",
+            "--",
+            project,
+            *map(str, scene_size),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=BLENDER_TIMEOUT_SECONDS,
+    )
+    return project
 
 
 @pytest.fixture(scope="session")
@@ -876,6 +902,8 @@ def mounted_volume_storage(
 def stop_modal_app(name: str) -> None:
     with contextlib.suppress(NotFoundError):
         modal.App.lookup(name).stop()
+    for register in registers_of(name):
+        modal.Dict.objects.delete(register, allow_missing=True)
 
 
 @pytest.fixture

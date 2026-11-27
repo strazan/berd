@@ -1,6 +1,9 @@
+import errno
 import json
 import socket
+import uuid
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -10,18 +13,36 @@ from blendercloud.core.live_blender import (
     LiveBlender,
 )
 from blendercloud.core.look import look
+from blendercloud.core.wire_formats import OFFICIAL
 
 SCRIPT = Path(blender_scripts.__file__).with_name("python_socket.py")
 START_SECONDS = 120
 SCREEN = "-screen 0 1280x800x24"
 JPEG_MAGIC = b"\xff\xd8\xff"
 END_OF_MESSAGE = b"\0"
+ANSWER_SECONDS = 3
+MARKED = {"status": "ok", "result": {"marked": True}}
 ADD_A_SPHERE = """
 import bpy
 
 bpy.ops.mesh.primitive_uv_sphere_add()
 kept_between_runs = True
 result = {"objects": len(bpy.data.objects)}
+"""
+WHERE_BLENDER_LISTENS = """
+import gc
+import socket
+
+result = {
+    "listening_on": sorted(
+        list(found.getsockname())
+        for found in gc.get_objects()
+        if isinstance(found, socket.socket)
+        and found.fileno() >= 0
+        and found.type == socket.SOCK_STREAM
+        and found.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
+    )
+}
 """
 COUNT_OBJECTS = """
 import bpy
@@ -159,12 +180,95 @@ def address_other_machines_reach() -> str:
         return outward.getsockname()[0]
 
 
+def answer_of_the_addon(received: bytes) -> Any:
+    try:
+        return OFFICIAL.answer(received)
+    except ValueError:
+        return None
+
+
+def asked_at(address: str, port: int, code: str) -> Any:
+    received = bytearray()
+    try:
+        with socket.create_connection(
+            (address, port), timeout=ANSWER_SECONDS
+        ) as connection:
+            connection.sendall(OFFICIAL.request(code))
+            while answer_of_the_addon(bytes(received)) is None:
+                chunk = connection.recv(65536)
+                if not chunk:
+                    break
+                received += chunk
+    except OSError:
+        return None
+    return answer_of_the_addon(bytes(received))
+
+
+def new_mark() -> str:
+    return f"asked_{uuid.uuid4().hex}"
+
+
+def marking(mark: str) -> str:
+    return (
+        "import bpy\n"
+        f"bpy.app.driver_namespace[{mark!r}] = True\n"
+        "result = {'marked': True}"
+    )
+
+
+def marked(blender: LiveBlender, mark: str) -> bool:
+    return blender.run(
+        f"import bpy\nresult = {{'marked': {mark!r} in bpy.app.driver_namespace}}"
+    )["marked"]
+
+
 def test_port_is_open_to_this_machine_only(blender_on_its_port: LiveBlender) -> None:
     address = address_other_machines_reach()
+    port = blender_on_its_port.port
+    here, from_outside = new_mark(), new_mark()
+
+    answer_here = asked_at("127.0.0.1", port, marking(here))
+    answer_from_outside = asked_at(address, port, marking(from_outside))
 
     assert not address.startswith("127.")
-    with pytest.raises(OSError):
-        socket.create_connection((address, blender_on_its_port.port), timeout=5)
+    assert answer_here == MARKED
+    assert marked(blender_on_its_port, here)
+    assert answer_from_outside is None
+    assert not marked(blender_on_its_port, from_outside)
+
+
+def test_port_is_open_to_this_machine_only_where_a_connection_from_outside_opens_anyway(
+    blender_on_its_port: LiveBlender,
+) -> None:
+    address = address_other_machines_reach()
+    port = blender_on_its_port.port
+    from_outside = new_mark()
+    try:
+        takes_what_comes_from_outside = socket.create_server((address, port))
+    except OSError as error:
+        if error.errno == errno.EADDRINUSE:
+            pytest.fail(f"Something listens on {address}:{port}: the add-on itself?")
+        pytest.skip(f"Nothing can listen on the outward address here: {error}")
+
+    with takes_what_comes_from_outside:
+        socket.create_connection((address, port), timeout=ANSWER_SECONDS).close()
+        answer_from_outside = asked_at(address, port, marking(from_outside))
+
+    assert answer_from_outside is None
+    assert not marked(blender_on_its_port, from_outside)
+
+
+@pytest.mark.parametrize(
+    "fixture", ["blender_on_its_port", "windowed_blender_on_its_port"]
+)
+def test_blender_listens_on_the_address_of_this_machine_itself_and_no_other(
+    request: pytest.FixtureRequest, fixture: str
+) -> None:
+    blender: LiveBlender = request.getfixturevalue(fixture)
+
+    listening = blender.run(WHERE_BLENDER_LISTENS)["listening_on"]
+
+    assert listening == [["127.0.0.1", blender.port]]
 
 
 def test_blender_with_a_window_answers_between_its_redraws(

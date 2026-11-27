@@ -18,6 +18,7 @@ from modal.exception import (
 
 from blendercloud import cli, operations
 from blendercloud.backends import modal_app
+from blendercloud.backends import modal_backend as modal_backend_module
 from blendercloud.backends.backend_choice import backend_for
 from blendercloud.backends.base import CannotRunJobError, RenderBackend, job_status
 from blendercloud.backends.chunk_start import DEFAULT_START_MINUTES
@@ -53,6 +54,7 @@ from blendercloud.backends.modal_backend import (
     call_key,
     modal_backend,
 )
+from blendercloud.backends.modal_registers import APP_TAG
 from blendercloud.core.blender_lock import pinned_blenders, pinned_version
 from blendercloud.core.job import (
     RUNNING,
@@ -68,6 +70,7 @@ from blendercloud.core.job import (
     video_key,
 )
 from blendercloud.core.local_storage import STAGING_DIRECTORY, LocalFolderStorage
+from blendercloud.core.modal_sign_in import NO_TOKEN
 from blendercloud.core.modal_storage import ModalVolumeStorage
 from blendercloud.core.snapshot import scene_key
 from blendercloud.core.storage import ObjectNotFoundError, Storage, StoredObject
@@ -700,9 +703,7 @@ def test_blender_that_a_newer_app_lacks_names_the_versions_that_app_renders_with
     [
         (
             AuthError("Token missing."),
-            "Modal took no token from this machine. Set MODAL_TOKEN_ID and "
-            "MODAL_TOKEN_SECRET to a token of the workspace that renders. "
-            "Modal said: Token missing.",
+            NO_TOKEN,
         ),
         (
             ConnectionError("Could not connect to the Modal server."),
@@ -787,6 +788,36 @@ def test_storage_of_a_job_is_registered_with_the_days_its_jobs_are_kept(
     on_modal.backend(storage, keep_days=7).submit(job())
 
     assert on_modal.storages == {storage: 7}
+
+
+@pytest.mark.parametrize(
+    ("app", "jobs", "storages"),
+    [
+        (APP_NAME, "blendercloud-jobs", "blendercloud-storages"),
+        ("render-farm", "render-farm-jobs", "render-farm-storages"),
+    ],
+)
+def test_job_and_its_storage_go_into_the_registers_of_the_app_it_is_submitted_to(
+    storage: LocalFolderStorage,
+    on_modal: ModalStandIn,
+    monkeypatch: pytest.MonkeyPatch,
+    app: str,
+    jobs: str,
+    storages: str,
+) -> None:
+    opened: dict[str, dict] = {}
+    for open_named in ("register_named", "storages_named"):
+        monkeypatch.setattr(
+            modal_backend_module, open_named, lambda name: opened.setdefault(name, {})
+        )
+    on_modal.put_app(*PINNED_FOR_MODAL, app=app)
+    backend = replace(
+        on_modal.backend(storage, app=app), open_register=None, open_storages=None
+    )
+
+    job_id = backend.submit(job())
+
+    assert opened == {jobs: {job_id: storage}, storages: {storage: 30}}
 
 
 def test_days_to_keep_jobs_come_from_what_is_given_then_the_variable_then_30(
@@ -1343,7 +1374,10 @@ def test_job_submitted_where_no_app_is_deployed_gets_the_app_and_ends_with_a_vid
 
     job_id = backend.submit(spec)
 
-    assert modal.App.lookup(modal_app_name).get_tags() == modal_app.stamp()
+    assert modal.App.lookup(modal_app_name).get_tags() == {
+        **modal_app.stamp(),
+        APP_TAG: modal_app_name,
+    }
     done = wait_until(lambda status: status.state not in RUNNING, backend, job_id)
     assert done == JobStatus(JobState.DONE, 4, 4)
     volume = modal.Volume.from_name(modal_volume_storage.volume)
@@ -1401,7 +1435,10 @@ def test_submit_deploys_over_an_app_on_modal_built_from_other_source_and_a_job_c
 
     backend.cancel(job_id)
 
-    assert modal.App.lookup(deployed_app).get_tags() == modal_app.stamp()
+    assert modal.App.lookup(deployed_app).get_tags() == {
+        **modal_app.stamp(),
+        APP_TAG: deployed_app,
+    }
     assert backend.status(job_id).state is JobState.CANCELLED
     assert closed_key(job_id) in keys_of(modal_volume_storage, job_id)
     has_ended(job_id, modal_volume_storage)

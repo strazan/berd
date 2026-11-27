@@ -384,7 +384,7 @@ def test_every_tool_does_its_work_on_a_thread_and_leaves_the_event_loop_free(
         return threading.current_thread()
 
     monkeypatch.setenv(STORAGE_VARIABLE, str(tmp_path))
-    monkeypatch.setattr(mcp_server, "look_at_blender", recording("look"))
+    monkeypatch.setattr(operations, "look_at_blender", recording("look"))
     monkeypatch.setattr(LiveBlender, "run", recording("run_python"))
     for name in OPERATIONS:
         monkeypatch.setattr(operations, name, recording(name))

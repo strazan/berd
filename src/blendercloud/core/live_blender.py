@@ -57,6 +57,13 @@ class LiveBlender:
     def read_file(self, path: str) -> bytes:
         return Path(path).read_bytes()
 
+    def listens(self) -> bool:
+        try:
+            self._connect().close()
+        except BlenderUnreachableError:
+            return False
+        return True
+
     def run(self, code: str) -> dict[str, Any]:
         with ONE_RUN_AT_A_TIME:
             answer = self._answer(self._wire_format(), code)

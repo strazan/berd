@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import shutil
 import signal
 import stat
@@ -11,7 +12,7 @@ import tarfile
 import threading
 import time
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,13 @@ from mcp.types import ImageContent
 from modal.exception import AuthError
 from modal_proto import api_pb2
 
-from blendercloud import blender_addon, blender_executable, modal_token, setup
+from blendercloud import (
+    blender_addon,
+    blender_executable,
+    modal_token,
+    setup,
+    workstation,
+)
 from blendercloud.ai_clients import backed_up, claude_desktop_config
 from blendercloud.blender_executable import executable_of, pinned_build
 from blendercloud.cli import main
@@ -54,6 +61,15 @@ IN_THE_ENVIRONMENT = Token(
 )
 IN_THE_CONFIG = Token(where="Modal's config /home/alice/.modal.toml", accepted=True)
 NO_TOKEN = Token(where=None)
+DRAWS = (
+    "Blender draws in the background, for a render with EEVEE or Workbench on this "
+    "machine"
+)
+DRAWING_ON_THIS_SYSTEM = {"EEVEE": ("ok", DRAWS)} if sys.platform == "linux" else {}
+NO_EGL = (
+    "Couldn't open libEGL.so.1: libEGL.so.1: cannot open shared object file: "
+    "No such file or directory"
+)
 SIGN_IN_FIX = "`bcloud setup` in a terminal signs in to Modal with the browser"
 ACCEPTED = (
     "token from the environment (MODAL_TOKEN_ID and MODAL_TOKEN_SECRET), "
@@ -61,6 +77,34 @@ ACCEPTED = (
 )
 MODALS_CONFIG = "/home/alice/.modal.toml"
 STORE_STEP = "`bcloud setup --store-token`"
+NOT_FOUND = (
+    "No {client} was found on this machine: the entry is for one that is "
+    "installed later."
+)
+NOT_SET_UP = "Not set up yet: {names}. Its line above says what to do."
+OPEN_BLENDER = (
+    "Open Blender ({way}) and start Cursor or Claude again. The AI client then {does}"
+)
+RENDERS = "sees and renders the scene that is open."
+RENDERS_HERE = (
+    "sees the scene that is open and renders it on this machine. A render on Modal "
+    "waits for Modal to be set up."
+)
+RENDERS_CYCLES_HERE = (
+    "sees the scene that is open and renders it on this machine when its render "
+    "engine is Cycles. A scene that renders with EEVEE or Workbench waits for what "
+    "the line EEVEE names, and a render on Modal for Modal to be set up."
+)
+RENDERS_NO_VIDEO = (
+    "sees the scene that is open, as its viewport and as a quick preview render. It "
+    "renders no video yet: on Modal that waits for Modal to be set up, and on this "
+    "machine for ffmpeg."
+)
+FROM_A_SHELL = (
+    "In a shell, `bcloud up` starts the same Blender, and `bcloud look` and "
+    "`bcloud python` see and change its scene: they find the workstation of this "
+    "machine by themselves."
+)
 ONLY_IN_THE_ENVIRONMENT = (
     f"{ACCEPTED} It is only in the environment: an AI client that does not pass "
     "its environment on to its MCP servers has no token then. "
@@ -100,6 +144,15 @@ import zipfile
 from pathlib import Path
 
 arguments = sys.argv[1:]
+if "--python-expr" in arguments:
+    drew_with = Path(__file__).with_name("drew-with")
+    if not drew_with.exists():
+        drew_with.write_text(json.dumps(sorted(os.environ)))
+    nothing_to_draw_with = Path(__file__).with_name("nothing-to-draw-with")
+    if nothing_to_draw_with.exists():
+        print(nothing_to_draw_with.read_text(), flush=True)
+        os.abort()
+    sys.exit()
 settings = Path(os.environ["BLENDER_USER_RESOURCES"])
 addon = settings / "extensions" / "user_default" / "blendercloud"
 enabled = settings / "enabled"
@@ -124,6 +177,8 @@ if sys.argv[1:] == ["--version"]:
     print("Blender VERSION LTS")
 elif "--command" in sys.argv:
     print("Blender cannot write its preferences")
+elif "--python-expr" in sys.argv:
+    sys.exit()
 else:
     Path(sys.argv[-1]).write_text(json.dumps({{"enabled": False, "folder": None}}))
 """
@@ -296,6 +351,17 @@ def check_of(output: str) -> dict[str, tuple[str, str]]:
     return check
 
 
+def last_line(machine: Machine, does: str) -> str:
+    return OPEN_BLENDER.format(way=setup.way_to_open(machine.blender), does=does)
+
+
+def cannot_draw(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    machine.blender.with_name("nothing-to-draw-with").write_text(
+        f"Blender 5.2.5 LTS\n{NO_EGL}"
+    )
+
+
 def backups_of(path: Path) -> list[Path]:
     return sorted(path.parent.glob(f"{path.name}.before-bcloud-*"))
 
@@ -328,19 +394,29 @@ def test_setup_with_a_token_in_the_environment_sets_everything_up_and_asks_nothi
         "Blender": ("ok", f"5.2.5, {machine.blender}"),
         "Blender add-on": ("ok", f"enabled, in {machine.addon}"),
         "MCP server": ("ok", f"{BCLOUD} mcp answers with 10 tools"),
-        "Cursor": ("ok", f"blendercloud in {machine.cursor_config}"),
-        "Claude Desktop": ("ok", f"blendercloud in {machine.desktop_config}"),
+        "Cursor": (
+            "ok",
+            f"blendercloud in {machine.cursor_config}. "
+            f"{NOT_FOUND.format(client='Cursor')}",
+        ),
+        "Claude Desktop": (
+            "ok",
+            f"blendercloud in {machine.desktop_config}. "
+            f"{NOT_FOUND.format(client='Claude Desktop')}",
+        ),
         "Claude Code": ("skipped", "no claude on PATH. Once it is there: bcloud setup"),
         "Skills": (
             "ok",
-            "for Cursor. Claude Desktop takes them as an upload: the zip files in "
-            f"{machine.home / 'blendercloud-skills'}, under Customize, Skills",
+            "for Cursor. No Claude Desktop was found on this machine: the zip "
+            f"files in {machine.home / 'blendercloud-skills'} are for one that is "
+            "installed later.",
         ),
         "ffmpeg": (
             "skipped",
             "not found. Only a render on this machine needs it. Once it is "
             "installed: bcloud setup",
         ),
+        **DRAWING_ON_THIS_SYSTEM,
     }
     assert output.endswith(
         f"\n\nOpen Blender ({setup.way_to_open(machine.blender)}) and start Cursor "
@@ -390,6 +466,161 @@ def test_machine_without_a_token_signs_in_with_modal_when_someone_is_at_a_termin
     )
 
 
+def one_of_the_two(there: str, missing: str) -> tuple[str, str]:
+    return (
+        "missing",
+        f"No Modal token was found: {there} is set in the environment bcloud was "
+        f"started with and {missing} is not, and Modal's config holds none. Set "
+        f"{missing} as well and run {STORE_STEP}, or unset {there} and run "
+        "`bcloud setup` in a terminal to sign in to Modal with the browser.",
+    )
+
+
+def test_token_id_alone_starts_no_sign_in_at_a_terminal_and_names_the_two_ways_out(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MODAL_TOKEN_ID", "ak-of-half-a-token")
+    machine.modal.token = NO_TOKEN
+    machine.modal.terminal = True
+    machine.modal.after_sign_in = IN_THE_CONFIG
+
+    assert bcloud_setup() == 1
+
+    output = capsys.readouterr().out
+    assert machine.modal.sign_ins == 0
+    assert "Signing in" not in output
+    assert check_of(output)["Modal"] == one_of_the_two(
+        "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"
+    )
+    assert "ak-of-half-a-token" not in output
+    assert servers_in(machine.cursor_config) == {"blendercloud": SERVER}
+
+
+def test_token_secret_alone_starts_no_sign_in_at_a_terminal_and_names_the_two_ways_out(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MODAL_TOKEN_SECRET", "as-of-half-a-token")
+    machine.modal.token = NO_TOKEN
+    machine.modal.terminal = True
+    machine.modal.after_sign_in = IN_THE_CONFIG
+
+    assert bcloud_setup() == 1
+
+    output = capsys.readouterr().out
+    assert machine.modal.sign_ins == 0
+    assert "Signing in" not in output
+    assert check_of(output)["Modal"] == one_of_the_two(
+        "MODAL_TOKEN_SECRET", "MODAL_TOKEN_ID"
+    )
+    assert "as-of-half-a-token" not in output
+
+
+@pytest.mark.parametrize("options", [(), ("--store-token",)])
+def test_one_variable_of_the_two_without_a_terminal_says_the_same_and_stores_nothing(
+    options: tuple[str, ...],
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MODAL_TOKEN_ID", "ak-of-half-a-token")
+    machine.modal.token = NO_TOKEN
+
+    assert bcloud_setup(*options) == 1
+
+    output = capsys.readouterr().out
+    assert (machine.modal.sign_ins, machine.modal.stored) == (0, 0)
+    assert check_of(output)["Modal"] == one_of_the_two(
+        "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"
+    )
+
+
+ONE_EMPTY = (
+    "No Modal token was found: {name} is set in the environment bcloud was started "
+    "with and is empty{hidden}. Give {name} a value, or unset it; `bcloud setup` "
+    "then says whether Modal is set up."
+)
+BOTH_EMPTY = (
+    "No Modal token was found: MODAL_TOKEN_ID and MODAL_TOKEN_SECRET are set in the "
+    "environment bcloud was started with and are empty{hidden}. Give them values, or "
+    "unset them; `bcloud setup` then says whether Modal is set up."
+)
+HIDDEN = ", which hides the token in Modal's config"
+
+
+@pytest.mark.parametrize("name", ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"])
+def test_variable_that_is_set_and_empty_is_named_by_setup_as_such_with_the_way_out(
+    name: str,
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(name, "")
+    machine.modal.token = NO_TOKEN
+
+    assert bcloud_setup() == 1
+
+    output = capsys.readouterr().out
+    assert check_of(output)["Modal"] == (
+        "missing",
+        ONE_EMPTY.format(name=name, hidden=""),
+    )
+    assert "No Modal token on this machine" not in output
+    assert servers_in(machine.cursor_config) == {"blendercloud": SERVER}
+
+
+@pytest.mark.parametrize(
+    "empty",
+    [
+        ["MODAL_TOKEN_ID"],
+        ["MODAL_TOKEN_SECRET"],
+        ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"],
+    ],
+)
+def test_variable_that_is_set_and_empty_starts_no_sign_in_at_a_terminal(
+    empty: list[str],
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in empty:
+        monkeypatch.setenv(name, "")
+    machine.modal.token = NO_TOKEN
+    machine.modal.terminal = True
+    machine.modal.after_sign_in = IN_THE_CONFIG
+
+    assert bcloud_setup() == 1
+
+    output = capsys.readouterr().out
+    assert machine.modal.sign_ins == 0
+    assert "Signing in" not in output
+    assert check_of(output)["Modal"][0] == "missing"
+
+
+@pytest.mark.parametrize("hidden", ["", HIDDEN])
+def test_both_variables_set_and_empty_are_named_by_setup_in_one_line(
+    hidden: str,
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if hidden:
+        token_in_the_config(monkeypatch)
+    monkeypatch.setenv("MODAL_TOKEN_ID", "")
+    monkeypatch.setenv("MODAL_TOKEN_SECRET", "")
+    machine.modal.token = NO_TOKEN
+
+    assert bcloud_setup("--store-token") == 1
+
+    output = capsys.readouterr().out
+    assert machine.modal.stored == 0
+    assert check_of(output)["Modal"] == ("missing", BOTH_EMPTY.format(hidden=hidden))
+    assert "not set" not in check_of(output)["Modal"][1]
+
+
 def test_without_a_terminal_nobody_is_asked_to_sign_in_and_the_rest_is_set_up(
     machine: Machine, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -410,7 +641,9 @@ def test_without_a_terminal_nobody_is_asked_to_sign_in_and_the_rest_is_set_up(
         "ok",
         "skipped",
     }
-    assert "Open Blender" not in output
+    assert output.endswith(
+        f"\n\n{NOT_SET_UP.format(names='Modal')}\n{last_line(machine, RENDERS_NO_VIDEO)}\n"
+    )
 
 
 def test_sign_in_that_does_not_finish_leaves_modal_missing(
@@ -668,6 +901,142 @@ def test_other_servers_and_settings_of_a_client_stay_and_the_file_is_backed_up(
     assert backups_of(machine.desktop_config) == []
 
 
+def cursor_on_path(machine: Machine, settings: Path) -> None:
+    machine.tool("cursor", "#!/bin/sh\n")
+
+
+def cursor_agent_on_path(machine: Machine, settings: Path) -> None:
+    machine.tool("cursor-agent", "#!/bin/sh\n")
+
+
+def settings_of_cursor(machine: Machine, settings: Path) -> None:
+    (settings / "Cursor").mkdir(parents=True)
+
+
+def cursor_app(machine: Machine, settings: Path) -> None:
+    (machine.home / "Applications" / "Cursor.app").mkdir(parents=True)
+
+
+def settings_of_claude_desktop(machine: Machine, settings: Path) -> None:
+    (settings / "Claude").mkdir(parents=True)
+    (settings / "Claude" / "config.json").write_text("{}")
+
+
+def claude_app(machine: Machine, settings: Path) -> None:
+    (machine.home / "Applications" / "Claude.app").mkdir(parents=True)
+
+
+def client_configs(machine: Machine, platform: str) -> dict[str, Path]:
+    return {
+        "Cursor": machine.cursor_config,
+        "Claude Desktop": claude_desktop_config(machine.home, platform),
+    }
+
+
+@pytest.mark.parametrize(
+    ("client", "installed", "platform"),
+    [
+        ("Cursor", cursor_on_path, "linux"),
+        ("Cursor", cursor_agent_on_path, "linux"),
+        ("Cursor", settings_of_cursor, "linux"),
+        ("Cursor", settings_of_cursor, "darwin"),
+        ("Cursor", cursor_app, "darwin"),
+        ("Claude Desktop", settings_of_claude_desktop, "linux"),
+        ("Claude Desktop", settings_of_claude_desktop, "darwin"),
+        ("Claude Desktop", claude_app, "darwin"),
+    ],
+)
+def test_client_that_is_on_the_machine_is_not_said_to_be_missing_from_it(
+    machine: Machine,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    client: str,
+    installed: Callable[[Machine, Path], None],
+    platform: str,
+) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    configs = client_configs(machine, platform)
+    installed(machine, configs["Claude Desktop"].parent.parent)
+    other = "Claude Desktop" if client == "Cursor" else "Cursor"
+
+    bcloud_setup()
+
+    check = check_of(capsys.readouterr().out)
+    assert check[client] == ("ok", f"blendercloud in {configs[client]}")
+    assert check[other] == (
+        "ok",
+        f"blendercloud in {configs[other]}. {NOT_FOUND.format(client=other)}",
+    )
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_what_setup_wrote_for_a_client_does_not_make_the_client_one_of_the_machine(
+    machine: Machine,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    platform: str,
+) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    desktop_config = client_configs(machine, platform)["Claude Desktop"]
+    desktop_config.parent.mkdir(parents=True)
+    desktop_config.write_text(json.dumps(THEIR_CONFIG))
+    bcloud_setup()
+    first = check_of(capsys.readouterr().out)
+
+    bcloud_setup()
+
+    second = check_of(capsys.readouterr().out)
+    assert backups_of(desktop_config) != []
+    assert second == first
+    for client in ("Cursor", "Claude Desktop"):
+        assert second[client][1].endswith(NOT_FOUND.format(client=client))
+
+
+def test_zip_files_of_the_skills_are_for_a_claude_desktop_that_is_installed_later(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert bcloud_setup() == 0
+
+    assert check_of(capsys.readouterr().out)["Skills"] == (
+        "ok",
+        "for Cursor. No Claude Desktop was found on this machine: the zip files in "
+        f"{machine.home / 'blendercloud-skills'} are for one that is installed later.",
+    )
+    assert (machine.home / "blendercloud-skills/render-flow.zip").is_file()
+
+
+def test_claude_desktop_that_is_on_the_machine_is_told_to_upload_the_zip_files(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    settings_of_claude_desktop(machine, machine.desktop_config.parent.parent)
+    machine.install_claude()
+
+    assert bcloud_setup() == 0
+
+    assert check_of(capsys.readouterr().out)["Skills"] == (
+        "ok",
+        "for Cursor and Claude Code. Claude Desktop takes them as an upload: the "
+        f"zip files in {machine.home / 'blendercloud-skills'}, under Customize, "
+        "Skills",
+    )
+
+
+def test_app_of_a_mac_is_no_client_of_a_linux_machine(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    cursor_app(machine, machine.home)
+    claude_app(machine, machine.home)
+
+    assert bcloud_setup() == 0
+
+    check = check_of(capsys.readouterr().out)
+    for client in ("Cursor", "Claude Desktop"):
+        assert check[client][1].endswith(NOT_FOUND.format(client=client))
+
+
 def test_copy_of_a_file_is_readable_by_its_owner_alone_until_it_has_the_files_mode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -835,7 +1204,248 @@ def test_machine_with_no_display_is_told_of_the_blender_on_modal_instead(
         "\n\nThis machine has no display, so nobody can open Blender on it. Start "
         "Cursor or Claude again. The AI client then gets a Blender on Modal with "
         "the tool start_workstation, which costs money while it runs; the "
-        "render-flow skill says when and how.\n"
+        f"render-flow skill says when and how. {FROM_A_SHELL}\n"
+    )
+
+
+def test_machine_with_no_display_and_no_token_is_told_what_the_token_is_for(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("DISPLAY")
+    machine.modal.token = NO_TOKEN
+
+    assert bcloud_setup() == 1
+
+    output = capsys.readouterr().out
+    assert "Open Blender" not in output
+    assert output.endswith(
+        f"\n\n{NOT_SET_UP.format(names='Modal')}\n"
+        "This machine has no display, so nobody can open Blender on it. Once Modal "
+        "has a token, start Cursor or Claude again. The AI client then gets a "
+        "Blender on Modal with the tool start_workstation, which costs money while "
+        f"it runs; the render-flow skill says when and how. {FROM_A_SHELL}\n"
+    )
+
+
+def test_machine_with_no_display_whose_token_is_there_is_not_told_to_get_one(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("DISPLAY")
+    theirs = machine.home / ".cursor/skills/render-flow/SKILL.md"
+    theirs.parent.mkdir(parents=True)
+    theirs.write_text("my own render flow")
+
+    assert bcloud_setup() == 1
+
+    assert capsys.readouterr().out.endswith(
+        f"\n\n{NOT_SET_UP.format(names='Skills')}\n"
+        "This machine has no display, so nobody can open Blender on it. Start "
+        "Cursor or Claude again. The AI client then gets a Blender on Modal with "
+        "the tool start_workstation, which costs money while it runs; the "
+        f"render-flow skill says when and how. {FROM_A_SHELL}\n"
+    )
+
+
+def test_every_part_that_is_missing_is_named_in_the_last_lines(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.modal.token = NO_TOKEN
+    machine.cursor_config.parent.mkdir()
+    machine.cursor_config.write_text("{")
+
+    assert bcloud_setup() == 1
+
+    lines = capsys.readouterr().out.split("\n\n")[2].splitlines()
+    assert lines[0] == (
+        "Not set up yet: Modal, Cursor. Their lines above say what to do."
+    )
+    assert lines[1].startswith("Open Blender (")
+    assert len(lines) == 2
+
+
+def test_machine_without_a_blender_is_not_told_to_open_one(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    machine.blender.unlink()
+    monkeypatch.setattr(blender_executable, "pinned_blenders", lambda platform: [])
+    monkeypatch.setattr(blender_executable, "this_platform", lambda: "linux-aarch64")
+
+    assert bcloud_setup() == 1
+
+    output = capsys.readouterr().out
+    assert output.endswith(f"\n\n{NOT_SET_UP.format(names='Blender')}\n")
+    assert "Open Blender" not in output
+
+
+def test_machine_with_no_display_is_told_of_the_commands_beside_the_tool(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("DISPLAY")
+    bcloud_setup()
+    last_line = capsys.readouterr().out.splitlines()[-1]
+    with pytest.raises(SystemExit):
+        main(["--help"])
+    commands = capsys.readouterr().out.split("positional arguments:")[1].split()
+
+    named = re.findall(r"`bcloud (\w+)`", last_line)
+    assert "the tool start_workstation" in last_line
+    assert sorted(set(named)) == ["look", "python", "up"]
+    assert set(named) <= set(commands)
+    assert "they find the workstation of this machine by themselves" in last_line
+    assert workstation.WORKSTATION_VARIABLE not in last_line
+
+
+def test_machine_with_a_display_is_not_told_of_the_commands_of_a_workstation(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert bcloud_setup() == 0
+
+    output = capsys.readouterr().out
+    assert "\nOpen Blender (" in output
+    assert "bcloud up" not in output
+
+
+@pytest.mark.parametrize("has_ffmpeg", [False, True])
+@pytest.mark.parametrize(
+    "token",
+    [
+        IN_THE_ENVIRONMENT,
+        IN_THE_CONFIG,
+        replace(IN_THE_CONFIG, accepted=None, problem="No network."),
+    ],
+)
+def test_machine_with_a_token_is_told_that_the_client_renders_with_or_without_ffmpeg(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    token: Token,
+    has_ffmpeg: bool,
+) -> None:
+    machine.modal.token = token
+    if has_ffmpeg:
+        machine.tool("ffmpeg", "#!/bin/sh\n")
+
+    assert bcloud_setup() == 0
+
+    output = capsys.readouterr().out
+    assert check_of(output)["ffmpeg"][0] == ("ok" if has_ffmpeg else "skipped")
+    assert output.endswith(f"\n\n{last_line(machine, RENDERS)}\n")
+
+
+def test_machine_without_a_token_that_has_ffmpeg_is_told_it_renders_on_this_machine(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.modal.token = NO_TOKEN
+    machine.tool("ffmpeg", "#!/bin/sh\n")
+
+    assert bcloud_setup() == 1
+
+    assert capsys.readouterr().out.endswith(
+        f"\n\n{NOT_SET_UP.format(names='Modal')}\n{last_line(machine, RENDERS_HERE)}\n"
+    )
+
+
+def test_machine_without_a_token_and_without_ffmpeg_is_told_that_no_video_renders_yet(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.modal.token = NO_TOKEN
+
+    assert bcloud_setup() == 1
+
+    output = capsys.readouterr().out
+    assert check_of(output)["ffmpeg"][0] == "skipped"
+    assert output.endswith(
+        f"\n\n{NOT_SET_UP.format(names='Modal')}\n"
+        f"{last_line(machine, RENDERS_NO_VIDEO)}\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("has_ffmpeg", "does"), [(True, RENDERS_HERE), (False, RENDERS_NO_VIDEO)]
+)
+def test_token_that_modal_refuses_promises_no_more_than_no_token_does(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    has_ffmpeg: bool,
+    does: str,
+) -> None:
+    machine.modal.token = replace(
+        IN_THE_CONFIG, accepted=False, problem="Token not found"
+    )
+    if has_ffmpeg:
+        machine.tool("ffmpeg", "#!/bin/sh\n")
+
+    assert bcloud_setup() == 1
+
+    assert capsys.readouterr().out.splitlines()[-1] == last_line(machine, does)
+
+
+def test_machine_without_a_token_whose_blender_cannot_draw_is_promised_cycles_alone(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    machine.modal.token = NO_TOKEN
+    machine.tool("ffmpeg", "#!/bin/sh\n")
+    cannot_draw(machine, monkeypatch)
+
+    assert bcloud_setup() == 1
+
+    output = capsys.readouterr().out
+    assert check_of(output)["EEVEE"][0] == "skipped"
+    assert output.splitlines()[-1] == last_line(machine, RENDERS_CYCLES_HERE)
+
+
+def test_blender_that_cannot_draw_changes_nothing_where_no_video_renders_anyway(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    machine.modal.token = NO_TOKEN
+    cannot_draw(machine, monkeypatch)
+
+    assert bcloud_setup() == 1
+
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        last_line(machine, RENDERS_NO_VIDEO)
+    )
+
+
+def test_blender_that_cannot_draw_changes_nothing_for_a_machine_that_renders_on_modal(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    machine.tool("ffmpeg", "#!/bin/sh\n")
+    cannot_draw(machine, monkeypatch)
+
+    assert bcloud_setup() == 0
+
+    output = capsys.readouterr().out
+    assert check_of(output)["EEVEE"][0] == "skipped"
+    assert output.splitlines()[-1] == last_line(machine, RENDERS)
+
+
+def test_another_part_that_is_missing_leaves_the_promise_of_a_render_as_it_is(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine.cursor_config.parent.mkdir()
+    machine.cursor_config.write_text("{")
+
+    assert bcloud_setup() == 1
+
+    assert capsys.readouterr().out.endswith(
+        f"\n\n{NOT_SET_UP.format(names='Cursor')}\n{last_line(machine, RENDERS)}\n"
     )
 
 
@@ -936,6 +1546,194 @@ def test_machine_with_another_blender_gets_the_pinned_one_beside_it(
     assert not broken.exists()
 
 
+SKIPPED_BLENDER = (
+    "skipped",
+    "not installed: this machine has no display and renders on Modal. For a "
+    "render on this machine: bcloud blender install",
+)
+
+
+@pytest.fixture
+def only_modal(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> Machine:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("DISPLAY")
+    monkeypatch.delenv("BLENDERCLOUD_STORAGE", raising=False)
+    machine.modal.kept = SAME_IN_THE_CONFIG
+    return machine
+
+
+def a_mac(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+
+def a_linux_with_a_display(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+
+
+def no_token(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    machine.modal.token = NO_TOKEN
+
+
+def a_token_modal_could_not_be_asked_about(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    machine.modal.token = replace(IN_THE_CONFIG, accepted=None, problem="No network.")
+
+
+def a_token_no_server_of_a_client_finds(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    machine.modal.kept = NOT_IN_THE_CONFIG
+
+
+def a_storage_folder_in_the_shell(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("BLENDERCLOUD_STORAGE", "~/renders")
+
+
+def a_storage_folder_for_the_server_of_cursor(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = {**SERVER, "env": {"BLENDERCLOUD_STORAGE": "/srv/renders"}}
+    machine.cursor_config.parent.mkdir()
+    machine.cursor_config.write_text(
+        json.dumps({"mcpServers": {"blendercloud": entry}})
+    )
+
+
+def a_storage_folder_for_the_server_of_claude_code(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = {**SERVER, "env": {"BLENDERCLOUD_STORAGE": "/srv/renders"}}
+    machine.claude_code_config.write_text(
+        json.dumps({"mcpServers": {"blendercloud": entry}})
+    )
+
+
+def a_client_configuration_that_cannot_be_read(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    machine.desktop_config.parent.mkdir(parents=True)
+    machine.desktop_config.write_text("{")
+
+
+def test_machine_with_no_display_that_renders_on_modal_downloads_no_blender(
+    only_modal: Machine,
+    pinned_archive: PinnedBlender,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert bcloud_setup() == 0
+
+    captured = capsys.readouterr()
+    check = check_of(captured.out)
+    assert "Downloading" not in captured.err
+    installed = blender_executable.install_root().rglob("*")
+    assert [path for path in installed if path.is_file()] == []
+    assert only_modal.blenders_started() == []
+    assert captured.out.splitlines()[1] == (
+        "Skipped Blender: this machine has no display and renders on Modal"
+    )
+    assert check["Blender"] == SKIPPED_BLENDER
+    assert "Blender add-on" not in check
+    assert check["MCP server"][0] == "ok"
+    assert servers_in(only_modal.cursor_config) == {"blendercloud": SERVER}
+    assert captured.out.endswith(
+        "\n\nThis machine has no display, so nobody can open Blender on it. Start "
+        "Cursor or Claude again. The AI client then gets a Blender on Modal with "
+        "the tool start_workstation, which costs money while it runs; the "
+        f"render-flow skill says when and how. {FROM_A_SHELL}\n"
+    )
+
+
+@pytest.mark.parametrize("storage", [None, "modal://scenes"])
+def test_token_in_modals_config_and_a_modal_volume_leave_the_blender_out_as_well(
+    only_modal: Machine,
+    pinned_archive: PinnedBlender,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    storage: str | None,
+) -> None:
+    only_modal.modal.token = IN_THE_CONFIG
+    if storage:
+        monkeypatch.setenv("BLENDERCLOUD_STORAGE", storage)
+    bcloud_setup()
+    first = capsys.readouterr()
+
+    assert bcloud_setup() == 0
+
+    second = capsys.readouterr()
+    assert check_of(first.out)["Blender"] == SKIPPED_BLENDER
+    assert check_of(second.out) == check_of(first.out)
+    assert "Downloading" not in first.err + second.err
+
+
+@pytest.mark.parametrize(
+    "machine_that_uses_a_blender",
+    [
+        a_mac,
+        a_linux_with_a_display,
+        no_token,
+        a_token_modal_could_not_be_asked_about,
+        a_token_no_server_of_a_client_finds,
+        a_storage_folder_in_the_shell,
+        a_storage_folder_for_the_server_of_cursor,
+        a_storage_folder_for_the_server_of_claude_code,
+        a_client_configuration_that_cannot_be_read,
+    ],
+)
+def test_every_other_machine_still_downloads_the_pinned_blender(
+    only_modal: Machine,
+    pinned_archive: PinnedBlender,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    machine_that_uses_a_blender: Callable[[Machine, pytest.MonkeyPatch], None],
+) -> None:
+    machine_that_uses_a_blender(only_modal, monkeypatch)
+
+    bcloud_setup()
+
+    captured = capsys.readouterr()
+    check = check_of(captured.out)
+    installed = executable_of(pinned_archive, blender_executable.install_root())
+    assert f"Downloading {pinned_archive.urls[0]}\n" in captured.err
+    assert f"Installed Blender 5.2.5: {installed}\n" in captured.out
+    assert check["Blender"] == ("ok", f"5.2.5, {installed}")
+    assert check["Blender add-on"] == ("ok", f"enabled, in {only_modal.addon}")
+
+
+def test_pinned_blender_that_is_there_already_is_found_and_gets_its_addon(
+    only_modal: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert bcloud_setup() == 0
+
+    output = capsys.readouterr().out
+    check = check_of(output)
+    assert f"Found Blender 5.2.5: {only_modal.blender}\n" in output
+    assert f"Installed {only_modal.addon}\n" in output
+    assert check["Blender"] == ("ok", f"5.2.5, {only_modal.blender}")
+    assert check["Blender add-on"] == ("ok", f"enabled, in {only_modal.addon}")
+
+
+def test_blender_named_in_the_environment_is_taken_where_none_would_be_downloaded(
+    only_modal: Machine,
+    pinned_archive: PinnedBlender,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    theirs = program(tmp_path / "their blender" / "blender", BLENDER)
+    monkeypatch.setenv(blender_executable.BLENDER_VARIABLE, str(theirs))
+
+    assert bcloud_setup() == 0
+
+    captured = capsys.readouterr()
+    check = check_of(captured.out)
+    assert "Downloading" not in captured.err
+    assert check["Blender"] == ("ok", f"5.2.5, {theirs}")
+    assert check["Blender add-on"] == ("ok", f"enabled, in {only_modal.addon}")
+
+
 def test_blender_that_does_not_start_is_passed_over(
     machine: Machine,
     pinned_archive: PinnedBlender,
@@ -1007,6 +1805,75 @@ def test_ffmpeg_of_this_machine_is_named_to_the_server(
         "ok",
         f"{ffmpeg}, for a render on this machine",
     )
+
+
+def test_blender_with_nothing_to_draw_with_is_named_with_the_libraries_and_fails_nothing(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cannot_draw(machine, monkeypatch)
+
+    assert bcloud_setup() == 0
+
+    check = check_of(capsys.readouterr().out)
+    assert check["Blender"] == ("ok", f"5.2.5, {machine.blender}")
+    assert check["EEVEE"] == (
+        "skipped",
+        f"Blender in the background got nothing to draw with: {NO_EGL}. Only a "
+        "render with EEVEE or Workbench on this machine needs it. On Debian and "
+        "Ubuntu, as root: apt-get install --yes --no-install-recommends libegl1 "
+        "libgl1 libice6 libsm6 libx11-6 libxext6 libxfixes3 libxi6 libxkbcommon0 "
+        "libxrender1. Then: bcloud setup",
+    )
+
+
+def test_drawing_is_tried_as_a_client_that_passes_no_display_on_starts_blender(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert os.environ["DISPLAY"] == ":0"
+
+    assert bcloud_setup() == 0
+
+    passed_on = json.loads(machine.blender.with_name("drew-with").read_text())
+    assert check_of(capsys.readouterr().out)["EEVEE"] == ("ok", DRAWS)
+    assert "HOME" in passed_on
+    assert "DISPLAY" not in passed_on
+
+
+def test_another_system_than_linux_is_not_asked_whether_blender_draws(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    machine.blender.unlink()
+    app = machine.home / "Applications" / "Blender.app"
+    in_the_app = program(app / "Contents" / "MacOS" / "Blender", BLENDER)
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+    assert bcloud_setup() == 0
+
+    check = check_of(capsys.readouterr().out)
+    assert check["Blender"] == ("ok", f"5.2.5, {in_the_app}")
+    assert "EEVEE" not in check
+    assert not in_the_app.with_name("drew-with").exists()
+
+
+def test_machine_without_a_blender_has_no_line_about_drawing(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    machine.blender.unlink()
+    monkeypatch.setattr(blender_executable, "pinned_blenders", lambda platform: [])
+
+    assert bcloud_setup() == 1
+
+    assert "EEVEE" not in check_of(capsys.readouterr().out)
 
 
 def test_skill_someone_changed_is_kept_and_named_with_the_command_that_replaces_it(
@@ -1546,6 +2413,50 @@ def test_token_that_is_half_in_the_environment_is_named_with_both_places(
         "MODAL_TOKEN_SECRET of the environment and Modal's config "
         f"{modal.config.user_config_path}"
     )
+
+
+@pytest.mark.parametrize(
+    "empty",
+    [
+        ["MODAL_TOKEN_ID"],
+        ["MODAL_TOKEN_SECRET"],
+        ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"],
+    ],
+)
+def test_empty_variable_hides_the_token_of_modals_config_and_modal_is_asked_nothing(
+    empty: list[str], modal_answers: type[Client], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token_in_the_config(monkeypatch)
+    for name in empty:
+        monkeypatch.setenv(name, "")
+    modal_answers.answer = AssertionError("Modal was asked")
+
+    assert modal_token.state() == {"where": None, "from_environment": False}
+
+
+@pytest.mark.parametrize("terminal", [False, True])
+def test_empty_variable_beside_a_whole_token_in_modals_config_is_not_ok_and_hides_it(
+    terminal: bool,
+    machine: Machine,
+    modal_answers: type[Client],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token_in_the_config(monkeypatch)
+    monkeypatch.setenv("MODAL_TOKEN_ID", "")
+    modal_answers.answer = AssertionError("Modal was asked")
+    monkeypatch.setattr(setup, "token_state", lambda: Token(**modal_token.state()))
+    machine.modal.terminal = terminal
+
+    assert bcloud_setup() == 1
+
+    output = capsys.readouterr().out
+    assert machine.modal.sign_ins == 0
+    assert check_of(output)["Modal"] == (
+        "missing",
+        ONE_EMPTY.format(name="MODAL_TOKEN_ID", hidden=HIDDEN),
+    )
+    assert "in-the-file" not in output
 
 
 def test_machine_without_a_token_asks_modal_nothing(
