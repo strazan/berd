@@ -14,6 +14,7 @@ from functools import partial
 from importlib.metadata import packages_distributions, version
 from pathlib import Path
 from typing import Any
+from urllib.request import urlopen
 
 import modal
 import pytest
@@ -80,6 +81,7 @@ from blendercloud.core.job import (
 from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.modal_storage import (
     LINKS_FUNCTION,
+    ModalStorageError,
     ModalVolumeStorage,
     MountedVolumeStorage,
     MountOnlyStorage,
@@ -117,6 +119,26 @@ import sys
 import {module}
 
 print(json.dumps(sorted({{name.partition(".")[0] for name in sys.modules}})))
+"""
+DECLARED = """
+import json
+
+import modal
+
+cut_off = {}
+declare = modal.App.function
+
+
+def recorded(app, *arguments, **settings):
+    cut_off[settings["name"]] = settings.get("restrict_modal_access", False)
+    return declare(app, *arguments, **settings)
+
+
+modal.App.function = recorded
+
+from blendercloud.backends import modal_app
+
+print(json.dumps(cut_off))
 """
 DEPLOY = """
 import sys
@@ -491,19 +513,20 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
 
     run_job_on_workers(renders, "job-a", tasks={spec.blender_version: worker})
     rendered_chunk(renders, "job-a", Chunk(1, 2), render, handed)
-    rendered_chunk(renders, "job-a", Chunk(1, 2), render)
-    rendered_chunk(elsewhere, "job-a", Chunk(1, 2), render, handed)
+    with pytest.raises(ModalStorageError, match="No Volume was handed over"):
+        rendered_chunk(renders, "job-a", Chunk(1, 2), render)
+    with pytest.raises(ModalStorageError, match="It is not mounted there"):
+        rendered_chunk(elsewhere, "job-a", Chunk(1, 2), render, handed)
 
-    in_job_process, in_worker, handed_nothing, without_the_mount = given
+    in_job_process, in_worker = given
     in_job_process[2]()
     assert in_worker[0] == MountOnlyStorage(handed, in_worker[0].files)
-    for storage in (in_job_process[0], handed_nothing[0], given[-1]):
+    for storage in (in_job_process[0], given[-1]):
         assert storage == MountedVolumeStorage(renders, storage.files)
-    for storage in (in_job_process[0], in_worker[0], handed_nothing[0], given[-1]):
+    for storage in (in_job_process[0], in_worker[0], given[-1]):
         assert storage.files.root == tmp_path / "renders"
     assert in_job_process[1] == "job-a"
-    assert in_worker[1:] == handed_nothing[1:] == ("job-a", Chunk(1, 2))
-    assert without_the_mount == (elsewhere, "job-a", Chunk(1, 2))
+    assert in_worker[1:] == ("job-a", Chunk(1, 2))
     assert worker.with_those_options.calls == [
         (renders, "job-a", 1, 2, handed),
         (renders, "job-a", 3, 4, handed),
@@ -1018,6 +1041,26 @@ def modules_after(program: str, folder: Path) -> set[str]:
     return set(json.loads(listed.stdout))
 
 
+def test_workers_are_declared_cut_off_from_modal_and_the_job_process_is_not(
+    tmp_path: Path,
+) -> None:
+    declared = subprocess.run(
+        [sys.executable, "-I", "-c", DECLARED],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=PROGRAM_SECONDS,
+        check=True,
+    )
+
+    assert json.loads(declared.stdout) == {
+        **{chunk_task_name(version): True for version in CHUNK_TASKS},
+        JOB_PROCESS: False,
+        LINKS_FUNCTION: False,
+        SWEEP: False,
+    }
+
+
 def test_worker_and_job_process_import_only_what_their_images_have(
     tmp_path: Path,
 ) -> None:
@@ -1521,3 +1564,96 @@ def test_job_on_modal_renders_three_frames_first_and_goes_on_only_within_its_lim
     assert done == JobStatus(JobState.DONE, 8, 8)
     assert 0 < done.estimated_cost < 0.05
     assert 0 < done.estimated_seconds < 120
+
+
+@pytest.mark.modal
+def test_worker_on_modal_reaches_its_mounted_volume_and_nothing_else_of_the_workspace(
+    deployed_app: str, modal_volume_storage: ModalVolumeStorage, spec: JobSpec
+) -> None:
+    storage = modal_volume_storage
+    storage.put("jobs/a/job.json", b"{}")
+    storage.create("jobs/a/claim", b"cancel")
+    other = ModalVolumeStorage(f"{storage.volume}-other")
+    made = f"{storage.volume}-made"
+
+    class TriesToReach:
+        """Stands where the storage of a job stands, so that `get` runs in the worker."""
+
+        def __init__(self, handed: modal.Volume) -> None:
+            self.handed = handed
+
+        def get(self, key: str) -> bytes:
+            (folder,) = Path("/mnt").glob("modal-volume-*")
+            (folder / "jobs/a/written-by-the-worker").write_bytes(b"from the worker")
+            attempts = {
+                "its folder": lambda: sorted(
+                    file.relative_to(folder).as_posix()
+                    for file in folder.rglob("*")
+                    if file.is_file()
+                ),
+                "commit": lambda: self.handed.commit(),
+                "reload": lambda: self.handed.reload(),
+                "its Volume by name": lambda: list(
+                    modal.Volume.from_name(storage.volume).listdir("/")
+                ),
+                "its Volume through the SDK": lambda: list(self.handed.listdir("/")),
+                "the Dict of its Volume": lambda: modal.Dict.from_name(
+                    storage.volume
+                ).get("jobs/a/claim"),
+                "another Volume": lambda: list(
+                    modal.Volume.from_name(other.volume).listdir("/")
+                ),
+                "a new Dict": lambda: modal.Dict.from_name(
+                    made, create_if_missing=True
+                ).put("made", b"by the worker"),
+                "a new Volume": lambda: list(
+                    modal.Volume.from_name(made, create_if_missing=True).listdir("/")
+                ),
+                "the job process of its app": lambda: (
+                    modal.Function.from_name(deployed_app, JOB_PROCESS).hydrate()
+                    and None
+                ),
+                "the network": lambda: (
+                    urlopen("https://example.com", timeout=30).status
+                ),
+            }
+            reached = {}
+            for what, attempt in attempts.items():
+                try:
+                    reached[what] = attempt()
+                except Exception as error:
+                    reached[what] = f"{type(error).__name__}: {error}"
+            raise JobError(json.dumps(reached))
+
+    worker = with_its_volume(
+        modal.Function.from_name(deployed_app, chunk_task_name(spec.blender_version)),
+        storage,
+    )
+    try:
+        other.put("jobs/b/job.json", b"of another Volume")
+        with pytest.raises(JobError) as told:
+            worker.remote(TriesToReach(volume_to_hand_on(storage)), "a", 1, 2)
+
+        refused = "AuthError: Received :status = '401'"
+        assert json.loads(str(told.value)) == {
+            "its folder": [
+                "jobs/a/claim",
+                "jobs/a/job.json",
+                "jobs/a/written-by-the-worker",
+            ],
+            "commit": None,
+            "reload": None,
+            "its Volume by name": refused,
+            "its Volume through the SDK": refused,
+            "the Dict of its Volume": refused,
+            "another Volume": refused,
+            "a new Dict": refused,
+            "a new Volume": refused,
+            "the job process of its app": refused,
+            "the network": 200,
+        }
+        assert storage.get("jobs/a/written-by-the-worker") == b"from the worker"
+    finally:
+        for name in (other.volume, made):
+            modal.Volume.objects.delete(name, allow_missing=True)
+            modal.Dict.objects.delete(name, allow_missing=True)
