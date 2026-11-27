@@ -90,6 +90,20 @@ def test_meter_stops_the_job_when_the_limit_is_reached_and_says_how_to_raise_it(
     )
 
 
+def test_seconds_of_a_worker_that_were_not_counted_are_added_and_can_reach_the_limit(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(0.05, JOB_SECOND, WORKER_SECOND, clock)
+    meter.count(0)
+
+    meter.add(1.5)
+    assert meter.spent == pytest.approx(1.5 * WORKER_SECOND)
+    meter.add(4)
+
+    with pytest.raises(JobFailedError, match="reached its cost limit"):
+        meter.count(0)
+
+
 def test_meter_without_a_limit_only_counts(clock: Clock) -> None:
     meter = CostMeter(None, JOB_SECOND, WORKER_SECOND, clock)
     meter.count(10)

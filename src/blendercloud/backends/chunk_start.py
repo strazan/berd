@@ -1,7 +1,8 @@
 import re
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 from blendercloud.backends.job_process import JobFailedError
 from blendercloud.core.job import Chunk, started_key, started_prefix
@@ -20,14 +21,19 @@ def mark_started(storage: Storage, job_id: str, chunk: Chunk) -> None:
     storage.put(started_key(job_id, chunk), b"")
 
 
-def started_chunks(storage: Storage, job_id: str) -> set[Chunk]:
+def started_chunks(
+    storage: Storage, job_id: str, now: datetime | None = None
+) -> dict[Chunk, float]:
+    """The chunks of a job that a worker started on, and how many seconds ago."""
+    now = now or datetime.now(UTC)
     prefix = started_prefix(job_id)
-    names = (stored.key.removeprefix(prefix) for stored in storage.list(prefix))
-    return {
-        Chunk(int(frames[1]), int(frames[2]))
-        for name in names
-        if (frames := OF_A_CHUNK.fullmatch(name))
-    }
+    started = {}
+    for stored in storage.list(prefix):
+        frames = OF_A_CHUNK.fullmatch(stored.key.removeprefix(prefix))
+        if frames:
+            ago = (now - stored.modified).total_seconds() if stored.modified else 0
+            started[Chunk(int(frames[1]), int(frames[2]))] = max(0.0, ago)
+    return started
 
 
 def never_started(chunk: Chunk, minutes: float) -> JobFailedError:
@@ -41,11 +47,12 @@ def never_started(chunk: Chunk, minutes: float) -> JobFailedError:
 @dataclass
 class StartWatch:
     minutes: float | None
-    started: Callable[[], Collection[Chunk]]
+    started: Callable[[], Mapping[Chunk, float]]
     clock: Callable[[], float] = time.monotonic
     went_out: dict[Chunk, float] = field(default_factory=dict, init=False)
     seen: set[Chunk] = field(default_factory=set, init=False)
     looked: float | None = field(default=None, init=False)
+    not_counted: float = field(default=0.0, init=False)
 
     def went(self, chunk: Chunk) -> None:
         self.went_out[chunk] = self.clock()
@@ -54,6 +61,10 @@ class StartWatch:
     def waiting(self) -> int:
         return len(self.went_out.keys() - self.seen)
 
+    def seconds_not_counted(self) -> float:
+        seconds, self.not_counted = self.not_counted, 0.0
+        return seconds
+
     def look(self) -> None:
         if not self.waiting:
             return
@@ -61,7 +72,10 @@ class StartWatch:
         if self.looked is not None and now - self.looked < LOOK_SECONDS:
             return
         self.looked = now
-        self.seen.update(self.started())
+        for chunk, seconds_ago in self.started().items():
+            if chunk in self.went_out and chunk not in self.seen:
+                self.seen.add(chunk)
+                self.not_counted += min(seconds_ago, now - self.went_out[chunk])
         if self.minutes is None:
             return
         for chunk, since in self.went_out.items():
