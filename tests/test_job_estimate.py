@@ -124,6 +124,16 @@ def test_estimate_above_the_limit_says_what_the_job_would_cost_and_how_to_go_on(
     )
 
 
+def test_estimate_above_the_limit_of_a_job_with_a_gpu_names_the_gpu() -> None:
+    estimate = Estimate(seconds=823, cost=3.1743, frames=3, seconds_per_frame=2.7)
+
+    assert str(above_the_limit(estimate, 1.0, "RTX-PRO-6000")).startswith(
+        "The first 3 frames took 2.7 seconds each on workers with the GPU "
+        "RTX-PRO-6000. At that rate the whole job costs about $3.17, which is "
+        "above its cost limit of $1.00, so the job was stopped."
+    )
+
+
 def test_frame_times_a_worker_keeps_are_the_ones_the_job_process_finds(
     storage: LocalFolderStorage,
 ) -> None:

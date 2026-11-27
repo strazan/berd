@@ -504,6 +504,32 @@ def test_gpu_of_a_job_is_asked_of_the_worker_for_that_job_only(
     assert worker.with_those_options.calls == [(storage, "job-a", 1, 2, None)]
 
 
+@pytest.mark.parametrize(
+    ("workers_of_the_job", "containers_at_most"),
+    [(1, 1), (4, 4), (MAX_WORKERS, MAX_WORKERS), (MAX_WORKERS + 5, MAX_WORKERS)],
+)
+def test_worker_of_a_job_gets_no_more_containers_than_the_job_has_workers(
+    workers_of_the_job: int,
+    containers_at_most: int,
+    volume_is_looked_up: list[modal.Volume],
+    copied_inside_the_volume: list[tuple[str, str]],
+) -> None:
+    worker = WorkerStandIn([[1, 2]])
+    spec = replace(WIDE_SPEC, max_workers=workers_of_the_job)
+
+    render_on_workers(
+        ModalVolumeStorage("renders"),
+        "job-a",
+        None,
+        spec,
+        [Chunk(1, 2)],
+        tasks={"5.2.5": worker},
+    )
+
+    (asked_for,) = worker.asked_for
+    assert asked_for["max_containers"] == containers_at_most
+
+
 @pytest.fixture
 def volume_is_looked_up(monkeypatch: pytest.MonkeyPatch) -> list[modal.Volume]:
     looked_up = []
@@ -551,6 +577,7 @@ def test_worker_mounts_the_folder_of_its_job_alone_and_is_handed_the_volume(
     assert results == [[1, 2]]
     (asked_for,) = worker.asked_for
     assert asked_for["gpu"] is None
+    assert asked_for["max_containers"] == WIDE_SPEC.max_workers
     assert {
         folder: (volume.name, synchronizer._translate_in(volume)._mount_options)
         for folder, volume in asked_for["volumes"].items()
@@ -1180,6 +1207,32 @@ def test_job_whose_estimate_is_above_its_cost_limit_stops_the_chunks_that_render
         "of $0.01, so the job was stopped."
     )
     assert status.estimated_cost > 0.01
+
+
+def test_job_with_a_gpu_is_estimated_at_the_price_of_its_gpu_and_its_stop_names_it(
+    storage: CountsListings, spec: JobSpec, no_pause: None
+) -> None:
+    many_frames = replace(
+        spec, frame_end=100_000, chunk_size=8, max_workers=2, max_cost=0.01
+    )
+    estimated = {}
+    for gpu in (None, GPU):
+        worker = WritesFrameTimes(rounds=1_000, stored_after=[4.0, 4.5, 5.0])
+        worker.with_options = lambda worker=worker, **options: worker
+        job_id = open_job(storage, replace(many_frames, gpu=gpu))
+        run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+        estimated[gpu] = job_status(storage, job_id)
+
+    assert estimated[GPU].last_error.startswith(
+        "The first 3 frames took 0.5 seconds each on workers with the GPU "
+        "RTX-PRO-6000. At that rate the whole job costs about "
+    )
+    assert estimated[None].last_error.startswith(
+        "The first 3 frames took 0.5 seconds each. At that rate"
+    )
+    dearer = estimated[GPU].estimated_cost / estimated[None].estimated_cost
+    assert 3.8 < dearer < worker_second(GPU) / worker_second(None) < 4.1
+    assert (estimated[GPU].gpu, estimated[None].gpu) == (GPU, None)
 
 
 def test_job_whose_chunks_write_no_frame_times_renders_without_an_estimate(

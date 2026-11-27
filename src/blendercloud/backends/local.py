@@ -56,6 +56,12 @@ STOPPED_BY_SIGNAL_STATUS = 128
 FFMPEG_VARIABLE = "BLENDERCLOUD_FFMPEG"
 VIDEO_ENCODER = "libx264"
 TOOL_SECONDS = 60
+NO_GPU_TO_GIVE_HERE = (
+    "A job is given a GPU where it renders on Modal, and this job would render on "
+    "this machine, because its storage is a folder. Submit it without a GPU: on "
+    "this machine a scene that is set to GPU compute renders on the GPU of the "
+    "machine by itself. Or name a Modal Volume as the storage."
+)
 BLENDER_VERSION = re.compile(r"^Blender (\d+\.\d+\.\d+)", re.MULTILINE)
 LISTED_VIDEO_ENCODER = re.compile(rf"^\s*V\S*\s+{VIDEO_ENCODER}\s", re.MULTILINE)
 
@@ -135,6 +141,7 @@ class LocalBackend:
     attempts: int = 3
     frame_timeout: timedelta = timedelta(hours=1)
     stitch_timeout: timedelta = timedelta(hours=1)
+    gpu_asked_for: bool = False
 
     def __post_init__(self) -> None:
         if type(self.attempts) is not int or self.attempts < 1:
@@ -144,6 +151,8 @@ class LocalBackend:
                 raise ValueError(f"{name} must be positive, got {getattr(self, name)}")
 
     def check(self, job: JobSpec) -> None:
+        if self.gpu_asked_for:
+            raise CannotRunJobError(NO_GPU_TO_GIVE_HERE)
         blender, ffmpeg = str(self.blender), str(self.ffmpeg)
         blender_version = job.blender_version
         if shutil.which(blender) is None:
@@ -261,9 +270,11 @@ def local_backend(
     storage: Storage,
     blender: Path | str | None = None,
     ffmpeg: Path | str | None = None,
+    gpu: bool = False,
 ) -> LocalBackend:
     return LocalBackend(
         storage,
         blender=chosen_blender(blender),
         ffmpeg=ffmpeg or os.environ.get(FFMPEG_VARIABLE) or "ffmpeg",
+        gpu_asked_for=gpu,
     )

@@ -68,10 +68,13 @@ def estimate_from(
     )
 
 
-def above_the_limit(estimate: Estimate, limit: float) -> JobFailedError:
+def above_the_limit(
+    estimate: Estimate, limit: float, gpu: str | None = None
+) -> JobFailedError:
+    on_a_gpu = f" on workers with the GPU {gpu}" if gpu else ""
     return JobFailedError(
         f"The first {estimate.frames} frames took {estimate.seconds_per_frame:g} "
-        f"seconds each. At that rate the whole job costs about "
+        f"seconds each{on_a_gpu}. At that rate the whole job costs about "
         f"{about(estimate.cost)}, which is above its cost limit of "
         f"{dollars(limit)}, so the job was stopped. {RAISE_THE_LIMIT}"
     )
