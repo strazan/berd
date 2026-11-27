@@ -477,19 +477,6 @@ def test_chunk_records_the_device_cycles_rendered_its_frames_on(
     assert record == RenderedOn(2, 3, "CPU", [device], None)
 
 
-def test_scene_on_gpu_compute_renders_on_the_cpu_where_there_is_no_gpu_and_says_so(
-    storage: Storage, gpu_scene_file: Path, blender: Path
-) -> None:
-    storage.put_file(scene_key(SNAPSHOT_ID), gpu_scene_file)
-
-    assert render_chunk(storage, JOB_ID, Chunk(1, 2), blender=blender) == [1, 2]
-
-    (record,) = device_records(storage)
-    (device,) = record.devices
-    assert device.type == "CPU"
-    assert record == RenderedOn(1, 2, "GPU", [device], NO_GPU)
-
-
 def test_record_names_the_gpu_as_cycles_reports_it_on_a_mac(
     storage: Storage, stand_in_that_prints: Callable[[str, str | None], Path]
 ) -> None:

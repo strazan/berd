@@ -202,6 +202,8 @@ Each of these Blenders starts with Blender's default scene at 640x360 instead of
 
 The tests of [the first render on a GPU](agent/README.md#the-first-render-on-a-gpu) need no GPU. In a Blender of their own they add a GPU to the device list of the Cycles preferences and switch every real one off, so Cycles renders on the CPU and compiles nothing. `XDG_CACHE_HOME` points that Blender at a temporary folder for the state of the warm-up. Which kernels a scene needs is read from Cycles itself: the tests start Blender with `--log-level info --log "cycles.*"` and compare the features Cycles logs for a render with the features `look` found in the file.
 
+The tests of [a job on a GPU](#worker) need none either. `tests/blender_scripts/faked_devices` is a startup script for Blender that replaces the list of devices Cycles gives to Blender's Python with the GPUs a test names, such as one for Metal, or one that OptiX and CUDA both list. The job's own Blender then lists and enables them, and the script writes down what the preferences hold just before each render. Cycles itself finds no such GPU and renders on the CPU, so nothing compiles, also on a machine that has a GPU. Each of these Blenders keeps its settings in a temporary folder.
+
 ### Storage emulator
 
 The tests of the Azure Blob storage run against [Azurite](https://github.com/Azure/Azurite), Microsoft's emulator of Azure Storage. `tests/azurite/package-lock.json` pins Azurite and every package it needs, and `npm ci --prefix tests/azurite --ignore-scripts` installs exactly those into `tests/azurite/node_modules/`. Azurite needs Node.js 22 or newer.
@@ -314,6 +316,15 @@ bcloud-worker stitch --job <job id>
 
 `render-chunk` renders the frames of the range that storage does not hold yet, in one Blender process, and stores each as `jobs/<job id>/frames/frame_0001.png` as soon as it is rendered. Running it again, or twice at once, is harmless. It refuses a Blender other than the version the job names, and it does not run scripts embedded in the scene. It refuses a job that is cancelled, one that has `jobs/<job id>/cancelled` in storage: it starts no Blender then and exits 1. A cancel that comes while it renders does not stop it; stopping work in progress is up to the backend that started it.
 
+**A scene that is set to GPU compute renders on the GPU of the machine.** Blender lists its GPUs only when something asks, and Cycles renders on the CPU when none is listed, so `render-chunk` asks before the first frame:
+
+- **A GPU that the Cycles preferences of the user already use stays as it is set**, with its backend and with the devices that are switched on beside it.
+- **Otherwise the first backend that lists a GPU is selected, and all its GPUs are switched on:** Metal, then OptiX, then CUDA. That is Metal on a Mac, and OptiX on an NVIDIA GPU, or CUDA where OptiX lists none.
+- **Without a GPU the chunk renders on the CPU**, and its record says so in `note`. It does not fail.
+- **This holds for the one Blender process of the chunk.** Nothing is saved: the preferences file of the user is not written.
+- **A scene that is set to the CPU lists no device** and renders on the CPU as before.
+- The first render on a GPU compiles kernels, which took three minutes on an Apple M5 Max with Metal. A job waits for them inside its first frame, so `frames_done` stays 0 meanwhile. [A look](agent/README.md#the-first-render-on-a-gpu) does not wait for them.
+
 `render-chunk` also records which devices Cycles rendered the chunk on, before it stores the first frame: `jobs/<job id>/devices/frames_0001_0008.<8 hex digits>.json`, with the `scene_device`, `devices` and `note` that [`bcloud status`](#rendering-a-scene) shows. Blender runs with `--log cycles --log-level info` for this, and the record holds the devices of the line `Path tracing on:` in the report of the first frame. The hex digits are a hash of the record, so chunks that rendered on the same devices have the same digits, and `bcloud status` reads one record for all of them.
 
 `stitch` checks that every frame of the job is a complete PNG of the same size, then encodes them with ffmpeg into `jobs/<job id>/video/render.mp4` (H.264) at the frame rate of the job. If a frame is missing or bad it writes the reason to `jobs/<job id>/error.txt` and writes no video.
@@ -403,7 +414,8 @@ The first deploy builds the images on Modal, which took 45 s when it was tried. 
 **The GPU is a setting of each job.** The workers are deployed without a GPU. `run_job(storage, job_id, gpu="RTX-PRO-6000")` runs the chunks of that one job on containers with that GPU, and `gpu=None`, the default, on CPU containers. Nothing is deployed again to switch.
 
 - **A GPU given to a job is a GPU that is billed**, on whatever account the token belongs to. The default is none, and no test passes one.
-- **Not built yet: Blender does not use the GPU.** The worker renders with the device the scene and Blender's preferences name, and the image sets no preferences, so Cycles renders on the CPU also in a GPU container. Selecting OptiX, and failing a chunk when it is missing, wait for the first measurement on a GPU.
+- **Blender takes the GPU when the scene is set to GPU compute**, as [the worker](#worker) does everywhere: OptiX, or CUDA where OptiX lists no GPU. This has not run on a GPU yet. A scene that is set to the CPU renders on the CPU also in a GPU container.
+- **Not built yet: a chunk that fails when OptiX is missing.** A GPU container whose Blender finds no GPU renders on the CPU, and `rendered_on` in the status of the job says so. Failing instead waits for the first measurement on a GPU.
 - **The kernel cache has a place and nothing in it.** The first render on a GPU compiles the OptiX kernels, which can take minutes, and every new container would compile them again. The worker image tells the NVIDIA driver to keep them under `/var/cache/blendercloud/kernels` (`OPTIX_CACHE_PATH`). Nothing fills that folder and no Volume is mounted there. The first GPU run has to show whether the driver uses the folder, how long a cold start is, and whether the cache belongs in the image or on a Volume.
 
 The tests in `tests/test_modal_app.py` run the job process with stand-ins for the workers, so they need no Modal. Three tests carry the marker `modal`. Each deploys the app under a name of its own, `blendercloud-test-` and 12 hex digits, and stops it afterwards. One checks that the functions are there. One deploys from a git checkout and looks at every request the client sends for the commit, branch, author and remote address of that checkout. The third gives the app a job of four small frames on a [Modal Volume storage](#modal-volume) and expects the video; it starts `run_job` without the mount, so the job process goes through the SDK and the workers work on the mount. It starts three containers for a few seconds, without a GPU, which costs a fraction of a cent.

@@ -5,6 +5,27 @@ from pathlib import Path
 import bpy
 
 FRAME_MARKER = "blendercloud-frame "
+GPU_BACKENDS = ("METAL", "OPTIX", "CUDA")
+
+Devices = list[bpy.types.PropertyGroup]
+
+
+def gpus_of(preferences: bpy.types.AddonPreferences, backend: str) -> Devices:
+    devices = preferences.get_devices_for_type(backend)
+    return [device for device in devices if device.type == backend]
+
+
+def enable_gpus(preferences: bpy.types.AddonPreferences) -> None:
+    configured = gpus_of(preferences, preferences.get_compute_device_type())
+    if any(gpu.use for gpu in configured):
+        return
+    for backend in GPU_BACKENDS:
+        gpus = gpus_of(preferences, backend)
+        if gpus:
+            preferences.compute_device_type = backend
+            for gpu in gpus:
+                gpu.use = True
+            return
 
 
 def main() -> None:
@@ -20,6 +41,8 @@ def main() -> None:
     bpy.ops.wm.open_mainfile(filepath=scene_file, use_scripts=False)
     scene = bpy.context.scene
     scene_device = scene.cycles.device if scene.render.engine == "CYCLES" else None
+    if scene_device == "GPU":
+        enable_gpus(bpy.context.preferences.addons["cycles"].preferences)
     scene.render.image_settings.media_type = "IMAGE"
     scene.render.image_settings.file_format = "PNG"
     scene.render.use_file_extension = False
