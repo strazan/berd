@@ -42,7 +42,7 @@ from blendercloud.backends.modal_prices import (
 from blendercloud.cli import main
 from blendercloud.core.blender_lock import pinned_blenders
 from blendercloud.core.live_blender import LiveBlender
-from blendercloud.core.modal_sign_in import NO_TOKEN
+from blendercloud.core.modal_sign_in import NO_TOKEN, token_found
 from blendercloud.core.storage_setting import STORAGE_VARIABLE
 from blendercloud.workstation import (
     APP_NAME,
@@ -63,6 +63,7 @@ from blendercloud.workstation import (
     workstation_image,
 )
 
+pytestmark = pytest.mark.usefixtures("machine_has_a_modal_token")
 PROGRAM_SECONDS = 120
 WINDOW_SECONDS = 120
 ENDS_WITHIN = timedelta(seconds=WINDOW_SECONDS)
@@ -1331,6 +1332,72 @@ def test_workstation_whose_name_file_is_lost_still_ends_when_idle(
     assert options["timeout"] == LIFETIME.total_seconds()
 
 
+@pytest.fixture
+def machine_without_a_modal_token(
+    machine_has_a_modal_token: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(workstation, "token_found", token_found)
+
+
+@pytest.mark.usefixtures("machine_without_a_modal_token")
+@pytest.mark.parametrize("command", [["up"], ["down"], ["up", "--scene", "no.blend"]])
+def test_command_without_a_modal_token_makes_no_name_and_says_the_one_line_of_the_token(
+    command: list[str],
+    named: list[tuple[str, str]],
+    machine_name_file: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    status = main(command)
+
+    captured = capsys.readouterr()
+    assert status == 1
+    assert named == []
+    assert captured.out == ""
+    assert captured.err == f"bcloud {command[0]}: {NO_TOKEN}\n"
+    assert not machine_name_file.exists()
+    assert not machine_name_file.parent.exists()
+
+
+@pytest.mark.usefixtures("machine_without_a_modal_token")
+def test_command_without_a_modal_token_goes_on_with_a_name_that_is_kept_or_given(
+    named: list[tuple[str, str]],
+    machine_name_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    main(["up", "--name", "bert"])
+    monkeypatch.setenv(WORKSTATION_VARIABLE, "of-the-setting")
+    main(["up"])
+    monkeypatch.delenv(WORKSTATION_VARIABLE)
+    assert not machine_name_file.exists()
+    machine_name_file.parent.mkdir(parents=True)
+    machine_name_file.write_text("ws-0a1b2c3d\n")
+
+    main(["down"])
+
+    assert named == [("up", "bert"), ("up", "of-the-setting"), ("down", "ws-0a1b2c3d")]
+    assert machine_name_file.read_text() == "ws-0a1b2c3d\n"
+
+
+@pytest.mark.usefixtures("machine_without_a_modal_token")
+def test_token_line_names_the_variable_that_is_set_alone(
+    named: list[tuple[str, str]],
+    machine_name_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("MODAL_TOKEN_ID", "ak-made-up")
+
+    assert main(["up"]) == 1
+
+    told = capsys.readouterr().err
+    assert told.startswith(
+        "bcloud up: No Modal token was found: MODAL_TOKEN_ID is set in the "
+        "environment bcloud was started with and MODAL_TOKEN_SECRET is not"
+    )
+    assert told.count("\n") == 1
+    assert not machine_name_file.exists()
+
+
 def test_down_prints_what_it_stopped(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1459,6 +1526,8 @@ def test_command_without_a_modal_token_exits_1_and_names_the_variables_to_set(
     assert completed.returncode == 1
     assert completed.stdout == ""
     assert completed.stderr == f"bcloud {command}: {NO_TOKEN}\n"
+    assert not list((tmp_path / "data").rglob("workstation-name"))
+    assert not list(tmp_path.rglob("workstation-name"))
 
 
 SMALL = {"cpu": 0.5, "memory": 1024}
