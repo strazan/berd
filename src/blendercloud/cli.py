@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from blendercloud import connect, mcp_server, operations, skills
+from blendercloud.backends import modal_app
 from blendercloud.backends.local import (
     BLENDER_VARIABLE,
     FFMPEG_VARIABLE,
@@ -240,6 +241,7 @@ def command_line() -> argparse.ArgumentParser:
     connect.add_command(commands)
     skills.add_command(commands)
     add_render_commands(commands)
+    modal_app.add_command(commands)
     return parser
 
 
