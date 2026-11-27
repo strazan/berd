@@ -9,12 +9,18 @@ import pytest
 
 from blendercloud.core.job import (
     MAX_FRAME,
+    NO_GPU,
     Chunk,
+    Device,
     JobError,
     JobSpec,
     JobState,
     JobStatus,
+    RenderedOn,
     cancel_key,
+    device_record,
+    device_record_key,
+    devices_prefix,
     error_key,
     frame_key,
     frame_name,
@@ -22,6 +28,7 @@ from blendercloud.core.job import (
     job_prefix,
     new_job_id,
     rendered_frames,
+    rendered_on,
     spec_key,
     status_from_keys,
     video_key,
@@ -37,6 +44,9 @@ SPEC = JobSpec(
     frame_end=24,
     frame_rate=24,
 )
+CPU = Device("CPU", "Apple M5 Max")
+METAL = Device("METAL", "Apple M5 Max (GPU - 32 cores)")
+OPTIX = Device("OPTIX", "NVIDIA RTX PRO 6000")
 
 
 @pytest.fixture
@@ -50,6 +60,17 @@ def after(seconds: float) -> datetime:
 
 def add_frames(files: dict[str, bytes], frames: Iterable[int]) -> None:
     files.update({frame_key(JOB_ID, frame): b"png" for frame in frames})
+
+
+def add_device_record(
+    files: dict[str, bytes], chunk: Chunk, scene_device: str, *devices: Device
+) -> None:
+    record = device_record(scene_device, devices)
+    files[device_record_key(JOB_ID, chunk, record)] = record
+
+
+def rendered_on_in(files: dict[str, bytes]) -> list[RenderedOn]:
+    return rendered_on(JOB_ID, files, files.__getitem__)
 
 
 def status_in(files: dict[str, bytes]) -> JobStatus:
@@ -212,6 +233,7 @@ def test_job_files_live_under_the_job_prefix() -> None:
     assert video_key(JOB_ID) == "jobs/3f9a1c0b77e2/video/render.mp4"
     assert cancel_key(JOB_ID) == "jobs/3f9a1c0b77e2/cancelled"
     assert error_key(JOB_ID) == "jobs/3f9a1c0b77e2/error.txt"
+    assert devices_prefix(JOB_ID) == "jobs/3f9a1c0b77e2/devices/"
 
 
 @pytest.mark.parametrize(
@@ -322,6 +344,7 @@ def test_status_serializes_to_plain_json() -> None:
         "last_error": None,
         "seconds_running": None,
         "seconds_left": None,
+        "rendered_on": [],
     }
 
 
@@ -448,3 +471,134 @@ def test_job_has_run_for_no_time_when_the_clock_is_behind_the_storage() -> None:
     status = JobStatus(JobState.RENDERING, 0, 24)
 
     assert with_times(status, JOB_ID, SPEC, written, after(-30)).seconds_running == 0
+
+
+def test_device_record_holds_the_scene_setting_and_the_devices_of_cycles() -> None:
+    assert json.loads(device_record("GPU", [METAL])) == {
+        "scene_device": "GPU",
+        "devices": [{"type": "METAL", "name": "Apple M5 Max (GPU - 32 cores)"}],
+        "note": None,
+    }
+
+
+def test_device_record_says_so_when_a_gpu_scene_rendered_on_the_cpu() -> None:
+    record = json.loads(device_record("GPU", [CPU]))
+
+    assert record["devices"] == [{"type": "CPU", "name": "Apple M5 Max"}]
+    assert record["note"] == NO_GPU
+
+
+@pytest.mark.parametrize(
+    ("scene_device", "devices"),
+    [("CPU", [CPU]), ("GPU", [METAL]), ("GPU", [METAL, CPU]), ("GPU", [CPU, OPTIX])],
+)
+def test_device_record_has_no_note_when_the_scene_got_the_device_it_is_set_to(
+    scene_device: str, devices: list[Device]
+) -> None:
+    assert json.loads(device_record(scene_device, devices))["note"] is None
+
+
+def test_device_record_is_stored_under_the_frames_of_its_chunk() -> None:
+    on_metal, on_the_cpu = device_record("GPU", [METAL]), device_record("GPU", [CPU])
+
+    first = device_record_key(JOB_ID, Chunk(1, 8), on_metal)
+    second = device_record_key(JOB_ID, Chunk(9, 16), on_metal)
+    other = device_record_key(JOB_ID, Chunk(1, 8), on_the_cpu)
+
+    start, name, same_for_the_same_record = first.rpartition("frames_0001_0008.")
+    assert (start, name) == (devices_prefix(JOB_ID), "frames_0001_0008.")
+    assert second == f"{start}frames_0009_0016.{same_for_the_same_record}"
+    assert other.startswith(f"{start}frames_0001_0008.") and other != first
+    assert first.endswith(".json")
+
+
+def test_chunks_with_the_same_record_are_told_as_one_range_from_one_read(
+    files: dict[str, bytes],
+) -> None:
+    for chunk in SPEC.chunks():
+        add_device_record(files, chunk, "GPU", METAL)
+    read = []
+
+    def reading(key: str) -> bytes:
+        read.append(key)
+        return files[key]
+
+    assert rendered_on(JOB_ID, files, reading) == [
+        RenderedOn(1, 24, "GPU", [METAL], None)
+    ]
+    assert len(read) == 1
+
+
+def test_status_as_plain_json_names_the_devices_of_each_range() -> None:
+    status = JobStatus(
+        JobState.DONE, 24, 24, rendered_on=[RenderedOn(1, 24, "GPU", [CPU], NO_GPU)]
+    )
+
+    assert json.loads(json.dumps(asdict(status)))["rendered_on"] == [
+        {
+            "frame_start": 1,
+            "frame_end": 24,
+            "scene_device": "GPU",
+            "devices": [{"type": "CPU", "name": "Apple M5 Max"}],
+            "note": NO_GPU,
+        }
+    ]
+
+
+def test_ranges_rendered_on_different_devices_are_told_apart_in_frame_order(
+    files: dict[str, bytes],
+) -> None:
+    add_device_record(files, Chunk(17, 24), "GPU", OPTIX)
+    add_device_record(files, Chunk(9, 16), "GPU", CPU)
+    add_device_record(files, Chunk(1, 8), "GPU", OPTIX)
+
+    assert rendered_on_in(files) == [
+        RenderedOn(1, 8, "GPU", [OPTIX], None),
+        RenderedOn(9, 16, "GPU", [CPU], NO_GPU),
+        RenderedOn(17, 24, "GPU", [OPTIX], None),
+    ]
+
+
+def test_chunk_without_a_record_yet_splits_the_range(files: dict[str, bytes]) -> None:
+    add_device_record(files, Chunk(1, 8), "CPU", CPU)
+    add_device_record(files, Chunk(17, 24), "CPU", CPU)
+
+    assert rendered_on_in(files) == [
+        RenderedOn(1, 8, "CPU", [CPU], None),
+        RenderedOn(17, 24, "CPU", [CPU], None),
+    ]
+
+
+def test_chunk_that_two_attempts_rendered_on_different_devices_is_told_for_both(
+    files: dict[str, bytes],
+) -> None:
+    add_device_record(files, Chunk(1, 8), "GPU", OPTIX)
+    add_device_record(files, Chunk(9, 16), "GPU", CPU)
+    add_device_record(files, Chunk(9, 16), "GPU", OPTIX)
+
+    assert rendered_on_in(files) == [
+        RenderedOn(1, 16, "GPU", [OPTIX], None),
+        RenderedOn(9, 16, "GPU", [CPU], NO_GPU),
+    ]
+
+
+def test_only_the_device_records_of_the_job_are_read(files: dict[str, bytes]) -> None:
+    add_frames(files, range(1, 9))
+    files[f"{devices_prefix(JOB_ID)}frames_0001_0008.0a1b2c3d.json.part"] = b"{}"
+    files[f"{devices_prefix('8d41e6a2c905')}frames_0001_0008.0a1b2c3d.json"] = b"{}"
+
+    assert rendered_on_in(files) == []
+
+
+@pytest.mark.parametrize(
+    "record",
+    [b"not json", b"[]", b"{}", b'{"scene_device": "GPU", "devices": [{}], "note": 1}'],
+)
+def test_object_at_a_record_key_that_is_no_record_is_an_error_that_names_it(
+    files: dict[str, bytes], record: bytes
+) -> None:
+    key = device_record_key(JOB_ID, Chunk(1, 8), record)
+    files[key] = record
+
+    with pytest.raises(JobError, match=key):
+        rendered_on_in(files)

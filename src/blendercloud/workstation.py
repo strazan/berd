@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from importlib.metadata import version
 from typing import Any
 from urllib.parse import urlencode
 
@@ -22,12 +23,16 @@ from blendercloud.backends.modal_app import (
 )
 from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
 from blendercloud.core.live_blender import PORT_VARIABLE
+from blendercloud.core.modal_storage import ModalVolumeStorage, volume_named
+from blendercloud.core.storage import SEGMENT
+from blendercloud.core.storage_setting import MODAL_VOLUME, chosen_storage
 
 APP_NAME = "blendercloud-workstations"
 DEFAULT_NAME = "workstation"
 WORKSTATION_VARIABLE = "BLENDERCLOUD_WORKSTATION"
 MAX_NAME_LENGTH = 63
-NAME = re.compile(rf"[A-Za-z0-9._-]{{1,{MAX_NAME_LENGTH}}}")
+NAME = re.compile(rf"(?=.{{1,{MAX_NAME_LENGTH}}}\Z){SEGMENT}")
+SNAPSHOT_TOOLS = ("blender-asset-tracer",)
 VIEWER_PACKAGES = ("novnc", "websockify", "x11vnc", "xvfb")
 VIEWER_FILES = "/usr/share/novnc"
 VIEWER_PAGE = "vnc.html"
@@ -47,7 +52,14 @@ class WorkstationError(Exception):
 
 
 def workstation_image(blender: PinnedBlender) -> modal.Image:
-    return with_the_package(blender_image(blender).apt_install(*VIEWER_PACKAGES))
+    pinned = [f"{name}=={version(name)}" for name in SNAPSHOT_TOOLS]
+    return with_the_package(
+        blender_image(blender).apt_install(*VIEWER_PACKAGES).pip_install(*pinned)
+    )
+
+
+def staging_prefix(name: str) -> str:
+    return f"workstations/{name}/"
 
 
 @dataclass(frozen=True)
@@ -58,6 +70,7 @@ class Machine:
     display: int = 1
     viewer_port: int = 6080
     blender_port: int = 9876
+    storage: str = "/mnt/blendercloud"
 
     @property
     def passwords_file(self) -> str:
@@ -76,12 +89,19 @@ SANDBOX = Machine()
 
 
 def start_command(
-    lifetime: timedelta, idle: timedelta, machine: Machine = SANDBOX
+    lifetime: timedelta,
+    idle: timedelta,
+    machine: Machine = SANDBOX,
+    *,
+    volume: str | None = None,
 ) -> str:
     display = f":{machine.display}"
     passwords = shlex.quote(machine.passwords_file)
     ends_at = f"$(( $(date +%s) + {int(lifetime.total_seconds())} ))"
-    session = '{"control": "%s", "watch": "%s", "ends_at": %d, "idle_seconds": %d}\\n'
+    session = (
+        '{"control": "%s", "watch": "%s", "ends_at": %d, "idle_seconds": %d, '
+        f'"volume": {json.dumps(volume)}}}\\n'
+    )
     scripts = f"{machine.package}/blender_scripts"
     blender = shlex.join(
         [
@@ -149,13 +169,20 @@ def start(
     memory: int,
     lifetime: timedelta,
     idle: timedelta,
+    volume: str | None = None,
 ) -> modal.Sandbox:
     blender = pinned_blenders(WORKER_PLATFORM)[0]
+    volumes = {}
+    if volume:
+        staging = "/" + staging_prefix(name).rstrip("/")
+        volumes[SANDBOX.storage] = volume_named(volume, create=True).with_mount_options(
+            sub_path=staging
+        )
     try:
         return modal.Sandbox.create(
             "bash",
             "-c",
-            start_command(lifetime, idle),
+            start_command(lifetime, idle, volume=volume),
             app=modal.App.lookup(app_name, create_if_missing=True),
             name=name,
             image=workstation_image(blender),
@@ -164,6 +191,7 @@ def start(
             timeout=int(lifetime.total_seconds()),
             idle_timeout=int(idle.total_seconds()),
             readiness_probe=modal.Probe.with_exec("bash", "-c", ready_check()),
+            volumes=volumes,
         )
     except AlreadyExistsError:
         return modal.Sandbox.from_name(app_name, name)
@@ -189,9 +217,10 @@ def up(
     lifetime: timedelta = LIFETIME,
     idle: timedelta = IDLE,
     ready_seconds: int = READY_SECONDS,
+    volume: str | None = None,
 ) -> dict[str, Any]:
     sandbox = running(app_name, name) or start(
-        app_name, name, cpu, memory, lifetime, idle
+        app_name, name, cpu, memory, lifetime, idle, volume
     )
     try:
         sandbox.wait_until_ready(timeout=ready_seconds)
@@ -218,6 +247,7 @@ def up(
         ),
         "ends_at": ends_at.isoformat(timespec="seconds"),
         "idle_minutes": session["idle_seconds"] // 60,
+        "storage": session["volume"] and MODAL_VOLUME + session["volume"],
     }
 
 
@@ -242,7 +272,7 @@ def report(command: str, work: Callable[[], dict[str, Any]]) -> int:
             "MODAL_TOKEN_SECRET to a token of the workspace the workstation is to "
             f"run in. Modal said: {one_line(error)}"
         )
-    except (WorkstationError, modal.exception.Error) as error:
+    except (WorkstationError, modal.exception.Error, OSError) as error:
         reason = one_line(error)
     else:
         print(json.dumps(result, indent=2))
@@ -255,13 +285,18 @@ def workstation_name(value: str) -> str:
     if not NAME.fullmatch(value):
         raise argparse.ArgumentTypeError(
             f"{value!r} is not a name of 1 to {MAX_NAME_LENGTH} letters, digits, "
-            "dots, dashes and underscores"
+            "dots, dashes and underscores that neither starts nor ends with a dot"
         )
     return value
 
 
+def volume_of_the_storage() -> str | None:
+    storage = chosen_storage()
+    return storage.volume if isinstance(storage, ModalVolumeStorage) else None
+
+
 def run_up(options: argparse.Namespace) -> int:
-    return report("up", partial(up, options.name))
+    return report("up", lambda: up(options.name, volume=volume_of_the_storage()))
 
 
 def run_down(options: argparse.Namespace) -> int:

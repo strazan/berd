@@ -29,6 +29,7 @@ from blendercloud.core.snapshot import (
     save_snapshot,
 )
 from blendercloud.core.storage import InvalidKeyError, ObjectNotFoundError, Storage
+from blendercloud.workstation_blender import WorkstationBlender, chosen_blender
 
 DEFAULT_LINK_LIFETIME = timedelta(hours=1)
 PREVIEW_SIZES = range(512, 1025)
@@ -54,17 +55,20 @@ class Preview:
 
 def snapshot(
     storage: Storage,
-    blender: LiveBlender | None = None,
+    blender: LiveBlender | WorkstationBlender | None = None,
     *,
     project: Path | None = None,
     force: bool = False,
 ) -> dict[str, Any]:
     if blender is None:
         try:
-            blender = LiveBlender.from_environment()
+            blender = chosen_blender()
         except ValueError as error:
             raise OperationError(str(error)) from error
-    return summary(save_snapshot(storage, blender, project=project, force=force))
+    if isinstance(blender, WorkstationBlender):
+        return summary(blender.save_snapshot(storage, project=project, force=force))
+    here = project and project.expanduser()
+    return summary(save_snapshot(storage, blender, project=here, force=force))
 
 
 def summary(manifest: Manifest) -> dict[str, Any]:

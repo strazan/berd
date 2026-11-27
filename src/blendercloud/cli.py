@@ -46,7 +46,11 @@ from blendercloud.operations import (
     WAITS,
     OperationError,
 )
-from blendercloud.workstation import WORKSTATION_VARIABLE, workstation_name
+from blendercloud.workstation import (
+    WORKSTATION_VARIABLE,
+    WorkstationError,
+    workstation_name,
+)
 
 PREVIEW_FOLDER = "blendercloud-previews"
 
@@ -129,6 +133,7 @@ def report(name: str, verb: Verb, options: argparse.Namespace) -> int:
         InvalidKeyError,
         ObjectNotFoundError,
         OSError,
+        WorkstationError,
         modal.exception.Error,
     ) as error:
         print(f"bcloud {name}: {error}", file=sys.stderr)
