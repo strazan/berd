@@ -23,7 +23,6 @@ LOGGED_AS = {
     "point_clouds": "Pointclouds",
 }
 ON_METAL = ["motion_blur", "ray_tracing", "caustics"]
-HAIR = ["thick_hair", "ribbon_hair"]
 # What features_of must find in each file the scenario builds, on OptiX.
 FILES = {
     "plain": [],
@@ -38,17 +37,19 @@ FILES = {
     "node_in_a_light": ["ray_tracing"],
     "caster_without_a_light": [],
     "caustics": ["caustics"],
-    "hair_as_ribbons": ["ribbon_hair"],
+    "caustics_of_the_world": ["caustics"],
+    "hair_as_ribbons": ["thick_hair", "ribbon_hair"],
     "hair_as_curves": ["thick_hair"],
     "hair_as_linear_curves": ["thick_hair"],
+    "hair_of_the_poly_type_in_a_scene_of_ribbons": ["thick_hair", "ribbon_hair"],
     "hair_of_particles": ["ribbon_hair"],
+    "hair_of_particles_as_curves": ["thick_hair"],
     "point_cloud": ["point_clouds"],
 }
 COMBINATIONS = [
     list(chosen)
     for size in range(len(LOGGED_AS) + 1)
     for chosen in itertools.combinations(LOGGED_AS, size)
-    if not set(HAIR) <= set(chosen)
 ]
 
 
@@ -148,5 +149,5 @@ def test_scene_with_a_combination_of_features_makes_cycles_ask_for_exactly_those
         json.dumps(combination): logged_as(combination) for combination in COMBINATIONS
     }
 
-    assert len(COMBINATIONS) == 48
+    assert len(COMBINATIONS) == 64
     assert {name: renders.asked[name] for name in asked} == asked

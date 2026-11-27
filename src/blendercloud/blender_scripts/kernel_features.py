@@ -28,7 +28,7 @@ RAY_TRACING_NODES = {
     "ShaderNodeBevel",
     "ShaderNodeRaycast",
 }
-RIBBONS, THICK = "RIBBONS", "THICK"
+RIBBONS = "RIBBONS"
 TRIANGLE = [(-1, 0, 0), (1, 0, 0), (0, 0, 1)]
 STRAND = [(0, 0, 0), (0, 0, 1), (0, 0, 2), (0, 0, 3)]
 
@@ -40,10 +40,8 @@ Switch = Callable[[bool], None]
 
 
 def has_motion_blur(scene: bpy.types.Scene) -> bool:
-    layers = scene.view_layers
-    return scene.render.use_motion_blur and any(
-        layer.use_motion_blur for layer in layers
-    )
+    in_a_layer = any(layer.use_motion_blur for layer in scene.view_layers)
+    return scene.render.use_motion_blur and in_a_layer
 
 
 def has_ray_tracing(scene: bpy.types.Scene) -> bool:
@@ -59,31 +57,39 @@ def has_ray_tracing(scene: bpy.types.Scene) -> bool:
 
 
 def has_caustics(scene: bpy.types.Scene) -> bool:
-    if not any(light.cycles.is_caustics_light for light in bpy.data.lights):
+    lights = (*bpy.data.lights, *bpy.data.worlds)
+    if not any(light.cycles.is_caustics_light for light in lights):
         return False
-    settings = [part.cycles for part in bpy.data.objects]
-    return any(part.is_caustics_caster for part in settings) and any(
-        part.is_caustics_receiver for part in settings
-    )
+    parts = [part.cycles for part in bpy.data.objects]
+    cast = any(part.is_caustics_caster for part in parts)
+    return cast and any(part.is_caustics_receiver for part in parts)
 
 
-def has_hair(scene: bpy.types.Scene, as_ribbons: bool) -> bool:
-    hair = bpy.data.hair_curves or any(
-        particles.type == "HAIR" for particles in bpy.data.particles
-    )
-    return bool(hair) and (scene.cycles_curves.shape == RIBBONS) == as_ribbons
+def has_hair_of_particles() -> bool:
+    return any(settings.type == "HAIR" for settings in bpy.data.particles)
+
+
+def has_thick_hair(scene: bpy.types.Scene) -> bool:
+    # Cycles renders hair curves of the poly type as thick ones whatever the scene says.
+    as_ribbons = scene.cycles_curves.shape == RIBBONS
+    return len(bpy.data.hair_curves) > 0 or (has_hair_of_particles() and not as_ribbons)
+
+
+def has_ribbon_hair(scene: bpy.types.Scene) -> bool:
+    in_the_file = len(bpy.data.hair_curves) > 0 or has_hair_of_particles()
+    return in_the_file and scene.cycles_curves.shape == RIBBONS
 
 
 def has_point_clouds(scene: bpy.types.Scene) -> bool:
-    return bool(bpy.data.pointclouds)
+    return len(bpy.data.pointclouds) > 0
 
 
 IN_THE_FILE: dict[str, Callable[[bpy.types.Scene], bool]] = {
     MOTION_BLUR: has_motion_blur,
     RAY_TRACING: has_ray_tracing,
     CAUSTICS: has_caustics,
-    THICK_HAIR: partial(has_hair, as_ribbons=False),
-    RIBBON_HAIR: partial(has_hair, as_ribbons=True),
+    THICK_HAIR: has_thick_hair,
+    RIBBON_HAIR: has_ribbon_hair,
     POINT_CLOUDS: has_point_clouds,
 }
 
@@ -156,18 +162,13 @@ def add_caustics(scene: bpy.types.Scene) -> Switch:
     return rendered(caster)
 
 
-def add_hair(scene: bpy.types.Scene, shape: str) -> Switch:
+def add_hair(scene: bpy.types.Scene, curve_type: str) -> Switch:
     curves = bpy.data.hair_curves.new("Hair")
     curves.add_curves([len(STRAND)])
     curves.points.foreach_set("position", [axis for point in STRAND for axis in point])
-    hair = put_in(scene, "Hair", curves)
-
-    def switch(on: bool) -> None:
-        hair.hide_render = not on
-        if on:
-            scene.cycles_curves.shape = shape
-
-    return switch
+    curves.set_types(type=curve_type)
+    scene.cycles_curves.shape = RIBBONS
+    return rendered(put_in(scene, "Hair", curves))
 
 
 def add_point_clouds(scene: bpy.types.Scene) -> Switch:
@@ -180,8 +181,8 @@ ADD: dict[str, Callable[[bpy.types.Scene], Switch]] = {
     MOTION_BLUR: add_motion_blur,
     RAY_TRACING: add_ray_tracing,
     CAUSTICS: add_caustics,
-    THICK_HAIR: partial(add_hair, shape=THICK),
-    RIBBON_HAIR: partial(add_hair, shape=RIBBONS),
+    THICK_HAIR: partial(add_hair, curve_type="POLY"),
+    RIBBON_HAIR: partial(add_hair, curve_type="CATMULL_ROM"),
     POINT_CLOUDS: add_point_clouds,
 }
 

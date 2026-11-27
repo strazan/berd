@@ -87,11 +87,17 @@ def caustics(scene: bpy.types.Scene) -> None:
     bpy.data.objects["Light"].data.cycles.is_caustics_light = True
 
 
-def hair(scene: bpy.types.Scene) -> None:
+def caustics_of_the_world(scene: bpy.types.Scene) -> None:
+    caster_without_a_light(scene)
+    scene.world.cycles.is_caustics_light = True
+
+
+def hair(scene: bpy.types.Scene) -> bpy.types.Curves:
     curves = bpy.data.hair_curves.new("Hair")
     curves.add_curves([4])
     curves.points.foreach_set("position", [0, 0, 2, 0, 0, 2.5, 0, 0.2, 3, 0, 0.5, 3.5])
     scene.collection.objects.link(bpy.data.objects.new("Hair", curves))
+    return curves
 
 
 def hair_as_ribbons(scene: bpy.types.Scene) -> None:
@@ -109,10 +115,20 @@ def hair_as_linear_curves(scene: bpy.types.Scene) -> None:
     scene.cycles_curves.shape = "THICK_LINEAR"
 
 
+def hair_of_the_poly_type_in_a_scene_of_ribbons(scene: bpy.types.Scene) -> None:
+    hair(scene).set_types(type="POLY")
+    scene.cycles_curves.shape = "RIBBONS"
+
+
 def hair_of_particles(scene: bpy.types.Scene) -> None:
     cube().modifiers.new("Hair", "PARTICLE_SYSTEM")
     cube().particle_systems[0].settings.type = "HAIR"
     scene.cycles_curves.shape = "RIBBONS"
+
+
+def hair_of_particles_as_curves(scene: bpy.types.Scene) -> None:
+    hair_of_particles(scene)
+    scene.cycles_curves.shape = "THICK"
 
 
 def point_cloud(scene: bpy.types.Scene) -> None:
@@ -134,10 +150,13 @@ FILES: list[Callable[[bpy.types.Scene], None]] = [
     node_in_a_light,
     caster_without_a_light,
     caustics,
+    caustics_of_the_world,
     hair_as_ribbons,
     hair_as_curves,
     hair_as_linear_curves,
+    hair_of_the_poly_type_in_a_scene_of_ribbons,
     hair_of_particles,
+    hair_of_particles_as_curves,
     point_cloud,
 ]
 
