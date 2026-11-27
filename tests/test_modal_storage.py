@@ -1,18 +1,23 @@
+import base64
 import io
 import os
 import pickle
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable, Iterator
 from datetime import timedelta
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import modal
 import pytest
 from modal.exception import NotFoundError
 from PIL import Image
 
+from blendercloud import operations
 from blendercloud.backends.base import job_status
 from blendercloud.backends.job_process import (
     CANCEL,
@@ -21,6 +26,7 @@ from blendercloud.backends.job_process import (
     closed_key,
 )
 from blendercloud.backends.local import LocalBackend
+from blendercloud.core import modal_storage
 from blendercloud.core.job import (
     JobSpec,
     JobState,
@@ -30,11 +36,16 @@ from blendercloud.core.job import (
     video_key,
 )
 from blendercloud.core.modal_storage import (
+    LINKS_FUNCTION,
+    SIGNING_KEY,
+    LinkLifetimeError,
     ModalStorageError,
     ModalVolumeStorage,
     NoLinkError,
+    signature,
 )
 from blendercloud.core.storage import (
+    InvalidKeyError,
     ObjectExistsError,
     ObjectNotFoundError,
     StoredObject,
@@ -42,6 +53,9 @@ from blendercloud.core.storage import (
 from blendercloud.worker.render_chunk import scene_key
 
 LINK_LIFETIME = timedelta(minutes=5)
+LONGEST_LINK_LIFETIME = timedelta(hours=24)
+ONE_SECOND = timedelta(seconds=1)
+SHORT_LINK_LIFETIME = timedelta(seconds=20)
 WAIT_SECONDS = 120
 SEVERAL_BLOCKS_BYTES = 20 * 1024 * 1024
 SNAPSHOT_ID = "launch-20261127"
@@ -135,6 +149,27 @@ def is_running(process_id: int) -> bool:
     return True
 
 
+def fetched(
+    link: str, method: str = "GET", byte_range: str | None = None
+) -> tuple[int, dict[str, str], bytes]:
+    headers = {} if byte_range is None else {"Range": byte_range}
+    request = urllib.request.Request(link, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=WAIT_SECONDS) as response:
+            return response.status, dict(response.headers), response.read()
+    except urllib.error.HTTPError as refused:
+        return refused.code, dict(refused.headers), refused.read()
+
+
+def status_of(link: str, method: str = "GET") -> int:
+    return fetched(link, method)[0]
+
+
+def expiry_of(link: str) -> int:
+    (expires,) = parse_qs(urlsplit(link).query)["expires"]
+    return int(expires)
+
+
 def exists(modal_object: modal.Volume | modal.Dict) -> bool:
     try:
         modal_object.hydrate()
@@ -189,6 +224,61 @@ def test_storage_is_the_name_of_its_volume_when_it_is_pickled() -> None:
     assert pickle.loads(pickled) != ModalVolumeStorage("other")
     assert hash(pickle.loads(pickled)) == hash(storage)
     assert repr(storage) == "ModalVolumeStorage(volume='renders')"
+
+
+def test_signature_of_a_link_differs_for_another_volume_key_expiry_or_signing_key() -> (
+    None
+):
+    signed = signature(b"signing key", "renders", "jobs/a/video/render.mp4", 1795780000)
+
+    assert len(signed) == 64
+    assert signed not in {
+        signature(b"signing key", "other", "jobs/a/video/render.mp4", 1795780000),
+        signature(b"signing key", "renders", "jobs/b/video/render.mp4", 1795780000),
+        signature(b"signing key", "renders", "jobs/a/video/render.mp4", 1795780001),
+        signature(b"another key", "renders", "jobs/a/video/render.mp4", 1795780000),
+        signature(b"signing key", "renders/jobs", "a/video/render.mp4", 1795780000),
+    }
+    assert signed == signature(
+        b"signing key", "renders", "jobs/a/video/render.mp4", 1795780000
+    )
+
+
+def test_link_that_would_last_more_than_a_day_is_refused_before_modal_is_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    storage = ModalVolumeStorage("renders")
+
+    with pytest.raises(LinkLifetimeError, match="at most 24 hours") as refused:
+        storage.link("jobs/a/video/render.mp4", LONGEST_LINK_LIFETIME + ONE_SECOND)
+
+    assert isinstance(refused.value, ValueError)
+    assert isinstance(refused.value, OSError)
+
+
+@pytest.mark.parametrize(
+    ("key", "lifetime", "refusal"),
+    [
+        ("jobs/../secret", LINK_LIFETIME, InvalidKeyError),
+        ("", LINK_LIFETIME, InvalidKeyError),
+        ("jobs/a/video/render.mp4", timedelta(0), ValueError),
+        ("jobs/a/video/render.mp4", -ONE_SECOND, ValueError),
+    ],
+)
+def test_link_refuses_a_key_or_lifetime_that_is_not_one_before_modal_is_asked(
+    key: str,
+    lifetime: timedelta,
+    refusal: type[Exception],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    with pytest.raises(refusal) as refused:
+        ModalVolumeStorage("renders").link(key, lifetime)
+
+    assert not isinstance(refused.value, OSError)
 
 
 @pytest.mark.parametrize(
@@ -481,24 +571,253 @@ def test_list_leaves_out_files_whose_names_are_not_keys(
 
 
 @pytest.mark.modal
-def test_link_says_how_to_fetch_the_object_while_no_links_are_served(
-    modal_volume_storage: ModalVolumeStorage,
+def test_link_opens_without_a_modal_token_and_serves_the_one_object(
+    modal_volume_storage: ModalVolumeStorage, links_are_served: str
 ) -> None:
     storage = modal_volume_storage
     storage.put("jobs/a/video/render.mp4", b"video")
+    storage.put("jobs/a/job.json", b"{}")
+
+    link = storage.link("jobs/a/video/render.mp4", LINK_LIFETIME)
+
+    without_a_token = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith("MODAL")
+    }
+    by_curl = subprocess.run(
+        ["curl", "--silent", "--show-error", "--fail", link],
+        env=without_a_token,
+        capture_output=True,
+        timeout=WAIT_SECONDS,
+        check=True,
+    )
+    assert by_curl.stdout == b"video"
+    status, headers, body = fetched(link)
+    assert (status, body) == (200, b"video")
+    assert headers["Content-Type"] == "video/mp4"
+    assert headers["Content-Length"] == "5"
+    address, _, query = link.partition("?")
+    assert address == f"{links_are_served}/{storage.volume}/jobs/a/video/render.mp4"
+    assert address.startswith("https://")
+    for other in (
+        f"{links_are_served}/{storage.volume}/jobs/a/job.json?{query}",
+        f"{links_are_served}/{storage.volume}/jobs/a/video/?{query}",
+        f"{links_are_served}/{storage.volume}/?{query}",
+        f"{links_are_served}/{storage.volume}?{query}",
+        f"{links_are_served}/?{query}",
+        address,
+        link[:-1] + ("0" if link[-1] != "0" else "1"),
+    ):
+        assert fetched(other)[::2] == (403, b"This link is not valid.\n")
+    for method in ("PUT", "POST", "DELETE"):
+        assert status_of(link, method) == 405
+    assert status_of(link, "HEAD") == 200
+    assert storage.get("jobs/a/video/render.mp4") == b"video"
+    assert keys(storage) == ["jobs/a/job.json", "jobs/a/video/render.mp4"]
+
+
+@pytest.mark.modal
+def test_link_does_not_carry_the_key_that_signs_it(
+    modal_volume_storage: ModalVolumeStorage, links_are_served: str
+) -> None:
+    storage = modal_volume_storage
+    storage.put("jobs/a/video/render.mp4", b"video")
+
+    link = storage.link("jobs/a/video/render.mp4", LINK_LIFETIME)
+
+    signing_key = modal.Dict.from_name(storage.volume).get(SIGNING_KEY)
+    assert len(signing_key) == 32
+    _, headers, body = fetched(link[:-1] + ("0" if link[-1] != "0" else "1"))
+    for told in (link, repr(headers), body.decode()):
+        assert signing_key.hex() not in told
+        assert base64.b64encode(signing_key).decode() not in told
+        assert base64.urlsafe_b64encode(signing_key).decode() not in told
+    (signed,) = parse_qs(urlsplit(link).query)["signature"]
+    assert signed == signature(
+        signing_key, storage.volume, "jobs/a/video/render.mp4", expiry_of(link)
+    )
+    assert storage.link("jobs/a/video/render.mp4", LINK_LIFETIME).startswith(
+        link.partition("?")[0]
+    )
+    assert modal.Dict.from_name(storage.volume).get(SIGNING_KEY) == signing_key
+    assert keys(storage) == ["jobs/a/video/render.mp4"]
+
+
+@pytest.mark.modal
+def test_link_cannot_be_given_a_later_expiry_and_stops_when_its_lifetime_is_over(
+    modal_volume_storage: ModalVolumeStorage, links_are_served: str
+) -> None:
+    storage = modal_volume_storage
+    storage.put("jobs/a/video/render.mp4", b"video")
+    assert status_of(storage.link("jobs/a/video/render.mp4", LINK_LIFETIME)) == 200
+
+    link = storage.link("jobs/a/video/render.mp4", SHORT_LINK_LIFETIME)
+
+    expires = expiry_of(link)
+    later = link.replace(f"expires={expires}", f"expires={expires + 3600}")
+    assert status_of(link) == 200
+    assert status_of(later) == 403
+    wait_until(lambda: status_of(link) != 200, "the link has expired")
+    assert time.time() >= expires
+    assert fetched(link)[::2] == (410, b"This link has expired.\n")
+    assert status_of(later) == 403
+
+
+@pytest.mark.modal
+def test_link_lasts_as_long_as_asked_for_and_less_than_a_second_longer(
+    modal_volume_storage: ModalVolumeStorage, links_are_served: str
+) -> None:
+    storage = modal_volume_storage
+    storage.put("jobs/a/video/render.mp4", b"video")
+    lifetime = timedelta(minutes=5, milliseconds=1)
+
+    before = time.time()
+    link = storage.link("jobs/a/video/render.mp4", lifetime)
+    after = time.time()
+
+    assert expiry_of(link) >= before + lifetime.total_seconds()
+    assert expiry_of(link) < after + lifetime.total_seconds() + 1
+
+
+@pytest.mark.modal
+def test_link_lasts_a_day_at_most(
+    modal_volume_storage: ModalVolumeStorage, links_are_served: str
+) -> None:
+    storage = modal_volume_storage
+    storage.put("jobs/a/video/render.mp4", b"video")
+
+    link = storage.link("jobs/a/video/render.mp4", LONGEST_LINK_LIFETIME)
+
+    assert status_of(link) == 200
+    with pytest.raises(LinkLifetimeError, match="at most 24 hours"):
+        storage.link("jobs/a/video/render.mp4", LONGEST_LINK_LIFETIME + ONE_SECOND)
+
+
+@pytest.mark.modal
+def test_link_of_one_volume_does_not_open_another(
+    modal_volume_storage: ModalVolumeStorage, links_are_served: str
+) -> None:
+    storage = modal_volume_storage
+    other = ModalVolumeStorage(f"{storage.volume}-other")
+    try:
+        for each in (storage, other):
+            each.put("jobs/a/video/render.mp4", each.volume.encode())
+        link = storage.link("jobs/a/video/render.mp4", LINK_LIFETIME)
+        link_of_the_other = other.link("jobs/a/video/render.mp4", LINK_LIFETIME)
+
+        moved = link.replace(f"/{storage.volume}/", f"/{other.volume}/")
+
+        assert fetched(link)[::2] == (200, storage.volume.encode())
+        assert fetched(link_of_the_other)[::2] == (200, other.volume.encode())
+        assert status_of(moved) == 403
+        assert modal.Dict.from_name(storage.volume).get(
+            SIGNING_KEY
+        ) != modal.Dict.from_name(other.volume).get(SIGNING_KEY)
+    finally:
+        modal.Volume.objects.delete(other.volume, allow_missing=True)
+        modal.Dict.objects.delete(other.volume, allow_missing=True)
+
+
+@pytest.mark.modal
+def test_links_stop_when_the_key_that_signed_them_is_taken_away(
+    modal_volume_storage: ModalVolumeStorage, links_are_served: str
+) -> None:
+    storage = modal_volume_storage
+    storage.put("jobs/a/video/render.mp4", b"video")
+    link = storage.link("jobs/a/video/render.mp4", LINK_LIFETIME)
+    assert status_of(link) == 200
+
+    modal.Dict.from_name(storage.volume).pop(SIGNING_KEY)
+
+    assert status_of(link) == 403
+    new_link = storage.link("jobs/a/video/render.mp4", LINK_LIFETIME)
+    assert fetched(new_link)[::2] == (200, b"video")
+    assert status_of(link) == 403
+
+
+@pytest.mark.modal
+def test_link_to_an_object_that_was_removed_since_says_that_it_is_gone(
+    modal_volume_storage: ModalVolumeStorage, links_are_served: str
+) -> None:
+    storage = modal_volume_storage
+    storage.put("jobs/a/video/render.mp4", b"video")
+    link = storage.link("jobs/a/video/render.mp4", LINK_LIFETIME)
+
+    modal.Volume.from_name(storage.volume).remove_file("jobs/a/video/render.mp4")
+
+    assert fetched(link)[::2] == (404, b"The object is gone.\n")
+
+
+@pytest.mark.modal
+def test_link_serves_an_object_whose_creator_stopped_before_the_file_was_written(
+    modal_volume_storage: ModalVolumeStorage,
+    links_are_served: str,
+    writes_no_file: None,
+) -> None:
+    storage = modal_volume_storage
+    with pytest.raises(ConnectionResetError):
+        storage.create("jobs/a/claim", b"cancel")
+
+    link = storage.link("jobs/a/claim", LINK_LIFETIME)
+
+    status, headers, body = fetched(link)
+    assert (status, body) == (200, b"cancel")
+    assert headers["Content-Length"] == "6"
+    assert headers["Content-Type"] == "application/octet-stream"
+    assert fetched(link, byte_range="bytes=2-3")[::2] == (206, b"nc")
+
+
+@pytest.mark.modal
+def test_link_serves_a_part_of_a_file_of_several_blocks(
+    modal_volume_storage: ModalVolumeStorage, links_are_served: str, tmp_path: Path
+) -> None:
+    storage = modal_volume_storage
+    source = tmp_path / "render.mp4"
+    data = os.urandom(SEVERAL_BLOCKS_BYTES)
+    source.write_bytes(data)
+    storage.put_file("jobs/a/video/render.mp4", source)
+    link = storage.link("jobs/a/video/render.mp4", LINK_LIFETIME)
+    block = 8 * 1024 * 1024
+
+    across_blocks = fetched(link, byte_range=f"bytes={block - 3}-{block + 2}")
+    the_end = fetched(link, byte_range="bytes=-7")
+    whole = fetched(link)
+
+    assert across_blocks[::2] == (206, data[block - 3 : block + 3])
+    assert across_blocks[1]["Content-Range"] == (
+        f"bytes {block - 3}-{block + 2}/{SEVERAL_BLOCKS_BYTES}"
+    )
+    assert the_end[::2] == (206, data[-7:])
+    assert whole[0] == 200
+    assert whole[2] == data
+    assert whole[1]["Accept-Ranges"] == "bytes"
+
+
+@pytest.mark.modal
+def test_link_says_to_deploy_the_app_when_the_workspace_has_none_that_serves_links(
+    modal_volume_storage: ModalVolumeStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage = modal_volume_storage
+    storage.put("jobs/a/video/render.mp4", b"video")
+    monkeypatch.setattr(modal_storage, "LINKS_APP", f"{storage.volume}-no-app")
 
     with pytest.raises(NoLinkError) as refused:
         storage.link("jobs/a/video/render.mp4", LINK_LIFETIME)
 
     assert str(refused.value) == (
-        "A storage in a Modal Volume gives no links yet. To fetch the object: "
-        f"modal volume get {storage.volume} jobs/a/video/render.mp4"
+        f"The Modal app {storage.volume}-no-app serves the links of a storage in a "
+        "Modal Volume, and this workspace has no such app, or one from before it "
+        "served links. Deploy it: bcloud deploy"
     )
+    assert not exists(modal.Dict.from_name(storage.volume))
+    assert LINKS_FUNCTION == "links"
 
 
 @pytest.mark.modal
 def test_job_of_the_local_backend_renders_into_a_modal_volume(
     modal_volume_storage: ModalVolumeStorage,
+    links_are_served: str,
     started_jobs: list[str],
     stand_in: Callable[[str], Path],
     ffmpeg: Path,
@@ -516,8 +835,14 @@ def test_job_of_the_local_backend_renders_into_a_modal_volume(
     assert storage.get(claim_key(job_id)) == RESULT
     assert claim_key(job_id) in keys(storage)
     assert storage.get(frame_key(job_id, 2)) == gray_png()
-    assert storage.get(video_key(job_id))[4:8] == b"ftyp"
     assert keys(storage, f"{job_prefix(job_id)}incoming/") == []
+    video = operations.fetch_video(storage, job_id, LINK_LIFETIME)
+    status, headers, body = fetched(video["link"])
+    assert status == 200
+    assert headers["Content-Type"] == "video/mp4"
+    assert body == storage.get(video_key(job_id))
+    assert body[4:8] == b"ftyp"
+    assert video["size"] == len(body)
     backend.cancel(job_id)
     assert job_status(storage, job_id) == JobStatus(JobState.DONE, 2, 2)
 

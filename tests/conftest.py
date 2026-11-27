@@ -24,12 +24,13 @@ import pytest
 from azure.core.credentials import AccessToken
 
 import fetch_blender
-from blendercloud.core import azure_storage
+from blendercloud.backends import modal_app
+from blendercloud.core import azure_storage, modal_storage
 from blendercloud.core.azure_storage import AzureBlobStorage
 from blendercloud.core.blender_lock import pinned_version
 from blendercloud.core.live_blender import HELLO, LiveBlender
 from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.modal_storage import ModalVolumeStorage, NoLinkError
+from blendercloud.core.modal_storage import ModalVolumeStorage
 from blendercloud.core.storage import Storage
 from blendercloud.core.storage_setting import storage_named
 from blendercloud.core.wire_formats import OFFICIAL
@@ -96,7 +97,7 @@ NOT_RUN_FOR_MODAL = pytest.StashKey[list[str]]()
 MODAL_VOLUME = "modal"
 MODAL_TEST_NAME = "blendercloud-test-"
 MODAL_LEFTOVER_AFTER = timedelta(hours=1)
-NO_LINKS_YET = ["test_link_serves_the_object"]
+MAKE_LINKS = ["test_link_serves_the_object"]
 AZURE_STORAGES = {
     "azure-key": "azure_storage_with_the_account_key",
     "azure-identity": "azure_storage_with_an_identity",
@@ -620,16 +621,30 @@ def no_modal_leftovers() -> None:
                 remove_from_modal(leftover.name)
 
 
+@pytest.fixture(scope="session")
+def modal_app_that_serves_links() -> Iterator[str]:
+    name = f"{MODAL_TEST_NAME}{uuid.uuid4().hex[:12]}"
+    modal_app.deploy(name)
+    try:
+        yield name
+    finally:
+        modal.App.lookup(name).stop()
+
+
+@pytest.fixture
+def links_are_served(
+    modal_app_that_serves_links: str, monkeypatch: pytest.MonkeyPatch
+) -> str:
+    monkeypatch.setattr(modal_storage, "LINKS_APP", modal_app_that_serves_links)
+    return modal_storage.links_address(modal_app_that_serves_links)
+
+
 @pytest.fixture
 def modal_volume_storage(
     request: pytest.FixtureRequest, no_modal_leftovers: None
 ) -> Iterator[ModalVolumeStorage]:
-    if request.node.originalname in NO_LINKS_YET:
-        request.applymarker(
-            pytest.mark.xfail(
-                raises=NoLinkError, reason="A Modal Volume storage gives no links yet"
-            )
-        )
+    if request.node.originalname in MAKE_LINKS:
+        request.getfixturevalue(links_are_served.__name__)
     name = f"{MODAL_TEST_NAME}{uuid.uuid4().hex[:12]}"
     yield storage_named(f"modal://{name}")
     remove_from_modal(name)
