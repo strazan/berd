@@ -151,6 +151,7 @@ class ModalStandIn:
         self.deploys: list[str] = []
         self.spawned: list[tuple[object, ...]] = []
         self.cancelled: list[str] = []
+        self.register: dict[str, Storage] = {}
         self.never_answers: set[str] = set()
         self.answers_after_all = threading.Event()
 
@@ -223,8 +224,14 @@ class ModalStandIn:
             find_call=self.call,
             find_app=self.app,
             deploy=self.deploy,
+            open_register=self.open_register,
             **{"answer_seconds": PATIENCE, "deploy_seconds": PATIENCE, **settings},
         )
+
+    def open_register(self) -> dict[str, Storage]:
+        if self.refuses is not None:
+            raise self.refuses
+        return self.register
 
 
 class NeverStores(LocalFolderStorage):
@@ -553,6 +560,7 @@ def test_submit_starts_the_job_process_of_the_app_and_keeps_its_call(
 
     assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None)]
     assert storage.get(call_key(job_id)) == CALL_ID.encode()
+    assert on_modal.register == {job_id: storage}
     assert backend.status(job_id) == job_status(storage, job_id)
     assert backend.status(job_id).state is JobState.RENDERING
 

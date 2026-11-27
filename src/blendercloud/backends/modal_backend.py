@@ -36,6 +36,7 @@ from blendercloud.backends.modal_app import (
 )
 from blendercloud.backends.modal_call import call_key
 from blendercloud.backends.modal_prices import NoPriceError, gpu_second
+from blendercloud.backends.modal_sweep import Register, register_named
 from blendercloud.backends.time_limit import TookTooLongError, within
 from blendercloud.core.blender_lock import pinned_blenders
 from blendercloud.core.job import JobError, JobSpec, JobStatus
@@ -115,6 +116,7 @@ class ModalBackend:
     deploy: Callable[[str], Any] = modal_app.deploy
     answer_seconds: float = ANSWER_SECONDS
     deploy_seconds: float = DEPLOY_SECONDS
+    open_register: Callable[[], Register] = register_named
 
     def check(self, job: JobSpec) -> None:
         self._with_limits(job)
@@ -225,6 +227,7 @@ class ModalBackend:
         return f"Modal did not answer within {self.answer_seconds:g} seconds"
 
     def _start(self, job_id: str) -> Any:
+        self.open_register()[job_id] = self.storage
         job_process = self.find_function(self.app, JOB_PROCESS)
         return with_its_volume(job_process, self.storage).spawn(
             self.storage, job_id, self.gpu

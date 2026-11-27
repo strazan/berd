@@ -44,6 +44,7 @@ from blendercloud.backends.modal_app import (
     KERNEL_CACHE,
     MAX_WORKERS,
     REQUIREMENTS,
+    SWEEP,
     WORKER_PLATFORM,
     ChunkTimedOutError,
     chunk_task_name,
@@ -740,8 +741,26 @@ def test_job_cancelled_in_storage_alone_stops_its_chunks_within_the_watch(
     assert 0 < half_a_second_each_look.now - worker.cancelled_at <= WATCH_SECONDS + 1
 
 
-def test_cancelled_call_ends_the_work_as_a_cancelled_job() -> None:
-    with pytest.raises(JobCancelledError):
+def test_job_whose_process_modal_stops_fails_and_says_what_can_have_stopped_it(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    job_id = open_job(storage, spec)
+
+    run_job_on_workers(storage, job_id, tasks={spec.blender_version: CancelledWorker()})
+
+    assert job_status(storage, job_id) == JobStatus(
+        JobState.FAILED,
+        0,
+        4,
+        "The process of the job on Modal stopped before the job had ended: it was "
+        "cancelled there, its app was stopped, or it ran into its time limit. "
+        "Submit the snapshot again.",
+    )
+    assert closed_key(job_id) in [stored.key for stored in storage.list()]
+
+
+def test_call_that_modal_cancels_passes_through_the_chunks_to_the_job_process() -> None:
+    with pytest.raises(InputCancellation):
         render_on_workers(
             LocalFolderStorage(Path("unused")),
             "job-a",
@@ -1198,7 +1217,7 @@ def test_deploy_leaves_the_job_process_and_a_worker_for_each_pinned_blender(
     }
     assert links.startswith("https://")
     assert deployed_app in links
-    for function in (JOB_PROCESS, *deployed["workers"].values()):
+    for function in (JOB_PROCESS, SWEEP, *deployed["workers"].values()):
         modal.Function.from_name(deployed_app, function).hydrate()
         assert not modal.Function.from_name(deployed_app, function).get_web_url()
 

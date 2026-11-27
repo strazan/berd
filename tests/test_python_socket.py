@@ -123,6 +123,24 @@ def test_request_that_is_no_code_to_run_is_answered_with_an_error(
     assert answer["message"].startswith(reason)
 
 
+def test_request_a_web_page_can_send_runs_nothing(
+    blender_on_its_port: LiveBlender,
+) -> None:
+    before = blender_on_its_port.run(COUNT_OBJECTS)["objects"]
+    code = json.dumps({"type": "execute", "code": ADD_A_SPHERE}).encode()
+    posted = (
+        b"POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\n"
+        b"Content-Length: %d\r\n\r\n%b" % (len(code) + 1, code + END_OF_MESSAGE)
+    )
+
+    received = exchange(blender_on_its_port, posted)
+
+    answer = json.loads(received.rstrip(END_OF_MESSAGE))
+    assert answer["status"] == "error"
+    assert answer["message"].startswith("The request is not JSON")
+    assert blender_on_its_port.run(COUNT_OBJECTS)["objects"] == before
+
+
 @pytest.mark.parametrize("sent", [b"", b"\n", b'{"type": "execute", "code": ""}'])
 def test_connection_that_ends_before_a_whole_request_gets_no_answer_and_stops_nothing(
     blender_on_its_port: LiveBlender, sent: bytes
