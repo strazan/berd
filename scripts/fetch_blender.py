@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-LOCK_FILE = REPO_ROOT / "locks" / "versions.toml"
+LOCK_FILE = REPO_ROOT / "src" / "blendercloud" / "locks" / "versions.toml"
 INSTALL_ROOT = REPO_ROOT / ".cache" / "blender"
 ARCHIVE_SUFFIX = ".tar.xz"
 SOCKET_TIMEOUT_SECONDS = 60
