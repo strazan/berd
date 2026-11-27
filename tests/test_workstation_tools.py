@@ -39,7 +39,7 @@ LONG = 20.0
 class Modal:
     ups: list[tuple[str, str | None]] = field(default_factory=list)
     downs: list[str] = field(default_factory=list)
-    scenes: list[tuple[str, Path]] = field(default_factory=list)
+    scenes: list[tuple[str, Path, Path | None]] = field(default_factory=list)
     running: set[str] = field(default_factory=set)
     may_start: threading.Event = field(default_factory=threading.Event)
     refuses: Exception | None = None
@@ -65,8 +65,10 @@ class Modal:
         self.running.discard(name)
         return {"workstation": name, "state": state}
 
-    def open_scene(self, name: str, scene: Path) -> dict[str, Any]:
-        self.scenes.append((name, scene))
+    def open_scene(
+        self, name: str, scene: Path, project: Path | None
+    ) -> dict[str, Any]:
+        self.scenes.append((name, scene, project))
         return {"file": f"/root/scenes/{scene.name}", "missing_files": []}
 
 
@@ -85,6 +87,16 @@ def modal_here(monkeypatch: pytest.MonkeyPatch) -> Iterator[Modal]:
     for under_way in list(workstation_tools.UNDER_WAY.starts.values()):
         under_way.exception(LONG)
     workstation_tools.UNDER_WAY.starts.clear()
+
+
+@pytest.fixture
+def film(tmp_path: Path) -> Path:
+    folder = tmp_path / "film"
+    (folder / "shots").mkdir(parents=True)
+    (folder / "textures").mkdir()
+    (folder / "shots" / "launch.blend").write_bytes(b"a scene")
+    (folder / "textures" / "wood.png").write_bytes(b"wood")
+    return folder
 
 
 def answer_of(tool: str, **arguments: Any) -> dict[str, Any]:
@@ -134,11 +146,78 @@ def test_start_with_a_scene_opens_it_in_the_workstation(
 
     started = workstation_tools.start(scene)
 
-    assert modal_here.scenes == [(default_name(), scene)]
+    assert modal_here.scenes == [(default_name(), scene, None)]
     assert started["scene"] == {
         "file": "/root/scenes/launch.blend",
         "missing_files": [],
     }
+
+
+def test_start_with_a_scene_and_the_folder_of_its_project_passes_both_on(
+    modal_here: Modal, film: Path
+) -> None:
+    scene = film / "shots" / "launch.blend"
+
+    workstation_tools.start(scene, film)
+
+    assert modal_here.scenes == [(default_name(), scene, film)]
+
+
+@pytest.mark.parametrize(
+    ("scene", "project", "said"),
+    [
+        (
+            None,
+            "film",
+            "{root}/film was named as the folder of a project, and no scene file of "
+            "that project to open.",
+        ),
+        (
+            "film/shots/launch.blend",
+            "film/textures/wood.png",
+            "{root}/film/textures/wood.png is not a folder on this machine, so it "
+            "names no project.",
+        ),
+        (
+            "film/shots/launch.blend",
+            "no-folder",
+            "{root}/no-folder is not a folder on this machine, so it names no project.",
+        ),
+        (
+            "film/shots/launch.blend",
+            "film/textures",
+            "{root}/film/shots/launch.blend is not in the project folder "
+            "{root}/film/textures. The project folder is the folder the scene file "
+            "is in, or a folder above that one.",
+        ),
+        (
+            "film/shots/launch.blend",
+            "film/shots/../textures",
+            "{root}/film/shots/launch.blend is not in the project folder "
+            "{root}/film/shots/../textures. The project folder is the folder the "
+            "scene file is in, or a folder above that one.",
+        ),
+        (
+            "film/shots/no.blend",
+            "film",
+            "{root}/film/shots/no.blend is not a file on this machine, so there is "
+            "no scene to open.",
+        ),
+    ],
+)
+def test_start_for_a_project_folder_that_cannot_hold_the_scene_starts_nothing(
+    modal_here: Modal, film: Path, scene: str | None, project: str, said: str
+) -> None:
+    root = film.parent
+
+    with pytest.raises(OperationError) as failure:
+        workstation_tools.start(scene and root / scene, root / project)
+
+    assert str(failure.value) == (
+        f"{said.format(root=root)} No workstation was started."
+    )
+    assert modal_here.ups == []
+    assert chosen_blender() == LiveBlender(port=9001)
 
 
 def test_start_for_a_scene_that_is_no_file_starts_nothing(
@@ -342,8 +421,23 @@ def test_tools_of_the_server_start_and_stop_the_workstation(
     assert started["state"] == again["state"] == "running"
     assert started["scene"]["file"] == "/root/scenes/launch.blend"
     assert "scene" not in again
-    assert modal_here.scenes == [(name, scene)]
+    assert modal_here.scenes == [(name, scene, None)]
     assert stopped == {"workstation": name, "state": "stopped"}
+
+
+def test_tool_takes_the_folder_of_the_project_and_reads_both_paths_from_the_home_folder(
+    modal_here: Modal, film: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(film.parent))
+
+    started = answer_of(
+        "start_workstation", scene="~/film/shots/launch.blend", project="~/film"
+    )
+
+    assert started["state"] == "running"
+    assert modal_here.scenes == [
+        (default_name(), film / "shots" / "launch.blend", film)
+    ]
 
 
 def test_tool_that_cannot_start_a_workstation_says_why(modal_here: Modal) -> None:

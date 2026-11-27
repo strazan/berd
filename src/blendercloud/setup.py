@@ -22,6 +22,8 @@ from blendercloud.ai_clients import (
     claude_code_config,
     claude_code_servers,
     claude_desktop_config,
+    has_claude_desktop,
+    has_cursor,
     register_with_claude_code,
     replace_text,
     servers_in,
@@ -76,10 +78,16 @@ ONLY_IN_THE_ENVIRONMENT = (
 )
 DISPLAY_VARIABLES = ("DISPLAY", "WAYLAND_DISPLAY")
 NO_DISPLAY = (
-    "This machine has no display, so nobody can open Blender on it. Start Cursor or "
-    "Claude again. The AI client then gets a Blender on Modal with the tool "
+    "This machine has no display, so nobody can open Blender on it. {start} Cursor "
+    "or Claude again. The AI client then gets a Blender on Modal with the tool "
     "start_workstation, which costs money while it runs; the render-flow skill says "
     "when and how."
+)
+START = "Start"
+START_WITH_A_TOKEN = "Once Modal has a token, start"
+NOT_FOUND = (
+    "No {client} was found on this machine: the entry is for one that is "
+    "installed later."
 )
 
 
@@ -359,7 +367,9 @@ def entry_with(existing: Any, variables: Mapping[str, str | None]) -> Server:
     return {**entry, "env": environment} if environment else entry
 
 
-def file_part(client: str, path: Path, variables: Mapping[str, str | None]) -> Part:
+def file_part(
+    client: str, path: Path, variables: Mapping[str, str | None], found: bool
+) -> Part:
     try:
         current = text_of(path)
         existing = servers_in(path, current, COMMAND).get(SERVER)
@@ -374,7 +384,10 @@ def file_part(client: str, path: Path, variables: Mapping[str, str | None]) -> P
             say(f"Wrote {path}")
     except (ClientError, OSError) as error:
         return Part(client, MISSING, str(error))
-    return Part(client, OK, f"{SERVER} in {path}")
+    entry = f"{SERVER} in {path}"
+    if found:
+        return Part(client, OK, entry)
+    return Part(client, OK, f"{entry}. {NOT_FOUND.format(client=client)}")
 
 
 def claude_code_part(home: Path, variables: Mapping[str, str | None]) -> Part:
@@ -477,8 +490,27 @@ def has_a_display() -> bool:
     )
 
 
+def not_set_up(names: Sequence[str]) -> str:
+    lines = "Its line above says" if len(names) == 1 else "Their lines above say"
+    return f"Not set up yet: {', '.join(names)}. {lines} what to do."
+
+
+def next_step(blender: Path | None, modal_is_missing: bool) -> str | None:
+    if not has_a_display():
+        return NO_DISPLAY.format(
+            start=START_WITH_A_TOKEN if modal_is_missing else START
+        )
+    if blender is None:
+        return None
+    return (
+        f"Open Blender ({way_to_open(blender)}) and start Cursor or Claude "
+        "again. The AI client then sees and renders the scene that is open."
+    )
+
+
 def run(options: argparse.Namespace) -> int:
     home = Path.home()
+    app_folders = MAC_APP_FOLDERS if sys.platform == "darwin" else ()
     parts = [modal_part(options.store_token)]
     blender_state, blender = blender_part()
     parts.append(blender_state)
@@ -487,9 +519,17 @@ def run(options: argparse.Namespace) -> int:
     variables = variables_for(blender)
     parts += [
         server_part(variables),
-        file_part("Cursor", home / ".cursor" / "mcp.json", variables),
         file_part(
-            "Claude Desktop", claude_desktop_config(home, sys.platform), variables
+            "Cursor",
+            home / ".cursor" / "mcp.json",
+            variables,
+            has_cursor(home, sys.platform, app_folders),
+        ),
+        file_part(
+            "Claude Desktop",
+            claude_desktop_config(home, sys.platform),
+            variables,
+            has_claude_desktop(home, sys.platform, app_folders),
         ),
         claude_code_part(home, variables),
         skills_part(home),
@@ -501,17 +541,15 @@ def run(options: argparse.Namespace) -> int:
     say("")
     for part in parts:
         say(f"{part.state:<{len(UNCHECKED)}}  {part.name:<{width}}  {part.detail}")
-    if any(part.state == MISSING for part in parts):
-        return 1
+    missing = [part.name for part in parts if part.state == MISSING]
+    closing = [
+        not_set_up(missing) if missing else None,
+        next_step(blender, "Modal" in missing),
+    ]
     say("")
-    if has_a_display():
-        say(
-            f"Open Blender ({way_to_open(blender)}) and start Cursor or Claude "
-            "again. The AI client then sees and renders the scene that is open."
-        )
-    else:
-        say(NO_DISPLAY)
-    return 0
+    for line in filter(None, closing):
+        say(line)
+    return 1 if missing else 0
 
 
 def add_command(commands: Any) -> None:
