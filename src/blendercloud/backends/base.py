@@ -3,9 +3,11 @@ from datetime import UTC, datetime
 from typing import Protocol
 
 from blendercloud.core.job import (
+    Estimate,
     JobSpec,
     JobStatus,
     error_key,
+    estimate_key,
     job_prefix,
     rendered_on,
     spec_key,
@@ -39,4 +41,12 @@ def job_status(storage: Storage, job_id: str, now: datetime | None = None) -> Jo
     written = {stored.key: stored.modified for stored in objects if stored.modified}
     status = status_from_keys(job_id, spec, keys, error)
     status = replace(status, rendered_on=rendered_on(job_id, keys, storage.get))
-    return with_times(status, job_id, spec, written, now or datetime.now(UTC))
+    status = with_times(status, job_id, spec, written, now or datetime.now(UTC))
+    if estimate_key(job_id) not in keys:
+        return status
+    estimate = Estimate.from_json(storage.get(estimate_key(job_id)))
+    if estimate is None:
+        return status
+    return replace(
+        status, estimated_seconds=estimate.seconds, estimated_cost=estimate.cost
+    )

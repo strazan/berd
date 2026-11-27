@@ -15,6 +15,10 @@ def dollars(amount: float) -> str:
     return f"${whole}.{cents.ljust(2, '0')}"
 
 
+def about(amount: float) -> str:
+    return f"${amount:.2f}" if amount >= 0.1 else dollars(amount)
+
+
 def reached(limit: float) -> JobFailedError:
     return JobFailedError(
         f"The job reached its cost limit of {dollars(limit)}, and its workers "
