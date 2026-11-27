@@ -2754,15 +2754,22 @@ def test_worker_on_modal_without_a_gpu_fails_a_chunk_that_is_to_render_with_opti
     storage = modal_volume_storage
     storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
     job_id = open_job(storage, spec)
-    worker = with_its_volume(
+    storage.put(kernels_key("OPTIX"), b"not an archive of kernel caches")
+    copy_the_kernels_into_the_job(storage, job_id, "OPTIX")
+    worker = worker_of_a_job(
         modal.Function.from_name(deployed_app, chunk_task_name(spec.blender_version)),
         storage,
+        None,
+        job_id,
+        spec.snapshot_id,
     )
     volume = volume_to_hand_on(storage)
 
     with pytest.raises(RenderError, match="Blender finds no OPTIX device on this"):
         worker.remote(storage, job_id, 1, 2, volume, gpu_backend="OPTIX")
 
+    in_the_job = f"{job_prefix(job_id)}{kernels_key('OPTIX')}"
+    assert storage.get(in_the_job) == b"not an archive of kernel caches"
     assert list(storage.list(frames_prefix(job_id))) == []
     assert list(storage.list(devices_prefix(job_id))) == []
 
