@@ -95,6 +95,7 @@ from blendercloud.core.job import (
     JobState,
     JobStatus,
     cancel_key,
+    devices_prefix,
     estimate_key,
     frame_key,
     frames_prefix,
@@ -2397,6 +2398,29 @@ def test_worker_on_modal_refuses_a_chunk_of_a_job_that_was_cancelled_after_it_mo
         frame_key(job_id, 1),
         frame_key(job_id, 2),
     ]
+
+
+@pytest.mark.modal
+def test_worker_on_modal_without_a_gpu_fails_a_chunk_that_is_to_render_with_optix(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    scene_file: Path,
+) -> None:
+    storage = modal_volume_storage
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    job_id = open_job(storage, spec)
+    worker = with_its_volume(
+        modal.Function.from_name(deployed_app, chunk_task_name(spec.blender_version)),
+        storage,
+    )
+    volume = volume_to_hand_on(storage)
+
+    with pytest.raises(RenderError, match="Blender finds no OPTIX device on this"):
+        worker.remote(storage, job_id, 1, 2, volume, gpu_backend="OPTIX")
+
+    assert list(storage.list(frames_prefix(job_id))) == []
+    assert list(storage.list(devices_prefix(job_id))) == []
 
 
 @pytest.mark.modal
