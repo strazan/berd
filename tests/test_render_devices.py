@@ -35,6 +35,8 @@ SECOND_OPTIX_GPU = (
     "CUDA_second GPU of the tests_OptiX",
 )
 CPU = ("CPU of the tests", "CPU", "CPU")
+NEW_ON_LINUX = {"compute_device_type": "NONE", "devices": []}
+NEW_ON_A_MAC = {"compute_device_type": "METAL", "devices": []}
 LIST_THE_GPUS_AND_SAVE = """
 import bpy
 
@@ -43,13 +45,13 @@ bpy.ops.wm.save_userpref()
 """
 
 Device = tuple[str, str, str]
-Saved = dict[str, Any]
+Preferences = dict[str, Any]
 
 
 @dataclass(frozen=True)
 class Machine:
     blender: Path
-    preferences: Path
+    settings: Path
     seen: Path
 
     def given_to_cycles(self) -> list[dict[str, Any]]:
@@ -66,26 +68,34 @@ def unused(device: Device) -> list[str | bool]:
 
 @pytest.fixture
 def machine(blender: Path, tmp_path: Path) -> Callable[..., Machine]:
-    def machine_with(*gpus: Device, saved: Saved | None = None) -> Machine:
-        preferences, seen = tmp_path / "preferences", tmp_path / "seen.jsonl"
-        described = {"gpus": gpus, "saved": saved, "seen": str(seen)}
-        settings = {
+    def machine_with(*gpus: Device, preferences: Preferences) -> Machine:
+        settings, seen = tmp_path / "settings", tmp_path / "seen.jsonl"
+        described = {"gpus": gpus, "preferences": preferences, "seen": str(seen)}
+        variables = {
             "BLENDER_SYSTEM_SCRIPTS": str(FAKED_DEVICES),
-            "BLENDER_USER_RESOURCES": str(preferences),
+            "BLENDER_USER_RESOURCES": str(settings),
             MACHINE_VARIABLE: json.dumps(described),
         }
         exports = "".join(
-            f"export {name}={shlex.quote(value)}\n" for name, value in settings.items()
+            f"export {name}={shlex.quote(value)}\n" for name, value in variables.items()
         )
         stand_in = tmp_path / "blender-of-the-machine"
         stand_in.write_text(
             f'#!/bin/sh\n{exports}exec {shlex.quote(str(blender))} "$@"\n'
         )
         stand_in.chmod(0o755)
-        preferences.mkdir()
-        return Machine(stand_in, preferences, seen)
+        settings.mkdir()
+        return Machine(stand_in, settings, seen)
 
     return machine_with
+
+
+@pytest.fixture(
+    params=[NEW_ON_LINUX, NEW_ON_A_MAC],
+    ids=["no-backend-as-new-on-linux", "metal-as-new-on-a-mac"],
+)
+def new_preferences(request: pytest.FixtureRequest) -> Preferences:
+    return request.param
 
 
 @pytest.fixture
@@ -119,7 +129,7 @@ def files_in(folder: Path) -> dict[Path, tuple[bytes, int]]:
 def test_gpu_of_a_mac_that_no_preferences_list_yet_is_listed_and_used(
     storage: Storage, machine: Callable[..., Machine]
 ) -> None:
-    mac = machine(METAL_GPU, saved={"compute_device_type": "METAL", "devices": []})
+    mac = machine(METAL_GPU, preferences=NEW_ON_A_MAC)
 
     render_chunk(storage, JOB_ID, Chunk(1, 2), blender=mac.blender)
 
@@ -134,7 +144,7 @@ def test_gpu_of_a_mac_that_no_preferences_list_yet_is_listed_and_used(
 def test_gpu_of_a_mac_is_used_with_metal_where_the_preferences_select_no_backend(
     storage: Storage, machine: Callable[..., Machine]
 ) -> None:
-    mac = machine(METAL_GPU)
+    mac = machine(METAL_GPU, preferences=NEW_ON_LINUX)
 
     render_chunk(storage, JOB_ID, Chunk(1, 1), blender=mac.blender)
 
@@ -144,34 +154,34 @@ def test_gpu_of_a_mac_is_used_with_metal_where_the_preferences_select_no_backend
 
 
 def test_nvidia_gpu_is_used_with_optix_where_optix_lists_it(
-    storage: Storage, machine: Callable[..., Machine]
+    storage: Storage, machine: Callable[..., Machine], new_preferences: Preferences
 ) -> None:
-    linux = machine(CUDA_GPU, OPTIX_GPU)
+    nvidia = machine(CUDA_GPU, OPTIX_GPU, preferences=new_preferences)
 
-    render_chunk(storage, JOB_ID, Chunk(1, 1), blender=linux.blender)
+    render_chunk(storage, JOB_ID, Chunk(1, 1), blender=nvidia.blender)
 
-    (given,) = linux.given_to_cycles()
+    (given,) = nvidia.given_to_cycles()
     assert given["compute_device_type"] == "OPTIX"
     assert given["devices"] == [unused(CPU), used(OPTIX_GPU)]
     assert "CUDA" not in given["asked_for"]
 
 
 def test_nvidia_gpu_is_used_with_cuda_where_optix_lists_none(
-    storage: Storage, machine: Callable[..., Machine]
+    storage: Storage, machine: Callable[..., Machine], new_preferences: Preferences
 ) -> None:
-    linux = machine(CUDA_GPU)
+    nvidia = machine(CUDA_GPU, preferences=new_preferences)
 
-    render_chunk(storage, JOB_ID, Chunk(1, 1), blender=linux.blender)
+    render_chunk(storage, JOB_ID, Chunk(1, 1), blender=nvidia.blender)
 
-    (given,) = linux.given_to_cycles()
+    (given,) = nvidia.given_to_cycles()
     assert given["compute_device_type"] == "CUDA"
     assert given["devices"] == [unused(CPU), used(CUDA_GPU)]
 
 
 def test_gpu_scene_renders_on_the_cpu_of_a_machine_without_a_gpu_and_says_so(
-    storage: Storage, machine: Callable[..., Machine]
+    storage: Storage, machine: Callable[..., Machine], new_preferences: Preferences
 ) -> None:
-    without_a_gpu = machine()
+    without_a_gpu = machine(preferences=new_preferences)
 
     rendered = render_chunk(storage, JOB_ID, Chunk(1, 2), blender=without_a_gpu.blender)
 
@@ -181,13 +191,14 @@ def test_gpu_scene_renders_on_the_cpu_of_a_machine_without_a_gpu_and_says_so(
     assert device.type == "CPU"
     assert record == RenderedOn(1, 2, "GPU", [device], NO_GPU)
     (given, _) = without_a_gpu.given_to_cycles()
-    assert (given["compute_device_type"], given["devices"]) == ("NONE", [unused(CPU)])
+    assert given["compute_device_type"] == new_preferences["compute_device_type"]
+    assert given["devices"] == [unused(CPU)]
 
 
 def test_record_tells_what_cycles_rendered_on_and_not_what_was_enabled(
-    storage: Storage, machine: Callable[..., Machine]
+    storage: Storage, machine: Callable[..., Machine], new_preferences: Preferences
 ) -> None:
-    lists_a_gpu_cycles_does_not_find = machine(OPTIX_GPU)
+    lists_a_gpu_cycles_does_not_find = machine(OPTIX_GPU, preferences=new_preferences)
 
     render_chunk(
         storage, JOB_ID, Chunk(1, 1), blender=lists_a_gpu_cycles_does_not_find.blender
@@ -200,17 +211,18 @@ def test_record_tells_what_cycles_rendered_on_and_not_what_was_enabled(
     assert record.note == NO_GPU
 
 
-def test_scene_on_the_cpu_makes_blender_list_no_device(
-    storage: Storage, scene_file: Path, machine: Callable[..., Machine]
+def test_scene_on_the_cpu_leaves_the_preferences_alone_and_lists_no_device(
+    storage: Storage,
+    scene_file: Path,
+    machine: Callable[..., Machine],
+    new_preferences: Preferences,
 ) -> None:
     storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
-    linux = machine(CUDA_GPU, OPTIX_GPU)
+    with_gpus = machine(METAL_GPU, CUDA_GPU, OPTIX_GPU, preferences=new_preferences)
 
-    render_chunk(storage, JOB_ID, Chunk(1, 1), blender=linux.blender)
+    render_chunk(storage, JOB_ID, Chunk(1, 1), blender=with_gpus.blender)
 
-    assert linux.given_to_cycles() == [
-        {"compute_device_type": "NONE", "devices": [], "asked_for": []}
-    ]
+    assert with_gpus.given_to_cycles() == [{**new_preferences, "asked_for": []}]
     (record,) = device_records(storage)
     assert (record.scene_device, record.note) == ("CPU", None)
 
@@ -218,12 +230,12 @@ def test_scene_on_the_cpu_makes_blender_list_no_device(
 def test_gpu_the_preferences_use_already_stays_as_the_user_set_it(
     storage: Storage, machine: Callable[..., Machine]
 ) -> None:
-    saved = {"compute_device_type": "CUDA", "devices": [[*CUDA_GPU, True]]}
-    linux = machine(CUDA_GPU, OPTIX_GPU, saved=saved)
+    in_use = {"compute_device_type": "CUDA", "devices": [[*CUDA_GPU, True]]}
+    nvidia = machine(CUDA_GPU, OPTIX_GPU, preferences=in_use)
 
-    render_chunk(storage, JOB_ID, Chunk(1, 1), blender=linux.blender)
+    render_chunk(storage, JOB_ID, Chunk(1, 1), blender=nvidia.blender)
 
-    assert linux.given_to_cycles() == [
+    assert nvidia.given_to_cycles() == [
         {
             "compute_device_type": "CUDA",
             "devices": [used(CUDA_GPU), unused(CPU)],
@@ -235,45 +247,45 @@ def test_gpu_the_preferences_use_already_stays_as_the_user_set_it(
 def test_gpus_the_preferences_switched_off_are_used_and_the_cpu_stays_as_it_was(
     storage: Storage, machine: Callable[..., Machine]
 ) -> None:
-    saved = {
+    switched_off = {
         "compute_device_type": "OPTIX",
         "devices": [[*OPTIX_GPU, False], [*SECOND_OPTIX_GPU, False], [*CPU, True]],
     }
-    linux = machine(CUDA_GPU, OPTIX_GPU, SECOND_OPTIX_GPU, saved=saved)
+    nvidia = machine(CUDA_GPU, OPTIX_GPU, SECOND_OPTIX_GPU, preferences=switched_off)
 
-    render_chunk(storage, JOB_ID, Chunk(1, 1), blender=linux.blender)
+    render_chunk(storage, JOB_ID, Chunk(1, 1), blender=nvidia.blender)
 
-    (given,) = linux.given_to_cycles()
+    (given,) = nvidia.given_to_cycles()
     assert given["compute_device_type"] == "OPTIX"
     assert given["devices"] == [used(OPTIX_GPU), used(SECOND_OPTIX_GPU), used(CPU)]
 
 
 def test_job_leaves_new_preferences_without_a_file(
-    storage: Storage, machine: Callable[..., Machine]
+    storage: Storage, machine: Callable[..., Machine], new_preferences: Preferences
 ) -> None:
-    linux = machine(CUDA_GPU, OPTIX_GPU)
+    nvidia = machine(CUDA_GPU, OPTIX_GPU, preferences=new_preferences)
 
-    render_chunk(storage, JOB_ID, Chunk(1, 2), blender=linux.blender)
+    render_chunk(storage, JOB_ID, Chunk(1, 2), blender=nvidia.blender)
 
-    assert linux.given_to_cycles()[0]["compute_device_type"] == "OPTIX"
-    assert files_in(linux.preferences) == {}
+    assert nvidia.given_to_cycles()[0]["compute_device_type"] == "OPTIX"
+    assert files_in(nvidia.settings) == {}
 
 
 def test_job_leaves_the_saved_preferences_of_the_user_as_they_are(
-    storage: Storage, machine: Callable[..., Machine]
+    storage: Storage, machine: Callable[..., Machine], new_preferences: Preferences
 ) -> None:
-    linux = machine(CUDA_GPU, OPTIX_GPU)
+    nvidia = machine(CUDA_GPU, OPTIX_GPU, preferences=new_preferences)
     subprocess.run(
-        [linux.blender, "--background", "--python-expr", LIST_THE_GPUS_AND_SAVE],
+        [nvidia.blender, "--background", "--python-expr", LIST_THE_GPUS_AND_SAVE],
         check=True,
         capture_output=True,
         timeout=BLENDER_TIMEOUT_SECONDS,
     )
-    saved = files_in(linux.preferences)
+    saved = files_in(nvidia.settings)
 
-    render_chunk(storage, JOB_ID, Chunk(1, 2), blender=linux.blender)
+    render_chunk(storage, JOB_ID, Chunk(1, 2), blender=nvidia.blender)
 
-    (given, _) = linux.given_to_cycles()
+    (given, _) = nvidia.given_to_cycles()
     assert given["compute_device_type"] == "OPTIX"
     assert [path.name for path in saved] == ["userpref.blend"]
-    assert files_in(linux.preferences) == saved
+    assert files_in(nvidia.settings) == saved
