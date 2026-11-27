@@ -14,7 +14,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from modal.exception import ConflictError
 from modal.volume import FileEntry, FileEntryType
 
-from blendercloud import mcp_server
+from blendercloud import mcp_server, operations
 from blendercloud.cli import main
 from blendercloud.core import modal_storage, snapshot
 from blendercloud.core.job import JobSpec, frame_key, spec_key, video_key
@@ -25,9 +25,11 @@ from blendercloud.core.modal_storage import (
     NoAnswerError,
     StillReadByAnUpload,
 )
+from blendercloud.core.snapshot import Manifest, manifest_key
 from blendercloud.core.storage import ObjectExistsError
 from blendercloud.core.storage_setting import STORAGE_VARIABLE
 from blendercloud.core.time_limit import TookTooLongError, within
+from blendercloud.operations import OperationError
 
 PATIENCE = 0.3
 SECOND_TRY = 0.1
@@ -789,3 +791,49 @@ def test_snapshot_gives_up_removing_what_it_stored_from_a_modal_that_answers_not
     assert status == 1
     assert time.monotonic() - began < HANG_SECONDS / 2
     assert len(snapshots(on_modal)) == 1
+
+
+class SubmitsBeforeModalFallsSilent:
+    def __init__(self, storage: ModalVolumeStorage, on_modal: ModalStandIn) -> None:
+        self.storage = storage
+        self.on_modal = on_modal
+
+    def check(self, job: JobSpec) -> None:
+        pass
+
+    def submit(self, job: JobSpec) -> str:
+        self.storage.put(spec_key(JOB_ID), job.to_json().encode())
+        self.on_modal.never_answers = {READ}
+        return JOB_ID
+
+
+def test_submit_whose_job_cannot_be_read_back_says_that_the_job_renders(
+    storage: ModalVolumeStorage, on_modal: ModalStandIn
+) -> None:
+    manifest = Manifest(
+        snapshot_id=SPEC.snapshot_id,
+        created_at="2026-11-27T15:00:00+00:00",
+        blender_version=SPEC.blender_version,
+        source=None,
+        scene="Scene",
+        engine="CYCLES",
+        frame_start=SPEC.frame_start,
+        frame_end=SPEC.frame_end,
+        frame_step=1,
+        frame_rate=SPEC.frame_rate,
+        resolution=(64, 36),
+        size=0,
+        sha256="",
+        files=(),
+        findings=(),
+    )
+    storage.put(manifest_key(SPEC.snapshot_id), manifest.to_json().encode())
+    backend = SubmitsBeforeModalFallsSilent(storage, on_modal)
+
+    with pytest.raises(OperationError) as failed:
+        operations.submit(storage, backend, SPEC.snapshot_id)
+
+    assert str(failed.value) == (
+        f"Job {JOB_ID} is submitted and renders, and Modal did not answer when the "
+        f"job was read back. Do not submit again: ask for the status of job {JOB_ID}."
+    )
