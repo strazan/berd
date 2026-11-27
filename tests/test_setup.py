@@ -121,7 +121,7 @@ NO_DISPLAY_AND_NO_CLIENT = (
     "This machine has no display, so nobody can open Blender on it, and no AI "
     "client was found on it. {in_a_shell} the commands of bcloud take a scene to a "
     "video on Modal, in this order: `bcloud up`, `bcloud look`, `bcloud python`, "
-    "`bcloud snapshot`, `bcloud down`, `bcloud submit`, `bcloud status`, `bcloud "
+    "`bcloud snapshot`, `bcloud submit`, `bcloud status`, `bcloud down`, `bcloud "
     "preview` and `bcloud video`. `bcloud up` starts a Blender on Modal, which costs "
     "money while it runs; `bcloud down` stops it. The README has each step with what "
     'it takes, as step 5 of "An agent with only a Modal token". An AI client that is '
