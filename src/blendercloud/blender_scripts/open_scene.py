@@ -1,19 +1,20 @@
+from collections.abc import Callable
 from pathlib import Path
 
 import bpy
 
+FilesOfSequences = Callable[[bpy.types.Scene], set[str]]
 
-def files_not_there() -> list[str]:
-    missing = set()
+
+def files_not_there(files_of_sequences: FilesOfSequences) -> list[str]:
+    used = files_of_sequences(bpy.context.scene)
     for user, paths in bpy.data.file_path_map().items():
         for path in paths:
-            found = bpy.path.abspath(path, library=user.library)
-            if not Path(found).exists():
-                missing.add(found)
-    return sorted(missing)
+            used.add(bpy.path.abspath(path, library=user.library))
+    return sorted(found for found in used if not Path(found).exists())
 
 
-def open_scene(path: str) -> dict[str, object]:
+def open_scene(path: str, files_of_sequences: FilesOfSequences) -> dict[str, object]:
     bpy.ops.wm.open_mainfile(filepath=path)
     scene = bpy.context.scene
     render = scene.render
@@ -26,5 +27,5 @@ def open_scene(path: str) -> dict[str, object]:
             render.resolution_x * render.resolution_percentage // 100,
             render.resolution_y * render.resolution_percentage // 100,
         ],
-        "missing_files": files_not_there(),
+        "missing_files": files_not_there(files_of_sequences),
     }
