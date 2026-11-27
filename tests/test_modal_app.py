@@ -19,9 +19,11 @@ from urllib.request import urlopen
 
 import modal
 import pytest
+from modal._utils.async_utils import synchronizer
 from modal._utils.git_utils import get_git_commit_info
 from modal.client import _Client
 from modal.exception import ImageBuildError, InputCancellation, RemoteError
+from modal.volume import _VolumeMountOptions
 
 from blendercloud.backends import (
     chunk_calls,
@@ -471,25 +473,33 @@ def volume_is_looked_up(monkeypatch: pytest.MonkeyPatch) -> list[modal.Volume]:
     return looked_up
 
 
-def test_worker_of_a_job_in_a_modal_volume_mounts_the_volume_and_is_handed_it(
+def test_worker_mounts_the_folders_of_its_job_alone_and_is_handed_the_volume(
     volume_is_looked_up: list[modal.Volume],
 ) -> None:
     storage = ModalVolumeStorage("renders")
     worker = WorkerStandIn([[1, 2]])
+    snapshot = WIDE_SPEC.snapshot_id
 
     results = render_on_workers(
         storage, "job-a", None, WIDE_SPEC, [Chunk(1, 2)], tasks={"5.2.5": worker}
     )
 
     assert results == [[1, 2]]
-    assert worker.asked_for == [
-        {
-            "gpu": None,
-            "volumes": {
-                "/mnt/modal-volume-renders": volume_named("renders", create=False)
-            },
-        }
-    ]
+    (asked_for,) = worker.asked_for
+    assert asked_for["gpu"] is None
+    assert {
+        folder: (volume.name, synchronizer._translate_in(volume)._mount_options)
+        for folder, volume in asked_for["volumes"].items()
+    } == {
+        "/mnt/modal-volume-renders/jobs/job-a": (
+            "renders",
+            _VolumeMountOptions(read_only=False, sub_path="/jobs/job-a"),
+        ),
+        f"/mnt/modal-volume-renders/snapshots/{snapshot}": (
+            "renders",
+            _VolumeMountOptions(read_only=True, sub_path=f"/snapshots/{snapshot}"),
+        ),
+    }
     renders = volume_named("renders", create=False)
     assert worker.calls == []
     assert worker.with_those_options.calls == [(storage, "job-a", 1, 2, renders)]
@@ -550,7 +560,9 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
 
     in_job_process, in_worker = given
     in_job_process[2]()
-    assert in_worker[0] == MountOnlyStorage(handed, in_worker[0].files)
+    assert in_worker[0] == MountOnlyStorage(
+        handed, in_worker[0].files, writes_below="jobs/job-a"
+    )
     for storage in (in_job_process[0], given[-1]):
         assert storage == MountedVolumeStorage(renders, storage.files)
     for storage in (in_job_process[0], in_worker[0], given[-1]):
@@ -1139,7 +1151,7 @@ def test_worker_writes_a_line_to_the_log_at_each_step_of_a_chunk(
     monkeypatch.setattr(
         modal_app,
         "on_its_mount_alone",
-        lambda given, volume: on_the_mount if mounted else given,
+        lambda given, volume, writes_below: on_the_mount if mounted else given,
     )
     rendered_with = []
 
