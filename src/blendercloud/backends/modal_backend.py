@@ -30,6 +30,7 @@ from blendercloud.backends.modal_app import (
     SOURCE_TAG,
     VERSION_TAG,
     WORKER_PLATFORM,
+    ScheduleLimitError,
     chunk_task_name,
     reason_of,
     source_fingerprint,
@@ -66,6 +67,8 @@ class ModalBackendError(OSError):
 
 
 def modal_said(error: Exception) -> str:
+    if isinstance(error, ScheduleLimitError):
+        return str(error)
     said = f"Modal said: {reason_of(error)}"
     if isinstance(error, AuthError):
         return (

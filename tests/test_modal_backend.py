@@ -8,7 +8,13 @@ from typing import Any, get_protocol_members
 
 import modal
 import pytest
-from modal.exception import AuthError, ConnectionError, NotFoundError, RemoteError
+from modal.exception import (
+    AuthError,
+    ConnectionError,
+    InvalidError,
+    NotFoundError,
+    RemoteError,
+)
 
 from blendercloud import cli, operations
 from blendercloud.backends import modal_app
@@ -33,6 +39,7 @@ from blendercloud.backends.modal_app import (
     VERSION_TAG,
     WORKER_PLATFORM,
     chunk_task_name,
+    no_room_for_a_schedule,
 )
 from blendercloud.backends.modal_backend import (
     DEFAULT_MAX_COST,
@@ -551,6 +558,34 @@ def test_older_app_with_a_worker_this_bcloud_has_none_for_is_not_deployed_over(
     assert on_modal.deploys == []
     assert on_modal.spawned == []
     assert storage.list() == []
+
+
+def test_submit_that_cannot_deploy_for_the_limit_of_scheduled_functions_says_what_to_do(
+    storage: LocalFolderStorage,
+) -> None:
+    on_modal = ModalStandIn()
+    on_modal.refuses = no_room_for_a_schedule(
+        APP_NAME,
+        InvalidError(
+            "Deployment failed: reached limit of 5 scheduled functions "
+            "(# already deployed => 4, # in this app => 2).\nPlease upgrade your "
+            "workspace plan and re-deploy: https://modal.com/settings/studio/plans"
+        ),
+    )
+
+    with pytest.raises(ModalBackendError) as failed:
+        on_modal.backend(storage).submit(job())
+
+    assert str(failed.value) == (
+        "Modal did not take the app blendercloud, so nothing renders. The Modal "
+        "workspace may have 5 functions with a schedule over all its apps, and with "
+        "the app blendercloud it would have more, so the app was not deployed. Stop "
+        "an app that is not needed (`modal app list`, then `modal app stop <app>`), "
+        "or move the workspace to a plan that allows more. Modal said: Deployment "
+        "failed: reached limit of 5 scheduled functions (# already deployed => 4, "
+        "# in this app => 2)."
+    )
+    assert list(storage.list()) == []
 
 
 def test_deploy_that_modal_refuses_submits_no_job(
