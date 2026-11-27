@@ -160,6 +160,7 @@ dependencies = [
     { name = "certifi" },
     { name = "mcp" },
     { name = "modal" },
+    { name = "packaging" },
     { name = "pillow" },
     { name = "zstandard" },
 ]
@@ -185,6 +186,7 @@ requires-dist = [
     { name = "certifi", specifier = ">=2026.11.20" },
     { name = "mcp", specifier = ">=1.30.0,<2" },
     { name = "modal", specifier = "==1.6.4" },
+    { name = "packaging", specifier = ">=24.0" },
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "zstandard", specifier = ">=0.25.0" },
 ]
