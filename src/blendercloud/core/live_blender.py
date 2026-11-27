@@ -6,10 +6,13 @@ import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Self
 
+from blendercloud import blender_scripts
 from blendercloud.core.wire_formats import WIRE_FORMATS, WireFormat
 
+SCRIPTS = Path(blender_scripts.__file__).parent
 HOST = "127.0.0.1"
 DEFAULT_PORT = 9876
 PORT_VARIABLE = "BLENDER_MCP_PORT"
@@ -46,6 +49,12 @@ class LiveBlender:
         if not port.isdecimal() or not 0 < int(port) < 65536:
             raise ValueError(f"{PORT_VARIABLE} must be a port number, not {port!r}.")
         return cls(port=int(port))
+
+    def script(self, name: str) -> str:
+        return str(SCRIPTS / name)
+
+    def read_file(self, path: str) -> bytes:
+        return Path(path).read_bytes()
 
     def run(self, code: str) -> dict[str, Any]:
         with ONE_RUN_AT_A_TIME:

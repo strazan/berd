@@ -2,17 +2,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from blendercloud import blender_scripts
-from blendercloud.core.live_blender import LiveBlender
+from blendercloud.core.live_blender import SCRIPTS, LiveBlender
 
 Mode = Literal["viewport", "render"]
 
-SCRIPTS = Path(blender_scripts.__file__).parent
-WARM_UP_SCRIPT = SCRIPTS / "warm_gpu.py"
-CALLS: dict[Mode, tuple[str, str]] = {
-    "viewport": ("viewport.py", "capture_viewport()"),
-    "render": ("preview.py", f"render_preview(warm_up_script={str(WARM_UP_SCRIPT)!r})"),
-}
+SOURCES: dict[Mode, str] = {"viewport": "viewport.py", "render": "preview.py"}
+WARM_UP_SCRIPT = "warm_gpu.py"
 
 
 @dataclass(frozen=True)
@@ -22,10 +17,18 @@ class Look:
     seconds: float
 
 
+def call(mode: Mode, blender: LiveBlender) -> str:
+    if mode == "viewport":
+        return "capture_viewport()"
+    return f"render_preview(warm_up_script={blender.script(WARM_UP_SCRIPT)!r})"
+
+
 def look(mode: Mode, blender: LiveBlender | None = None) -> Look:
-    script, call = CALLS[mode]
-    source = (SCRIPTS / script).read_text()
+    source = (SCRIPTS / SOURCES[mode]).read_text()
     blender = blender or LiveBlender.from_environment()
-    result = blender.run(f"{source}\n\nresult = {call}\n")
-    path = Path(result["path"])
-    return Look(image=path.read_bytes(), path=path, seconds=result["seconds"])
+    result = blender.run(f"{source}\n\nresult = {call(mode, blender)}\n")
+    return Look(
+        image=blender.read_file(result["path"]),
+        path=Path(result["path"]),
+        seconds=result["seconds"],
+    )
