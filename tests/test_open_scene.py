@@ -36,51 +36,70 @@ def sequences(blender: Path, tmp_path_factory: pytest.TempPathFactory) -> Any:
     return json.loads(report.read_text())
 
 
+OF_SEQUENCES = [
+    "library/plates/linked_02.png",
+    "library/plates/linked_03.png",
+    "library/plates/linked_04.png",
+    "plates/bump2.png",
+    "plates/bump3.png",
+    "plates/bump4.png",
+    "plates/cloud_a2.png",
+    "plates/cloud_a3.png",
+    "plates/cloud_a4.png",
+    "plates/gobo_2.png",
+    "plates/gobo_3.png",
+    "plates/gobo_4.png",
+    "plates/grain_00.png",
+    "plates/grain_01.png",
+    "plates/grain_02.png",
+    "plates/plate_0101.png",
+    "plates/plate_0102.png",
+    "plates/plate_0103.png",
+    "plates/sky.0011.exr",
+    "plates/sky.0012.exr",
+    "plates/stroke.02.png",
+    "plates/stroke.03.png",
+    "plates/stroke.04.png",
+    "plates/wall_0002.png",
+    "plates/wall_0003.png",
+    "plates/wall_0004.png",
+]
+PATHS_THE_SCENE_HOLDS = [
+    "library/assets.blend",
+    "library/plates/linked_01.png",
+    "plates/bump1.png",
+    "plates/cloud_a1.png",
+    "plates/gobo_7.png",
+    "plates/grain_01.png",
+    "plates/loose_0001.png",
+    "plates/plate_0100.png",
+    "plates/sky.0010.exr",
+    "plates/still_0001.png",
+    "plates/stroke.01.png",
+    "plates/wall_0001.png",
+]
+THERE = [
+    "library/assets.blend",
+    "plates/loose_0001.png",
+    "plates/plate_0102.png",
+    "plates/wall_0002.png",
+]
+
+
 def test_file_of_a_sequence_at_a_frame_is_the_one_blender_takes(sequences: Any) -> None:
     assert sequences["differ"] == []
-    assert sequences["checked"] == 10 * 9 * 18
+    assert sequences["checked"] == 12 * 9 * 18
 
 
 def test_files_of_a_sequence_are_the_ones_the_frames_of_the_scene_use(
     sequences: Any,
 ) -> None:
-    assert sequences["of_sequences"] == [
-        "bump2.png",
-        "bump3.png",
-        "bump4.png",
-        "grain_00.png",
-        "grain_01.png",
-        "grain_02.png",
-        "plate_0101.png",
-        "plate_0102.png",
-        "plate_0103.png",
-        "sky.0011.exr",
-        "sky.0012.exr",
-        "wall_0002.png",
-        "wall_0003.png",
-        "wall_0004.png",
-    ]
+    assert sequences["of_sequences"] == OF_SEQUENCES
 
 
 def test_scene_names_the_files_of_its_sequences_that_are_not_there(
     sequences: Any,
 ) -> None:
-    assert sequences["not_there"] == [
-        "bump1.png",
-        "bump2.png",
-        "bump3.png",
-        "bump4.png",
-        "grain_00.png",
-        "grain_01.png",
-        "grain_02.png",
-        "plate_0100.png",
-        "plate_0101.png",
-        "plate_0103.png",
-        "sky.0010.exr",
-        "sky.0011.exr",
-        "sky.0012.exr",
-        "still_0001.png",
-        "wall_0001.png",
-        "wall_0003.png",
-        "wall_0004.png",
-    ]
+    used = {*OF_SEQUENCES, *PATHS_THE_SCENE_HOLDS}
+
+    assert sequences["not_there"] == sorted(used - set(THERE))

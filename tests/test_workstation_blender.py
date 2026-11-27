@@ -963,6 +963,39 @@ def test_file_of_a_sequence_that_is_on_neither_machine_is_named_as_missing(
     assert Path(folder_there(), "plates", "screen_0004.png").is_file()
 
 
+def test_files_of_a_sequence_in_the_folder_of_the_scene_are_sent_without_a_project(
+    sandbox_for_scenes: SandboxOnThisMachine, film: Path, blender: Path
+) -> None:
+    scene = film / "launch.blend"
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            "--factory-startup",
+            film / "shots" / "launch.blend",
+            "--python-exit-code",
+            "1",
+            "--python-expr",
+            f"import bpy; bpy.ops.wm.save_as_mainfile(filepath={str(scene)!r})",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=PROGRAM_SECONDS,
+    )
+
+    opened = WorkstationBlender("bert").open_scene(scene)
+
+    assert sent_to(sandbox_for_scenes, film) == [
+        "launch.blend -> launch.blend",
+        "library/props.blend -> library/props.blend",
+        *(f"{plate} -> {plate}" for plate in PLATES),
+        "textures/wood.png -> textures/wood.png",
+        "library/textures/metal.png -> library/textures/metal.png",
+    ]
+    assert (opened["missing_files"], opened["files_sent"]) == ([], 7)
+    assert "project" not in opened
+
+
 def test_files_of_a_sequence_are_sent_for_the_frames_of_the_scene_and_no_others(
     sandbox_for_scenes: SandboxOnThisMachine, film: Path, blender: Path
 ) -> None:

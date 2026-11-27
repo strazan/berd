@@ -17,6 +17,8 @@ NAMES = [
     "shot_010_0100.jpg",
     "take 7 (2).png",
     "wide_9.tar.png",
+    "plate_01.jp2",
+    "shot_02\\plate.png",
 ]
 SETTINGS = [
     (4, 1, 0, False),
@@ -75,7 +77,7 @@ def differences(script: dict[str, object]) -> dict[str, object]:
                 number = script["frame_of_a_sequence"](user, frame)
                 path = script["file_of_a_sequence"](node.image.filepath, number)
                 theirs = node.image.filepath_from_user(image_user=of_blender)
-                ours = bpy.path.abspath(path)
+                ours = bpy.path.abspath(path).replace("\\", "/")
                 checked += 1
                 if (number, os.path.normpath(ours)) != (
                     of_blender.frame_current,
@@ -119,24 +121,57 @@ def build_users() -> None:
     nameless = image_node(material.node_tree, "ShaderNodeTexImage", "nameless_1.png")
     nameless.image.filepath = ""
     image_node(group, "ShaderNodeTexEnvironment", "wall_0001.png").image = wall.image
-    for block in (material, world, group, texture):
+    lamp = bpy.data.lights.new("Lamp", "POINT")
+    lamp.use_nodes = True
+    gobo = image_node(lamp.node_tree, "ShaderNodeTexImage", "gobo_7.png")
+    set_frames(gobo.image_user, 9, 1)
+    line = bpy.data.linestyles.new("Line")
+    line.use_nodes = True
+    stroke = image_node(line.node_tree, "ShaderNodeTexImage", "stroke.01.png")
+    set_frames(stroke.image_user, 9, 1)
+    noise = bpy.data.textures.new("Noise", "IMAGE")
+    noise.use_nodes = True
+    cloud = image_node(noise.node_tree, "TextureNodeImage", "cloud_a1.png")
+    set_frames(cloud.image_user, 9, 1)
+    for block in (material, world, group, texture, lamp, line, noise):
         block.use_fake_user = True
+
+
+def build_library(path: Path) -> None:
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    path.parent.mkdir()
+    bpy.ops.wm.save_as_mainfile(filepath=str(path))
+    material = bpy.data.materials.new("Linked")
+    material.use_nodes = True
+    linked = image_node(material.node_tree, "ShaderNodeTexImage", "linked_01.png")
+    set_frames(linked.image_user, 9, 1)
+    material.use_fake_user = True
+    bpy.ops.wm.save_mainfile()
 
 
 def main() -> None:
     source, folder, report_file = sys.argv[sys.argv.index("--") + 1 :]
     script = runpy.run_path(source)
+    build_library(Path(folder) / "library" / "assets.blend")
+    bpy.ops.wm.read_factory_settings()
     bpy.ops.wm.save_as_mainfile(filepath=str(Path(folder) / "scene.blend"))
     report = differences(script)
     build_users()
+    with bpy.data.libraries.load("//library/assets.blend", link=True) as (_, linked):
+        linked.materials = ["Linked"]
+    bpy.data.objects["Cube"].data.materials.append(linked.materials[0])
     plates = Path(folder) / "plates"
     plates.mkdir()
     for name in ("wall_0002.png", "plate_0102.png", "loose_0001.png"):
         (plates / name).write_bytes(b"there")
-    report["of_sequences"] = sorted(
-        Path(path).name for path in script["files_of_sequences"](bpy.context.scene)
+
+    def below_the_folder(paths: object) -> list[str]:
+        return sorted(os.path.relpath(path, folder) for path in paths)
+
+    report["of_sequences"] = below_the_folder(
+        script["files_of_sequences"](bpy.context.scene)
     )
-    report["not_there"] = [Path(path).name for path in script["files_not_there"]()]
+    report["not_there"] = below_the_folder(script["files_not_there"]())
     Path(report_file).write_text(json.dumps(report))
 
 

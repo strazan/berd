@@ -55,10 +55,8 @@ def files_of_sequences(scene: bpy.types.Scene) -> set[str]:
     frames = range(scene.frame_start, scene.frame_end + 1)
     files = set()
     for image, user in users_of_images():
-        on_disk = (
-            image.source == "SEQUENCE" and image.filepath and not image.packed_file
-        )
-        if not on_disk or not hasattr(user, "frame_duration"):
+        named = image.source == "SEQUENCE" and image.filepath
+        if not named or not hasattr(user, "frame_duration"):
             continue
         for number in {frame_of_a_sequence(user, frame) for frame in frames}:
             path = file_of_a_sequence(image.filepath, number)
