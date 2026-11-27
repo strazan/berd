@@ -125,6 +125,7 @@ DOWNLOAD_TOOLS = ("ca-certificates", "curl", "xz-utils")
 REQUIREMENTS = ("zstandard",)
 ATTEMPTS = 3
 MAX_WORKERS = 10
+GPU_BACKEND = "OPTIX"
 CHUNK_CPU_CORES = 4.0
 CHUNK_CPU_LIMIT = CHUNK_CPU_CORES + 16
 CHUNK_MEMORY_MIB = 8192
@@ -232,9 +233,15 @@ def render_chunk_task(
     end: int,
     volume: MountedVolume | None = None,
     frame_times: bool = False,
+    gpu_backend: str | None = None,
 ) -> list[int]:
     return rendered_chunk(
-        storage, job_id, Chunk(start, end), volume=volume, frame_times=frame_times
+        storage,
+        job_id,
+        Chunk(start, end),
+        volume=volume,
+        frame_times=frame_times,
+        gpu_backend=gpu_backend,
     )
 
 
@@ -247,6 +254,7 @@ def rendered_chunk(
     frame_times: bool = False,
     clock: Callable[[], float] = time.monotonic,
     every: float = WATCH_SECONDS,
+    gpu_backend: str | None = None,
 ) -> list[int]:
     def tell(what: str) -> None:
         say(job_id, of_chunk(chunk, what))
@@ -287,6 +295,7 @@ def rendered_chunk(
             ended_by=[claim_key(job_id)],
             on_clock=look_for_the_end,
             every=every,
+            gpu_backend=gpu_backend,
         )
     except JobEndedError:
         tell(f"{JOB_HAS_ENDED} after {len(stored)} frames")
@@ -310,6 +319,7 @@ CHUNK_TASKS: dict[str, modal.Function] = {
         max_containers=MAX_WORKERS,
         scaledown_window=IDLE_SECONDS,
         restrict_modal_access=True,
+        block_network=True,
     )(render_chunk_task)
     for blender in pinned_blenders(WORKER_PLATFORM)
 }
@@ -397,6 +407,7 @@ def render_on_workers(
             chunk.end,
             volume,
             frame_times=not estimates,
+            gpu_backend=GPU_BACKEND if gpu else None,
         )
         say(job_id, of_chunk(chunk, f"{CALL_STARTED} {id_of(call)}"))
         if starts:

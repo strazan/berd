@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tarfile
@@ -96,6 +97,7 @@ from blendercloud.core.job import (
     JobState,
     JobStatus,
     cancel_key,
+    devices_prefix,
     estimate_key,
     frame_key,
     frames_prefix,
@@ -210,15 +212,22 @@ class WorkerStandIn:
         self.with_those_options: WorkerStandIn | None = None
         self.calls: list[tuple[Any, ...]] = []
         self.asked_for_frame_times: list[bool] = []
+        self.told_gpu_backends: list[str | None] = []
 
     def with_options(self, **options: Any) -> "WorkerStandIn":
         self.asked_for.append(options)
         self.with_those_options = WorkerStandIn(self.results, options)
         return self.with_those_options
 
-    def spawn(self, *arguments: Any, frame_times: bool = False) -> "CallStandIn":
+    def spawn(
+        self,
+        *arguments: Any,
+        frame_times: bool = False,
+        gpu_backend: str | None = None,
+    ) -> "CallStandIn":
         self.calls.append(arguments)
         self.asked_for_frame_times.append(frame_times)
+        self.told_gpu_backends.append(gpu_backend)
         return CallStandIn(self.results[len(self.calls) - 1])
 
 
@@ -248,9 +257,16 @@ class RendersHere(WorkerStandIn):
         end: int,
         volume: None,
         frame_times: bool = False,
+        gpu_backend: str | None = None,
     ) -> CallStandIn:
         return CallStandIn(
-            render_chunk(storage, job_id, Chunk(start, end), blender=self.blender)
+            render_chunk(
+                storage,
+                job_id,
+                Chunk(start, end),
+                blender=self.blender,
+                gpu_backend=gpu_backend,
+            )
         )
 
 
@@ -556,6 +572,7 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
         ended_by: object,
         on_clock: object,
         every: float,
+        gpu_backend: object,
     ) -> None:
         given.append((storage, job_id, chunk))
 
@@ -610,6 +627,38 @@ def test_job_process_given_a_gpu_asks_the_worker_for_it(
     assert len(worker.with_those_options.calls) == 2
 
 
+def test_chunks_of_a_job_with_a_gpu_are_told_to_render_with_optix_and_others_nothing(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    with_a_gpu, without = WorkerStandIn([[], []]), WorkerStandIn([[], []])
+    tasks = {spec.blender_version: with_a_gpu}
+
+    run_job_on_workers(storage, open_job(storage, spec), GPU, tasks=tasks)
+    tasks = {spec.blender_version: without}
+    run_job_on_workers(storage, open_job(storage, spec), tasks=tasks)
+
+    assert with_a_gpu.with_those_options.told_gpu_backends == ["OPTIX", "OPTIX"]
+    assert without.told_gpu_backends == [None, None]
+
+
+@pytest.mark.parametrize("gpu_backend", ["OPTIX", None])
+def test_worker_renders_its_chunk_with_the_backend_it_is_told(
+    storage: CountsListings, monkeypatch: pytest.MonkeyPatch, gpu_backend: str | None
+) -> None:
+    told = []
+
+    def render(storage: Storage, job_id: str, chunk: Chunk, **settings: Any) -> list:
+        told.append(settings["gpu_backend"])
+        return []
+
+    through = partial(rendered_chunk, render=render)
+    monkeypatch.setattr(modal_app, "rendered_chunk", through)
+
+    modal_app.render_chunk_task(storage, "job-a", 1, 2, gpu_backend=gpu_backend)
+
+    assert told == [gpu_backend]
+
+
 class SlowWorker(WorkerStandIn):
     def __init__(self, rounds: int) -> None:
         super().__init__()
@@ -618,7 +667,12 @@ class SlowWorker(WorkerStandIn):
         self.most_at_once = 0
         self.stopped: list[tuple[Any, ...]] = []
 
-    def spawn(self, *arguments: Any, frame_times: bool = False) -> "SlowCall":
+    def spawn(
+        self,
+        *arguments: Any,
+        frame_times: bool = False,
+        gpu_backend: str | None = None,
+    ) -> "SlowCall":
         self.calls.append(arguments)
         self.asked_for_frame_times.append(frame_times)
         call = SlowCall(self, arguments)
@@ -957,11 +1011,13 @@ class WritesFrameTimes(SlowWorker):
         super().__init__(rounds)
         self.stored_after = stored_after
 
-    def spawn(self, *arguments: Any, frame_times: bool = False) -> SlowCall:
+    def spawn(
+        self, *arguments: Any, frame_times: bool = False, **settings: Any
+    ) -> SlowCall:
         storage, job_id, start, end = arguments[:4]
         if frame_times and not self.calls:
             keep_frame_times(storage, job_id, Chunk(start, end), self.stored_after)
-        return super().spawn(*arguments, frame_times=frame_times)
+        return super().spawn(*arguments, frame_times=frame_times, **settings)
 
 
 def test_job_is_estimated_from_the_frame_times_of_a_chunk_while_all_chunks_render(
@@ -1208,6 +1264,7 @@ def test_worker_writes_a_line_to_the_log_at_each_step_of_a_chunk(
         ended_by: Any,
         on_clock: Any,
         every: float,
+        gpu_backend: Any,
     ) -> list[int]:
         rendered_with.append(storage)
         tell("the job is read from storage")
@@ -1654,6 +1711,18 @@ def test_workers_are_declared_cut_off_from_modal_and_the_job_process_is_not(
     tmp_path: Path,
 ) -> None:
     assert declared_with("restrict_modal_access", tmp_path) == {
+        **{chunk_task_name(version): True for version in CHUNK_TASKS},
+        JOB_PROCESS: False,
+        LINKS_FUNCTION: False,
+        SWEEP: False,
+        EXPIRY: False,
+    }
+
+
+def test_workers_are_declared_without_network_and_no_other_function_is(
+    tmp_path: Path,
+) -> None:
+    assert declared_with("block_network", tmp_path) == {
         **{chunk_task_name(version): True for version in CHUNK_TASKS},
         JOB_PROCESS: False,
         LINKS_FUNCTION: False,
@@ -2346,6 +2415,29 @@ def test_worker_on_modal_refuses_a_chunk_of_a_job_that_was_cancelled_after_it_mo
 
 
 @pytest.mark.modal
+def test_worker_on_modal_without_a_gpu_fails_a_chunk_that_is_to_render_with_optix(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    scene_file: Path,
+) -> None:
+    storage = modal_volume_storage
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    job_id = open_job(storage, spec)
+    worker = with_its_volume(
+        modal.Function.from_name(deployed_app, chunk_task_name(spec.blender_version)),
+        storage,
+    )
+    volume = volume_to_hand_on(storage)
+
+    with pytest.raises(RenderError, match="Blender finds no OPTIX device on this"):
+        worker.remote(storage, job_id, 1, 2, volume, gpu_backend="OPTIX")
+
+    assert list(storage.list(frames_prefix(job_id))) == []
+    assert list(storage.list(devices_prefix(job_id))) == []
+
+
+@pytest.mark.modal
 def test_job_on_modal_is_estimated_while_it_renders_and_stops_above_its_limit(
     deployed_app: str,
     modal_volume_storage: ModalVolumeStorage,
@@ -2470,9 +2562,12 @@ def test_worker_on_modal_reaches_its_mounted_volume_and_nothing_else_of_the_work
                     modal.Function.from_name(deployed_app, JOB_PROCESS).hydrate()
                     and None
                 ),
-                "the network": lambda: (
+                "a name on the network": lambda: (
                     urlopen("https://example.com", timeout=30).status
                 ),
+                "an address on the network": lambda: socket.create_connection(
+                    ("1.1.1.1", 443), timeout=10
+                ).close(),
             }
             reached = {}
             for what, attempt in attempts.items():
@@ -2507,7 +2602,11 @@ def test_worker_on_modal_reaches_its_mounted_volume_and_nothing_else_of_the_work
             "a new Dict": refused,
             "a new Volume": refused,
             "the job process of its app": refused,
-            "the network": 200,
+            "a name on the network": (
+                "URLError: <urlopen error [Errno -3] "
+                "Temporary failure in name resolution>"
+            ),
+            "an address on the network": "OSError: [Errno 101] Network is unreachable",
         }
         assert storage.get("jobs/a/written-by-the-worker") == b"from the worker"
     finally:
