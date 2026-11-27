@@ -26,10 +26,12 @@ from blendercloud.backends.modal_app import (
     JOB_PROCESS,
     MAX_WORKERS,
     PACKAGE,
+    SOURCE_TAG,
     VERSION_TAG,
     WORKER_PLATFORM,
     chunk_task_name,
     reason_of,
+    source_fingerprint,
     with_its_volume,
 )
 from blendercloud.backends.modal_prices import NoPriceError, gpu_second
@@ -89,6 +91,7 @@ UNSTAMPED = Version("0")
 class DeployedApp:
     version: Version
     blenders: tuple[str, ...]
+    source: str
 
     @classmethod
     def stamped(cls, stamp: dict[str, str]) -> "DeployedApp":
@@ -97,7 +100,7 @@ class DeployedApp:
         except InvalidVersion:
             deployed_by = UNSTAMPED
         blenders = tuple(filter(None, stamp.get(BLENDERS_TAG, "").split("_")))
-        return cls(deployed_by, blenders)
+        return cls(deployed_by, blenders, stamp.get(SOURCE_TAG, ""))
 
 
 @dataclass(frozen=True)
@@ -108,6 +111,7 @@ class ModalBackend:
     max_workers: int = DEFAULT_MAX_WORKERS
     max_cost: float = DEFAULT_MAX_COST
     version: str = field(default_factory=package_version)
+    source: str = field(default_factory=source_fingerprint)
     find_function: Callable[[str, str], Any] = modal.Function.from_name
     find_call: Callable[[str], Any] = modal.FunctionCall.from_id
     find_app: Callable[[str], Any] = modal.App.lookup
@@ -139,6 +143,7 @@ class ModalBackend:
             deployed = self._deployed()
         except modal.exception.Error as error:
             raise CannotRunJobError(modal_said(error)) from error
+        self._check_it_is_not_ahead(deployed)
         if self._is_behind(deployed):
             self._check_a_deploy_harms_no_job(deployed)
             if job.blender_version not in pinned_for_modal():
@@ -265,7 +270,22 @@ class ModalBackend:
         return DeployedApp.stamped(self.find_app(self.app).get_tags())
 
     def _is_behind(self, deployed: DeployedApp | None) -> bool:
-        return deployed is None or deployed.version < Version(self.version)
+        return deployed is None or (
+            deployed.source != self.source and deployed.version <= Version(self.version)
+        )
+
+    def _check_it_is_not_ahead(self, deployed: DeployedApp | None) -> None:
+        if (
+            deployed is not None
+            and deployed.source != self.source
+            and deployed.version > Version(self.version)
+        ):
+            raise CannotRunJobError(
+                f"The app {self.app} on Modal is from bcloud {deployed.version}, which "
+                f"is newer than this bcloud {self.version}, so a job from here may "
+                "not fit it. Upgrade bcloud, then submit again. To put this bcloud "
+                "on Modal for everyone instead, run `bcloud deploy`."
+            )
 
     def _check_a_deploy_harms_no_job(self, deployed: DeployedApp | None) -> None:
         if deployed is None:
@@ -283,6 +303,7 @@ class ModalBackend:
     def _deploy_if_behind(self) -> None:
         try:
             deployed = self._deployed()
+            self._check_it_is_not_ahead(deployed)
             if not self._is_behind(deployed):
                 return
             self._check_a_deploy_harms_no_job(deployed)
