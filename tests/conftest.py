@@ -672,6 +672,11 @@ def machine_name_file(
     return kept
 
 
+@pytest.fixture
+def machine_has_a_modal_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(workstation, "token_found", lambda: True)
+
+
 @pytest.fixture(autouse=True)
 def no_workstation_taken_by_an_earlier_test() -> Iterator[None]:
     yield

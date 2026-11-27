@@ -45,9 +45,10 @@ WHAT_THE_SHORT_JOB_RESTS_ON = [
     "more than 48 frames",
     "24 frames at half the size",
     "250 frames at 1920 by 1080",
-    "14 to 24 seconds",
-    "60 to 100 minutes of a worker",
-    "about $1.00 to $1.70",
+    "6.3 seconds a frame",
+    "40 minutes of a worker and $0.72",
+    "about 10 minutes and $0.68",
+    "about 10 seconds of a worker and $0.003",
     "nobody to ask",
 ]
 SCENE_TO_SHORTEN = """
@@ -241,7 +242,9 @@ def answer_of_command(step: Step, capsys: pytest.CaptureFixture[str]) -> dict[st
 
 
 @pytest.fixture
-def finished_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def finished_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, machine_has_a_modal_token: None
+) -> None:
     storage = LocalFolderStorage(tmp_path / "storage")
     storage.put(manifest_key(SNAPSHOT_ID), MANIFEST.to_json().encode())
     storage.put(spec_key(JOB_ID), SPEC.to_json().encode())
@@ -313,6 +316,7 @@ def test_every_command_line_in_the_skill_is_one_bcloud_understands() -> None:
     assert {step.command for step in steps() if step.command} <= set(commands)
 
 
+@pytest.mark.usefixtures("machine_has_a_modal_token")
 def test_command_of_a_step_does_the_work_of_its_tool(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
