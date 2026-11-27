@@ -66,6 +66,7 @@ APP_NAME = LINKS_APP
 VERSION_TAG = "blendercloud-version"
 BLENDERS_TAG = "blender-versions"
 SOURCE_TAG = "blendercloud-source"
+DEPLOY_STRATEGY = "recreate"
 PACKAGE_FOLDER = Path(__file__).resolve().parent.parent
 SOURCE_SUFFIXES = (".py", ".toml")
 FINGERPRINT_LENGTH = 16
@@ -512,7 +513,7 @@ def no_checkout_for_git() -> Iterator[None]:
 def deploy(name: str = APP_NAME) -> dict[str, Any]:
     stamped = stamp()
     with no_checkout_for_git():
-        app.deploy(name=name)
+        app.deploy(name=name, strategy=DEPLOY_STRATEGY)
     app.set_tags(stamped)
     return {
         "app": name,

@@ -4,15 +4,59 @@ import sys
 from typing import Any
 
 import modal
-from modal.exception import AuthError
+from modal.exception import AuthError, NotFoundError
 
 from blendercloud.backends import modal_app
+from blendercloud.backends.backend_choice import backend_for
 from blendercloud.backends.modal_app import APP_NAME, reason_of
+from blendercloud.backends.modal_backend import ANSWER_SECONDS
+from blendercloud.backends.modal_jobs import STOP_JOBS, jobs_not_ended, not_ended_on
+from blendercloud.backends.modal_sweep import register_named
+from blendercloud.core.storage import Storage
+from blendercloud.core.time_limit import TookTooLongError, within
+
+
+class JobsNotEndedError(Exception):
+    pass
+
+
+def app_is_there(name: str = APP_NAME) -> bool:
+    try:
+        modal.App.lookup(name)
+    except NotFoundError:
+        return False
+    return True
+
+
+def jobs_on_the_app() -> dict[str, Storage]:
+    if not app_is_there():
+        return {}
+    return jobs_not_ended(register_named())
+
+
+def stop_job(storage: Storage, job_id: str) -> None:
+    backend_for(storage).cancel(job_id)
+
+
+def deploy_by_hand(stop_jobs: bool) -> dict[str, Any]:
+    not_ended = within(ANSWER_SECONDS, lambda: jobs_on_the_app())
+    if not_ended and not stop_jobs:
+        raise JobsNotEndedError(
+            f"{not_ended_on(APP_NAME, list(not_ended))} A deploy stops every job on "
+            "the app. Wait until they have ended, or stop them and deploy with "
+            f"`bcloud deploy {STOP_JOBS}`."
+        )
+    for job_id, storage in not_ended.items():
+        stop_job(storage, job_id)
+    deployed = modal_app.deploy()
+    if stop_jobs:
+        deployed["stopped_jobs"] = list(not_ended)
+    return deployed
 
 
 def run(options: argparse.Namespace) -> int:
     try:
-        deployed = modal_app.deploy()
+        deployed = deploy_by_hand(options.stop_jobs)
     except AuthError as error:
         print(
             "bcloud deploy: Modal took no token from this machine. Set "
@@ -21,7 +65,14 @@ def run(options: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
-    except modal.exception.Error as error:
+    except TookTooLongError as error:
+        print(
+            "bcloud deploy: Modal did not answer in time about the jobs on the app "
+            f"{APP_NAME}: {error}. Nothing was deployed. Try again.",
+            file=sys.stderr,
+        )
+        return 1
+    except (JobsNotEndedError, modal.exception.Error, OSError) as error:
         print(f"bcloud deploy: {reason_of(error)}", file=sys.stderr)
         return 1
     print(json.dumps(deployed, indent=2))
@@ -29,15 +80,23 @@ def run(options: argparse.Namespace) -> int:
 
 
 def add_command(commands: Any) -> None:
-    commands.add_parser(
+    command = commands.add_parser(
         "deploy",
         help="put the app that renders jobs into the Modal workspace of the token",
         description=(
             f"Deploy the Modal app {APP_NAME}: the job process, and for each pinned "
             "Blender version a worker with that Blender. Modal builds the images the "
             "first time, which takes about a minute. Deploying again replaces the "
-            "app. Nothing runs until a job is submitted, except a sweep of a few "
-            "seconds every five minutes that ends jobs whose process is gone, which "
-            "costs about a cent a day, and once a day the removal of old jobs."
+            "app and ends every container of the old one, so the command refuses "
+            "while a job on the app has not ended. Nothing runs until a job is "
+            "submitted, except a sweep of a few seconds every five minutes that "
+            "ends jobs whose process is gone, which costs about a cent a day, and "
+            "once a day the removal of old jobs."
         ),
-    ).set_defaults(run=run)
+    )
+    command.add_argument(
+        STOP_JOBS,
+        action="store_true",
+        help="cancel the jobs that have not ended, then deploy; prints their ids",
+    )
+    command.set_defaults(run=run)
