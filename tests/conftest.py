@@ -42,6 +42,7 @@ from blendercloud.core.modal_storage import ModalVolumeStorage, MountedVolumeSto
 from blendercloud.core.storage import ObjectNotFoundError, Storage
 from blendercloud.core.storage_setting import storage_named
 from blendercloud.core.wire_formats import OFFICIAL
+from blendercloud.workstation_blender import use_workstation
 
 BLENDER_OVERRIDE_VARIABLE = "BLENDERCLOUD_BLENDER"
 BLENDER_TIMEOUT_SECONDS = 120
@@ -599,6 +600,12 @@ def refuse_to_sign_in() -> None:
         "A test tried to sign in to Azure. Tests use the storage emulator; only "
         f"with {CLOUD_ACCOUNT_VARIABLE} set do they sign in to an account."
     )
+
+
+@pytest.fixture(autouse=True)
+def no_workstation_taken_by_an_earlier_test() -> Iterator[None]:
+    yield
+    use_workstation(None)
 
 
 @pytest.fixture(autouse=True)

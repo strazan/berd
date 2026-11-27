@@ -46,7 +46,11 @@ from blendercloud.workstation import (
     WORKSTATION_VARIABLE,
     WorkstationError,
 )
-from blendercloud.workstation_blender import WorkstationBlender, chosen_blender
+from blendercloud.workstation_blender import (
+    WorkstationBlender,
+    chosen_blender,
+    use_workstation,
+)
 
 PROGRAM_SECONDS = 120
 JPEG_MAGIC = b"\xff\xd8\xff"
@@ -342,6 +346,23 @@ def test_blender_is_the_one_of_the_named_workstation_and_otherwise_of_this_machi
     assert chosen_blender() == LiveBlender(port=9001)
 
 
+def test_workstation_a_process_takes_wins_over_the_variable_until_it_is_let_go(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(PORT_VARIABLE, "9001")
+    monkeypatch.setenv(WORKSTATION_VARIABLE, "of-the-variable")
+
+    use_workstation("taken")
+    assert chosen_blender() == WorkstationBlender("taken", APP_NAME)
+    assert chosen_blender("bert") == WorkstationBlender("bert", APP_NAME)
+
+    use_workstation(None)
+    assert chosen_blender() == WorkstationBlender("of-the-variable", APP_NAME)
+
+    monkeypatch.delenv(WORKSTATION_VARIABLE)
+    assert chosen_blender() == LiveBlender(port=9001)
+
+
 def test_look_of_the_server_takes_the_blender_of_the_named_workstation(
     sandbox: SandboxOnThisMachine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -381,15 +402,14 @@ def test_run_python_of_the_server_passes_on_the_traceback_of_the_workstation(
 def test_mcp_command_names_the_workstation_for_the_server(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv(WORKSTATION_VARIABLE, "")
+    monkeypatch.setenv(WORKSTATION_VARIABLE, "of-the-variable")
     served_with = []
-    monkeypatch.setattr(
-        mcp_server, "run", lambda: served_with.append(os.environ[WORKSTATION_VARIABLE])
-    )
+    monkeypatch.setattr(mcp_server, "run", lambda: served_with.append(chosen_blender()))
 
     assert main(["mcp", "--workstation", "agent-1"]) == 0
 
-    assert served_with == ["agent-1"]
+    assert served_with == [WorkstationBlender("agent-1", APP_NAME)]
+    assert os.environ[WORKSTATION_VARIABLE] == "of-the-variable"
 
 
 def test_mcp_command_without_a_workstation_leaves_the_setting_as_it_is(
@@ -397,13 +417,11 @@ def test_mcp_command_without_a_workstation_leaves_the_setting_as_it_is(
 ) -> None:
     monkeypatch.setenv(WORKSTATION_VARIABLE, "bert")
     served_with = []
-    monkeypatch.setattr(
-        mcp_server, "run", lambda: served_with.append(os.environ[WORKSTATION_VARIABLE])
-    )
+    monkeypatch.setattr(mcp_server, "run", lambda: served_with.append(chosen_blender()))
 
     assert main(["mcp"]) == 0
 
-    assert served_with == ["bert"]
+    assert served_with == [WorkstationBlender("bert", APP_NAME)]
 
 
 def test_mcp_command_refuses_a_name_no_workstation_can_have(
