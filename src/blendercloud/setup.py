@@ -35,6 +35,7 @@ from blendercloud.blender_executable import (
     BLENDER_ON_PATH,
     BLENDER_VARIABLE,
     FORMATS,
+    LIBRARIES_STEP,
     REPORTED_VERSION,
     START_SECONDS,
     InstallError,
@@ -42,7 +43,9 @@ from blendercloud.blender_executable import (
     install,
     install_root,
     installed_blender,
+    is_asked_whether_it_draws,
     pinned_build,
+    why_it_cannot_draw,
 )
 from blendercloud.core.blender_lock import pinned_version
 from blendercloud.modal_token import KEPT, NOT_KEPT, SAME, STORE, VARIABLES
@@ -60,6 +63,7 @@ NO_ANSWER = (OSError, subprocess.TimeoutExpired, ValueError, IndexError, TypeErr
 MAC_APP = FORMATS[".dmg"].executable
 MAC_APP_FOLDERS = (Path("/Applications"), Path("~/Applications"))
 FFMPEG_ON_PATH = "ffmpeg"
+DRAWING = "EEVEE"
 OK = "ok"
 MISSING = "missing"
 UNCHECKED = "unchecked"
@@ -443,6 +447,24 @@ def ffmpeg_part(variables: Mapping[str, str | None]) -> Part:
     return Part("ffmpeg", OK, f"{ffmpeg}, for a render on this machine")
 
 
+def drawing_part(blender: Path) -> Part:
+    said = why_it_cannot_draw(blender, get_default_environment())
+    if said is None:
+        return Part(
+            DRAWING,
+            OK,
+            "Blender draws in the background, for a render with EEVEE or Workbench "
+            "on this machine",
+        )
+    return Part(
+        DRAWING,
+        SKIPPED,
+        f"Blender in the background got nothing to draw with: {ended(said)} Only a "
+        "render with EEVEE or Workbench on this machine needs it. "
+        f"{LIBRARIES_STEP}. Then: {COMMAND}",
+    )
+
+
 def way_to_open(blender: Path) -> str:
     if blender.as_posix().endswith(MAC_APP):
         return shlex.join(["open", str(blender.parents[2])])
@@ -473,6 +495,8 @@ def run(options: argparse.Namespace) -> int:
         skills_part(home),
         ffmpeg_part(variables),
     ]
+    if blender is not None and is_asked_whether_it_draws():
+        parts.append(drawing_part(blender))
     width = max(len(part.name) for part in parts)
     say("")
     for part in parts:

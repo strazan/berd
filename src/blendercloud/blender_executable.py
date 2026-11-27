@@ -12,7 +12,7 @@ import tarfile
 import tempfile
 import time
 import urllib.request
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -39,8 +39,16 @@ START_SECONDS = 120
 MAC_APP = "Blender.app"
 REPORTED_VERSION = re.compile(r"^Blender (\d+\.\d+\.\d+)", re.MULTILINE)
 LINUX_LIBRARIES = (
-    "libgl1 libice6 libsm6 libx11-6 libxext6 libxfixes3 libxi6 libxkbcommon0 "
-    "libxrender1"
+    "libegl1 libgl1 libice6 libsm6 libx11-6 libxext6 libxfixes3 libxi6 "
+    "libxkbcommon0 libxrender1"
+)
+LIBRARIES_STEP = (
+    "On Debian and Ubuntu, as root: "
+    f"apt-get install --yes --no-install-recommends {LINUX_LIBRARIES}"
+)
+ENGINES_THAT_DRAW = {"BLENDER_EEVEE": "EEVEE", "BLENDER_WORKBENCH": "Workbench"}
+MAKES_A_DRAWING_CONTEXT = (
+    "import gpu; init = getattr(gpu, 'init', None); init and init()"
 )
 
 
@@ -255,11 +263,43 @@ def check_it_starts(blender: Path, version: str) -> None:
     )
     if sys.platform == "linux":
         reason += (
-            "\nBlender loads libraries of the system. On Debian and Ubuntu, as root: "
-            f"apt-get install --yes --no-install-recommends {LINUX_LIBRARIES}\n"
+            f"\nBlender loads libraries of the system. {LIBRARIES_STEP}\n"
             "Then run this command again."
         )
     raise InstallError(reason)
+
+
+def why_it_cannot_draw(
+    blender: Path | str, environment: Mapping[str, str] | None = None
+) -> str | None:
+    try:
+        answer = subprocess.run(
+            [
+                str(blender),
+                "--background",
+                "--python-exit-code",
+                "1",
+                "--python-expr",
+                MAKES_A_DRAWING_CONTEXT,
+            ],
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            encoding="utf-8",
+            errors="replace",
+            timeout=START_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return str(error)
+    if answer.returncode == 0:
+        return None
+    said = answer.stdout.strip().splitlines()
+    return said[-1] if said else f"Blender exited with status {answer.returncode}"
+
+
+def is_asked_whether_it_draws() -> bool:
+    return sys.platform == "linux"
 
 
 def run_install(options: argparse.Namespace) -> int:

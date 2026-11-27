@@ -30,9 +30,17 @@ from blendercloud.backends.job_process import (
     stitch_failed,
     stitch_staged,
 )
-from blendercloud.blender_executable import BLENDER_VARIABLE, chosen_blender
+from blendercloud.blender_executable import (
+    BLENDER_VARIABLE,
+    ENGINES_THAT_DRAW,
+    LIBRARIES_STEP,
+    chosen_blender,
+    is_asked_whether_it_draws,
+    why_it_cannot_draw,
+)
 from blendercloud.core.job import JobSpec, JobStatus, spec_key
-from blendercloud.core.storage import Storage
+from blendercloud.core.snapshot import read_manifest
+from blendercloud.core.storage import InvalidKeyError, ObjectNotFoundError, Storage
 from blendercloud.worker.render_chunk import render_chunk
 
 RUN_JOB = """
@@ -157,6 +165,20 @@ class LocalBackend:
                 f"Blender {blender_version}. A snapshot renders with the version that "
                 f"saved it. Set {BLENDER_VARIABLE} to a Blender {blender_version}."
             )
+        engine = ENGINES_THAT_DRAW.get(self._engine_of(job))
+        if (
+            engine
+            and is_asked_whether_it_draws()
+            and (said := why_it_cannot_draw(blender)) is not None
+        ):
+            raise CannotRunJobError(
+                f"The snapshot renders with {engine}, which draws its frames with "
+                f"the graphics libraries of the system, and {blender} in the "
+                f"background got none to draw with on this machine: "
+                f"{said.rstrip('.')}. {LIBRARIES_STEP}. "
+                "Or set the render engine of the scene to Cycles, "
+                "which needs none of them, and save a new snapshot."
+            )
         if shutil.which(ffmpeg) is None:
             raise CannotRunJobError(
                 f"ffmpeg was not found as {ffmpeg!r}. "
@@ -169,6 +191,12 @@ class LocalBackend:
                 "which the video is made with. "
                 f"Set {FFMPEG_VARIABLE} to an ffmpeg that has it."
             )
+
+    def _engine_of(self, job: JobSpec) -> str | None:
+        try:
+            return read_manifest(self.storage, job.snapshot_id).engine
+        except (ObjectNotFoundError, InvalidKeyError):
+            return None
 
     def submit(self, job: JobSpec) -> str:
         job_id = open_job(self.storage, job)
