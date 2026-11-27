@@ -10,11 +10,11 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, get_protocol_members
 
 import pytest
 
-from blendercloud.backends.base import job_status
+from blendercloud.backends.base import CannotRunJobError, RenderBackend, job_status
 from blendercloud.backends.job_process import (
     CANCEL,
     RESULT,
@@ -23,7 +23,12 @@ from blendercloud.backends.job_process import (
     closed_key,
     open_key,
 )
-from blendercloud.backends.local import LocalBackend
+from blendercloud.backends.local import (
+    BLENDER_VARIABLE,
+    FFMPEG_VARIABLE,
+    LocalBackend,
+    local_backend,
+)
 from blendercloud.core.job import (
     JobError,
     JobSpec,
@@ -139,6 +144,22 @@ next_in_line = os.environ["{NEXT_VARIABLE}"]
 os.execv(next_in_line, [next_in_line, *sys.argv[1:]])
 """
 )
+BLENDER_OF_THE_JOB = f"""#!{sys.executable}
+import sys
+
+if sys.argv[1:] == ["--version"]:
+    print("Blender {SPEC.blender_version} LTS")
+    sys.exit()
+sys.exit("This Blender must not render.")
+"""
+FFMPEG_WITH_THE_ENCODER = f"""#!{sys.executable}
+import sys
+
+if sys.argv[1:] == ["-hide_banner", "-encoders"]:
+    print(" V....D libx264              H.264 / AVC / MPEG-4 AVC")
+    sys.exit()
+sys.exit("This ffmpeg must not encode.")
+"""
 ENCODES_ONCE_THE_JOB_IS_CANCELLED = (
     RECORDS_ITS_START
     + f"""
@@ -792,6 +813,67 @@ def test_settings_that_allow_no_work_are_rejected(
 ) -> None:
     with pytest.raises(ValueError, match=next(iter(settings))):
         LocalBackend(storage, **settings)
+
+
+def test_local_backend_has_every_operation_of_a_render_backend() -> None:
+    assert get_protocol_members(RenderBackend) <= set(vars(LocalBackend))
+    assert get_protocol_members(RenderBackend) == {
+        "check",
+        "submit",
+        "status",
+        "cancel",
+    }
+
+
+def test_tools_are_the_named_ones_then_the_variables_then_found_by_name(
+    storage: Storage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(BLENDER_VARIABLE, raising=False)
+    monkeypatch.delenv(FFMPEG_VARIABLE, raising=False)
+    by_name = local_backend(storage)
+    monkeypatch.setenv(BLENDER_VARIABLE, "/opt/blender/blender")
+    monkeypatch.setenv(FFMPEG_VARIABLE, "/opt/ffmpeg")
+    by_variable = local_backend(storage)
+    named = local_backend(storage, "/named/blender", "/named/ffmpeg")
+
+    assert (by_name.blender, by_name.ffmpeg) == ("blender", "ffmpeg")
+    assert (by_variable.blender, by_variable.ffmpeg) == (
+        "/opt/blender/blender",
+        "/opt/ffmpeg",
+    )
+    assert (named.blender, named.ffmpeg) == ("/named/blender", "/named/ffmpeg")
+    assert by_name.storage is storage
+
+
+def test_tool_named_without_a_folder_is_looked_up_on_path(
+    storage: Storage, stand_in: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    blender, ffmpeg = stand_in(BLENDER_OF_THE_JOB), stand_in(FFMPEG_WITH_THE_ENCODER)
+    monkeypatch.setenv("PATH", str(blender.parent))
+    by_name = LocalBackend(storage, blender=blender.name, ffmpeg=ffmpeg.name)
+
+    by_name.check(SPEC)
+    with pytest.raises(CannotRunJobError, match="Blender was not found as 'blender'"):
+        LocalBackend(storage).check(SPEC)
+
+
+def test_check_tells_whether_the_tools_can_run_the_job_and_starts_nothing(
+    storage: Storage, stand_in: Callable[[str], Path]
+) -> None:
+    backend = LocalBackend(
+        storage,
+        blender=stand_in(BLENDER_OF_THE_JOB),
+        ffmpeg=stand_in(FFMPEG_WITH_THE_ENCODER),
+    )
+
+    backend.check(SPEC)
+    with pytest.raises(
+        CannotRunJobError,
+        match=r"is Blender 5\.2\.5, and the snapshot was saved with Blender 5\.3\.0",
+    ):
+        backend.check(replace(SPEC, blender_version="5.3.0"))
+
+    assert storage.list("jobs/") == []
 
 
 def test_status_reads_the_state_and_the_error_from_storage(storage: Storage) -> None:

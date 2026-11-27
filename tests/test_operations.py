@@ -1,3 +1,4 @@
+import ast
 import io
 import json
 import os
@@ -17,6 +18,8 @@ import pytest
 from PIL import Image
 
 from blendercloud import operations
+from blendercloud.backends import local
+from blendercloud.backends.base import CannotRunJobError
 from blendercloud.backends.job_process import closed_key, open_key
 from blendercloud.backends.local import LocalBackend
 from blendercloud.core.job import (
@@ -40,12 +43,7 @@ from blendercloud.core.snapshot import (
     scene_key,
 )
 from blendercloud.core.storage import Storage, StoredObject
-from blendercloud.operations import (
-    BLENDER_VARIABLE,
-    FFMPEG_VARIABLE,
-    MAX_WAIT_SECONDS,
-    OperationError,
-)
+from blendercloud.operations import MAX_WAIT_SECONDS, OperationError
 from blendercloud.worker.stitch import MAX_FRAME_RATE_DENOMINATOR
 
 JOB_ID = "5c07d2e9a1b4"
@@ -106,6 +104,30 @@ sys.exit("This ffmpeg must not encode.")
 SAYS_NOTHING = f"#!{sys.executable}\n"
 NEVER_ANSWERS = f"#!{sys.executable}\nimport time\n\ntime.sleep(60)\n"
 NOT_A_PROGRAM = "Blender 5.2.5\n"
+
+
+class RecordingBackend:
+    def __init__(self, refusal: Exception | None = None) -> None:
+        self.refusal = refusal
+        self.asked: list[tuple[str, JobSpec | str]] = []
+        self.state = JobState.RENDERING
+
+    def check(self, job: JobSpec) -> None:
+        self.asked.append(("check", job))
+        if self.refusal is not None:
+            raise self.refusal
+
+    def submit(self, job: JobSpec) -> str:
+        self.asked.append(("submit", job))
+        return JOB_ID
+
+    def status(self, job_id: str) -> JobStatus:
+        self.asked.append(("status", job_id))
+        return JobStatus(self.state, 2, 8)
+
+    def cancel(self, job_id: str) -> None:
+        self.asked.append(("cancel", job_id))
+        self.state = JobState.CANCELLED
 
 
 class RecordsLinks(LocalFolderStorage):
@@ -249,26 +271,6 @@ def backend(
     storage: Storage, stand_in_blender: Path, stand_in_ffmpeg: Path, record: Path
 ) -> LocalBackend:
     return LocalBackend(storage, blender=stand_in_blender, ffmpeg=stand_in_ffmpeg)
-
-
-def test_tools_are_the_named_ones_then_the_variables_then_found_by_name(
-    storage: Storage, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv(BLENDER_VARIABLE, raising=False)
-    monkeypatch.delenv(FFMPEG_VARIABLE, raising=False)
-    by_name = operations.local_backend(storage)
-    monkeypatch.setenv(BLENDER_VARIABLE, "/opt/blender/blender")
-    monkeypatch.setenv(FFMPEG_VARIABLE, "/opt/ffmpeg")
-    by_variable = operations.local_backend(storage)
-    named = operations.local_backend(storage, "/named/blender", "/named/ffmpeg")
-
-    assert (by_name.blender, by_name.ffmpeg) == ("blender", "ffmpeg")
-    assert (by_variable.blender, by_variable.ffmpeg) == (
-        "/opt/blender/blender",
-        "/opt/ffmpeg",
-    )
-    assert (named.blender, named.ffmpeg) == ("/named/blender", "/named/ffmpeg")
-    assert by_name.storage is storage
 
 
 def test_snapshot_returns_the_manifest_without_its_list_of_files(
@@ -433,7 +435,7 @@ def test_blender_that_does_not_answer_is_not_waited_for(
     stand_in_ffmpeg: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(operations, "TOOL_SECONDS", 0.2)
+    monkeypatch.setattr(local, "TOOL_SECONDS", 0.2)
     store_snapshot(storage)
     backend = LocalBackend(storage, blender=tool(NEVER_ANSWERS), ffmpeg=stand_in_ffmpeg)
 
@@ -443,20 +445,95 @@ def test_blender_that_does_not_answer_is_not_waited_for(
     assert storage.list("jobs/") == []
 
 
-def test_tool_named_without_a_folder_is_looked_up_on_path(
+def test_submit_has_the_backend_check_the_job_and_then_submit_it(
     storage: Storage,
-    stand_in_blender: Path,
-    stand_in_ffmpeg: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("PATH", str(stand_in_blender.parent))
-    by_name = LocalBackend(
-        storage, blender=stand_in_blender.name, ffmpeg=stand_in_ffmpeg.name
+    store_snapshot(storage)
+    backend = RecordingBackend()
+
+    submitted = operations.submit(storage, backend, MANIFEST.snapshot_id)
+
+    assert submitted["job_id"] == JOB_ID
+    assert backend.asked == [("check", SPEC), ("submit", SPEC)]
+
+
+def test_job_the_backend_cannot_run_is_not_submitted_and_its_reason_is_the_error(
+    storage: Storage,
+) -> None:
+    store_snapshot(storage)
+    backend = RecordingBackend(
+        refusal=CannotRunJobError("No worker has Blender 5.2.5. Deploy it.")
     )
 
-    operations.check_tools(by_name, "5.2.5")
-    with pytest.raises(OperationError, match="Blender was not found as 'blender'"):
-        operations.check_tools(LocalBackend(storage), "5.2.5")
+    with pytest.raises(OperationError) as refused:
+        operations.submit(storage, backend, MANIFEST.snapshot_id)
+
+    assert str(refused.value) == "No worker has Blender 5.2.5. Deploy it."
+    assert backend.asked == [("check", SPEC)]
+
+
+def test_check_that_breaks_is_not_reported_as_a_job_the_backend_cannot_run(
+    storage: Storage,
+) -> None:
+    store_snapshot(storage)
+    backend = RecordingBackend(refusal=RuntimeError("The network is down."))
+
+    with pytest.raises(RuntimeError, match="The network is down"):
+        operations.submit(storage, backend, MANIFEST.snapshot_id)
+
+    assert backend.asked == [("check", SPEC)]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"snapshot_id": "another"}, {"frame_step": 2}],
+    ids=["no-snapshot", "frame-step"],
+)
+def test_backend_is_not_asked_about_a_snapshot_that_cannot_be_a_job(
+    storage: Storage, changes: dict[str, Any]
+) -> None:
+    store_snapshot(storage, **changes)
+    backend = RecordingBackend()
+
+    with pytest.raises(OperationError):
+        operations.submit(storage, backend, MANIFEST.snapshot_id)
+
+    assert backend.asked == []
+
+
+def test_cancel_asks_the_backend_and_returns_the_status_it_gives() -> None:
+    backend = RecordingBackend()
+
+    cancelled = operations.cancel(backend, JOB_ID)
+
+    assert cancelled == {
+        "job_id": JOB_ID,
+        "state": "cancelled",
+        "frames_done": 2,
+        "frames_total": 8,
+        "last_error": None,
+        "seconds_running": None,
+        "seconds_left": None,
+    }
+    assert backend.asked == [("cancel", JOB_ID), ("status", JOB_ID)]
+
+
+def test_operations_name_no_backend_but_the_interface_of_one() -> None:
+    module = ast.parse(Path(operations.__file__).read_text())
+    imported = {
+        node.module
+        for node in ast.walk(module)
+        if isinstance(node, ast.ImportFrom) and node.module
+    } | {
+        alias.name
+        for node in ast.walk(module)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    }
+
+    assert {name for name in imported if name.startswith("blendercloud.backends")} == {
+        "blendercloud.backends.base"
+    }
 
 
 def test_status_tells_the_state_the_frames_and_the_last_error(storage: Storage) -> None:

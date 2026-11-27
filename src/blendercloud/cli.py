@@ -10,6 +10,11 @@ from typing import Any
 
 from blendercloud import connect, mcp_server, operations, skills
 from blendercloud.backends import modal_app
+from blendercloud.backends.local import (
+    BLENDER_VARIABLE,
+    FFMPEG_VARIABLE,
+    local_backend,
+)
 from blendercloud.core.job import JobError, frame_name
 from blendercloud.core.live_blender import BlenderError
 from blendercloud.core.snapshot import PreflightError, SnapshotError
@@ -20,10 +25,8 @@ from blendercloud.core.storage_setting import (
     chosen_storage,
 )
 from blendercloud.operations import (
-    BLENDER_VARIABLE,
     DEFAULT_LINK_LIFETIME,
     DEFAULT_PREVIEW_SIZE,
-    FFMPEG_VARIABLE,
     MAX_WAIT_SECONDS,
     PREVIEW_SIZES,
     WAITS,
@@ -54,7 +57,7 @@ def snapshot(options: argparse.Namespace) -> dict[str, Any]:
 
 def submit(options: argparse.Namespace) -> dict[str, Any]:
     storage = chosen_storage(options.storage)
-    backend = operations.local_backend(storage, options.blender, options.ffmpeg)
+    backend = local_backend(storage, options.blender, options.ffmpeg)
     return operations.submit(storage, backend, options.snapshot)
 
 
@@ -65,7 +68,7 @@ def status(options: argparse.Namespace) -> dict[str, Any]:
 
 def cancel(options: argparse.Namespace) -> dict[str, Any]:
     storage = chosen_storage(options.storage)
-    return operations.cancel(operations.local_backend(storage), options.job)
+    return operations.cancel(local_backend(storage), options.job)
 
 
 def preview(options: argparse.Namespace) -> dict[str, Any]:

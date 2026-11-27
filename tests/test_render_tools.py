@@ -20,7 +20,11 @@ from PIL import Image
 
 from blendercloud import operations
 from blendercloud.backends.job_process import closed_key, open_key
-from blendercloud.backends.local import LocalBackend
+from blendercloud.backends.local import (
+    BLENDER_VARIABLE,
+    FFMPEG_VARIABLE,
+    LocalBackend,
+)
 from blendercloud.core.job import JobSpec, cancel_key, frame_key, spec_key, video_key
 from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
 from blendercloud.core.local_storage import LocalFolderStorage
@@ -33,11 +37,7 @@ from blendercloud.core.snapshot import (
 )
 from blendercloud.core.storage import Storage
 from blendercloud.core.storage_setting import STORAGE_VARIABLE
-from blendercloud.operations import (
-    BLENDER_VARIABLE,
-    FFMPEG_VARIABLE,
-    MAX_WAIT_SECONDS,
-)
+from blendercloud.operations import MAX_WAIT_SECONDS
 
 BCLOUD = Path(sys.executable).with_name("bcloud")
 WAIT_SECONDS = 120
