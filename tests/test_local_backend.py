@@ -14,6 +14,7 @@ from typing import Any, get_protocol_members
 
 import pytest
 
+from blendercloud.backends import local
 from blendercloud.backends.base import CannotRunJobError, RenderBackend, job_status
 from blendercloud.backends.job_process import (
     CANCEL,
@@ -21,6 +22,7 @@ from blendercloud.backends.job_process import (
     claim,
     claim_key,
     closed_key,
+    open_job,
     open_key,
 )
 from blendercloud.backends.local import (
@@ -253,6 +255,11 @@ def stand_in(tmp_path: Path) -> Callable[[str], Path]:
 
 
 @pytest.fixture
+def cancel_is_seen_only_before_a_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(local, "POLL_SECONDS", WAIT_SECONDS)
+
+
+@pytest.fixture
 def run_to_the_end(storage: Storage) -> Iterator[Callable[..., str]]:
     submitted = []
 
@@ -379,20 +386,25 @@ def test_job_keeps_running_after_the_process_that_submitted_it_exits(
         wait_for_the_end(storage, job_id)
 
 
+@pytest.mark.usefixtures("cancel_is_seen_only_before_a_step")
 def test_job_cancelled_before_it_starts_renders_nothing(
-    storage: Storage,
-    run_to_the_end: Callable[..., str],
-    stand_in: Callable[[str], Path],
-    record: Path,
+    storage: Storage, stand_in: Callable[[str], Path], record: Path
 ) -> None:
-    backend = LocalBackend(storage, blender=stand_in(NEVER_FINISHES))
-    job_id = run_to_the_end(backend, wait=False)
-
+    backend = LocalBackend(storage, blender=stand_in(RECORDS_ITS_START))
+    job_id = open_job(storage, SPEC)
     backend.cancel(job_id)
-    wait_for_the_end(storage, job_id)
+
+    backend.run(job_id)
 
     assert backend.status(job_id) == JobStatus(JobState.CANCELLED, 0, 2)
     assert started(record) == []
+    assert keys(storage, job_id) == [
+        cancel_key(job_id),
+        claim_key(job_id),
+        closed_key(job_id),
+        spec_key(job_id),
+        open_key(job_id),
+    ]
 
 
 def test_chunk_that_fails_once_is_retried_and_the_job_finishes(
