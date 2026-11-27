@@ -509,6 +509,25 @@ A job whose storage is a Modal Volume renders on Modal as well: see [the Modal b
 - **Errors.** `ModalStorageError` is an `OSError`, so `bcloud` and `bcloud-worker` print it as one line: a token that is missing or refused, a name that is not one, a Volume of version 1. Whatever else Modal refuses, and a network that fails, arrive as the exceptions of `modal.exception`; `bcloud` prints those as one line too, with what Modal said.
 - **Where the data is.** Modal keeps Volumes and Dicts in the United States.
 
+**In a Modal container that has the Volume mounted**, `MountedVolumeStorage` is the same storage on the folder the Volume is mounted at. It reads and writes files where `ModalVolumeStorage` makes a request for each. Measured inside a container with one core, with files of 200 kB:
+
+| | On the mount | Through the SDK |
+| --- | --- | --- |
+| Store a frame: `put`, then `rename` | 0.9 s | 1.8 s |
+| Read 48 frames | 0.02 s | 26 to 32 s |
+| `list` of 48 frames | 0.2 s, the reload | 0.16 s |
+
+- **A container works on its own view of the Volume.** What it writes reaches the others when it commits, and what the others wrote reaches it when it reloads. A reload took 0.2 s.
+- **Every write commits before it returns.** So an object is there for every other reader, also one outside Modal, as soon as the write has returned.
+- **`list` reloads first.** So does a `get`, a `get_file` or a `rename` of an object the container does not have, and every `create`.
+- **An object the container has is read as it was at its last reload.** One that another container replaced or renamed away since then reads as the old one until the next `list`. A worker and the process of a job list the frames before they read them, and nothing replaces the snapshot or the job.
+- **`create` is decided by the same Dict**, so one caller wins, on a mount or outside Modal. An object that only the Dict holds yet is read from there, as by `ModalVolumeStorage`.
+- **`link` is the one `ModalVolumeStorage` gives.**
+- **Which folder.** `volumes_to_mount(storage)` names the Volume of a `ModalVolumeStorage` and the folder it belongs at, `/mnt/modal-volume-<name>`, in the form Modal's `with_options(volumes=...)` takes. `on_its_mount(storage)` in `blendercloud.core.storage_setting` gives the `MountedVolumeStorage` when that folder is there, and the storage as it is when not.
+- **Cost.** A file written on the mount is not billed as network egress. An upload through the SDK from inside a container is.
+- **One thread at a time.** What a reload does to a write that another thread of the container has under way was not tried.
+- **An empty folder `.staging`** appears at the top of the Volume: files are written there first and then moved to their keys.
+
 #### Links to objects in a Modal Volume
 
 ```
@@ -539,6 +558,7 @@ One setting picks the storage: the `--storage` option of a command, or `BLENDERC
 | --- | --- |
 | `storage_named(setting)` | The storage a setting names. A setting that starts with `modal://` names a [Modal Volume](#modal-volume) by what follows. Every other setting names a folder, and a `~` at its start is the home directory |
 | `chosen_storage(setting=None)` | The storage the setting names. Without a setting, the one `BLENDERCLOUD_STORAGE` names, and without that the folder `blendercloud` in the home directory |
+| `on_its_mount(storage)` | In a Modal container that has the Volume of a `ModalVolumeStorage` mounted: the [storage on that folder](#modal-volume). A Volume that is not mounted there, and every other storage, comes back as it is |
 
 - `bcloud` and the tools of `bcloud mcp` call `chosen_storage`, the commands with their `--storage` option.
 - `bcloud-worker` has no default. It takes its `--storage` option, or else the variable, to `storage_named`.
