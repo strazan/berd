@@ -124,6 +124,8 @@ from blendercloud.core.modal_storage import (
 from blendercloud.core.storage import Storage, StoredObject
 from blendercloud.worker.render_chunk import RenderError, render_chunk, scene_key
 
+from .test_stitch import png
+
 SNAPSHOT_ID = "launch-20261127"
 OTHER_BLENDER_VERSION = "4.5.0"
 GPU = "RTX-PRO-6000"
@@ -196,6 +198,10 @@ if [ ! -e "$0.failed" ]; then
 fi
 exec {ffmpeg} "$@"
 """
+
+
+def a_frame() -> bytes:
+    return png((90, 90, 90))
 
 
 class CountsListings(LocalFolderStorage):
@@ -641,7 +647,9 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
     monkeypatch.setattr(
         modal_app,
         "stitch_staged",
-        lambda storage, job_id, ffmpeg, staged_video_key: given.append(storage),
+        lambda storage, job_id, ffmpeg, staged_video_key, tell, frames_from, fetched: (
+            given.extend([frames_from, storage])
+        ),
     )
 
     def render(
@@ -677,6 +685,7 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
     assert snapshots.readlink() == tmp_path / "renders" / "jobs" / "job-a" / "snapshots"
     for storage in (in_job_process[0], given[-1]):
         assert storage == MountedVolumeStorage(renders, storage.files)
+    assert given[-2] is renders
     for storage in (in_job_process[0], in_worker[0], given[-1]):
         assert storage.files.root == tmp_path / "renders"
     assert in_job_process[1] == "job-a"
@@ -1601,6 +1610,38 @@ def test_worker_hands_the_render_the_claim_as_what_ends_its_job(
     rendered_chunk(storage, "job-a", Chunk(1, 2), render)
 
     assert handed == [["jobs/job-a/claim"]]
+
+
+def test_job_process_fetches_the_frames_while_its_chunks_render_and_none_again_after(
+    tmp_path: Path,
+    spec: JobSpec,
+    ffmpeg: Path,
+    probe_video: Callable[[Path], dict[str, Any]],
+) -> None:
+    storage = LocalFolderStorage(tmp_path / "storage")
+    through_requests = CountsReads(tmp_path / "storage")
+    job_id = open_job(storage, spec)
+    frames = [frame_key(job_id, frame) for frame in spec.frames]
+    read_while_it_rendered = []
+
+    def workers_render(spec: JobSpec, chunks: Sequence[Chunk]) -> list[list[int]]:
+        for key in frames:
+            storage.put(key, a_frame())
+        deadline = time.monotonic() + PROGRAM_SECONDS
+        while sorted(set(through_requests.read)) != frames:
+            assert time.monotonic() < deadline, "The frames were not fetched"
+            time.sleep(0.05)
+        read_while_it_rendered.extend(through_requests.read)
+        return [[] for _ in chunks]
+
+    staged = render_and_stitch(
+        storage, job_id, workers_render, ffmpeg, through_requests
+    )
+
+    assert sorted(read_while_it_rendered) == frames
+    assert through_requests.read == read_while_it_rendered
+    storage.get_file(staged, tmp_path / "render.mp4")
+    assert probe_video(tmp_path / "render.mp4")["nb_read_frames"] == "4"
 
 
 def test_job_process_outside_a_call_of_modal_writes_no_call(
