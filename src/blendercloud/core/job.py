@@ -35,13 +35,15 @@ class JobSpec:
     frame_end: int
     frame_rate: float
     chunk_size: int = DEFAULT_CHUNK_SIZE
+    max_workers: int = 1
+    max_cost: float | None = None
 
     def __post_init__(self) -> None:
         for name in ("snapshot_id", "blender_version"):
             value = getattr(self, name)
             if not isinstance(value, str) or not value:
                 raise JobError(f"{name} must be a non-empty string, got {value!r}")
-        for name in ("frame_start", "frame_end", "chunk_size"):
+        for name in ("frame_start", "frame_end", "chunk_size", "max_workers"):
             value = getattr(self, name)
             if type(value) is not int:
                 raise JobError(f"{name} must be an integer, got {value!r}")
@@ -57,8 +59,15 @@ class JobSpec:
             raise JobError(
                 f"frame_rate must be a positive number, got {self.frame_rate!r}"
             )
-        if self.chunk_size < 1:
-            raise JobError(f"chunk_size must be at least 1, got {self.chunk_size}")
+        for name in ("chunk_size", "max_workers"):
+            if getattr(self, name) < 1:
+                raise JobError(f"{name} must be at least 1, got {getattr(self, name)}")
+        if self.max_cost is not None and (
+            type(self.max_cost) not in (int, float) or not 0 < self.max_cost < math.inf
+        ):
+            raise JobError(
+                f"max_cost must be a positive number of dollars, got {self.max_cost!r}"
+            )
 
     @property
     def frames(self) -> range:

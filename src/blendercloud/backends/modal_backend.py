@@ -1,5 +1,7 @@
-from collections.abc import Callable
-from dataclasses import dataclass
+import math
+import os
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
 from typing import Any
 
 import modal
@@ -16,15 +18,21 @@ from blendercloud.backends.job_process import (
 from blendercloud.backends.modal_app import (
     APP_NAME,
     JOB_PROCESS,
+    MAX_WORKERS,
     WORKER_PLATFORM,
     chunk_task_name,
     reason_of,
 )
+from blendercloud.backends.modal_prices import NoPriceError, gpu_second
 from blendercloud.core.blender_lock import pinned_blenders
-from blendercloud.core.job import JobSpec, JobStatus, job_prefix
+from blendercloud.core.job import JobError, JobSpec, JobStatus, job_prefix
 from blendercloud.core.storage import Storage
 
 DEPLOY = "Run `bcloud deploy`, then submit again."
+DEFAULT_MAX_WORKERS = 4
+DEFAULT_MAX_COST = 1.0
+MAX_WORKERS_VARIABLE = "BLENDERCLOUD_MAX_WORKERS"
+MAX_COST_VARIABLE = "BLENDERCLOUD_MAX_COST"
 
 
 class ModalBackendError(OSError):
@@ -50,10 +58,22 @@ class ModalBackend:
     storage: Storage
     app: str = APP_NAME
     gpu: str | None = None
+    max_workers: int = DEFAULT_MAX_WORKERS
+    max_cost: float = DEFAULT_MAX_COST
     find_function: Callable[[str, str], Any] = modal.Function.from_name
     find_call: Callable[[str], Any] = modal.FunctionCall.from_id
 
     def check(self, job: JobSpec) -> None:
+        self._with_limits(job)
+        if self.max_workers > MAX_WORKERS:
+            raise CannotRunJobError(
+                f"A job on Modal renders on {MAX_WORKERS} workers at most, and "
+                f"{self.max_workers} were asked for. Ask for {MAX_WORKERS} or fewer."
+            )
+        try:
+            gpu_second(self.gpu)
+        except NoPriceError as error:
+            raise CannotRunJobError(str(error)) from error
         self._look_up(
             JOB_PROCESS,
             f"The app {self.app} is not in the Modal workspace of the token. {DEPLOY}",
@@ -63,7 +83,7 @@ class ModalBackend:
         )
 
     def submit(self, job: JobSpec) -> str:
-        job_id = open_job(self.storage, job)
+        job_id = open_job(self.storage, self._with_limits(job))
         try:
             call = self.find_function(self.app, JOB_PROCESS).spawn(
                 self.storage, job_id, self.gpu
@@ -103,6 +123,9 @@ class ModalBackend:
             ) from error
         self.storage.put(closed_key(job_id), b"")
 
+    def _with_limits(self, job: JobSpec) -> JobSpec:
+        return replace(job, max_workers=self.max_workers, max_cost=self.max_cost)
+
     def _look_up(self, function: str, missing: str) -> None:
         try:
             self.find_function(self.app, function).hydrate()
@@ -121,3 +144,41 @@ class ModalBackend:
             "renders with the version that saved it. Save the snapshot from a "
             f"Blender that Modal renders with: {', '.join(pinned)}."
         )
+
+
+def limit_setting(
+    given: float | None,
+    variable: str,
+    kind: Callable[[str], float],
+    default: float,
+    environment: Mapping[str, str],
+) -> Any:
+    if given is not None:
+        return given
+    text = environment.get(variable)
+    if not text:
+        return default
+    try:
+        limit = kind(text)
+    except ValueError:
+        limit = 0
+    if not 0 < limit < math.inf:
+        raise JobError(f"{variable} is {text!r}, and must be a number above 0.")
+    return limit
+
+
+def modal_backend(
+    storage: Storage,
+    max_workers: int | None = None,
+    max_cost: float | None = None,
+    environment: Mapping[str, str] = os.environ,
+) -> ModalBackend:
+    return ModalBackend(
+        storage,
+        max_workers=limit_setting(
+            max_workers, MAX_WORKERS_VARIABLE, int, DEFAULT_MAX_WORKERS, environment
+        ),
+        max_cost=limit_setting(
+            max_cost, MAX_COST_VARIABLE, float, DEFAULT_MAX_COST, environment
+        ),
+    )

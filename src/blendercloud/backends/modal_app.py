@@ -2,6 +2,7 @@ import argparse
 import json
 import shlex
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import timedelta
 from functools import partial
@@ -14,6 +15,7 @@ from modal.exception import AuthError, InputCancellation
 
 from blendercloud.backends import job_process
 from blendercloud.backends.chunk_calls import ChunkCall, results_of
+from blendercloud.backends.cost_limit import CostMeter
 from blendercloud.backends.job_process import (
     JobCancelledError,
     JobFailedError,
@@ -23,6 +25,7 @@ from blendercloud.backends.job_process import (
     stitch_staged,
 )
 from blendercloud.backends.modal_links import WsgiApplication, serve_links
+from blendercloud.backends.modal_prices import container_second
 from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
 from blendercloud.core.job import Chunk, JobSpec, spec_key
 from blendercloud.core.modal_storage import LINKS_APP, LINKS_FUNCTION
@@ -61,12 +64,14 @@ REQUIREMENTS = ("zstandard",)
 ATTEMPTS = 3
 MAX_WORKERS = 10
 CHUNK_CPU_CORES = 4.0
+CHUNK_CPU_LIMIT = CHUNK_CPU_CORES + 16
 CHUNK_MEMORY_MIB = 8192
 CHUNK_TIMEOUT = timedelta(hours=2)
 JOB_CPU_CORES = 1.0
 JOB_MEMORY_MIB = 2048
 JOB_TIMEOUT = timedelta(hours=24)
 IDLE_SECONDS = 2
+JOB_SECOND = container_second(JOB_CPU_CORES, JOB_MEMORY_MIB)
 LINKS_CPU_CORES = 0.25
 LINKS_MEMORY_MIB = 512
 LINKS_TIMEOUT = timedelta(hours=1)
@@ -76,7 +81,7 @@ LINKS_IDLE_SECONDS = 60
 LINKS_AT_ONCE = 4
 MAX_LINK_CONTAINERS = 2
 
-RenderChunks = Callable[[str, Sequence[Chunk]], Sequence[object]]
+RenderChunks = Callable[[JobSpec, Sequence[Chunk]], Sequence[object]]
 
 app = modal.App(APP_NAME, include_source=False)
 
@@ -139,7 +144,7 @@ CHUNK_TASKS: dict[str, modal.Function] = {
     blender.version: app.function(
         name=chunk_task_name(blender.version),
         image=worker_image(blender),
-        cpu=CHUNK_CPU_CORES,
+        cpu=(CHUNK_CPU_CORES, CHUNK_CPU_LIMIT),
         memory=CHUNK_MEMORY_MIB,
         timeout=int(CHUNK_TIMEOUT.total_seconds()),
         retries=modal.Retries(
@@ -150,6 +155,10 @@ CHUNK_TASKS: dict[str, modal.Function] = {
     )(render_chunk_task)
     for blender in pinned_blenders(WORKER_PLATFORM)
 }
+
+
+def worker_second(gpu: str | None) -> float:
+    return container_second(CHUNK_CPU_LIMIT, CHUNK_MEMORY_MIB, gpu)
 
 
 def reason_of(error: BaseException) -> str:
@@ -171,7 +180,7 @@ def render_and_stitch(
 ) -> str:
     spec = JobSpec.from_json(storage.get(spec_key(job_id)))
     chunks = spec.chunks()
-    results = render_chunks(spec.blender_version, chunks)
+    results = render_chunks(spec, chunks)
     for chunk, result in zip(chunks, results, strict=True):
         if isinstance(result, Exception):
             raise chunk_failed(chunk, ATTEMPTS, reason_of(result))
@@ -190,21 +199,24 @@ def render_on_workers(
     storage: Storage,
     job_id: str,
     gpu: str | None,
-    blender_version: str,
+    spec: JobSpec,
     chunks: Sequence[Chunk],
     tasks: Mapping[str, modal.Function] = CHUNK_TASKS,
+    clock: Callable[[], float] = time.monotonic,
 ) -> list[object]:
-    if blender_version not in tasks:
-        raise no_worker_for(blender_version, list(tasks))
-    task = tasks[blender_version]
+    if spec.blender_version not in tasks:
+        raise no_worker_for(spec.blender_version, list(tasks))
+    task = tasks[spec.blender_version]
     if gpu:
         task = task.with_options(gpu=gpu)
+    meter = CostMeter(spec.max_cost, JOB_SECOND, worker_second(gpu), clock)
 
     def start(chunk: Chunk) -> ChunkCall:
         return task.spawn(storage, job_id, chunk.start, chunk.end)
 
     try:
-        return results_of(start, chunks, MAX_WORKERS)
+        workers = min(spec.max_workers, MAX_WORKERS)
+        return results_of(start, chunks, workers, meter.count)
     except InputCancellation as cancelled:
         raise JobCancelledError from cancelled
 

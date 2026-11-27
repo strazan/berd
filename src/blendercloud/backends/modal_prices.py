@@ -1,0 +1,44 @@
+from datetime import date
+
+READ_FROM = "https://modal.com/pricing"
+READ_ON = date(2026, 11, 27)
+CPU_CORE_SECOND = 0.0000131
+MEMORY_GIB_SECOND = 0.00000222
+GPU_SECOND = {
+    "T4": 0.000164,
+    "L4": 0.000222,
+    "A10": 0.000306,
+    "L40S": 0.000542,
+    "A100-40GB": 0.000583,
+    "A100-80GB": 0.000694,
+    "RTX-PRO-6000": 0.000842,
+    "H100": 0.001097,
+    "H200": 0.001261,
+    "B200": 0.001736,
+}
+MIB_IN_A_GIB = 1024
+
+
+class NoPriceError(Exception):
+    pass
+
+
+def gpu_second(gpu: str | None) -> float:
+    if not gpu:
+        return 0.0
+    if gpu not in GPU_SECOND:
+        raise NoPriceError(
+            f"There is no price for the GPU {gpu!r}, so what a job on it costs "
+            f"cannot be limited. Priced are {', '.join(GPU_SECOND)}."
+        )
+    return GPU_SECOND[gpu]
+
+
+def container_second(
+    cpu_cores: float, memory_mib: int, gpu: str | None = None
+) -> float:
+    return (
+        cpu_cores * CPU_CORE_SECOND
+        + memory_mib / MIB_IN_A_GIB * MEMORY_GIB_SECOND
+        + gpu_second(gpu)
+    )
