@@ -441,6 +441,7 @@ def render_on_workers(
 ) -> list[object]:
     if spec.blender_version not in tasks:
         raise no_worker_for(spec.blender_version, list(tasks))
+    gpu = gpu or spec.gpu
     task = worker_of_a_job(
         tasks[spec.blender_version], storage, gpu, job_id, spec.snapshot_id
     )

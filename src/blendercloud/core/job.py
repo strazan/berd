@@ -52,6 +52,7 @@ class JobSpec:
     chunk_size: int = DEFAULT_CHUNK_SIZE
     max_workers: int = 1
     max_cost: float | None = None
+    gpu: str | None = None
 
     def __post_init__(self) -> None:
         for name in ("snapshot_id", "blender_version"):
@@ -83,6 +84,8 @@ class JobSpec:
             raise JobError(
                 f"max_cost must be a positive number of dollars, got {self.max_cost!r}"
             )
+        if self.gpu is not None and (not isinstance(self.gpu, str) or not self.gpu):
+            raise JobError(f"gpu must be the name of a GPU or null, got {self.gpu!r}")
 
     @property
     def frames(self) -> range:

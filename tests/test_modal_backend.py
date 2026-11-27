@@ -918,13 +918,22 @@ def test_job_process_of_a_job_in_a_modal_volume_is_started_with_the_volume_mount
     assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None, 10.0)]
 
 
-def test_gpu_of_the_backend_goes_to_the_job_process(
+def test_gpu_of_the_backend_goes_to_the_job_process_and_into_the_job(
     storage: LocalFolderStorage, on_modal: ModalStandIn
 ) -> None:
     job_id = on_modal.backend(storage, gpu=GPU).submit(job())
 
     assert on_modal.options == []
     assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, GPU, 10.0)]
+    assert JobSpec.from_json(storage.get(spec_key(job_id))).gpu == GPU
+
+
+def test_job_of_a_backend_without_a_gpu_has_none(
+    storage: LocalFolderStorage, backend: ModalBackend
+) -> None:
+    job_id = backend.submit(replace(job(), gpu=GPU))
+
+    assert JobSpec.from_json(storage.get(spec_key(job_id))).gpu is None
 
 
 def test_job_that_modal_does_not_start_is_cancelled_and_closed(
