@@ -1,7 +1,9 @@
 import io
 import lzma
+import os
 import sqlite3
 import tarfile
+import tempfile
 from collections.abc import Callable
 from contextlib import closing
 from itertools import count
@@ -48,6 +50,7 @@ ANOTHER_KERNEL_OF_THE_SAME_SIZE = (
     "UPDATE cache_data SET value = zeroblob(length(value))"
 )
 ONE_MORE_KERNEL = "INSERT INTO cache_data VALUES ('ptx-of-another-scene', x'00')"
+A_THIRD_KERNEL = "INSERT INTO cache_data VALUES ('ptx-of-a-third-scene', x'01')"
 KERNEL_OF_A_NEW_DRIVER = "UPDATE cache_info SET driver_version = '621.00.01'"
 NO_KERNEL_LEFT = "DELETE FROM cache_info"
 
@@ -107,13 +110,13 @@ def asked_of(database: Path, question: str) -> list[tuple]:
         return held.execute(question).fetchall()
 
 
-def database_after(tmp_path: Path, statement: str) -> bytes:
-    scratch = tmp_path / "written-by-hand"
-    scratch.mkdir()
+def database_after(tmp_path: Path, *statements: str) -> bytes:
+    scratch = Path(tempfile.mkdtemp(dir=tmp_path))
     database = scratch / "optix7cache.db"
     database.write_bytes(real_database(KEPT_BY_JOB_1))
     with closing(sqlite3.connect(database)) as held:
-        held.execute(statement)
+        for statement in statements:
+            held.execute(statement)
         held.commit()
     assert [left.name for left in scratch.iterdir()] == ["optix7cache.db"]
     return database.read_bytes()
@@ -410,6 +413,38 @@ def test_time_of_last_use_written_by_hand_is_no_change_either(
 
     assert used_again != real_database(KEPT_BY_JOB_1)
     assert fingerprint(folders) == before
+
+
+def test_kernels_the_driver_added_in_another_order_are_no_change(
+    container: Callable[[], Folders], tmp_path: Path
+) -> None:
+    one, other = container(), container()
+    in_one_order = database_after(tmp_path, ONE_MORE_KERNEL, A_THIRD_KERNEL)
+    in_the_other = database_after(tmp_path, A_THIRD_KERNEL, ONE_MORE_KERNEL)
+    compile_kernels(one, {"optix/optix7cache.db": in_one_order})
+    compile_kernels(other, {"optix/optix7cache.db": in_the_other})
+
+    assert in_one_order != in_the_other
+    assert fingerprint(one) == fingerprint(other)
+
+
+@pytest.mark.skipif(
+    os.geteuid() == 0, reason="root writes into a folder that is closed to writes"
+)
+def test_database_is_read_where_nothing_can_be_written_beside_it(
+    container: Callable[[], Folders],
+) -> None:
+    job_1, job_2 = container(), container()
+    compile_kernels(job_1, {"optix/optix7cache.db": real_database(KEPT_BY_JOB_1)})
+    compile_kernels(job_2, {"optix/optix7cache.db": real_database(LEFT_BY_JOB_2)})
+    for folders in (job_1, job_2):
+        folders["optix"].chmod(0o555)
+
+    try:
+        assert fingerprint(job_1) == fingerprint(job_2)
+    finally:
+        for folders in (job_1, job_2):
+            folders["optix"].chmod(0o755)
 
 
 def test_database_that_cannot_be_read_is_compared_byte_for_byte(
