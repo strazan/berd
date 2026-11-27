@@ -1,0 +1,110 @@
+import pytest
+
+from blendercloud.backends.cost_limit import CostMeter, dollars
+from blendercloud.backends.job_process import JobFailedError
+from blendercloud.backends.modal_prices import (
+    CPU_CORE_SECOND,
+    GPU_SECOND,
+    MEMORY_GIB_SECOND,
+    NoPriceError,
+    container_second,
+)
+
+JOB_SECOND = 0.001
+WORKER_SECOND = 0.01
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 500.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def after(self, seconds: float) -> None:
+        self.now += seconds
+
+
+@pytest.fixture
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.mark.parametrize(
+    ("amount", "text"),
+    [
+        (1, "$1.00"),
+        (12.5, "$12.50"),
+        (0.002, "$0.002"),
+        (0.05, "$0.05"),
+        (3.14159, "$3.1416"),
+    ],
+)
+def test_amount_reads_as_dollars_and_cents_with_the_smaller_digits_it_has(
+    amount: float, text: str
+) -> None:
+    assert dollars(amount) == text
+
+
+def test_meter_counts_the_job_process_and_each_worker_for_the_time_between_counts(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(None, JOB_SECOND, WORKER_SECOND, clock)
+
+    meter.count(3)
+    assert meter.spent == 0
+    clock.after(10)
+    meter.count(3)
+    clock.after(5)
+    meter.count(0)
+
+    assert meter.spent == pytest.approx(10 * (0.001 + 3 * 0.01) + 5 * 0.001)
+
+
+def test_meter_stops_the_job_when_the_limit_is_reached_and_says_how_to_raise_it(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(0.5, JOB_SECOND, WORKER_SECOND, clock)
+    meter.count(4)
+    clock.after(12)
+    meter.count(4)
+    clock.after(1)
+
+    with pytest.raises(JobFailedError) as stopped:
+        meter.count(4)
+
+    assert meter.spent == pytest.approx(13 * 0.041)
+    assert str(stopped.value) == (
+        "The job reached its cost limit of $0.50, and its workers were stopped. "
+        "To render the whole job, submit the snapshot again with a higher limit: "
+        "`bcloud submit --max-cost`, or BLENDERCLOUD_MAX_COST."
+    )
+
+
+def test_meter_without_a_limit_only_counts(clock: Clock) -> None:
+    meter = CostMeter(None, JOB_SECOND, WORKER_SECOND, clock)
+    meter.count(10)
+    clock.after(1_000_000)
+
+    meter.count(10)
+
+    assert meter.spent == pytest.approx(1_000_000 * 0.101)
+
+
+def test_container_costs_its_cores_its_memory_and_its_gpu_for_each_second() -> None:
+    assert container_second(20, 8192) == pytest.approx(
+        20 * CPU_CORE_SECOND + 8 * MEMORY_GIB_SECOND
+    )
+    assert container_second(20, 8192, "RTX-PRO-6000") == pytest.approx(
+        container_second(20, 8192) + GPU_SECOND["RTX-PRO-6000"]
+    )
+    assert container_second(1, 2048, None) == pytest.approx(0.00001754)
+
+
+def test_gpu_without_a_price_is_refused_with_the_ones_that_have_one() -> None:
+    with pytest.raises(
+        NoPriceError, match="no price for the GPU 'RTX-9090'"
+    ) as refused:
+        container_second(20, 8192, "RTX-9090")
+
+    assert "T4, L4, A10" in str(refused.value)

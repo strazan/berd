@@ -293,6 +293,8 @@ def test_open_scene_goes_from_snapshot_to_a_video_link_through_the_tools(
         "frame_start": 1,
         "frame_end": 4,
         "frame_rate": 24,
+        "max_workers": 1,
+        "max_cost": None,
     }
     assert seen[-1] == operations.status(storage, job_id)
     assert progress(seen[-1]) == {

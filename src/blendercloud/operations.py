@@ -112,12 +112,16 @@ def submit(
         backend.check(spec)
     except CannotRunJobError as error:
         raise OperationError(str(error)) from error
+    job_id = backend.submit(spec)
+    spec = JobSpec.from_json(storage.get(spec_key(job_id)))
     return {
-        "job_id": backend.submit(spec),
+        "job_id": job_id,
         "snapshot_id": spec.snapshot_id,
         "frame_start": spec.frame_start,
         "frame_end": spec.frame_end,
         "frame_rate": spec.frame_rate,
+        "max_workers": spec.max_workers,
+        "max_cost": spec.max_cost,
     }
 
 

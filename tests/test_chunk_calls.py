@@ -138,3 +138,31 @@ def test_job_without_chunks_has_no_results() -> None:
 
     assert results_of(workers.start, [], 3, workers.pause) == []
     assert workers.calls == []
+
+
+def test_each_round_is_told_how_many_chunks_run_before_their_results_are_asked() -> (
+    None
+):
+    workers = Workers({1: 2, 3: 0, 5: 1})
+    running: list[int] = []
+
+    results = results_of(
+        workers.start, CHUNKS[:3], 2, workers.pause, each_round=running.append
+    )
+
+    assert results == [[1, 2], [3, 4], [5, 6]]
+    assert running == [2, 2, 2]
+
+
+def test_round_that_ends_the_work_stops_the_chunks_that_run() -> None:
+    workers = Workers({1: 5, 3: 5})
+
+    def enough(running: int) -> None:
+        if workers.pauses:
+            raise RuntimeError("The job has used what it may")
+
+    with pytest.raises(RuntimeError, match="used what it may"):
+        results_of(workers.start, CHUNKS, 2, workers.pause, each_round=enough)
+
+    assert workers.cancelled() == [1, 3]
+    assert len(workers.calls) == 2

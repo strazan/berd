@@ -15,6 +15,7 @@ from urllib.parse import unquote, urlparse
 import pytest
 from PIL import Image
 
+from blendercloud import cli
 from blendercloud.backends.job_process import closed_key, open_key
 from blendercloud.backends.local import BLENDER_VARIABLE, FFMPEG_VARIABLE
 from blendercloud.cli import main
@@ -282,6 +283,8 @@ def test_open_scene_goes_from_snapshot_to_a_playable_video_through_the_verbs(
         "frame_start": 1,
         "frame_end": 24,
         "frame_rate": 24 / 1.001,
+        "max_workers": 1,
+        "max_cost": None,
     }
     assert seen[0]["state"] == "rendering"
     assert progress(seen[-1]) == {
@@ -519,6 +522,52 @@ def test_wait_that_status_does_not_take_is_refused_with_the_range_it_takes(
         f"bcloud status: error: argument --wait: {wait!r} is not a wait "
         "from 0 to 30 seconds\n"
     )
+
+
+@pytest.mark.parametrize(
+    ("option", "value", "kind"),
+    [
+        ("--max-workers", "0", "workers"),
+        ("--max-workers", "2.5", "workers"),
+        ("--max-workers", "many", "workers"),
+        ("--max-cost", "0", "dollars"),
+        ("--max-cost", "-1", "dollars"),
+        ("--max-cost", "inf", "dollars"),
+        ("--max-cost", "a lot", "dollars"),
+    ],
+)
+def test_limit_that_submit_does_not_take_is_refused(
+    storage: Storage,
+    capsys: pytest.CaptureFixture[str],
+    option: str,
+    value: str,
+    kind: str,
+) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        main(["submit", SNAPSHOT_ID, option, value])
+
+    assert stopped.value.code == 2
+    assert capsys.readouterr().err.endswith(
+        f"bcloud submit: error: argument {option}: {value!r} is not a number of {kind}\n"
+    )
+    assert list(storage.list()) == []
+
+
+def test_limits_of_submit_go_to_the_backend_that_renders_the_job(
+    storage: Storage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[tuple[Any, ...]] = []
+
+    def backend_for(storage: Storage, *settings: Any) -> None:
+        asked.append(settings)
+
+    monkeypatch.setattr(cli, "backend_for", backend_for)
+    monkeypatch.setattr(cli.operations, "submit", lambda *arguments: {})
+
+    assert main(["submit", SNAPSHOT_ID, "--max-workers", "8", "--max-cost", "2.5"]) == 0
+    assert main(["submit", SNAPSHOT_ID]) == 0
+
+    assert asked == [(None, None, 8, 2.5), (None, None, None, None)]
 
 
 def test_storage_option_names_another_folder_than_the_variable(
