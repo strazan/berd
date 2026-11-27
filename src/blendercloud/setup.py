@@ -80,15 +80,42 @@ ONLY_IN_THE_ENVIRONMENT = (
 )
 DISPLAY_VARIABLES = ("DISPLAY", "WAYLAND_DISPLAY")
 NO_DISPLAY = (
-    "This machine has no display, so nobody can open Blender on it. {start} Cursor "
-    "or Claude again. The AI client then gets a Blender on Modal with the tool "
+    "This machine has no display, so nobody can open Blender on it. {start} "
+    "{clients} again. The AI client then gets a Blender on Modal with the tool "
     "start_workstation, which costs money while it runs; the render-flow skill says "
     "when and how. In a shell, `bcloud up` starts the same Blender, and `bcloud "
     "look` and `bcloud python` see and change its scene: they find the "
     "workstation of this machine by themselves."
 )
+SHELL_STEPS = (
+    "up",
+    "look",
+    "python",
+    "snapshot",
+    "down",
+    "submit",
+    "status",
+    "preview",
+    "video",
+)
+NO_DISPLAY_AND_NO_CLIENT = (
+    "This machine has no display, so nobody can open Blender on it, and no AI "
+    "client was found on it. {in_a_shell} the commands of bcloud take a scene to "
+    "a video on Modal, in this order: {steps}. `bcloud up` starts a Blender on "
+    "Modal, which costs money while it runs; `bcloud down` stops it. The README "
+    'has each step with what it takes, as step 5 of "An agent with only a Modal '
+    'token". An AI client that is installed later does the same with the tool '
+    "start_workstation; the render-flow skill says when and how."
+)
+IN_A_SHELL = "In a shell,"
+IN_A_SHELL_WITH_A_TOKEN = "Once Modal has a token, in a shell,"
 OPEN_BLENDER = (
-    "Open Blender ({way}) and start Cursor or Claude again. The AI client then {does}"
+    "Open Blender ({way}) and start {clients} again. The AI client then {does}"
+)
+OPEN_BLENDER_AND_NO_CLIENT = (
+    "Open Blender ({way}). No AI client was found on this machine: one that is "
+    "installed later then {does} In a shell, `bcloud look`, `bcloud python`, "
+    "`bcloud snapshot` and `bcloud submit` do the same."
 )
 RENDERS = "sees and renders the scene that is open."
 WAITS_FOR_MODAL = "for Modal to be set up"
@@ -580,21 +607,51 @@ def what_the_client_does(states: Mapping[str, str]) -> str:
     return RENDERS_CYCLES_HERE if states.get(DRAWING) == SKIPPED else RENDERS_HERE
 
 
-def next_step(blender: Path | None, parts: Sequence[Part]) -> str | None:
+def clients_found(
+    cursor: bool, claude_desktop: bool, parts: Sequence[Part]
+) -> list[str]:
+    states = {part.name: part.state for part in parts}
+    found = {
+        "Cursor": cursor,
+        "Claude Desktop": claude_desktop,
+        "Claude Code": states["Claude Code"] != SKIPPED,
+    }
+    return [name for name, there in found.items() if there]
+
+
+def listed(names: Sequence[str]) -> str:
+    return " and ".join(filter(None, [", ".join(names[:-1]), names[-1]]))
+
+
+def without_a_display(modal_is_missing: bool, clients: Sequence[str]) -> str:
+    if clients:
+        return NO_DISPLAY.format(
+            start=START_WITH_A_TOKEN if modal_is_missing else START,
+            clients=listed(clients),
+        )
+    return NO_DISPLAY_AND_NO_CLIENT.format(
+        in_a_shell=IN_A_SHELL_WITH_A_TOKEN if modal_is_missing else IN_A_SHELL,
+        steps=listed([f"`{PROGRAM} {step}`" for step in SHELL_STEPS]),
+    )
+
+
+def next_step(
+    blender: Path | None, parts: Sequence[Part], clients: Sequence[str]
+) -> str | None:
     states = {part.name: part.state for part in parts}
     if not has_a_display():
-        return NO_DISPLAY.format(
-            start=START_WITH_A_TOKEN if states["Modal"] == MISSING else START
-        )
+        return without_a_display(states["Modal"] == MISSING, clients)
     if blender is None:
         return None
-    return OPEN_BLENDER.format(
-        way=way_to_open(blender), does=what_the_client_does(states)
-    )
+    way, does = way_to_open(blender), what_the_client_does(states)
+    if clients:
+        return OPEN_BLENDER.format(way=way, clients=listed(clients), does=does)
+    return OPEN_BLENDER_AND_NO_CLIENT.format(way=way, does=does)
 
 
 def run(options: argparse.Namespace) -> int:
     home = Path.home()
+    cursor = has_cursor(home, sys.platform)
     claude_desktop = has_claude_desktop(home, sys.platform)
     files = client_files(home)
     parts = [modal_part(options.store_token)]
@@ -605,18 +662,8 @@ def run(options: argparse.Namespace) -> int:
     variables = variables_for(blender)
     parts += [
         server_part(variables),
-        file_part(
-            "Cursor",
-            files["Cursor"],
-            variables,
-            has_cursor(home, sys.platform),
-        ),
-        file_part(
-            "Claude Desktop",
-            files["Claude Desktop"],
-            variables,
-            claude_desktop,
-        ),
+        file_part("Cursor", files["Cursor"], variables, cursor),
+        file_part("Claude Desktop", files["Claude Desktop"], variables, claude_desktop),
         claude_code_part(home, variables),
         skills_part(home, claude_desktop),
         ffmpeg_part(variables),
@@ -630,7 +677,7 @@ def run(options: argparse.Namespace) -> int:
     missing = [part.name for part in parts if part.state == MISSING]
     closing = [
         not_set_up(missing) if missing else None,
-        next_step(blender, parts),
+        next_step(blender, parts, clients_found(cursor, claude_desktop, parts)),
     ]
     say("")
     for line in filter(None, closing):
