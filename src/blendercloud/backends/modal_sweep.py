@@ -22,6 +22,7 @@ from blendercloud.backends.job_process import (
     mark_if_cancelled,
 )
 from blendercloud.backends.modal_call import call_key
+from blendercloud.backends.modal_left_aside import remove_what_workers_left_aside
 from blendercloud.core.job import RUNNING, error_key, spec_key
 from blendercloud.core.modal_storage import ModalVolumeStorage
 from blendercloud.core.storage import ObjectNotFoundError, Storage
@@ -106,6 +107,7 @@ def end(storage: Storage, job_id: str, reason: str) -> Swept:
     elif job_status(storage, job_id).state in RUNNING:
         storage.put(error_key(job_id), reason.encode())
     storage.put(closed_key(job_id), b"")
+    remove_what_workers_left_aside(storage, job_id)
     return Swept.ENDED
 
 
@@ -134,6 +136,7 @@ def sweep_job(
         if call_id is not None:
             find_call(call_id.decode()).cancel()
         storage.put(closed_key(job_id), b"")
+        remove_what_workers_left_aside(storage, job_id)
         return Swept.STOPPED
     if call_id is None:
         since = written(storage, job_id)

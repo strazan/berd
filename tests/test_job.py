@@ -93,6 +93,7 @@ def test_job_json_holds_the_spec_fields() -> None:
         "chunk_size": 8,
         "max_workers": 1,
         "max_cost": None,
+        "gpu": None,
     }
 
 
@@ -105,6 +106,7 @@ def test_spec_survives_a_round_trip_through_job_json() -> None:
         chunk_size=5,
         max_workers=4,
         max_cost=1.5,
+        gpu="RTX-PRO-6000",
     )
 
     assert JobSpec.from_json(spec.to_json()) == spec
@@ -126,6 +128,13 @@ def test_job_json_without_limits_is_a_job_on_one_worker_with_no_cost_limit() -> 
     spec = JobSpec.from_json(json.dumps(fields))
 
     assert (spec.max_workers, spec.max_cost) == (1, None)
+
+
+def test_job_json_without_a_gpu_is_a_job_without_one() -> None:
+    fields = asdict(SPEC)
+    del fields["gpu"]
+
+    assert JobSpec.from_json(json.dumps(fields)).gpu is None
 
 
 @pytest.mark.parametrize(
@@ -154,6 +163,9 @@ def test_job_json_without_limits_is_a_job_on_one_worker_with_no_cost_limit() -> 
         {"max_cost": True},
         {"max_cost": math.inf},
         {"max_cost": math.nan},
+        {"gpu": ""},
+        {"gpu": True},
+        {"gpu": 6000},
     ],
 )
 def test_spec_rejects_values_that_describe_no_render(changes: dict[str, Any]) -> None:

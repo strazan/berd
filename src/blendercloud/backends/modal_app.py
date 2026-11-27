@@ -53,6 +53,7 @@ from blendercloud.backends.modal_expiry import (
     start_expiry_if_due,
     storages_named,
 )
+from blendercloud.backends.modal_left_aside import remove_what_workers_left_aside
 from blendercloud.backends.modal_links import WsgiApplication, serve_links
 from blendercloud.backends.modal_log import of_chunk, say
 from blendercloud.backends.modal_prices import container_second
@@ -454,6 +455,7 @@ def render_on_workers(
 ) -> list[object]:
     if spec.blender_version not in tasks:
         raise no_worker_for(spec.blender_version, list(tasks))
+    gpu = gpu or spec.gpu
     task = worker_of_a_job(
         tasks[spec.blender_version], storage, gpu, job_id, spec.snapshot_id
     )
@@ -558,6 +560,7 @@ def run_job_on_workers(
             raise JobFailedError(STOPPED_ON_MODAL) from stopped
 
     job_process.run_job(here, job_id, work)
+    remove_what_workers_left_aside(storage, job_id)
 
 
 @app.function(

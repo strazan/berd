@@ -594,6 +594,27 @@ def test_job_process_copies_the_snapshot_into_the_job_before_a_worker_is_asked_f
     assert len(worker.asked_for) == 1
 
 
+def test_job_process_removes_what_its_workers_left_aside_once_the_job_is_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage = ModalVolumeStorage("renders")
+    done = []
+    monkeypatch.setattr(
+        job_process,
+        "run_job",
+        lambda storage, job_id, work: done.append(("closed", storage, job_id)),
+    )
+    monkeypatch.setattr(
+        modal_app,
+        "remove_what_workers_left_aside",
+        lambda storage, job_id: done.append(("removed", storage, job_id)),
+    )
+
+    run_job_on_workers(storage, "job-a", tasks={})
+
+    assert done == [("closed", storage, "job-a"), ("removed", storage, "job-a")]
+
+
 def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
     spec: JobSpec,
     tmp_path: Path,
@@ -619,6 +640,9 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
         job_process,
         "run_job",
         lambda storage, job_id, work: given.append((storage, job_id, work)),
+    )
+    monkeypatch.setattr(
+        modal_app, "remove_what_workers_left_aside", lambda storage, job_id: None
     )
     monkeypatch.setattr(
         modal_app,
@@ -696,6 +720,18 @@ def test_job_process_given_a_gpu_asks_the_worker_for_it(
     assert worker.asked_for == [{"gpu": GPU, "volumes": {}}]
     assert worker.calls == []
     assert len(worker.with_those_options.calls) == 2
+
+
+def test_job_process_takes_the_gpu_of_the_job_when_it_is_given_none(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    worker = WorkerStandIn([[], []])
+    job_id = open_job(storage, replace(spec, gpu=GPU))
+
+    run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+
+    assert worker.asked_for == [{"gpu": GPU, "volumes": {}}]
+    assert worker.with_those_options.told_gpu_backends == ["OPTIX", "OPTIX"]
 
 
 def test_chunks_of_a_job_with_a_gpu_are_told_to_render_with_optix_and_others_nothing(
@@ -2429,14 +2465,18 @@ def test_job_given_to_the_deployed_app_renders_on_its_workers_and_ends_with_a_vi
     scene_file: Path,
     probe_video: Callable[[Path], dict[str, Any]],
     tmp_path: Path,
+    leave_aside: Callable[[ModalVolumeStorage, str], str],
+    left_aside: Callable[[ModalVolumeStorage, str], list[str]],
 ) -> None:
     modal_volume_storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
     job_id = open_job(modal_volume_storage, spec)
+    leave_aside(modal_volume_storage, f"jobs/{job_id}")
 
     modal.Function.from_name(deployed_app, JOB_PROCESS).remote(
         modal_volume_storage, job_id
     )
 
+    assert left_aside(modal_volume_storage, f"jobs/{job_id}") == []
     assert job_status(modal_volume_storage, job_id) == JobStatus(JobState.DONE, 4, 4)
     stored = [found.key for found in modal_volume_storage.list(job_prefix(job_id))]
     assert closed_key(job_id) in stored

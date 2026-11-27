@@ -95,6 +95,7 @@ FRAMES = 20
 SLOW_FRAMES = 60
 CALL_ENDS_SECONDS = 60
 LAST_FRAME_SECONDS = 10
+LEFT_ASIDE_SECONDS = 30
 POLL_SECONDS = 1
 PATIENCE = 0.3
 HANG_SECONDS = 20
@@ -917,13 +918,22 @@ def test_job_process_of_a_job_in_a_modal_volume_is_started_with_the_volume_mount
     assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None, 10.0)]
 
 
-def test_gpu_of_the_backend_goes_to_the_job_process(
+def test_gpu_of_the_backend_goes_to_the_job_process_and_into_the_job(
     storage: LocalFolderStorage, on_modal: ModalStandIn
 ) -> None:
     job_id = on_modal.backend(storage, gpu=GPU).submit(job())
 
     assert on_modal.options == []
     assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, GPU, 10.0)]
+    assert JobSpec.from_json(storage.get(spec_key(job_id))).gpu == GPU
+
+
+def test_job_of_a_backend_without_a_gpu_has_none(
+    storage: LocalFolderStorage, backend: ModalBackend
+) -> None:
+    job_id = backend.submit(replace(job(), gpu=GPU))
+
+    assert JobSpec.from_json(storage.get(spec_key(job_id))).gpu is None
 
 
 def test_job_that_modal_does_not_start_is_cancelled_and_closed(
@@ -1362,6 +1372,8 @@ def test_job_submitted_where_no_app_is_deployed_gets_the_app_and_ends_with_a_vid
     scene_file: Path,
     probe_video: Callable[[Path], dict[str, Any]],
     tmp_path: Path,
+    leave_aside: Callable[[ModalVolumeStorage, str], str],
+    left_aside: Callable[[ModalVolumeStorage, str], list[str]],
 ) -> None:
     modal_volume_storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
     backend = ModalBackend(modal_volume_storage, app=modal_app_name)
@@ -1373,6 +1385,7 @@ def test_job_submitted_where_no_app_is_deployed_gets_the_app_and_ends_with_a_vid
         modal.App.lookup(modal_app_name)
 
     job_id = backend.submit(spec)
+    leave_aside(modal_volume_storage, f"jobs/{job_id}")
 
     assert modal.App.lookup(modal_app_name).get_tags() == {
         **modal_app.stamp(),
@@ -1386,6 +1399,10 @@ def test_job_submitted_where_no_app_is_deployed_gets_the_app_and_ends_with_a_vid
     assert probe_video(tmp_path / "render.mp4")["nb_read_frames"] == "4"
     backend.cancel(job_id)
     assert backend.status(job_id).state is JobState.DONE
+    deadline = time.monotonic() + LEFT_ASIDE_SECONDS
+    while left_aside(modal_volume_storage, f"jobs/{job_id}"):
+        assert time.monotonic() < deadline, "What was left aside is still there"
+        time.sleep(POLL_SECONDS)
 
 
 @pytest.mark.modal
