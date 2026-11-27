@@ -11,12 +11,12 @@ Never render final frames another way, such as a render inside Blender: it freez
 
 ## Tools
 
-The tools are on the MCP server `blendercloud`. Each one except `look` and `run_python` is also a `bcloud` command that prints the same JSON.
+The tools are on the MCP server `blendercloud`. Each one is also a `bcloud` command that prints the same JSON. `bcloud look` writes its image to a file and prints the path as `image`: open that file to see the scene. `bcloud python` takes the code after -c, from a file (`bcloud python <file>`), or from its standard input (`bcloud python -`).
 
 | Step | Tool | Arguments | Command | Returns |
 | --- | --- | --- | --- | --- |
-| Look at the scene | `look` | `mode` | none | An image |
-| Change the scene | `run_python` | `code` | none | `result` |
+| Look at the scene | `look` | `mode` | `bcloud look --mode <mode>` | An image |
+| Change the scene | `run_python` | `code` | `bcloud python -c <code>` | `result` |
 | Save a snapshot | `save_snapshot` | `project` (optional), `force` (optional) | `bcloud snapshot` | `snapshot_id`, `frame_start`, `frame_end`, `frame_step`, `frame_rate`, `resolution`, `engine`, `findings` |
 | Submit the render | `submit_render` | `snapshot_id` | `bcloud submit <snapshot id>` | `job_id` |
 | Follow the job | `job_status` | `job_id`, `wait_seconds` (optional) | `bcloud status <job id>` | `state`, `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left`, `estimated_seconds`, `estimated_cost`, `rendered_on` |
