@@ -78,7 +78,7 @@ Path(output).mkdir()
 for frame in frames:
     image = Path(output) / f"{{frame}}.png"
     image.write_bytes(bytes.fromhex("{png}"))
-    report = {{"frame": int(frame), "path": str(image)}}
+    report = {{"frame": int(frame), "path": str(image), "scene_device": None}}
     print("blendercloud-frame " + json.dumps(report), flush=True)
 """
 NEVER_FINISHES = """#!{python}

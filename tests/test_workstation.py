@@ -15,6 +15,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from importlib.metadata import version
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -35,6 +36,7 @@ from blendercloud.backends.modal_app import BLENDER, WORKER_PLATFORM
 from blendercloud.cli import main
 from blendercloud.core.blender_lock import pinned_blenders
 from blendercloud.core.live_blender import LiveBlender
+from blendercloud.core.storage_setting import STORAGE_VARIABLE
 from blendercloud.workstation import (
     APP_NAME,
     CPU_CORES,
@@ -65,6 +67,7 @@ SESSION = {
     "watch": "wAtch0n2",
     "ends_at": 1795810517,
     "idle_seconds": 600,
+    "volume": None,
 }
 RECORDS_ITS_ARGUMENTS = """#!/bin/sh
 printf '%s\\n' "$@" > "$0.arguments"
@@ -177,7 +180,9 @@ def start(tmp_path: Path) -> Iterator[Start]:
         pytest.fail("The start command of a workstation needs Xvfb. Install xvfb.")
     started: list[Started] = []
 
-    def start_on_this_machine(blender: Path | str, screen_status: int = 0) -> Started:
+    def start_on_this_machine(
+        blender: Path | str, screen_status: int = 0, volume: str | None = None
+    ) -> Started:
         programs = tmp_path / "programs"
         programs.mkdir()
         stand_in(programs, "x11vnc", RECORDS_ITS_ARGUMENTS, screen_status)
@@ -192,7 +197,7 @@ def start(tmp_path: Path) -> Iterator[Start]:
         )
         lifetime, idle = timedelta(hours=3), timedelta(minutes=7)
         process = subprocess.Popen(
-            ["bash", "-c", start_command(lifetime, idle, machine)],
+            ["bash", "-c", start_command(lifetime, idle, machine, volume=volume)],
             env={**os.environ, "PATH": f"{programs}{os.pathsep}{os.environ['PATH']}"},
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -262,6 +267,23 @@ def test_start_command_writes_when_the_workstation_ends_and_how_long_it_may_idle
     latest = started.started_at + started.lifetime
     assert latest - timedelta(seconds=2) <= ends_at <= latest + ENDS_WITHIN
     assert session["idle_seconds"] == started.idle.total_seconds()
+
+
+@pytest.mark.parametrize("volume", ["scenes_of-2026.11", None])
+def test_start_command_writes_the_volume_the_workstation_saves_snapshots_in(
+    start: Start, tmp_path: Path, volume: str | None
+) -> None:
+    started = start(stand_in(tmp_path, "blender", RECORDS_ITS_DISPLAY), volume=volume)
+
+    assert started.process.wait(timeout=PROGRAM_SECONDS) == 0
+    assert started.session["volume"] == volume
+    assert list(started.session) == [
+        "control",
+        "watch",
+        "ends_at",
+        "idle_seconds",
+        "volume",
+    ]
 
 
 def test_start_command_shows_the_screen_to_the_machine_itself_only_and_asks_a_password(
@@ -502,6 +524,16 @@ class SandboxStandIn:
         return "https://modal.com/id/sb-1"
 
 
+@dataclass(frozen=True)
+class VolumeStandIn:
+    name: str
+    create: bool
+    sub_path: str | None = None
+
+    def with_mount_options(self, *, sub_path: str) -> "VolumeStandIn":
+        return VolumeStandIn(self.name, self.create, sub_path)
+
+
 class WorkspaceStandIn:
     def __init__(self) -> None:
         self.running: dict[tuple[str, str], SandboxStandIn] = {}
@@ -582,7 +614,36 @@ def test_up_asks_for_no_gpu_and_opens_no_port_of_the_sandbox(
         "timeout",
         "idle_timeout",
         "readiness_probe",
+        "volumes",
     }
+    assert options["volumes"] == {}
+
+
+def test_up_with_a_volume_mounts_the_folder_of_the_workstation_in_it_and_nothing_else(
+    workspace: WorkspaceStandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(workstation, "volume_named", VolumeStandIn)
+
+    started = up("bert", volume="scenes")
+
+    ((command, options),) = workspace.created
+    assert options["volumes"] == {
+        "/mnt/blendercloud": VolumeStandIn("scenes", True, "/workstations/bert")
+    }
+    assert command == ("bash", "-c", start_command(LIFETIME, IDLE, volume="scenes"))
+    assert started["storage"] is None
+
+
+def test_up_tells_the_storage_the_running_workstation_was_started_with(
+    workspace: WorkspaceStandIn,
+) -> None:
+    session = json.dumps(SESSION | {"volume": "scenes"})
+    workspace.running[APP_NAME, "bert"] = SandboxStandIn(session=session)
+
+    started = up("bert", volume="other")
+
+    assert started["storage"] == "modal://scenes"
+    assert workspace.created == []
 
 
 def test_up_waits_until_the_workstation_is_ready(
@@ -611,6 +672,7 @@ def test_up_tells_the_links_to_control_and_to_watch_and_when_the_workstation_end
         "watch": viewer_link(URL, f"{TOKEN}1", SESSION["watch"], watch_only=True),
         "ends_at": "2026-11-27T20:15:17+00:00",
         "idle_minutes": 10,
+        "storage": None,
     }
 
 
@@ -739,8 +801,11 @@ class ImageStandIn:
     def apt_install(self, *packages: str) -> "ImageStandIn":
         return ImageStandIn((*self.steps, ("apt_install", packages)))
 
+    def pip_install(self, *packages: str) -> "ImageStandIn":
+        return ImageStandIn((*self.steps, ("pip_install", packages)))
 
-def test_workstation_image_is_the_blender_image_with_the_viewer_and_then_the_package(
+
+def test_workstation_image_is_the_blender_image_with_viewer_and_packer_then_the_package(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     blender = pinned_blenders(WORKER_PLATFORM)[0]
@@ -755,7 +820,13 @@ def test_workstation_image_is_the_blender_image_with_the_viewer_and_then_the_pac
 
     image = workstation_image(blender)
 
-    assert image.steps == (blender, ("apt_install", VIEWER_PACKAGES), "the package")
+    packer = f"blender-asset-tracer=={version('blender-asset-tracer')}"
+    assert image.steps == (
+        blender,
+        ("apt_install", VIEWER_PACKAGES),
+        ("pip_install", (packer,)),
+        "the package",
+    )
     assert set(VIEWER_PACKAGES) == {"novnc", "websockify", "x11vnc", "xvfb"}
     assert modal_app.blender_image is not None
 
@@ -776,13 +847,51 @@ def test_up_prints_what_it_started(
 ) -> None:
     started = {"workstation": "workstation", "state": "running", "viewer": URL}
     names = []
-    monkeypatch.setattr(workstation, "up", lambda name: names.append(name) or started)
+    monkeypatch.delenv(STORAGE_VARIABLE, raising=False)
+    monkeypatch.setattr(
+        workstation, "up", lambda name, volume: names.append((name, volume)) or started
+    )
 
     status = main(["up"])
 
     assert status == 0
-    assert names == ["workstation"]
+    assert names == [("workstation", None)]
     assert json.loads(capsys.readouterr().out) == started
+
+
+@pytest.mark.parametrize(
+    ("setting", "volume"),
+    [("modal://scenes", "scenes"), ("/some/folder", None), ("", None)],
+)
+def test_up_mounts_the_volume_of_the_storage_and_nothing_for_another_storage(
+    setting: str, volume: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    volumes = []
+    monkeypatch.setenv(STORAGE_VARIABLE, setting)
+    monkeypatch.setattr(
+        workstation, "up", lambda name, volume: volumes.append(volume) or {}
+    )
+
+    assert main(["up"]) == 0
+
+    assert volumes == [volume]
+
+
+def test_up_with_a_storage_that_names_no_volume_exits_1_with_the_reason_on_one_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv(STORAGE_VARIABLE, "modal://not a volume")
+    monkeypatch.setattr(workstation, "up", lambda name, volume: pytest.fail("It ran."))
+
+    status = main(["up"])
+
+    captured = capsys.readouterr()
+    assert status == 1
+    assert captured.out == ""
+    assert captured.err.startswith(
+        "bcloud up: 'not a volume' is not the name of a Modal Volume"
+    )
+    assert captured.err.count("\n") == 1
 
 
 def test_down_prints_what_it_stopped(
@@ -804,7 +913,9 @@ def test_command_names_the_workstation_it_is_given(
     command: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     names = []
-    monkeypatch.setattr(workstation, command, lambda name: names.append(name) or {})
+    monkeypatch.setattr(
+        workstation, command, lambda name, **options: names.append(name) or {}
+    )
 
     main([command, "--name", "agent-1.scene_2"])
 
@@ -812,14 +923,18 @@ def test_command_names_the_workstation_it_is_given(
 
 
 @pytest.mark.parametrize("command", ["up", "down"])
-@pytest.mark.parametrize("name", ["", "has space", "ünïcode", "a/b", "x" * 64])
-def test_command_refuses_a_name_modal_would_not_take(
+@pytest.mark.parametrize(
+    "name", ["", "has space", "ünïcode", "a/b", "x" * 64, ".", "..", ".a", "a.", "a\n"]
+)
+def test_command_refuses_a_name_that_modal_or_a_folder_of_the_storage_would_not_take(
     command: str,
     name: str,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(workstation, command, lambda name: pytest.fail("It ran."))
+    monkeypatch.setattr(
+        workstation, command, lambda name, **options: pytest.fail("It ran.")
+    )
 
     with pytest.raises(SystemExit) as exit_:
         main([command, "--name", name])
@@ -827,7 +942,7 @@ def test_command_refuses_a_name_modal_would_not_take(
     assert exit_.value.code == 2
     assert (
         f"{name!r} is not a name of 1 to 63 letters, digits, dots, dashes and "
-        "underscores" in capsys.readouterr().err
+        "underscores that neither starts nor ends with a dot" in capsys.readouterr().err
     )
 
 
@@ -844,7 +959,7 @@ def test_name_of_63_characters_is_taken(monkeypatch: pytest.MonkeyPatch) -> None
 def test_command_that_fails_exits_1_with_the_reason_on_one_line(
     command: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def fails(name: str) -> dict[str, Any]:
+    def fails(name: str, **options: Any) -> dict[str, Any]:
         raise WorkstationError("Workstation bert ended before its viewer was ready.")
 
     monkeypatch.setattr(workstation, command, fails)
@@ -863,7 +978,7 @@ def test_command_that_fails_exits_1_with_the_reason_on_one_line(
 def test_command_that_modal_refuses_exits_1_with_what_modal_said_on_one_line(
     command: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def refused(name: str) -> dict[str, Any]:
+    def refused(name: str, **options: Any) -> dict[str, Any]:
         raise InvalidError(
             "Invalid Sandbox name: 'sb-1'.\n\nNames cannot conflict with App ID strings."
         )

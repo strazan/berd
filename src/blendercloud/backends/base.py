@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Protocol
 
@@ -6,6 +7,7 @@ from blendercloud.core.job import (
     JobStatus,
     error_key,
     job_prefix,
+    rendered_on,
     spec_key,
     status_from_keys,
     with_times,
@@ -36,4 +38,5 @@ def job_status(storage: Storage, job_id: str, now: datetime | None = None) -> Jo
         error = storage.get(error_key(job_id)).decode(errors="replace")
     written = {stored.key: stored.modified for stored in objects if stored.modified}
     status = status_from_keys(job_id, spec, keys, error)
+    status = replace(status, rendered_on=rendered_on(job_id, keys, storage.get))
     return with_times(status, job_id, spec, written, now or datetime.now(UTC))

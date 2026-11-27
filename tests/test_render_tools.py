@@ -143,7 +143,8 @@ def call_tool(
 
 
 def progress(status: dict[str, Any]) -> dict[str, Any]:
-    return {name: value for name, value in status.items() if name not in TIMES}
+    beside = (*TIMES, "rendered_on")
+    return {name: value for name, value in status.items() if name not in beside}
 
 
 def frame_image(size: tuple[int, int] = (16, 16)) -> bytes:
@@ -300,6 +301,15 @@ def test_open_scene_goes_from_snapshot_to_a_video_link_through_the_tools(
         "frames_done": 4,
         "frames_total": 4,
         "last_error": None,
+    }
+    (rendered_on,) = seen[-1]["rendered_on"]
+    (device,) = rendered_on["devices"]
+    assert rendered_on == {
+        "frame_start": 1,
+        "frame_end": 4,
+        "scene_device": "CPU",
+        "devices": [{"type": "CPU", "name": device["name"]}],
+        "note": None,
     }
     assert seen[-1]["seconds_left"] is None
     assert 0 < seen[-1]["seconds_running"] <= WAIT_SECONDS
