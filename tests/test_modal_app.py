@@ -52,6 +52,7 @@ from blendercloud.core.job import (
     video_key,
 )
 from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.modal_storage import ModalVolumeStorage
 from blendercloud.core.storage import StoredObject
 from blendercloud.worker.render_chunk import RenderError, render_chunk, scene_key
 
@@ -613,6 +614,7 @@ def test_deploy_without_a_modal_token_exits_1_and_names_the_variables_to_set(
 @pytest.fixture
 def deployed_app() -> Iterator[str]:
     name = f"{APP_NAME}-test-{uuid.uuid4().hex[:12]}"
+    modal_app.deploy(name)
     try:
         yield name
     finally:
@@ -634,3 +636,26 @@ def test_deploy_leaves_the_job_process_and_a_worker_for_each_pinned_blender(
     }
     for function in (JOB_PROCESS, *deployed["workers"].values()):
         modal.Function.from_name(deployed_app, function).hydrate()
+
+
+@pytest.mark.modal
+def test_job_given_to_the_deployed_app_renders_on_its_workers_and_ends_with_a_video(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    scene_file: Path,
+    probe_video: Callable[[Path], dict[str, Any]],
+    tmp_path: Path,
+) -> None:
+    modal_volume_storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    job_id = open_job(modal_volume_storage, spec)
+
+    modal.Function.from_name(deployed_app, JOB_PROCESS).remote(
+        modal_volume_storage, job_id
+    )
+
+    assert job_status(modal_volume_storage, job_id) == JobStatus(JobState.DONE, 4, 4)
+    stored = [found.key for found in modal_volume_storage.list(job_prefix(job_id))]
+    assert closed_key(job_id) in stored
+    modal_volume_storage.get_file(video_key(job_id), tmp_path / "render.mp4")
+    assert probe_video(tmp_path / "render.mp4")["nb_read_frames"] == "4"

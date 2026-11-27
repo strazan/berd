@@ -62,7 +62,10 @@ def parse(arguments: Sequence[str] | None) -> argparse.Namespace:
             "--storage",
             default=storage_folder,
             required=storage_folder is None,
-            help=f"storage folder (default: ${STORAGE_VARIABLE})",
+            help=(
+                "storage: a folder, or modal://NAME for the Modal Volume NAME "
+                f"(default: ${STORAGE_VARIABLE})"
+            ),
         )
     return parser.parse_args(arguments)
 
