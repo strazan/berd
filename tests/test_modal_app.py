@@ -1131,13 +1131,17 @@ def test_job_without_a_cost_limit_renders_however_long_it_takes(
     assert worker.stopped == []
 
 
-def test_worker_second_is_counted_at_the_most_a_worker_can_use_and_with_its_gpu() -> (
-    None
-):
+def test_worker_without_a_gpu_is_counted_at_the_most_cores_it_can_use() -> None:
     assert CHUNK_CPU_LIMIT == 20
     assert worker_second(None) == pytest.approx(0.00027976)
-    assert worker_second(GPU) == pytest.approx(0.00027976 + 0.000842)
     assert pytest.approx(0.00001754) == JOB_SECOND
+
+
+def test_worker_with_a_gpu_is_counted_at_its_gpu_and_the_cores_it_asks_for() -> None:
+    four_cores_and_eight_gib = 4 * 0.0000131 + 8 * 0.00000222
+    assert modal_app.CHUNK_CPU_CORES == 4
+    assert worker_second(GPU) == pytest.approx(0.000842 + four_cores_and_eight_gib)
+    assert worker_second(GPU) == pytest.approx(0.00091216)
 
 
 class WritesFrameTimes(SlowWorker):
@@ -1227,7 +1231,7 @@ def test_job_with_a_gpu_is_estimated_at_the_price_of_its_gpu_and_its_stop_names_
         "The first 3 frames took 0.5 seconds each. At that rate"
     )
     dearer = estimated[GPU].estimated_cost / estimated[None].estimated_cost
-    assert 3.8 < dearer < worker_second(GPU) / worker_second(None) < 4.1
+    assert 3.0 < dearer < worker_second(GPU) / worker_second(None) < 3.3
     assert (estimated[GPU].gpu, estimated[None].gpu) == (GPU, None)
 
 

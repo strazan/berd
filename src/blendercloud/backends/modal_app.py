@@ -342,7 +342,8 @@ CHUNK_TASKS: dict[str, modal.Function] = {
 
 
 def worker_second(gpu: str | None) -> float:
-    return container_second(CHUNK_CPU_LIMIT, CHUNK_MEMORY_MIB, gpu)
+    cores = CHUNK_CPU_CORES if gpu else CHUNK_CPU_LIMIT
+    return container_second(cores, CHUNK_MEMORY_MIB, gpu)
 
 
 def reason_of(error: BaseException) -> str:
