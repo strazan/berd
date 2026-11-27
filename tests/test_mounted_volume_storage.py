@@ -31,6 +31,7 @@ from blendercloud.core.storage import (
     StoredObject,
 )
 from blendercloud.core.storage_setting import on_its_mount, on_its_mount_alone
+from blendercloud.worker.kernel_caches import NONE_IN_STORAGE, KernelCaches, pack
 from blendercloud.worker.render_chunk import render_chunk, scene_key
 from blendercloud.worker.stitch import stitch
 
@@ -781,6 +782,65 @@ def test_container_with_the_folder_of_a_job_reads_a_snapshot_from_its_copy_there
     with pytest.raises(ModalStorageError, match="may write below 'jobs/a' only"):
         alone.put("snapshots/s/scene.blend", b"changed")
     assert in_the_job.get("snapshots/s/scene.blend") == b"scene"
+
+
+def test_container_with_the_folder_of_a_job_fetches_and_keeps_its_kernel_caches_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        storage_setting, "mount_folder", lambda volume: str(tmp_path / volume)
+    )
+    handed = MountedCopy(tmp_path / "renders", tmp_path / "volume")
+    renders = ModalVolumeStorage("renders")
+    compiled_earlier = {"optix": tmp_path / "earlier" / "optix"}
+    compiled_earlier["optix"].mkdir(parents=True)
+    (compiled_earlier["optix"] / "optix7cache.db").write_bytes(b"compiled earlier")
+    pack(compiled_earlier, tmp_path / "kernels.tar")
+    in_the_job = LocalFolderStorage(tmp_path / "renders" / "jobs" / "a")
+    in_the_job.put_file("kernels/OPTIX.tar", tmp_path / "kernels.tar")
+    handed.commit()
+    of_the_driver = {"optix": tmp_path / "container" / "optix"}
+    told = []
+    alone = on_its_mount_alone(renders, handed, "jobs/a", ["snapshots", "kernels"])
+    caches = KernelCaches(alone, "a", "OPTIX", of_the_driver, told.append)
+
+    caches.fetch()
+    fetched = (of_the_driver["optix"] / "optix7cache.db").read_bytes()
+    (of_the_driver["optix"] / "optix7cache.db").write_bytes(b"and compiled now")
+    caches.keep()
+
+    assert fetched == b"compiled earlier"
+    assert [line.partition(":")[0] for line in told] == [
+        "the kernel caches are fetched from storage",
+        "the kernel caches are kept in storage",
+    ]
+    assert sorted(files_under(tmp_path / "volume")) == [
+        "jobs/a/kernels-kept/OPTIX.tar",
+        "jobs/a/kernels/OPTIX.tar",
+    ]
+    assert (tmp_path / "volume" / "jobs/a/kernels/OPTIX.tar").read_bytes() == (
+        tmp_path / "kernels.tar"
+    ).read_bytes()
+
+
+def test_container_with_the_folder_of_a_job_that_has_no_kernel_caches_compiles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        storage_setting, "mount_folder", lambda volume: str(tmp_path / volume)
+    )
+    (tmp_path / "renders" / "jobs" / "a").mkdir(parents=True)
+    handed = MountedCopy(tmp_path / "renders", tmp_path / "volume")
+    of_the_driver = {"optix": tmp_path / "container" / "optix"}
+    told = []
+    alone = on_its_mount_alone(
+        ModalVolumeStorage("renders"), handed, "jobs/a", ["snapshots", "kernels"]
+    )
+
+    KernelCaches(alone, "a", "OPTIX", of_the_driver, told.append).fetch()
+
+    assert told == [NONE_IN_STORAGE]
+    assert not of_the_driver["optix"].exists()
 
 
 def test_folder_to_mount_is_one_folder_of_the_volume_where_its_keys_lie(
