@@ -24,6 +24,7 @@ from azure.core.credentials import AccessToken
 import fetch_blender
 from blendercloud.core import azure_storage
 from blendercloud.core.azure_storage import AzureBlobStorage
+from blendercloud.core.blender_lock import pinned_version
 from blendercloud.core.live_blender import HELLO, LiveBlender
 from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.storage import Storage
@@ -169,7 +170,7 @@ def uv() -> str:
 
 @pytest.fixture(scope="session")
 def blender_version() -> str:
-    return fetch_blender.pinned_version()
+    return pinned_version()
 
 
 @pytest.fixture(scope="session")
