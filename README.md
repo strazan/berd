@@ -636,7 +636,7 @@ bcloud python -c 'import bpy; bpy.data.objects["Cube"].location.z = 2.5; result 
 4. **Else** the error that no Blender is listening, which names `bcloud up` or `start_workstation`.
 
 - **It starts nothing.** Step 3 only finds what was started on this machine with a call that asked for it. A workstation still costs only from `bcloud up` or `start_workstation` on.
-- **The whole flow from a shell** therefore needs no variable: `bcloud up --scene FILE`, `bcloud python`, `bcloud look`, `bcloud snapshot`, `bcloud down`, then `bcloud submit`, `bcloud status` and `bcloud video`.
+- **The whole flow from a shell** therefore needs no variable: `bcloud up --scene FILE`, `bcloud python`, `bcloud look`, `bcloud snapshot`, then `bcloud submit` and `bcloud status`, `bcloud down` once the job has its estimate, and `bcloud video`.
 - **A tool after its server was started again** finds the workstation the same way. Before, it looked only at the machine and said that no Blender is listening, until `start_workstation` was called again.
 - **A Blender on the machine and a workstation that runs:** the tools of a server that called `start_workstation` use the workstation, by step 1. Commands in a shell, and a server that did not call it, use the Blender on the machine, by step 2. `BLENDERCLOUD_WORKSTATION` settles it for both.
 - **When Modal does not answer** the look for the workstation within 60 seconds, the tool or the command says so in one line. A token that Modal refuses counts as no workstation.

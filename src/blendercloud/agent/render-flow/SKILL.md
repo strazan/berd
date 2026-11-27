@@ -49,7 +49,7 @@ The last column names the fields the steps below use. A result holds more.
 - **It ends by itself** when no tool has used it for 10 minutes, and 8 hours after its start at the latest. So a workstation you forgot costs little, and a pause of more than 10 minutes loses what was open: save a snapshot before a long wait.
 - **The tools find it again by themselves.** When no Blender is open on the machine and the workstation of this machine runs, `look`, `run_python` and `save_snapshot` use it, also after the client has started the server again. A Blender that is open on the machine comes first. Call `start_workstation` again only when a tool says that no Blender is listening: the workstation has ended then.
 - **`watch`** is a link that shows the window of that Blender in a browser. Give it to the user when they want to watch you work. Whoever has the link can watch, so give it to nobody else.
-- **In a shell, without the tools,** the commands do the same and find the same workstation: `bcloud up --scene <file>`, then `bcloud python -c <code>` and `bcloud look --mode <mode>`, then `bcloud snapshot` and `bcloud down`, then the commands of the steps below. Use them when you have a shell on the machine and the `blendercloud` MCP server is not connected, for example in the session that installed `bcloud`.
+- **In a shell, without the tools,** the commands do the same and find the same workstation: `bcloud up --scene <file>`, then `bcloud python -c <code>` and `bcloud look --mode <mode>`, then `bcloud snapshot` and the commands of the steps below, with `bcloud down` once the job has its estimate. Use them when you have a shell on the machine and the `blendercloud` MCP server is not connected, for example in the session that installed `bcloud`.
 
 ## Steps
 
