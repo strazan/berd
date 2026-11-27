@@ -309,7 +309,7 @@ Tried on real Modal, from code that ran in a worker, and held by a test with the
 | --- | --- | --- |
 | The folder its Volume is mounted at | Reads and writes | The whole Volume of the storage: every job and every snapshot in it, not only its own |
 | Commit and reload of that Volume, through the Volume it was handed | Yes | Nothing else works through that Volume: listing or reading it through the SDK is refused |
-| The network | Yes | A worker can fetch from, and send to, any address |
+| The network | No | No name is looked up and no address is reached. Commit and reload of its Volume need none |
 | Its own CPU, memory and GPU, until the time limit of the chunk | Yes | |
 | The Dict of its Volume, which decides the claim of a job and signs links | Refused | |
 | Any Volume, Dict, Queue or Secret by name, its own Volume included | Refused | |
@@ -317,8 +317,9 @@ Tried on real Modal, from code that ran in a worker, and held by a test with the
 | A new Volume, Dict, app or sandbox | Refused | So it cannot start a container, with or without a GPU |
 
 - **Refused means** Modal answers 401. The container signs in as itself, and Modal refused that identity every call on the workspace that was tried.
-- **The Python of a scene does not run in a worker at all**: the worker opens the scene with scripts off. The cut is for what gets past that. With scripts let through in a copy of the package, the text block of a scene got 401 for the Dict, for another Volume and for the job process, wrote a file into its Volume, and reached the network. On workers that were not cut off, the same block read the Dict, read a file of another Volume and made a new Volume.
+- **The Python of a scene does not run in a worker at all**: the worker opens the scene with scripts off. The cut is for what gets past that. With scripts let through in a copy of the package, the text block of a scene got 401 for the Dict, for another Volume and for the job process, wrote a file into its Volume, and reached the network, which a worker still had then. On workers that were not cut off, the same block read the Dict, read a file of another Volume and made a new Volume.
 - **The job process is not cut off.** It starts the workers, cancels them, and claims the end of the job in the Dict, all of which need the workspace. So are the links function and the sweep. None of them opens a scene; the job process reads the frames the workers wrote and hands them to ffmpeg.
+- **A worker has no network** (`block_network`). Its storage is the mounted folder, and Blender is in its image, so a render needs none. A storage that is reached over the network cannot be used from a worker; no command of `bcloud` starts such a job on Modal, since the Modal backend is chosen only for a Modal Volume.
 - **A worker that is handed a Volume it does not mount** stops with `The Volume <name> is reached here only as the folder /mnt/modal-volume-<name>, through the Volume that is handed over with the call.` It does not try the SDK.
 - **A worker that fails while it starts cannot say why.** Modal refuses a cut-off container the call that reports a failed start. It was seen once, with a cut-off function whose module was missing from its image: the caller got no error and was still waiting after 110 seconds. The workers' image has their module. An error while a chunk renders comes back as before, and is tried again as before. A job whose worker fails in that way is ended by [the start limit](#a-chunk-that-no-worker-starts-on).
 
