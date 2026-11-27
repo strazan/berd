@@ -3,6 +3,7 @@ import os
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
+from functools import partial
 from importlib.metadata import version
 from typing import Any
 
@@ -34,11 +35,15 @@ from blendercloud.backends.modal_app import (
 from blendercloud.backends.modal_call import call_key
 from blendercloud.backends.modal_prices import NoPriceError, gpu_second
 from blendercloud.backends.modal_sweep import Register, register_named
+from blendercloud.backends.time_limit import TookTooLongError, within
 from blendercloud.core.blender_lock import pinned_blenders
 from blendercloud.core.job import JobError, JobSpec, JobStatus
 from blendercloud.core.storage import Storage
 
 DEPLOY = "Run `bcloud deploy`, then submit again."
+SUBMIT_AGAIN = "Submit the snapshot again."
+ANSWER_SECONDS = 60.0
+DEPLOY_SECONDS = 900.0
 DEFAULT_MAX_WORKERS = 4
 DEFAULT_MAX_COST = 1.0
 MAX_WORKERS_VARIABLE = "BLENDERCLOUD_MAX_WORKERS"
@@ -57,6 +62,10 @@ def modal_said(error: Exception) -> str:
             f"MODAL_TOKEN_SECRET to a token of the workspace that renders. {said}"
         )
     return said
+
+
+def stop(call: Any) -> None:
+    call.cancel()
 
 
 def package_version() -> str:
@@ -101,6 +110,8 @@ class ModalBackend:
     find_call: Callable[[str], Any] = modal.FunctionCall.from_id
     find_app: Callable[[str], Any] = modal.App.lookup
     deploy: Callable[[str], Any] = modal_app.deploy
+    answer_seconds: float = ANSWER_SECONDS
+    deploy_seconds: float = DEPLOY_SECONDS
     open_register: Callable[[], Register] = register_named
 
     def check(self, job: JobSpec) -> None:
@@ -114,6 +125,15 @@ class ModalBackend:
             gpu_second(self.gpu)
         except NoPriceError as error:
             raise CannotRunJobError(str(error)) from error
+        try:
+            self._check(job)
+        except TookTooLongError as error:
+            raise CannotRunJobError(
+                f"{self._no_answer()} when it was asked whether it can render the "
+                "job. Nothing was written or started. Try again."
+            ) from error
+
+    def _check(self, job: JobSpec) -> None:
         try:
             deployed = self._deployed()
         except modal.exception.Error as error:
@@ -136,21 +156,34 @@ class ModalBackend:
     def submit(self, job: JobSpec) -> str:
         job = self._with_limits(job)
         self._deploy_if_behind()
-        job_id = open_job(self.storage, job)
         try:
-            self.open_register()[job_id] = self.storage
-            job_process = self.find_function(self.app, JOB_PROCESS)
-            call = with_its_volume(job_process, self.storage).spawn(
-                self.storage, job_id, self.gpu
-            )
+            job_id = self._ask(partial(open_job, self.storage, job), self._call_off)
+        except TookTooLongError as error:
+            raise ModalBackendError(
+                f"{self._no_answer()} when the job was to be written, so nothing "
+                f"was started. {SUBMIT_AGAIN}"
+            ) from error
+        try:
+            call = self._ask(partial(self._start, job_id), stop)
+        except TookTooLongError as error:
+            raise ModalBackendError(
+                f"{self._no_answer()} when job {job_id} was to be started. "
+                f"{self._called_off(job_id)} {SUBMIT_AGAIN}"
+            ) from error
         except modal.exception.Error as error:
-            cancel_job(self.storage, job_id)
-            self.storage.put(closed_key(job_id), b"")
+            self._called_off(job_id)
             raise ModalBackendError(
                 f"Modal did not start the job, so nothing renders. {modal_said(error)}"
             ) from error
         try:
-            self.storage.put(call_key(job_id), call.object_id.encode())
+            self._ask(
+                partial(self.storage.put, call_key(job_id), call.object_id.encode())
+            )
+        except TookTooLongError as error:
+            raise ModalBackendError(
+                f"{self._no_answer()} when the id of the call of job {job_id} was to "
+                f"be written. {self._called_off(job_id, call)} {SUBMIT_AGAIN}"
+            ) from error
         except BaseException:
             call.cancel()
             raise
@@ -178,12 +211,45 @@ class ModalBackend:
             ) from error
         self.storage.put(closed_key(job_id), b"")
 
+    def _ask[Answer](
+        self,
+        work: Callable[[], Answer],
+        late: Callable[[Answer], object] | None = None,
+    ) -> Answer:
+        return within(self.answer_seconds, work, late)
+
+    def _no_answer(self) -> str:
+        return f"Modal did not answer within {self.answer_seconds:g} seconds"
+
+    def _start(self, job_id: str) -> Any:
+        self.open_register()[job_id] = self.storage
+        job_process = self.find_function(self.app, JOB_PROCESS)
+        return with_its_volume(job_process, self.storage).spawn(
+            self.storage, job_id, self.gpu
+        )
+
+    def _call_off(self, job_id: str) -> None:
+        cancel_job(self.storage, job_id)
+        self.storage.put(closed_key(job_id), b"")
+
+    def _called_off(self, job_id: str, call: Any = None) -> str:
+        try:
+            if call is not None:
+                self._ask(partial(stop, call))
+            self._ask(partial(self._call_off, job_id))
+        except (TookTooLongError, modal.exception.Error, OSError):
+            return (
+                f"The job could not be cancelled either, so it may render: run "
+                f"`bcloud cancel {job_id}`."
+            )
+        return "The job is cancelled, so nothing renders."
+
     def _with_limits(self, job: JobSpec) -> JobSpec:
         return replace(job, max_workers=self.max_workers, max_cost=self.max_cost)
 
     def _look_up(self, function: str, missing: str) -> None:
         try:
-            self.find_function(self.app, function).hydrate()
+            self._ask(self.find_function(self.app, function).hydrate)
         except NotFoundError as error:
             raise CannotRunJobError(missing) from error
         except modal.exception.Error as error:
@@ -191,9 +257,12 @@ class ModalBackend:
 
     def _deployed(self) -> DeployedApp | None:
         try:
-            return DeployedApp.stamped(self.find_app(self.app).get_tags())
+            return self._ask(self._stamp)
         except NotFoundError:
             return None
+
+    def _stamp(self) -> DeployedApp:
+        return DeployedApp.stamped(self.find_app(self.app).get_tags())
 
     def _is_behind(self, deployed: DeployedApp | None) -> bool:
         return deployed is None or deployed.version < Version(self.version)
@@ -222,9 +291,14 @@ class ModalBackend:
                 "The first deploy to a workspace takes about a minute.",
                 file=sys.stderr,
             )
-            self.deploy(self.app)
+            within(self.deploy_seconds, partial(self.deploy, self.app))
         except CannotRunJobError as error:
             raise ModalBackendError(str(error)) from error
+        except TookTooLongError as error:
+            raise ModalBackendError(
+                f"Modal did not answer in time about the app {self.app}, so nothing "
+                f"renders: {error}. {SUBMIT_AGAIN}"
+            ) from error
         except modal.exception.Error as error:
             raise ModalBackendError(
                 f"Modal did not take the app {self.app}, so nothing renders. "
