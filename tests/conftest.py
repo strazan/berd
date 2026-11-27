@@ -1,5 +1,6 @@
 import base64
 import contextlib
+import io
 import json
 import os
 import re
@@ -24,6 +25,7 @@ import modal
 import pytest
 from azure.core.credentials import AccessToken
 from modal.exception import NotFoundError
+from modal.volume import FileEntryType
 
 from blendercloud import blender_executable, blender_scripts, workstation
 from blendercloud.backends import modal_app
@@ -40,7 +42,7 @@ from blendercloud.core.live_blender import (
     BlenderUnreachableError,
     LiveBlender,
 )
-from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.local_storage import STAGING_DIRECTORY, LocalFolderStorage
 from blendercloud.core.modal_storage import ModalVolumeStorage, MountedVolumeStorage
 from blendercloud.core.storage import ObjectNotFoundError, Storage
 from blendercloud.core.storage_setting import storage_named
@@ -902,6 +904,35 @@ def mounted_volume_storage(
     files = LocalFolderStorage(tmp_path / "mount")
     decides_here.serve_links_from(files)
     return MountedVolumeStorage(decides_here, files)
+
+
+@pytest.fixture
+def leave_aside() -> Callable[[ModalVolumeStorage, str], str]:
+    """Puts a file in the `.staging` of a folder of a Modal Volume, as a container
+    that was stopped in the middle of a write leaves one."""
+
+    def leave(storage: ModalVolumeStorage, folder: str) -> str:
+        left = f"{folder}/{STAGING_DIRECTORY}/{uuid.uuid4().hex}"
+        with modal.Volume.from_name(storage.volume).batch_upload() as batch:
+            batch.put_file(io.BytesIO(b"half a frame"), left)
+        return left
+
+    return leave
+
+
+@pytest.fixture
+def left_aside() -> Callable[[ModalVolumeStorage, str], list[str]]:
+    def found(storage: ModalVolumeStorage, folder: str) -> list[str]:
+        volume = modal.Volume.from_name(storage.volume)
+        try:
+            entries = volume.listdir(f"{folder}/{STAGING_DIRECTORY}", recursive=True)
+        except (FileNotFoundError, NotFoundError):
+            return []
+        return sorted(
+            entry.path for entry in entries if entry.type is FileEntryType.FILE
+        )
+
+    return found
 
 
 def stop_modal_app(name: str) -> None:
