@@ -27,9 +27,9 @@ def nothing() -> None:
 
 
 class LocalFolderStorage:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, staging: Path | None = None) -> None:
         self._root = root.resolve()
-        self._staging = self._root / STAGING_DIRECTORY
+        self._staging = (staging or self._root / STAGING_DIRECTORY).resolve()
 
     @property
     def root(self) -> Path:
