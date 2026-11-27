@@ -183,8 +183,24 @@ class WorkstationBlender:
         return json.loads(output)
 
 
+@dataclass
+class Choice:
+    workstation: str | None = None
+
+
+OF_THIS_PROCESS = Choice()
+
+
+def use_workstation(name: str | None) -> None:
+    OF_THIS_PROCESS.workstation = name
+
+
 def chosen_blender(workstation: str | None = None) -> LiveBlender | WorkstationBlender:
-    name = workstation or os.environ.get(WORKSTATION_VARIABLE)
+    name = (
+        workstation
+        or OF_THIS_PROCESS.workstation
+        or os.environ.get(WORKSTATION_VARIABLE)
+    )
     if name:
         return WorkstationBlender(name)
     return LiveBlender.from_environment()

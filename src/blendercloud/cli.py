@@ -1,7 +1,6 @@
 import argparse
 import json
 import math
-import os
 import sys
 import tempfile
 from collections.abc import Callable, Sequence
@@ -56,6 +55,7 @@ from blendercloud.workstation import (
     WorkstationError,
     workstation_name,
 )
+from blendercloud.workstation_blender import use_workstation
 
 PREVIEW_FOLDER = "blendercloud-previews"
 WHERE_A_JOB_RENDERS = (
@@ -72,7 +72,7 @@ Verb = Callable[[argparse.Namespace], dict[str, Any]]
 
 def serve_mcp(options: argparse.Namespace) -> int:
     if options.workstation:
-        os.environ[WORKSTATION_VARIABLE] = options.workstation
+        use_workstation(options.workstation)
     mcp_server.run()
     return 0
 
