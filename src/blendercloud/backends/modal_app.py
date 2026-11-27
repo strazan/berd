@@ -87,8 +87,15 @@ from blendercloud.core.modal_storage import (
     volumes_to_mount,
 )
 from blendercloud.core.snapshot import SNAPSHOTS_FOLDER, snapshot_prefix
-from blendercloud.core.storage import Storage
+from blendercloud.core.storage import ObjectNotFoundError, Storage
 from blendercloud.core.storage_setting import on_its_mount, on_its_mount_alone
+from blendercloud.worker.kernel_caches import (
+    KERNELS_FOLDER,
+    Folders,
+    KernelCaches,
+    kept_key,
+    kernels_key,
+)
 from blendercloud.worker.render_chunk import JobEndedError, render_chunk
 from blendercloud.worker.render_chunk import has_ended as job_has_ended
 
@@ -112,8 +119,8 @@ BLENDER_FOLDER = "/opt/blender"
 BLENDER = f"{BLENDER_FOLDER}/blender"
 FFMPEG = "ffmpeg"
 # Where the NVIDIA driver is told to keep the kernels it compiles for OptiX.
-# Nothing is mounted there yet: see the README on what the first GPU run decides.
 KERNEL_CACHE = "/var/cache/blendercloud/kernels"
+OPTIX_CACHE = f"{KERNEL_CACHE}/optix"
 BLENDER_LIBRARIES = (
     "libegl1",
     "libgl1",
@@ -174,6 +181,11 @@ VOLUME_MOUNTED = "the Volume is mounted"
 NO_VOLUME_MOUNTED = "no Volume is mounted, storage goes through requests"
 START_WRITTEN = "the start of the chunk is written to storage"
 SNAPSHOT_COPIED = "the snapshot is copied into the folder of the job"
+KERNELS_COPIED = "the kernel caches are copied into the folder of the job"
+NO_KERNELS_TO_COPY = "storage has no kernel caches to copy into the folder of the job"
+KERNELS_NOT_COPIED = "the kernel caches were not copied into the folder of the job:"
+KERNELS_TAKEN_OVER = "the kernel caches a worker kept are in storage for the next job"
+KERNELS_NOT_TAKEN_OVER = "the kernel caches of the job were not taken over:"
 CALL_STARTS = "the job process starts the call of the chunk"
 CALL_STARTED = "the call of the chunk is started,"
 JOB_PROCESS_RUNS = "the job process runs, its call is"
@@ -215,7 +227,7 @@ def blender_image(blender: PinnedBlender) -> modal.Image:
         modal.Image.debian_slim(python_version=PYTHON_VERSION)
         .apt_install(*DOWNLOAD_TOOLS, *BLENDER_LIBRARIES)
         .run_commands(fetch_blender(blender), f"mkdir -p {KERNEL_CACHE}")
-        .env({"OPTIX_CACHE_PATH": f"{KERNEL_CACHE}/optix"})
+        .env({"OPTIX_CACHE_PATH": OPTIX_CACHE})
     )
 
 
@@ -231,6 +243,13 @@ def job_image() -> modal.Image:
 
 def links_image() -> modal.Image:
     return with_the_package(modal.Image.debian_slim(python_version=PYTHON_VERSION))
+
+
+def folders_of_the_driver() -> Folders:
+    return {
+        "optix": Path(OPTIX_CACHE),
+        "compute": Path.home() / ".nv" / "ComputeCache",
+    }
 
 
 def chunk_task_name(blender_version: str) -> str:
@@ -266,6 +285,7 @@ def rendered_chunk(
     clock: Callable[[], float] = time.monotonic,
     every: float = WATCH_SECONDS,
     gpu_backend: str | None = None,
+    kernel_folders: Folders | None = None,
 ) -> list[int]:
     def tell(what: str) -> None:
         say(job_id, of_chunk(chunk, what))
@@ -276,7 +296,10 @@ def rendered_chunk(
     stored_after: list[float] = []
     try:
         here = on_its_mount_alone(
-            storage, volume, folder_of(job_prefix(job_id)), [SNAPSHOTS_FOLDER]
+            storage,
+            volume,
+            folder_of(job_prefix(job_id)),
+            [SNAPSHOTS_FOLDER, KERNELS_FOLDER],
         )
         tell(VOLUME_MOUNTED if here is not storage else NO_VOLUME_MOUNTED)
         mark_started(here, job_id, chunk)
@@ -298,6 +321,11 @@ def rendered_chunk(
             if ended:
                 raise job_has_ended(job_id)
 
+        kernels = None
+        if gpu_backend:
+            folders = kernel_folders or folders_of_the_driver()
+            kernels = KernelCaches(here, job_id, gpu_backend, folders, tell)
+            kernels.fetch()
         frames = render(
             here,
             job_id,
@@ -310,6 +338,8 @@ def rendered_chunk(
             every=every,
             gpu_backend=gpu_backend,
         )
+        if kernels:
+            kernels.keep()
     except JobEndedError:
         tell(f"{JOB_HAS_ENDED} after {len(stored)} frames")
         return stored
@@ -413,6 +443,37 @@ def copy_the_snapshot_into_the_job(
     say(job_id, SNAPSHOT_COPIED)
 
 
+def copy_the_kernels_into_the_job(storage: Storage, job_id: str, backend: str) -> None:
+    if not isinstance(storage, ModalVolumeStorage):
+        return
+    key = kernels_key(backend)
+    try:
+        if key not in [stored.key for stored in storage.list(key)]:
+            say(job_id, NO_KERNELS_TO_COPY)
+            return
+        storage.copy(key, job_prefix(job_id) + key)
+    except Exception as error:
+        say(job_id, f"{KERNELS_NOT_COPIED} {error!r}")
+        return
+    say(job_id, KERNELS_COPIED)
+
+
+def take_over_the_kernels_of_the_job(
+    storage: Storage, job_id: str, backend: str
+) -> None:
+    try:
+        with TemporaryDirectory() as scratch:
+            kept = Path(scratch) / "kernels.tar"
+            storage.get_file(kept_key(job_id, backend), kept)
+            storage.put_file(kernels_key(backend), kept)
+    except ObjectNotFoundError:
+        return
+    except Exception as error:
+        say(job_id, f"{KERNELS_NOT_TAKEN_OVER} {error!r}")
+        return
+    say(job_id, KERNELS_TAKEN_OVER)
+
+
 def worker_of_a_job(
     function: modal.Function,
     storage: Storage,
@@ -421,6 +482,8 @@ def worker_of_a_job(
     snapshot_id: str,
 ) -> modal.Function:
     copy_the_snapshot_into_the_job(storage, job_id, snapshot_id)
+    if gpu:
+        copy_the_kernels_into_the_job(storage, job_id, GPU_BACKEND)
     return with_the_folder_of_its_job(function, storage, gpu, job_id)
 
 
@@ -500,7 +563,11 @@ def render_on_workers(
         if not estimates:
             estimate()
 
-    return results_of(start, chunks, workers, each_round=each_round)
+    try:
+        return results_of(start, chunks, workers, each_round=each_round)
+    finally:
+        if gpu:
+            take_over_the_kernels_of_the_job(storage, job_id, GPU_BACKEND)
 
 
 def run_job_on_workers(
