@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 import sys
 import time
@@ -28,6 +29,7 @@ WRITES_INTO_THE_REGISTERS = (
 )
 OPENED_VARIABLE = "BLENDERCLOUD_TEST_OPENED_REGISTERS"
 TEST_NAME = "blendercloud-test-"
+NOT_OUTCOMES = ("warning", "warnings", "deselected")
 
 
 def run_pytest(test: str, *options: str, **variables: str) -> tuple[int, str]:
@@ -47,8 +49,36 @@ def run_pytest(test: str, *options: str, **variables: str) -> tuple[int, str]:
     return completed.returncode, completed.stdout
 
 
-def counts_of(output: str) -> str:
-    return output.splitlines()[-1].strip("= ").rpartition(" in ")[0]
+def outcomes_of(output: str) -> dict[str, int]:
+    counts = output.splitlines()[-1].strip("= ").rpartition(" in ")[0]
+    return {
+        outcome: int(count)
+        for count, outcome in re.findall(r"(\d+) ([a-z]+)", counts)
+        if outcome not in NOT_OUTCOMES
+    }
+
+
+@pytest.mark.parametrize(
+    ("last_line", "outcomes"),
+    [
+        ("===== 1 failed, 2 warnings in 1.13s =====", {"failed": 1}),
+        ("===== 1 passed, 1 warning in 0.42s =====", {"passed": 1}),
+        ("===== 1 passed, 18 deselected in 0.40s =====", {"passed": 1}),
+        (
+            "== 2 passed, 17 deselected, 3 warnings in 100.52s (0:01:40) ==",
+            {"passed": 2},
+        ),
+        (
+            "===== 1 failed, 1 passed, 1 skipped, 2 errors in 2.01s =====",
+            {"failed": 1, "passed": 1, "skipped": 1, "errors": 2},
+        ),
+        ("===== no tests ran in 0.01s =====", {}),
+    ],
+)
+def test_outcomes_of_a_run_are_its_tests_and_not_its_warnings_or_what_was_left_out(
+    last_line: str, outcomes: dict[str, int]
+) -> None:
+    assert outcomes_of(f"what the tests printed\n{last_line}\n") == outcomes
 
 
 @pytest.mark.modal
@@ -106,7 +136,7 @@ def test_marked_test_without_a_modal_token_is_skipped_and_named_as_not_run(
     status, output = run_pytest(SIGNS_IN, **variables)
 
     assert status == 0
-    assert counts_of(output) == "1 skipped"
+    assert outcomes_of(output) == {"skipped": 1}
     assert NOT_RUN in output
     assert f"  {SIGNS_IN}" in output.splitlines()
     assert "::warning" not in output
@@ -147,7 +177,7 @@ def test_run_without_a_marked_test_names_nothing_as_not_run() -> None:
     status, output = run_pytest(SEES_NO_TOKEN)
 
     assert status == 0
-    assert counts_of(output) == "1 passed"
+    assert outcomes_of(output) == {"passed": 1}
     assert "NOT RUN" not in output
 
 
@@ -155,7 +185,7 @@ def test_marked_test_that_was_not_selected_is_not_named_as_not_run() -> None:
     status, output = run_pytest(THIS_FILE, "-k", "sees_no_modal_token")
 
     assert status == 0
-    assert counts_of(output).startswith("1 passed, ")
+    assert outcomes_of(output) == {"passed": 1}
     assert "NOT RUN" not in output
 
 
@@ -167,7 +197,7 @@ def test_modal_token_of_the_environment_is_hidden_from_a_test_without_the_marker
     )
 
     assert status == 0
-    assert counts_of(output) == "1 passed"
+    assert outcomes_of(output) == {"passed": 1}
 
 
 @pytest.mark.parametrize(
@@ -188,7 +218,7 @@ def test_modal_test_that_takes_too_long_is_stopped_and_its_fixtures_still_clean_
     )
 
     assert status == 1
-    assert counts_of(output) in ("1 failed", "1 error")
+    assert outcomes_of(output) in ({"failed": 1}, {"error": 1})
     assert (
         f"The {part} of this test that needs Modal took longer than 1 seconds "
         "and was stopped."
@@ -210,7 +240,7 @@ def test_modal_test_that_ends_in_time_passes_under_its_limit(tmp_path: Path) -> 
     )
 
     assert status == 0
-    assert counts_of(output).startswith("2 passed")
+    assert outcomes_of(output) == {"passed": 2}
     assert not left_behind.exists()
 
 
@@ -241,7 +271,7 @@ def test_registers_of_a_modal_test_are_its_own_and_are_gone_after_it_although_it
     )
 
     assert status == 1
-    assert counts_of(output) == "1 failed"
+    assert outcomes_of(output) == {"failed": 1}
     jobs, storages = (tmp_path / "told").read_text().splitlines()
     assert jobs != storages
     assert jobs.startswith(TEST_NAME) and jobs.endswith("-jobs")
