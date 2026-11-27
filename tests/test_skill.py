@@ -56,6 +56,7 @@ COMMANDS_THAT_ARE_NO_STEP = {
     "deploy",
 }
 WORK_OF_THE_WORKSTATION = ["started", "down"]
+WORK_ON_THE_SCENE = ["look", "run_python"]
 RESERVED_BY_CLAUDE = ("anthropic", "claude")
 MAX_NAME_CHARACTERS = 64
 MAX_DESCRIPTION_CHARACTERS = 1024
@@ -79,6 +80,8 @@ SAMPLES = {
     "path": "tool",
     "dollars": "2.5",
     "file": "scene.blend",
+    "mode": "render",
+    "code": "result={}",
 }
 STARTED = {
     "workstation": "ws-3f9a1c0b",
@@ -221,7 +224,7 @@ def finished_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     looked = Look(image=jpeg(), path=tmp_path / "latest.jpg", seconds=0.1)
     monkeypatch.setenv(STORAGE_VARIABLE, str(tmp_path / "storage"))
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    monkeypatch.setattr(mcp_server, "look_at_blender", lambda mode, blender: looked)
+    monkeypatch.setattr(operations, "look_at_blender", lambda mode, blender: looked)
     monkeypatch.setattr(LiveBlender, "run", lambda blender, code: {})
     monkeypatch.setattr(operations, "save_snapshot", lambda *_, **__: MANIFEST)
     monkeypatch.setattr(LocalBackend, "check", lambda backend, job: None)
@@ -297,7 +300,7 @@ def test_command_of_a_step_does_the_work_of_its_tool(
         return work
 
     monkeypatch.setenv(STORAGE_VARIABLE, str(tmp_path))
-    for name in OPERATIONS:
+    for name in [*OPERATIONS, *WORK_ON_THE_SCENE]:
         monkeypatch.setattr(operations, name, recording(name))
     for name in WORK_OF_THE_WORKSTATION:
         monkeypatch.setattr(workstation, name, recording(name, WorkstationError))
@@ -310,7 +313,9 @@ def test_command_of_a_step_does_the_work_of_its_tool(
         assert cli.main(arguments_of(step.command)) == 1
 
     assert done[0::2] == done[1::2]
-    assert sorted(done[0::2]) == sorted([*OPERATIONS, *WORK_OF_THE_WORKSTATION])
+    assert sorted(done[0::2]) == sorted(
+        [*OPERATIONS, *WORK_ON_THE_SCENE, *WORK_OF_THE_WORKSTATION]
+    )
 
 
 @pytest.mark.usefixtures("finished_job")

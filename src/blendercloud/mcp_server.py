@@ -12,13 +12,7 @@ from mcp.types import Tool, ToolAnnotations
 
 from blendercloud import operations, workstation_tools
 from blendercloud.backends.backend_choice import backend_for
-from blendercloud.core.live_blender import (
-    NOTHING_LISTENS,
-    BlenderError,
-    BlenderUnreachableError,
-)
 from blendercloud.core.look import Mode
-from blendercloud.core.look import look as look_at_blender
 from blendercloud.core.snapshot import PreflightError
 from blendercloud.core.storage_setting import chosen_storage
 from blendercloud.operations import (
@@ -26,9 +20,7 @@ from blendercloud.operations import (
     DEFAULT_PREVIEW_SIZE,
     MAX_WAIT_SECONDS,
     PREVIEW_SIZES,
-    OperationError,
 )
-from blendercloud.workstation_blender import NO_WORKSTATION, chosen_blender
 
 LOOK_DESCRIPTION = (
     "Image of the scene that is open in Blender. Changes nothing in the scene.\n"
@@ -141,27 +133,16 @@ def on_a_thread[**P, T](work: Callable[P, T]) -> Callable[P, Awaitable[T]]:
     return tool
 
 
-def with_a_way_to_a_blender[**P, T](work: Callable[P, T]) -> Callable[P, T]:
-    @functools.wraps(work)
-    def tool(*arguments: P.args, **options: P.kwargs) -> T:
-        try:
-            return work(*arguments, **options)
-        except BlenderUnreachableError as error:
-            told = str(error)
-            if told.startswith(NOTHING_LISTENS):
-                raise OperationError(told + NO_BLENDER_ON_THIS_MACHINE) from error
-            if told.startswith(NO_WORKSTATION):
-                raise OperationError(told + NO_WORKSTATION_ANY_MORE) from error
-            raise
-
-    return tool
+with_a_way_to_a_blender = operations.naming_a_way_to_a_blender(
+    NO_BLENDER_ON_THIS_MACHINE, NO_WORKSTATION_ANY_MORE
+)
 
 
 @server.tool(description=LOOK_DESCRIPTION, annotations=READS)
 @on_a_thread
 @with_a_way_to_a_blender
 def look(mode: Mode) -> Image:
-    return Image(data=look_at_blender(mode, chosen_blender()).image, format="jpeg")
+    return Image(data=operations.look(mode).image, format="jpeg")
 
 
 @server.tool(
@@ -170,11 +151,7 @@ def look(mode: Mode) -> Image:
 @on_a_thread
 @with_a_way_to_a_blender
 def run_python(code: str) -> dict[str, Any]:
-    try:
-        return {"result": chosen_blender().run(code)}
-    except BlenderError as error:
-        traceback = "\n".join(getattr(error, "__notes__", [])).strip()
-        raise OperationError(traceback or str(error)) from error
+    return operations.run_python(code)
 
 
 @server.tool(

@@ -1,6 +1,7 @@
+import functools
 import io
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
@@ -21,7 +22,14 @@ from blendercloud.core.job import (
     spec_key,
     video_key,
 )
-from blendercloud.core.live_blender import LiveBlender
+from blendercloud.core.live_blender import (
+    NOTHING_LISTENS,
+    BlenderError,
+    BlenderUnreachableError,
+    LiveBlender,
+)
+from blendercloud.core.look import Look, Mode
+from blendercloud.core.look import look as look_at_blender
 from blendercloud.core.modal_storage import NoAnswerError
 from blendercloud.core.snapshot import (
     Manifest,
@@ -30,7 +38,11 @@ from blendercloud.core.snapshot import (
     save_snapshot,
 )
 from blendercloud.core.storage import InvalidKeyError, ObjectNotFoundError, Storage
-from blendercloud.workstation_blender import WorkstationBlender, chosen_blender
+from blendercloud.workstation_blender import (
+    NO_WORKSTATION,
+    WorkstationBlender,
+    chosen_blender,
+)
 
 DEFAULT_LINK_LIFETIME = timedelta(hours=1)
 PREVIEW_SIZES = range(512, 1025)
@@ -53,6 +65,39 @@ class Preview:
     image: bytes
     width: int
     height: int
+
+
+def naming_a_way_to_a_blender[**P, T](
+    no_blender: str, no_workstation: str
+) -> Callable[[Callable[P, T]], Callable[P, T]]:
+    def naming(work: Callable[P, T]) -> Callable[P, T]:
+        @functools.wraps(work)
+        def named(*arguments: P.args, **options: P.kwargs) -> T:
+            try:
+                return work(*arguments, **options)
+            except BlenderUnreachableError as error:
+                told = str(error)
+                if told.startswith(NOTHING_LISTENS):
+                    raise OperationError(told + no_blender) from error
+                if told.startswith(NO_WORKSTATION):
+                    raise OperationError(told + no_workstation) from error
+                raise
+
+        return named
+
+    return naming
+
+
+def look(mode: Mode) -> Look:
+    return look_at_blender(mode, chosen_blender())
+
+
+def run_python(code: str) -> dict[str, Any]:
+    try:
+        return {"result": chosen_blender().run(code)}
+    except BlenderError as error:
+        traceback = "\n".join(getattr(error, "__notes__", [])).strip()
+        raise OperationError(traceback or str(error)) from error
 
 
 def snapshot(

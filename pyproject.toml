@@ -1,7 +1,7 @@
 [project]
 name = "blendercloud"
 version = "0.1.0"
-description = "Render Blender scenes on cloud GPUs, driven from an AI client"
+description = "Render Blender scenes into videos on Modal, driven from an AI client"
 readme = "README.md"
 requires-python = "==3.13.*"
 dependencies = [
