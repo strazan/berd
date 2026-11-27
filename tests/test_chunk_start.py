@@ -7,6 +7,7 @@ from blendercloud.backends.chunk_start import (
     DEFAULT_START_MINUTES,
     LOOK_SECONDS,
     StartWatch,
+    container_of,
     mark_started,
     never_started,
     started_chunks,
@@ -60,6 +61,27 @@ def test_chunks_that_were_marked_as_started_are_the_started_chunks_of_their_job(
 
     assert set(started_chunks(storage, "job-a")) == {FIRST, Chunk(9993, 10000)}
     assert set(started_chunks(storage, "job-b")) == {SECOND}
+
+
+def test_worker_that_marks_its_start_says_which_container_it_is(
+    storage: LocalFolderStorage,
+) -> None:
+    mark_started(storage, "job-a", FIRST, "ta-1")
+    mark_started(storage, "job-a", SECOND, "ta-2")
+    mark_started(storage, "job-a", FIRST, "ta-3")
+
+    assert container_of(storage, "job-a", FIRST) == "ta-3"
+    assert container_of(storage, "job-a", SECOND) == "ta-2"
+    assert set(started_chunks(storage, "job-a")) == {FIRST, SECOND}
+
+
+def test_chunk_has_no_container_when_it_is_not_started_or_its_worker_did_not_say(
+    storage: LocalFolderStorage,
+) -> None:
+    mark_started(storage, "job-a", FIRST)
+
+    assert container_of(storage, "job-a", FIRST) is None
+    assert container_of(storage, "job-a", SECOND) is None
 
 
 def test_started_chunk_is_told_with_the_seconds_since_its_worker_wrote_so(
