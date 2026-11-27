@@ -148,6 +148,18 @@ ON_CUDA = """\
                             |                      Hardware Ray-Tracing: Off
 """
 NO_DEVICE_REPORTED = "00:02.811  cycles           | Total render time: 2.46766\n"
+DRAWN_BY_THE_CARD = """\
+00:08.680  render           | Saved: '/tmp/frames/1.png'
+blendercloud-device {"type": "OPENGL", "name": "NVIDIA RTX PRO 6000 Blackwell Server Edition/PCIe/SSE2"}
+"""
+DRAWN_IN_SOFTWARE = """\
+00:16.412  render           | Saved: '/tmp/frames/1.png'
+blendercloud-device {"type": "CPU", "name": "llvmpipe (LLVM 19.1.7, 256 bits)"}
+"""
+CARD_THAT_DRAWS = Device(
+    "OPENGL", "NVIDIA RTX PRO 6000 Blackwell Server Edition/PCIe/SSE2"
+)
+SOFTWARE_THAT_DRAWS = Device("CPU", "llvmpipe (LLVM 19.1.7, 256 bits)")
 MODAL_GPU = Device("OPTIX", "NVIDIA RTX PRO 6000 Blackwell Server Edition")
 METAL_GPU = Device("METAL", "Apple M5 Max (GPU - 32 cores)")
 RENDERS_ON_THE_GPU_AND_THEN_ON_THE_CPU = f"""#!{sys.executable}
@@ -156,6 +168,16 @@ import json
 for frame, log in enumerate({[MAC_ON_METAL, MAC_ON_THE_CPU]!r}, start=1):
     print(log, end="")
     rendered = {{"frame": frame, "path": f"{{frame}}.png", "scene_device": "GPU"}}
+    print("blendercloud-frame " + json.dumps(rendered), flush=True)
+"""
+
+
+DRAWS_WITH_THE_CARD_AND_THEN_IN_SOFTWARE = f"""#!{sys.executable}
+import json
+
+for frame, log in enumerate({[DRAWN_BY_THE_CARD, DRAWN_IN_SOFTWARE]!r}, start=1):
+    print(log, end="")
+    rendered = {{"frame": frame, "path": f"{{frame}}.png", "scene_device": None}}
     print("blendercloud-frame " + json.dumps(rendered), flush=True)
 """
 
@@ -737,7 +759,7 @@ def test_record_is_stored_once_and_before_the_first_frame(
     assert stored == [record, *(frame_key(JOB_ID, frame) for frame in (1, 2, 3))]
 
 
-def test_chunk_whose_blender_reports_no_cycles_device_gets_no_record(
+def test_chunk_whose_blender_reports_no_device_gets_no_record(
     storage: Storage, stand_in_that_prints: Callable[..., Path]
 ) -> None:
     other_engine = stand_in_that_prints("Fra:1 Mem:9.63M | Rendering\n", None)
@@ -745,6 +767,41 @@ def test_chunk_whose_blender_reports_no_cycles_device_gets_no_record(
     assert render_chunk(storage, JOB_ID, Chunk(1, 2), blender=other_engine) == [1, 2]
 
     assert keys(storage.list(devices_prefix(JOB_ID))) == []
+
+
+@pytest.mark.parametrize(
+    ("log", "drawn_by"),
+    [
+        (DRAWN_BY_THE_CARD, CARD_THAT_DRAWS),
+        (DRAWN_IN_SOFTWARE, SOFTWARE_THAT_DRAWS),
+    ],
+    ids=["by-the-card-of-a-gpu-worker", "in-software-on-the-cpu"],
+)
+def test_record_names_what_blender_drew_the_frames_of_another_engine_with(
+    storage: Storage,
+    stand_in_that_prints: Callable[..., Path],
+    log: str,
+    drawn_by: Device,
+) -> None:
+    draws = stand_in_that_prints(log, None)
+
+    render_chunk(storage, JOB_ID, Chunk(1, 4), blender=draws)
+
+    assert device_records(storage) == [RenderedOn(1, 4, None, [drawn_by], None)]
+
+
+def test_each_drawn_frame_is_reported_with_what_drew_it(tmp_path: Path) -> None:
+    stand_in = tmp_path / "blender"
+    stand_in.write_text(DRAWS_WITH_THE_CARD_AND_THEN_IN_SOFTWARE)
+    stand_in.chmod(0o755)
+    reported = []
+
+    run_blender([str(stand_in)], lambda *frame: reported.append(frame))
+
+    assert reported == [
+        (1, Path("1.png"), None, [CARD_THAT_DRAWS]),
+        (2, Path("2.png"), None, [SOFTWARE_THAT_DRAWS]),
+    ]
 
 
 def test_each_frame_is_reported_with_the_devices_of_its_own_render(
@@ -839,6 +896,30 @@ def test_job_with_a_gpu_stores_the_frames_of_another_engine_than_cycles(
 
     assert rendered == [1, 2]
     assert keys(storage.list(devices_prefix(JOB_ID))) == []
+
+
+@pytest.mark.parametrize(
+    ("log", "drawn_by"),
+    [
+        (DRAWN_BY_THE_CARD, CARD_THAT_DRAWS),
+        (DRAWN_IN_SOFTWARE, SOFTWARE_THAT_DRAWS),
+    ],
+    ids=["by-the-card-of-a-gpu-worker", "in-software-on-the-cpu"],
+)
+def test_job_with_a_gpu_stores_the_frames_blender_drew_and_records_what_drew_them(
+    storage: Storage,
+    stand_in_that_prints: Callable[..., Path],
+    log: str,
+    drawn_by: Device,
+) -> None:
+    draws = stand_in_that_prints(log, None)
+
+    rendered = render_chunk(
+        storage, JOB_ID, Chunk(1, 2), blender=draws, gpu_backend="OPTIX"
+    )
+
+    assert rendered == [1, 2]
+    assert device_records(storage) == [RenderedOn(1, 2, None, [drawn_by], None)]
 
 
 def test_job_with_a_gpu_stops_at_the_first_frame_that_optix_did_not_render(

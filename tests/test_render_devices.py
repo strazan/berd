@@ -19,6 +19,7 @@ from blendercloud.core.job import (
     rendered_on,
     spec_key,
 )
+from blendercloud.core.job import Device as RecordedDevice
 from blendercloud.core.local_storage import LocalFolderStorage
 from blendercloud.core.storage import Storage
 from blendercloud.worker.render_chunk import RenderError, render_chunk, scene_key
@@ -44,12 +45,45 @@ OPTIX_SWITCHED_OFF = {
     "compute_device_type": "OPTIX",
     "devices": [[*OPTIX_GPU, False], [*SECOND_OPTIX_GPU, False]],
 }
-SET_WORKBENCH = """
+SET_THE_ENGINE = """
 import sys
 
 import bpy
 
-bpy.context.scene.render.engine = "BLENDER_WORKBENCH"
+*_, engine, path = sys.argv
+bpy.context.scene.render.engine = engine
+bpy.ops.wm.save_as_mainfile(filepath=path)
+"""
+DRAWN_WITH = "drawn-with "
+SAY_WHAT_DRAWS_A_FRAME = f"""
+import json
+
+import bpy
+from gpu import platform
+
+bpy.ops.render.render()
+drawn_with = [
+    platform.device_type_get(),
+    platform.backend_type_get(),
+    platform.renderer_get(),
+]
+print("{DRAWN_WITH}" + json.dumps(drawn_with), flush=True)
+"""
+COMPOSITE_ON_THE_GPU = """
+import sys
+
+import bpy
+
+scene = bpy.context.scene
+tree = bpy.data.node_groups.new("composite", "CompositorNodeTree")
+tree.interface.new_socket("Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+layers = tree.nodes.new("CompositorNodeRLayers")
+blur = tree.nodes.new("CompositorNodeBlur")
+output = tree.nodes.new("NodeGroupOutput")
+tree.links.new(layers.outputs["Image"], blur.inputs["Image"])
+tree.links.new(blur.outputs["Image"], output.inputs["Image"])
+scene.compositing_node_group = tree
+scene.render.compositor_device = "GPU"
 bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
 """
 LIST_THE_GPUS_AND_SAVE = """
@@ -151,6 +185,62 @@ def storage(tmp_path: Path, gpu_scene_file: Path, blender_version: str) -> Stora
     )
     storage.put(spec_key(JOB_ID), spec.to_json().encode())
     return storage
+
+
+def changed_by(
+    blender: Path, scene: Path, script: str, changed: Path, *arguments: str
+) -> Path:
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            scene,
+            "--python-exit-code",
+            "1",
+            "--python-expr",
+            script,
+            "--",
+            *arguments,
+            changed,
+        ],
+        check=True,
+        capture_output=True,
+        timeout=BLENDER_TIMEOUT_SECONDS,
+    )
+    return changed
+
+
+@pytest.fixture(scope="module")
+def workbench_scene(
+    blender: Path, scene_file: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    drawn = tmp_path_factory.mktemp("workbench") / "scene.blend"
+    return changed_by(blender, scene_file, SET_THE_ENGINE, drawn, "BLENDER_WORKBENCH")
+
+
+@pytest.fixture(scope="module")
+def draws_here(blender: Path, workbench_scene: Path) -> RecordedDevice:
+    """What the Blender of this machine says it drew a frame with, asked by itself."""
+    cannot_draw = why_it_cannot_draw(blender)
+    if cannot_draw:
+        pytest.skip(f"Blender cannot draw a frame here: {cannot_draw}")
+    said = subprocess.run(
+        [
+            blender,
+            "--background",
+            workbench_scene,
+            "--python-exit-code",
+            "1",
+            "--python-expr",
+            SAY_WHAT_DRAWS_A_FRAME,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=BLENDER_TIMEOUT_SECONDS,
+    ).stdout
+    kind, backend, name = json.loads(said.partition(DRAWN_WITH)[2].splitlines()[0])
+    return RecordedDevice("CPU" if kind == "SOFTWARE" else backend, name)
 
 
 def device_records(storage: Storage) -> list[RenderedOn]:
@@ -457,33 +547,12 @@ def test_scene_on_the_cpu_stays_on_the_cpu_in_a_job_without_a_gpu(
 
 def test_scene_of_another_engine_than_cycles_is_asked_for_no_device_by_a_job_with_a_gpu(
     storage: Storage,
-    blender: Path,
-    scene_file: Path,
-    tmp_path: Path,
+    workbench_scene: Path,
+    draws_here: RecordedDevice,
     machine: Callable[..., Machine],
     new_preferences: Preferences,
 ) -> None:
-    cannot_draw = why_it_cannot_draw(blender)
-    if cannot_draw:
-        pytest.skip(
-            f"Workbench draws its frames, and Blender cannot here: {cannot_draw}"
-        )
-    drawn = tmp_path / "workbench.blend"
-    subprocess.run(
-        [
-            blender,
-            "--background",
-            scene_file,
-            "--python-expr",
-            SET_WORKBENCH,
-            "--",
-            drawn,
-        ],
-        check=True,
-        capture_output=True,
-        timeout=BLENDER_TIMEOUT_SECONDS,
-    )
-    storage.put_file(scene_key(SNAPSHOT_ID), drawn)
+    storage.put_file(scene_key(SNAPSHOT_ID), workbench_scene)
     without_optix = machine(preferences=new_preferences)
 
     rendered = render_chunk(
@@ -492,7 +561,47 @@ def test_scene_of_another_engine_than_cycles_is_asked_for_no_device_by_a_job_wit
 
     assert rendered == [1]
     assert without_optix.given_to_cycles() == [{**new_preferences, "asked_for": []}]
-    assert device_records(storage) == []
+    assert device_records(storage) == [RenderedOn(1, 1, None, [draws_here], None)]
+
+
+@pytest.mark.parametrize("engine", ["BLENDER_EEVEE", "BLENDER_WORKBENCH"])
+def test_record_of_a_scene_that_blender_draws_names_what_this_machine_draws_with(
+    storage: Storage,
+    blender: Path,
+    scene_file: Path,
+    tmp_path: Path,
+    draws_here: RecordedDevice,
+    engine: str,
+) -> None:
+    drawn = changed_by(
+        blender, scene_file, SET_THE_ENGINE, tmp_path / "s.blend", engine
+    )
+    storage.put_file(scene_key(SNAPSHOT_ID), drawn)
+
+    assert render_chunk(storage, JOB_ID, Chunk(1, 2), blender=blender) == [1, 2]
+
+    assert draws_here.name
+    assert device_records(storage) == [RenderedOn(1, 2, None, [draws_here], None)]
+
+
+def test_record_of_a_cycles_scene_leaves_out_what_drew_its_compositing(
+    storage: Storage,
+    blender: Path,
+    scene_file: Path,
+    tmp_path: Path,
+    draws_here: RecordedDevice,
+) -> None:
+    composited = changed_by(
+        blender, scene_file, COMPOSITE_ON_THE_GPU, tmp_path / "composited.blend"
+    )
+    storage.put_file(scene_key(SNAPSHOT_ID), composited)
+
+    assert render_chunk(storage, JOB_ID, Chunk(1, 1), blender=blender) == [1]
+
+    (record,) = device_records(storage)
+    (device,) = record.devices
+    assert (device.type, device != draws_here) == ("CPU", True)
+    assert record == RenderedOn(1, 1, "CPU", [device], None)
 
 
 @pytest.fixture

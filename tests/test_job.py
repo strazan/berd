@@ -64,7 +64,7 @@ def add_frames(files: dict[str, bytes], frames: Iterable[int]) -> None:
 
 
 def add_device_record(
-    files: dict[str, bytes], chunk: Chunk, scene_device: str, *devices: Device
+    files: dict[str, bytes], chunk: Chunk, scene_device: str | None, *devices: Device
 ) -> None:
     record = device_record(scene_device, devices)
     files[device_record_key(JOB_ID, chunk, record)] = record
@@ -581,6 +581,23 @@ def test_device_record_has_no_note_when_the_scene_got_the_device_it_is_set_to(
     scene_device: str, devices: list[Device]
 ) -> None:
     assert json.loads(device_record(scene_device, devices))["note"] is None
+
+
+@pytest.mark.parametrize(
+    "drawn_by",
+    [
+        Device("OPENGL", "NVIDIA RTX PRO 6000 Blackwell Server Edition/PCIe/SSE2"),
+        Device("CPU", "llvmpipe (LLVM 19.1.7, 256 bits)"),
+    ],
+)
+def test_device_record_of_a_scene_without_a_device_setting_names_what_drew_it(
+    drawn_by: Device,
+) -> None:
+    assert json.loads(device_record(None, [drawn_by])) == {
+        "scene_device": None,
+        "devices": [{"type": drawn_by.type, "name": drawn_by.name}],
+        "note": None,
+    }
 
 
 @pytest.mark.parametrize("devices", [[OPTIX], [OPTIX, CPU]])
