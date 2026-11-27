@@ -58,8 +58,9 @@ def asking_modal() -> Iterator[None]:
     try:
         yield
     except AuthError as error:
+        reason = str(error).rstrip(".")
         raise ModalStorageError(
-            f"Modal did not accept the request: {error} A storage in a Modal Volume "
+            f"Modal did not accept the request: {reason}. A storage in a Modal Volume "
             "needs a token of Modal: set MODAL_TOKEN_ID and MODAL_TOKEN_SECRET, "
             "or run `modal token new`."
         ) from error

@@ -238,6 +238,29 @@ def test_without_a_token_each_operation_and_a_command_say_how_to_give_one(
 
 
 @pytest.mark.modal
+def test_token_that_modal_does_not_know_is_told_in_one_line(tmp_path: Path) -> None:
+    completed = subprocess.run(
+        [sys.executable, "-c", WITHOUT_A_TOKEN, tmp_path / "source.bin"],
+        env={
+            **os.environ,
+            "HOME": str(tmp_path),
+            "MODAL_TOKEN_ID": "ak-0000000000000000000000",
+            "MODAL_TOKEN_SECRET": "as-0000000000000000000000",
+        },
+        capture_output=True,
+        text=True,
+        timeout=WAIT_SECONDS,
+    )
+
+    assert completed.stderr == (
+        "bcloud status: Modal did not accept the request: Token not found. "
+        "A storage in a Modal Volume needs a token of Modal: set MODAL_TOKEN_ID and "
+        "MODAL_TOKEN_SECRET, or run `modal token new`.\n"
+    )
+    assert completed.returncode == 1
+
+
+@pytest.mark.modal
 def test_volume_and_dict_are_made_by_the_first_write_that_needs_them(
     modal_volume_storage: ModalVolumeStorage, tmp_path: Path
 ) -> None:
