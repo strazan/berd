@@ -1,7 +1,7 @@
 import argparse
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, get_protocol_members
@@ -61,7 +61,7 @@ from blendercloud.core.job import (
 from blendercloud.core.local_storage import STAGING_DIRECTORY, LocalFolderStorage
 from blendercloud.core.modal_storage import ModalVolumeStorage
 from blendercloud.core.snapshot import scene_key
-from blendercloud.core.storage import ObjectNotFoundError, Storage
+from blendercloud.core.storage import ObjectNotFoundError, Storage, StoredObject
 
 SNAPSHOT_ID = "launch-20261127"
 PINNED_BLENDER_VERSION = pinned_version()
@@ -254,6 +254,28 @@ class NeverStores(LocalFolderStorage):
         if key.endswith(self.never_stored):
             self.stores_after_all.wait(HANG_SECONDS)
         super().create(key, data)
+
+
+class RecordsRequests(LocalFolderStorage):
+    def __init__(self, root: Path, asked: list[str]) -> None:
+        super().__init__(root)
+        self.asked = asked
+
+    def list(self, prefix: str = "") -> Sequence[StoredObject]:
+        self.asked.append(f"list {prefix}")
+        return super().list(prefix)
+
+    def get(self, key: str) -> bytes:
+        self.asked.append(f"get {key}")
+        return super().get(key)
+
+    def create(self, key: str, data: bytes) -> None:
+        self.asked.append(f"create {key}")
+        super().create(key, data)
+
+    def put(self, key: str, data: bytes) -> None:
+        self.asked.append(f"put {key}")
+        super().put(key, data)
 
 
 class RefusesTheCallId(LocalFolderStorage):
@@ -1042,6 +1064,99 @@ def test_cancel_whose_stop_modal_never_answers_says_so_in_time_and_stops_the_cal
 
     assert on_modal.cancelled == [CALL_ID]
     assert closed_key(job_id) in keys_of(storage, job_id)
+
+
+@pytest.fixture
+def asked(on_modal: ModalStandIn) -> list[str]:
+    return on_modal.cancelled
+
+
+@pytest.fixture
+def requests(tmp_path: Path, asked: list[str]) -> RecordsRequests:
+    return RecordsRequests(tmp_path / "storage", asked)
+
+
+def test_cancel_of_a_job_that_renders_asks_the_storage_five_times_and_modal_once(
+    requests: RecordsRequests, on_modal: ModalStandIn, asked: list[str]
+) -> None:
+    backend = on_modal.backend(requests)
+    job_id = backend.submit(job())
+    asked.clear()
+
+    backend.cancel(job_id)
+
+    assert asked == [
+        f"list jobs/{job_id}/",
+        f"create {claim_key(job_id)}",
+        f"put {cancel_key(job_id)}",
+        f"get {call_key(job_id)}",
+        CALL_ID,
+        f"put {closed_key(job_id)}",
+    ]
+
+
+def test_cancel_of_a_closed_job_asks_the_storage_twice(
+    requests: RecordsRequests, on_modal: ModalStandIn, asked: list[str]
+) -> None:
+    backend = on_modal.backend(requests)
+    job_id = backend.submit(job())
+    backend.cancel(job_id)
+    asked.clear()
+
+    backend.cancel(job_id)
+
+    assert asked == [f"list jobs/{job_id}/", f"get {claim_key(job_id)}"]
+
+
+def test_cancel_again_after_a_stop_that_modal_refused_asks_the_storage_four_times_and_modal_once(
+    requests: RecordsRequests, on_modal: ModalStandIn, asked: list[str]
+) -> None:
+    backend = on_modal.backend(requests)
+    job_id = backend.submit(job())
+    on_modal.refuses = ConnectionError("Could not connect to the Modal server.")
+    with pytest.raises(ModalBackendError):
+        backend.cancel(job_id)
+    on_modal.refuses = None
+    asked.clear()
+
+    backend.cancel(job_id)
+
+    assert asked == [
+        f"list jobs/{job_id}/",
+        f"get {claim_key(job_id)}",
+        f"get {call_key(job_id)}",
+        CALL_ID,
+        f"put {closed_key(job_id)}",
+    ]
+
+
+def test_cancel_of_a_job_that_has_its_result_asks_the_storage_twice(
+    requests: RecordsRequests, on_modal: ModalStandIn, asked: list[str]
+) -> None:
+    backend = on_modal.backend(requests)
+    job_id = backend.submit(job())
+    claim(requests, job_id, RESULT)
+    asked.clear()
+
+    backend.cancel(job_id)
+
+    assert asked == [f"list jobs/{job_id}/", f"get {claim_key(job_id)}"]
+
+
+def test_cancel_of_a_job_whose_call_is_not_written_yet_looks_for_it_after_the_mark(
+    requests: RecordsRequests, on_modal: ModalStandIn, asked: list[str]
+) -> None:
+    job_id = open_job(requests, job())
+    asked.clear()
+
+    on_modal.backend(requests).cancel(job_id)
+
+    assert asked == [
+        f"list jobs/{job_id}/",
+        f"create {claim_key(job_id)}",
+        f"put {cancel_key(job_id)}",
+        f"get {call_key(job_id)}",
+    ]
 
 
 def test_cancel_of_a_job_that_has_no_call_on_modal_only_marks_it_cancelled(
