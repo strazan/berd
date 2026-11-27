@@ -409,8 +409,10 @@ bcloud blender addon
 A local page that always shows the newest preview image, so the scene can be watched in a browser tab while the agent works on it.
 
 ```bash
-uv run python -m blendercloud.preview_page <path>
+"$(uv tool dir)/blendercloud/bin/python" -m blendercloud.preview_page <path>
 ```
+
+That is the Python of the installed `bcloud`: [the install](#installing) puts no command for the page on `PATH`. In a checkout of the repository, `uv run python -m blendercloud.preview_page <path>` starts the same page.
 
 `<path>` is the folder preview images are written to, or one image file that is replaced in place. The command prints the address of the page, `http://127.0.0.1:8765/` unless `--port` picks another port.
 
