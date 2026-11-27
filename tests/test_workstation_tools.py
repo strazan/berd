@@ -1,0 +1,420 @@
+import asyncio
+import json
+import threading
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import pytest
+from mcp.server.fastmcp.exceptions import ToolError
+from modal.exception import AuthError, InvalidError
+
+from blendercloud import (
+    mcp_server,
+    workstation,
+    workstation_blender,
+    workstation_tools,
+)
+from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
+from blendercloud.core.storage_setting import STORAGE_VARIABLE
+from blendercloud.operations import OperationError
+from blendercloud.workstation import (
+    APP_NAME,
+    WORKSTATION_VARIABLE,
+    WorkstationError,
+    default_name,
+)
+from blendercloud.workstation_blender import (
+    WorkstationBlender,
+    chosen_blender,
+    use_workstation,
+)
+
+NO_WAIT = 0.05
+LONG = 20.0
+
+
+@dataclass
+class Modal:
+    ups: list[tuple[str, str | None]] = field(default_factory=list)
+    downs: list[str] = field(default_factory=list)
+    scenes: list[tuple[str, Path]] = field(default_factory=list)
+    running: set[str] = field(default_factory=set)
+    may_start: threading.Event = field(default_factory=threading.Event)
+    refuses: Exception | None = None
+
+    def up(self, name: str, volume: str | None = None) -> dict[str, Any]:
+        self.ups.append((name, volume))
+        assert self.may_start.wait(LONG)
+        if self.refuses is not None:
+            raise self.refuses
+        self.running.add(name)
+        return {
+            "workstation": name,
+            "state": "running",
+            "viewer": "https://viewer",
+            "watch": "https://watch",
+            "dollars_per_hour": 0.38,
+            "stop": f"bcloud down --name {name}",
+        }
+
+    def down(self, name: str) -> dict[str, Any]:
+        self.downs.append(name)
+        state = "stopped" if name in self.running else "not running"
+        self.running.discard(name)
+        return {"workstation": name, "state": state}
+
+    def open_scene(self, name: str, scene: Path) -> dict[str, Any]:
+        self.scenes.append((name, scene))
+        return {"file": f"/root/scenes/{scene.name}", "missing_files": []}
+
+
+@pytest.fixture
+def modal_here(monkeypatch: pytest.MonkeyPatch) -> Iterator[Modal]:
+    stand_in = Modal()
+    stand_in.may_start.set()
+    monkeypatch.setattr(workstation, "up", stand_in.up)
+    monkeypatch.setattr(workstation, "down", stand_in.down)
+    monkeypatch.setattr(workstation_tools, "open_scene", stand_in.open_scene)
+    monkeypatch.setenv(STORAGE_VARIABLE, "modal://scenes")
+    monkeypatch.setenv(PORT_VARIABLE, "9001")
+    monkeypatch.delenv(WORKSTATION_VARIABLE, raising=False)
+    yield stand_in
+    stand_in.may_start.set()
+    for under_way in list(workstation_tools.UNDER_WAY.starts.values()):
+        under_way.exception(LONG)
+    workstation_tools.UNDER_WAY.starts.clear()
+
+
+def answer_of(tool: str, **arguments: Any) -> dict[str, Any]:
+    (content,) = asyncio.run(mcp_server.server.call_tool(tool, arguments))
+    return json.loads(content.text)
+
+
+def test_start_starts_the_workstation_of_this_machine_and_the_tools_then_use_it(
+    modal_here: Modal,
+) -> None:
+    assert chosen_blender() == LiveBlender(port=9001)
+
+    started = workstation_tools.start()
+
+    name = default_name()
+    assert modal_here.ups == [(name, "scenes")]
+    assert chosen_blender() == WorkstationBlender(name, APP_NAME)
+    assert started == {
+        "workstation": name,
+        "state": "running",
+        "viewer": "https://viewer",
+        "watch": "https://watch",
+        "dollars_per_hour": 0.38,
+        "stop": f"the tool stop_workstation, or `bcloud down --name {name}` in a shell",
+    }
+    assert modal_here.scenes == []
+
+
+def test_start_again_finds_the_workstation_and_starts_no_second_one(
+    modal_here: Modal,
+) -> None:
+    first = workstation_tools.start()
+    use_workstation(None)
+
+    again = workstation_tools.start()
+
+    assert again == first
+    assert modal_here.running == {default_name()}
+    assert chosen_blender() == WorkstationBlender(default_name(), APP_NAME)
+
+
+def test_start_with_a_scene_opens_it_in_the_workstation(
+    modal_here: Modal, tmp_path: Path
+) -> None:
+    scene = tmp_path / "launch.blend"
+    scene.write_bytes(b"a scene")
+
+    started = workstation_tools.start(scene)
+
+    assert modal_here.scenes == [(default_name(), scene)]
+    assert started["scene"] == {
+        "file": "/root/scenes/launch.blend",
+        "missing_files": [],
+    }
+
+
+def test_start_for_a_scene_that_is_no_file_starts_nothing(
+    modal_here: Modal, tmp_path: Path
+) -> None:
+    with pytest.raises(OperationError) as failure:
+        workstation_tools.start(tmp_path / "no.blend")
+
+    assert str(failure.value) == (
+        f"{tmp_path / 'no.blend'} is not a file on this machine, so there is no "
+        "scene to open. No workstation was started."
+    )
+    assert modal_here.ups == []
+    assert chosen_blender() == LiveBlender(port=9001)
+
+
+def test_start_that_takes_long_answers_in_time_that_it_is_starting_and_what_it_costs(
+    modal_here: Modal,
+) -> None:
+    modal_here.may_start.clear()
+
+    starting = workstation_tools.start(wait=NO_WAIT)
+
+    name = default_name()
+    assert starting == {
+        "workstation": name,
+        "state": "starting",
+        "dollars_per_hour": 0.38,
+        "stop": f"the tool stop_workstation, or `bcloud down --name {name}` in a shell",
+        "next": "Call start_workstation again: the start is still under way.",
+    }
+    assert chosen_blender() == LiveBlender(port=9001)
+
+
+def test_call_during_a_start_joins_it_and_the_call_after_it_gets_the_workstation(
+    modal_here: Modal,
+) -> None:
+    modal_here.may_start.clear()
+    first = workstation_tools.start(wait=NO_WAIT)
+    second = workstation_tools.start(wait=NO_WAIT)
+    modal_here.may_start.set()
+
+    third = workstation_tools.start(wait=LONG)
+
+    assert (first["state"], second["state"], third["state"]) == (
+        "starting",
+        "starting",
+        "running",
+    )
+    assert len(modal_here.ups) == 1
+    assert workstation_tools.UNDER_WAY.starts == {}
+    assert chosen_blender() == WorkstationBlender(default_name(), APP_NAME)
+
+
+@pytest.mark.parametrize(
+    ("refusal", "said"),
+    [
+        (
+            WorkstationError("Blender did not open its window in workstation bert."),
+            "Blender did not open its window in workstation bert.",
+        ),
+        (
+            InvalidError("Invalid Sandbox name.\n\nNames cannot be App ids."),
+            "Invalid Sandbox name. Names cannot be App ids.",
+        ),
+        (OSError("the name cannot be kept"), "the name cannot be kept"),
+    ],
+)
+def test_start_that_fails_says_why_on_one_line_and_the_next_call_tries_again(
+    modal_here: Modal, refusal: Exception, said: str
+) -> None:
+    modal_here.refuses = refusal
+
+    with pytest.raises(OperationError) as failure:
+        workstation_tools.start()
+
+    assert str(failure.value) == said
+    assert chosen_blender() == LiveBlender(port=9001)
+    modal_here.refuses = None
+    assert workstation_tools.start()["state"] == "running"
+    assert len(modal_here.ups) == 2
+
+
+def test_start_without_a_modal_token_says_how_the_tools_get_one(
+    modal_here: Modal,
+) -> None:
+    modal_here.refuses = AuthError("Token missing.\nCould not authenticate client.")
+
+    with pytest.raises(OperationError) as failure:
+        workstation_tools.start()
+
+    assert str(failure.value) == (
+        "No Modal token reaches the tools on this machine, so they cannot use a "
+        "workstation. With a token in MODAL_TOKEN_ID and MODAL_TOKEN_SECRET of a "
+        "shell, `bcloud setup --store-token` stores it where the tools find it; the "
+        "AI client then has to start the server again. Modal said: Token missing. "
+        "Could not authenticate client."
+    )
+
+
+def test_stop_stops_the_workstation_and_the_tools_use_the_blender_of_the_machine_again(
+    modal_here: Modal,
+) -> None:
+    workstation_tools.start()
+
+    stopped = workstation_tools.stop()
+
+    name = default_name()
+    assert stopped == {"workstation": name, "state": "stopped"}
+    assert modal_here.downs == [name]
+    assert modal_here.running == set()
+    assert chosen_blender() == LiveBlender(port=9001)
+
+
+def test_stop_without_a_workstation_says_that_none_runs(modal_here: Modal) -> None:
+    assert workstation_tools.stop() == {
+        "workstation": default_name(),
+        "state": "not running",
+    }
+
+
+def test_stop_during_a_start_that_ends_in_time_waits_for_it_and_stops_what_started(
+    modal_here: Modal,
+) -> None:
+    modal_here.may_start.clear()
+    workstation_tools.start(wait=NO_WAIT)
+    threading.Timer(0.2, modal_here.may_start.set).start()
+
+    stopped = workstation_tools.stop(wait=LONG)
+
+    assert stopped["state"] == "stopped"
+    assert modal_here.running == set()
+
+
+def test_stop_during_a_start_that_takes_long_stops_nothing_yet_and_says_to_call_again(
+    modal_here: Modal,
+) -> None:
+    modal_here.may_start.clear()
+    workstation_tools.start(wait=NO_WAIT)
+
+    answer = workstation_tools.stop(wait=NO_WAIT)
+
+    assert answer["state"] == "starting"
+    assert (
+        answer["next"] == "Call stop_workstation again: the start is still under way."
+    )
+    assert modal_here.downs == []
+
+
+def test_stop_after_a_start_that_failed_still_looks_for_the_workstation(
+    modal_here: Modal,
+) -> None:
+    modal_here.may_start.clear()
+    modal_here.refuses = WorkstationError("It ended.")
+    workstation_tools.start(wait=NO_WAIT)
+    modal_here.may_start.set()
+
+    assert workstation_tools.stop(wait=LONG)["state"] == "not running"
+    assert modal_here.downs == [default_name()]
+
+
+def test_tools_take_the_workstation_the_setting_names(
+    modal_here: Modal, monkeypatch: pytest.MonkeyPatch, machine_name_file: Path
+) -> None:
+    monkeypatch.setenv(WORKSTATION_VARIABLE, "of-the-setting")
+
+    started = workstation_tools.start()
+    stopped = workstation_tools.stop()
+
+    assert (started["workstation"], stopped["workstation"]) == (
+        "of-the-setting",
+        "of-the-setting",
+    )
+    assert not machine_name_file.exists()
+
+
+def test_server_that_was_given_a_workstation_keeps_it_after_a_stop(
+    modal_here: Modal,
+) -> None:
+    use_workstation("of-the-option", for_good=True)
+
+    started = workstation_tools.start()
+    stopped = workstation_tools.stop()
+
+    assert modal_here.ups == [("of-the-option", "scenes")]
+    assert started["workstation"] == stopped["workstation"] == "of-the-option"
+    assert chosen_blender() == WorkstationBlender("of-the-option", APP_NAME)
+
+
+def test_tools_of_the_server_start_and_stop_the_workstation(
+    modal_here: Modal, tmp_path: Path
+) -> None:
+    scene = tmp_path / "launch.blend"
+    scene.write_bytes(b"a scene")
+
+    started = answer_of("start_workstation", scene=str(scene))
+    again = answer_of("start_workstation")
+    stopped = answer_of("stop_workstation")
+
+    name = default_name()
+    assert started["state"] == again["state"] == "running"
+    assert started["scene"]["file"] == "/root/scenes/launch.blend"
+    assert "scene" not in again
+    assert modal_here.scenes == [(name, scene)]
+    assert stopped == {"workstation": name, "state": "stopped"}
+
+
+def test_tool_that_cannot_start_a_workstation_says_why(modal_here: Modal) -> None:
+    modal_here.refuses = WorkstationError("Workstation bert ended before it was ready.")
+
+    with pytest.raises(ToolError) as failure:
+        asyncio.run(mcp_server.server.call_tool("start_workstation", {}))
+
+    assert str(failure.value) == (
+        "Error executing tool start_workstation: Workstation bert ended before it "
+        "was ready."
+    )
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("look", {"mode": "viewport"}),
+        ("run_python", {"code": "result = {}"}),
+        ("save_snapshot", {}),
+    ],
+)
+def test_tool_without_a_blender_on_the_machine_names_the_tool_that_starts_one(
+    modal_here: Modal,
+    unused_port: int,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    arguments: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv(PORT_VARIABLE, str(unused_port))
+    monkeypatch.setenv(STORAGE_VARIABLE, str(tmp_path))
+
+    with pytest.raises(ToolError) as failure:
+        asyncio.run(mcp_server.server.call_tool(tool, arguments))
+
+    told = str(failure.value)
+    assert f"No Blender is listening on 127.0.0.1:{unused_port}." in told
+    assert told.endswith(
+        " On a machine with no Blender to open, the tool start_workstation starts "
+        "one on Modal, which costs money while it runs."
+    )
+    assert modal_here.ups == []
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [("look", {"mode": "viewport"}), ("run_python", {"code": "result = {}"})],
+)
+def test_tool_whose_workstation_has_ended_says_that_its_scene_is_gone(
+    modal_here: Modal,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    arguments: dict[str, str],
+) -> None:
+    workstation_tools.start()
+    monkeypatch.setattr(workstation_blender, "running", lambda *_: None)
+
+    with pytest.raises(ToolError) as failure:
+        asyncio.run(mcp_server.server.call_tool(tool, arguments))
+
+    assert str(failure.value) == (
+        f"Error executing tool {tool}: No workstation named {default_name()} is "
+        f"running. Start it with `bcloud up --name {default_name()}`. The tool "
+        "start_workstation starts it again, with Blender's default scene: what was "
+        "open in it is gone."
+    )
+
+
+def test_what_the_tools_say_an_hour_costs_is_the_price_of_the_size_they_start() -> None:
+    assert workstation_tools.dollars_an_hour() == 0.38
+    assert (workstation.CPU_CORES, workstation.MEMORY_MIB) == (2, 4096)
+    assert "Costs about $0.38 an hour" in mcp_server.START_WORKSTATION_DESCRIPTION
+    assert "ends after 10 idle minutes" in mcp_server.START_WORKSTATION_DESCRIPTION
