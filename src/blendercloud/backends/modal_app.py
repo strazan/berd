@@ -52,6 +52,7 @@ from blendercloud.backends.modal_expiry import (
     start_expiry_if_due,
     storages_named,
 )
+from blendercloud.backends.modal_left_aside import remove_what_workers_left_aside
 from blendercloud.backends.modal_links import WsgiApplication, serve_links
 from blendercloud.backends.modal_log import of_chunk, say
 from blendercloud.backends.modal_prices import container_second
@@ -544,6 +545,7 @@ def run_job_on_workers(
             raise JobFailedError(STOPPED_ON_MODAL) from stopped
 
     job_process.run_job(here, job_id, work)
+    remove_what_workers_left_aside(storage, job_id)
 
 
 @app.function(
