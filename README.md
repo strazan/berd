@@ -54,7 +54,7 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
    bcloud setup --store-token
    ```
 
-   It stores the token in Modal's config in the home folder, where `bcloud` in every shell and `bcloud mcp` in every AI client find it, registers the MCP server with the AI clients, and installs the skills. It ends with a line for each part and exits 0 when nothing is missing. Make this the first setup call on the machine, with the token in the two variables, and not a `bcloud setup` without it first: one run then sets up every part. [An agent with a Modal token](#an-agent-with-a-modal-token) has the details.
+   It stores the token in Modal's config in the home folder, where `bcloud` in every shell and `bcloud mcp` in every AI client find it, registers the MCP server with the AI clients, and installs the skills. On a machine with no display it downloads no Blender, because nothing there starts one: see [A machine that only uses Modal](#a-machine-that-only-uses-modal). It ends with a line for each part and exits 0 when nothing is missing. Make this the first setup call on the machine, with the token in the two variables, and not a `bcloud setup` without it first: one run then sets up every part. [An agent with a Modal token](#an-agent-with-a-modal-token) has the details.
 
 3. **Deploy the app that renders, once for a Modal workspace.**
 
@@ -141,12 +141,12 @@ It does five things, each with a command that already exists, and goes on with t
 | Part | What `bcloud setup` does | The same by hand |
 | --- | --- | --- |
 | Modal | Looks for a Modal token, and says where it found it: in the environment (`MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`) or in Modal's config (`~/.modal.toml`). It asks Modal whether it accepts the token, a request that starts nothing and costs nothing. Without a token, and with someone at a terminal, it starts Modal's own sign-in, which opens the browser and stores the token in Modal's config | `bcloud setup` in a terminal. The sign-in it starts is Modal's `modal token new`. The install puts no `modal` on `PATH`, so alone that is `"$(uv tool dir)/blendercloud/bin/modal" token new` |
-| Blender | Takes the first Blender of the pinned version among: the one `BLENDERCLOUD_BLENDER` names, the one `bcloud blender install` installed, on a Mac `Blender.app` under `/Applications` and `~/Applications`, and `blender` on `PATH`. When there is none, it [installs the pinned one](#installing-blender). A Blender of another version is passed over and said so, because a job renders with the version that saved its snapshot | `bcloud blender install` |
+| Blender | Takes the first Blender of the pinned version among: the one `BLENDERCLOUD_BLENDER` names, the one `bcloud blender install` installed, on a Mac `Blender.app` under `/Applications` and `~/Applications`, and `blender` on `PATH`. When there is none, it [installs the pinned one](#installing-blender). A Blender of another version is passed over and said so, because a job renders with the version that saved its snapshot. [A machine that only uses Modal](#a-machine-that-only-uses-modal) gets none | `bcloud blender install` |
 | Blender add-on | Puts [the add-on of `bcloud`](#the-add-on-of-bcloud) into that Blender | `bcloud blender addon` |
 | AI clients | Registers the MCP server `blendercloud`, which is `bcloud mcp`, with Cursor (`~/.cursor/mcp.json`), with Claude Desktop (`claude_desktop_config.json`), and with Claude Code through `claude mcp` when `claude` is on `PATH` | [Connecting an AI client](agent/README.md#connecting-an-ai-client) |
 | Skills | Installs [the rule and the skills](agent/README.md#installing-the-rule-and-the-skills) | `bcloud skills` |
 
-- **The check at the end** has a line for each part: `ok`, `missing`, `unchecked` or `skipped`, and for what is missing the command that fixes it. For the line `MCP server`, the command starts the server it registered, the way a client starts it, and counts its tools. `unchecked` is a token that Modal could not be asked about, for example without a network. `skipped` is a part this machine does not need: Claude Code where it is not installed, and ffmpeg and what Blender draws with, which only a render on this machine uses.
+- **The check at the end** has a line for each part: `ok`, `missing`, `unchecked` or `skipped`, and for what is missing the command that fixes it. For the line `MCP server`, the command starts the server it registered, the way a client starts it, and counts its tools. `unchecked` is a token that Modal could not be asked about, for example without a network. `skipped` is a part this machine does not need: Claude Code where it is not installed, ffmpeg and what Blender draws with, which only a render on this machine uses, and Blender on [a machine that only uses Modal](#a-machine-that-only-uses-modal).
 - **On Linux the check has one more line, `EEVEE`.** EEVEE and Workbench draw their frames with the graphics libraries of the system; Cycles does not. A Blender that starts and tells its version can still lack them: without a display it needs `libegl1`, and without it a job of such a scene on this machine fails in its first frame. Blender's default scene renders with EEVEE. So the check starts Blender in the background, with the handful of variables an AI client passes on to its server and so without a display, and has it ask for something to draw with:
 
   ```text
@@ -168,6 +168,26 @@ It does five things, each with a command that already exists, and goes on with t
 - **A second run changes nothing.** Every line then says `Unchanged` or `Found`, no file is written and no backup is made. After [an update of `bcloud`](#updating-and-which-bcloud-is-installed), the same command updates the skills, the add-on and the server entry.
 - **A server entry of `bcloud connect` is replaced.** `bcloud connect` points the entry `blendercloud` at a Blender on another machine; `bcloud setup` points it at this machine again. The backup holds the other one.
 - **Still by hand:** open Blender; start the AI client again, so that it starts the server; and in Claude Desktop, upload the skills, because it reads no folder.
+
+### A machine that only uses Modal
+
+On a cloud machine that an agent works on with a Modal token, nothing starts a Blender: the scene is open in [a workstation](#a-workstation-from-the-tools), the snapshot is made there, and the job renders on Modal. `bcloud setup` then downloads no Blender, which for Linux is 366 MB and 1.2 GB on disk.
+
+```text
+Skipped Blender: this machine has no display and renders on Modal
+...
+skipped    Blender         not installed: this machine has no display and renders on Modal. For a render on this machine: bcloud blender install
+```
+
+- **Only when all three hold:**
+  - The machine has no display: Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY`. A Mac always counts as having one, so a designer's machine gets its Blender as before.
+  - The line for Modal is `ok`, and a server that an AI client starts finds a token. That is a token in Modal's config: one Modal's sign-in stored, or one `bcloud setup --store-token` stored. A token that is only in the environment of the shell does not count, because a client that does not pass it on has a server that renders on the machine.
+  - No storage folder is set: neither `BLENDERCLOUD_STORAGE` of the shell nor the one in the `env` block of the entry `blendercloud` of Cursor, Claude Desktop or Claude Code names a folder. A `modal://` storage is no folder. A client configuration that cannot be read counts as one that may name a folder.
+- **Every other machine downloads it as before:** one with a display, one without a token, one whose token Modal refused or could not be asked about, and one that keeps its files in a folder.
+- **A Blender that is there is used.** One of the pinned version that `BLENDERCLOUD_BLENDER` names, that `bcloud blender install` installed or that is on `PATH` is found, gets the add-on and is named in the check, as on every machine.
+- **The token has to be on the machine first.** A `bcloud setup` without a token downloads Blender, because a machine without a token renders by itself. An agent that was given a token therefore runs [`bcloud setup --store-token`](#an-agent-with-a-modal-token) as its first setup, with the two variables set.
+- **To get a Blender after all:** `bcloud blender install`, then `bcloud setup` for its add-on.
+- **Without a Blender there is no line for the add-on and none for EEVEE** in the check, and the entry of the server names no Blender.
 
 ### An agent with a Modal token
 
