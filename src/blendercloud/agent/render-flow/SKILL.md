@@ -1,6 +1,6 @@
 ---
 name: render-flow
-description: Renders the scene that is open in Blender into a video with the blendercloud tools, from a snapshot of the scene to a link to the video. Use when the user asks for final frames, a final render, an animation or a video of a Blender scene, or asks about a render job, such as how far it is, how a frame of it looks, where its video is, or to stop it.
+description: Renders the scene that is open in Blender into a video with the blendercloud tools, from a snapshot of the scene to a link to the video. Use when the user asks for final frames, a final render, an animation or a video of a Blender scene, or asks about a render job, such as how far it is, how a frame of it looks, where its video is, or to stop it. Also use when a tool says that no Blender is listening on a machine where nobody can open one, such as a cloud machine, to start a Blender on Modal.
 ---
 
 # Rendering the Blender scene into a video
