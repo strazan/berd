@@ -34,6 +34,7 @@ from blendercloud.backends import modal_app
 from blendercloud.backends.modal_app import BLENDER, WORKER_PLATFORM
 from blendercloud.cli import main
 from blendercloud.core.blender_lock import pinned_blenders
+from blendercloud.core.live_blender import LiveBlender
 from blendercloud.workstation import (
     APP_NAME,
     CPU_CORES,
@@ -70,7 +71,7 @@ printf '%s\\n' "$@" > "$0.arguments"
 exit {status}
 """
 RECORDS_ITS_DISPLAY = """#!/bin/sh
-printf '%s\\n' "$DISPLAY" "$@" > "$0.arguments"
+printf '%s\\n' "$DISPLAY" "$BLENDER_MCP_PORT" "$@" > "$0.arguments"
 exit {status}
 """
 SPLASH = """
@@ -89,6 +90,23 @@ import sys
 from blendercloud.cli import main
 
 sys.exit(main(sys.argv[1:]))
+"""
+OBJECTS_AND_WINDOWS = """
+import bpy
+
+result = {
+    "objects": sorted(found.name for found in bpy.data.objects),
+    "windows": len(bpy.context.window_manager.windows),
+}
+"""
+ASK_BLENDER_IN_THE_SANDBOX = f"""
+import json
+import sys
+
+sys.path.insert(0, "/root")
+from blendercloud.core.live_blender import LiveBlender
+
+print(json.dumps(LiveBlender(port=9876).run({OBJECTS_AND_WINDOWS!r})))
 """
 SECURITY_TYPES_OF_THE_SCREEN = """
 import socket
@@ -146,8 +164,13 @@ class Started:
 Start = Callable[..., Started]
 
 
+def free_port() -> int:
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        return listener.getsockname()[1]
+
+
 @pytest.fixture
-def start(tmp_path: Path, unused_port: int) -> Iterator[Start]:
+def start(tmp_path: Path) -> Iterator[Start]:
     if sys.platform != "linux":
         pytest.skip("The start command of a workstation runs on Linux.")
     if shutil.which("Xvfb") is None:
@@ -164,7 +187,8 @@ def start(tmp_path: Path, unused_port: int) -> Iterator[Start]:
             package=str(PACKAGE),
             session=str(tmp_path / "session"),
             display=free_display(),
-            viewer_port=unused_port,
+            viewer_port=free_port(),
+            blender_port=free_port(),
         )
         lifetime, idle = timedelta(hours=3), timedelta(minutes=7)
         process = subprocess.Popen(
@@ -195,6 +219,17 @@ def test_start_command_opens_blender_with_a_window_on_a_display_of_its_own(
 
     assert started.process.poll() is None
     assert Path(f"/tmp/.X11-unix/X{started.machine.display}").exists()
+
+
+def test_blender_of_the_start_command_runs_python_it_is_sent_on_its_port(
+    start: Start, blender: Path
+) -> None:
+    started = start(blender)
+    started.wait_for_the_window()
+
+    answer = LiveBlender(port=started.machine.blender_port).run(OBJECTS_AND_WINDOWS)
+
+    assert answer == {"objects": ["Camera", "Cube", "Light"], "windows": 1}
 
 
 def test_start_command_makes_one_password_to_control_and_another_to_watch(
@@ -261,7 +296,7 @@ def test_start_command_serves_the_viewer_page_and_the_screen_on_the_viewer_port(
     ]
 
 
-def test_start_command_runs_blender_on_the_display_with_the_script_that_marks_the_window(
+def test_start_command_runs_blender_on_the_display_with_the_scripts_for_window_and_port(
     start: Start, tmp_path: Path
 ) -> None:
     blender = stand_in(tmp_path, "blender", RECORDS_ITS_DISPLAY)
@@ -270,12 +305,16 @@ def test_start_command_runs_blender_on_the_display_with_the_script_that_marks_th
     assert started.process.wait(timeout=PROGRAM_SECONDS) == 0
     assert arguments_of(blender) == [
         f":{started.machine.display}",
+        str(started.machine.blender_port),
         "--python",
         str(PACKAGE / "blender_scripts" / "announce_window.py"),
+        "--python",
+        str(PACKAGE / "blender_scripts" / "python_socket.py"),
         "--",
         started.machine.window_marker,
     ]
-    assert (PACKAGE / "blender_scripts" / "announce_window.py").is_file()
+    for script in ("announce_window.py", "python_socket.py"):
+        assert (PACKAGE / "blender_scripts" / script).is_file()
 
 
 def test_start_command_ends_when_blender_quits_with_the_status_of_blender(
@@ -304,15 +343,18 @@ def test_start_command_in_the_sandbox_uses_the_blender_and_the_package_of_the_im
 
     assert command.splitlines()[-1] == (
         f"exec {BLENDER} --python "
-        "/root/blendercloud/blender_scripts/announce_window.py -- "
+        "/root/blendercloud/blender_scripts/announce_window.py --python "
+        "/root/blendercloud/blender_scripts/python_socket.py -- "
         "/run/blendercloud/window"
     )
+    assert "export DISPLAY=:1 BLENDER_MCP_PORT=9876" in command.splitlines()
     assert Machine() == Machine(
         blender=BLENDER,
         package="/root/blendercloud",
         session="/run/blendercloud",
         display=1,
         viewer_port=6080,
+        blender_port=9876,
     )
 
 
@@ -345,19 +387,36 @@ def test_blender_without_a_window_marks_none_and_shows_no_splash(
 
 
 @pytest.mark.parametrize(
-    ("window_marked", "port_answers", "ready"),
-    [(True, True, True), (False, True, False), (True, False, False)],
+    ("window_marked", "viewer_answers", "blender_answers", "ready"),
+    [
+        (True, True, True, True),
+        (False, True, True, False),
+        (True, False, True, False),
+        (True, True, False, False),
+    ],
 )
-def test_workstation_is_ready_when_the_window_is_marked_and_the_viewer_port_answers(
-    tmp_path: Path, window_marked: bool, port_answers: bool, ready: bool
+def test_workstation_is_ready_when_the_window_is_marked_and_viewer_and_blender_answer(
+    tmp_path: Path,
+    window_marked: bool,
+    viewer_answers: bool,
+    blender_answers: bool,
+    ready: bool,
 ) -> None:
-    with socket.create_server(("127.0.0.1", 0)) as listener:
-        port = listener.getsockname()[1]
-        machine = Machine(session=str(tmp_path), viewer_port=port)
+    with (
+        socket.create_server(("127.0.0.1", 0)) as viewer,
+        socket.create_server(("127.0.0.1", 0)) as blender,
+    ):
+        machine = Machine(
+            session=str(tmp_path),
+            viewer_port=viewer.getsockname()[1],
+            blender_port=blender.getsockname()[1],
+        )
         if window_marked:
             Path(machine.window_marker).touch()
-        if not port_answers:
-            listener.close()
+        if not viewer_answers:
+            viewer.close()
+        if not blender_answers:
+            blender.close()
 
         completed = subprocess.run(
             ["bash", "-c", ready_check(machine)],
@@ -526,7 +585,7 @@ def test_up_asks_for_no_gpu_and_opens_no_port_of_the_sandbox(
     }
 
 
-def test_up_waits_until_the_window_is_marked_and_the_viewer_port_answers(
+def test_up_waits_until_the_workstation_is_ready(
     workspace: WorkspaceStandIn,
 ) -> None:
     up(ready_seconds=45)
@@ -901,6 +960,8 @@ def test_workstation_on_modal_shows_its_viewer_to_who_has_the_link_until_it_is_s
         assert answer_of(link, with_token=False) == 401
     types = workstation.output_of(sandbox, "python", "-c", SECURITY_TYPES_OF_THE_SCREEN)
     assert types.strip() == VNC_PASSWORD
+    answer = workstation.output_of(sandbox, "python", "-c", ASK_BLENDER_IN_THE_SANDBOX)
+    assert json.loads(answer) == {"objects": ["Camera", "Cube", "Light"], "windows": 1}
 
     stopped = down("bert", test_app)
 
