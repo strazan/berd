@@ -26,10 +26,11 @@ def test_modals_client_warns_of_its_own_tries_on_the_log_that_is_kept_quiet() ->
     assert grpc_utils.logger.name == LOG_OF_MODALS_CLIENT
 
 
-def test_warning_of_modals_client_about_the_rate_limit_is_not_shown_during_the_tries(
+def test_warning_of_modals_client_about_the_rate_limit_is_told_in_one_line_instead(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     refusals = [TOO_FAST]
+    told: list[str] = []
 
     def make() -> str:
         modals_client_warns()
@@ -37,12 +38,18 @@ def test_warning_of_modals_client_about_the_rate_limit_is_not_shown_during_the_t
             raise ResourceExhaustedError(refusals.pop())
         return "made"
 
-    made = trying_again_when_made_too_fast(
-        make, lambda seconds: None, lambda line: None
-    )
+    made = trying_again_when_made_too_fast(make, lambda seconds: None, told.append)
 
     assert made == "made"
     assert caplog.messages == [ANOTHER_WARNING, ANOTHER_WARNING]
+    assert told == [
+        "Modal limits how fast a workspace makes apps. Waiting until it takes this "
+        "one.",
+        f"Modal limits how fast a workspace makes apps: {TOO_FAST} Trying again in "
+        "10 seconds.",
+        "Modal limits how fast a workspace makes apps. Waiting until it takes this "
+        "one.",
+    ]
 
 
 def test_warning_of_modals_client_is_shown_again_after_the_tries(

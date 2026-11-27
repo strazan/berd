@@ -9,6 +9,9 @@ from modal.exception import ResourceExhaustedError
 RATE_LIMIT = "rate limit"
 WAITS_FOR_THE_RATE_LIMIT = (10.0, 20.0, 30.0)
 LOG_OF_MODALS_CLIENT = "modal-utils"
+MODAL_TRIES_AGAIN = (
+    "Modal limits how fast a workspace makes apps. Waiting until it takes this one."
+)
 
 
 def made_too_fast(error: ResourceExhaustedError) -> bool:
@@ -23,19 +26,26 @@ def wait_a_while(seconds: float) -> None:
     time.sleep(seconds)
 
 
-class NotOfTheRateLimit(logging.Filter):
+class ToldInOneLine(logging.Filter):
+    def __init__(self, tell: Callable[[str], object]) -> None:
+        super().__init__()
+        self.tell = tell
+
     def filter(self, record: logging.LogRecord) -> bool:
-        return RATE_LIMIT not in record.getMessage().lower()
+        if RATE_LIMIT not in record.getMessage().lower():
+            return True
+        self.tell(MODAL_TRIES_AGAIN)
+        return False
 
 
 @contextmanager
-def without_modals_warning_of_the_rate_limit() -> Iterator[None]:
-    log, others = logging.getLogger(LOG_OF_MODALS_CLIENT), NotOfTheRateLimit()
-    log.addFilter(others)
+def modals_warning_in_one_line(tell: Callable[[str], object]) -> Iterator[None]:
+    log, in_one_line = logging.getLogger(LOG_OF_MODALS_CLIENT), ToldInOneLine(tell)
+    log.addFilter(in_one_line)
     try:
         yield
     finally:
-        log.removeFilter(others)
+        log.removeFilter(in_one_line)
 
 
 def trying_again_when_made_too_fast[Answer](
@@ -44,7 +54,7 @@ def trying_again_when_made_too_fast[Answer](
     tell: Callable[[str], object] | None = None,
 ) -> Answer:
     pause, tell = pause or wait_a_while, tell or tell_on_stderr
-    with without_modals_warning_of_the_rate_limit():
+    with modals_warning_in_one_line(tell):
         for wait in WAITS_FOR_THE_RATE_LIMIT:
             try:
                 return make()
