@@ -79,6 +79,7 @@ from blendercloud.backends.modal_app import (
     rendered_chunk,
     run_job_on_workers,
     with_its_volume,
+    worker_of_a_job,
     worker_second,
 )
 from blendercloud.backends.modal_call import WATCH_SECONDS, EndWatch, call_key
@@ -491,12 +492,33 @@ def volume_is_looked_up(monkeypatch: pytest.MonkeyPatch) -> list[modal.Volume]:
     return looked_up
 
 
-def test_worker_mounts_the_folders_of_its_job_alone_and_is_handed_the_volume(
+@pytest.fixture
+def copied_inside_the_volume(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[str, str]]:
+    copied = []
+    monkeypatch.setattr(
+        ModalVolumeStorage,
+        "list",
+        lambda storage, prefix="": [
+            StoredObject(prefix + "manifest.json", 2),
+            StoredObject(prefix + "scene.blend", 5),
+        ],
+    )
+    monkeypatch.setattr(
+        ModalVolumeStorage,
+        "copy",
+        lambda storage, source, destination: copied.append((source, destination)),
+    )
+    return copied
+
+
+def test_worker_mounts_the_folder_of_its_job_alone_and_is_handed_the_volume(
     volume_is_looked_up: list[modal.Volume],
+    copied_inside_the_volume: list[tuple[str, str]],
 ) -> None:
     storage = ModalVolumeStorage("renders")
     worker = WorkerStandIn([[1, 2]])
-    snapshot = WIDE_SPEC.snapshot_id
 
     results = render_on_workers(
         storage, "job-a", None, WIDE_SPEC, [Chunk(1, 2)], tasks={"5.2.5": worker}
@@ -513,15 +535,39 @@ def test_worker_mounts_the_folders_of_its_job_alone_and_is_handed_the_volume(
             "renders",
             _VolumeMountOptions(read_only=False, sub_path="/jobs/job-a"),
         ),
-        f"/mnt/modal-volume-renders/snapshots/{snapshot}": (
-            "renders",
-            _VolumeMountOptions(read_only=True, sub_path=f"/snapshots/{snapshot}"),
-        ),
     }
     renders = volume_named("renders", create=False)
     assert worker.calls == []
     assert worker.with_those_options.calls == [(storage, "job-a", 1, 2, renders)]
     assert volume_is_looked_up == [renders]
+
+
+def test_job_process_copies_the_snapshot_into_the_job_before_a_worker_is_asked_for(
+    volume_is_looked_up: list[modal.Volume],
+    copied_inside_the_volume: list[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage = ModalVolumeStorage("renders")
+    worker = WorkerStandIn([[1, 2]])
+    copies = []
+    monkeypatch.setattr(
+        ModalVolumeStorage,
+        "copy",
+        lambda storage, source, destination: copies.append(
+            (source, destination, list(worker.asked_for))
+        ),
+    )
+    snapshot = f"snapshots/{WIDE_SPEC.snapshot_id}"
+
+    render_on_workers(
+        storage, "job-a", None, WIDE_SPEC, [Chunk(1, 2)], tasks={"5.2.5": worker}
+    )
+
+    assert copies == [
+        (f"{snapshot}/manifest.json", f"jobs/job-a/{snapshot}/manifest.json", []),
+        (f"{snapshot}/scene.blend", f"jobs/job-a/{snapshot}/scene.blend", []),
+    ]
+    assert len(worker.asked_for) == 1
 
 
 def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
@@ -530,6 +576,7 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
     monkeypatch: pytest.MonkeyPatch,
     decides_here: ModalVolumeStorage,
     volume_is_looked_up: list[modal.Volume],
+    copied_inside_the_volume: list[tuple[str, str]],
 ) -> None:
     monkeypatch.setattr(
         storage_setting, "mount_folder", lambda volume: str(tmp_path / volume)
@@ -1205,7 +1252,9 @@ def test_worker_writes_a_line_to_the_log_at_each_step_of_a_chunk(
     monkeypatch.setattr(
         modal_app,
         "on_its_mount_alone",
-        lambda given, volume, writes_below: on_the_mount if mounted else given,
+        lambda given, volume, writes_below, found_there: (
+            on_the_mount if mounted else given
+        ),
     )
     rendered_with = []
 
@@ -2350,9 +2399,12 @@ def test_worker_on_modal_refuses_a_chunk_of_a_job_that_was_cancelled_after_it_mo
     storage = modal_volume_storage
     storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
     job_id = open_job(storage, spec)
-    worker = with_its_volume(
+    worker = worker_of_a_job(
         modal.Function.from_name(deployed_app, chunk_task_name(spec.blender_version)),
         storage,
+        None,
+        job_id,
+        spec.snapshot_id,
     )
 
     volume = volume_to_hand_on(storage)

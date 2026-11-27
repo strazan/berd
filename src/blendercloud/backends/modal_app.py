@@ -80,12 +80,13 @@ from blendercloud.core.job import (
 from blendercloud.core.modal_storage import (
     LINKS_APP,
     LINKS_FUNCTION,
+    ModalVolumeStorage,
     MountedVolume,
-    folders_to_mount,
+    folder_to_mount,
     volume_to_hand_on,
     volumes_to_mount,
 )
-from blendercloud.core.snapshot import snapshot_prefix
+from blendercloud.core.snapshot import SNAPSHOTS_FOLDER, snapshot_prefix
 from blendercloud.core.storage import Storage
 from blendercloud.core.storage_setting import on_its_mount, on_its_mount_alone
 from blendercloud.worker.render_chunk import JobEndedError, render_chunk
@@ -173,6 +174,7 @@ FIRST_LOOK = "the first look for the end of the job took"
 VOLUME_MOUNTED = "the Volume is mounted"
 NO_VOLUME_MOUNTED = "no Volume is mounted, storage goes through requests"
 START_WRITTEN = "the start of the chunk is written to storage"
+SNAPSHOT_COPIED = "the snapshot is copied into the folder of the job"
 CALL_STARTS = "the job process starts the call of the chunk"
 CALL_STARTED = "the call of the chunk is started,"
 JOB_PROCESS_RUNS = "the job process runs, its call is"
@@ -267,7 +269,9 @@ def rendered_chunk(
     stored: list[int] = []
     stored_after: list[float] = []
     try:
-        here = on_its_mount_alone(storage, volume, folder_of(job_prefix(job_id)))
+        here = on_its_mount_alone(
+            storage, volume, folder_of(job_prefix(job_id)), [SNAPSHOTS_FOLDER]
+        )
         tell(VOLUME_MOUNTED if here is not storage else NO_VOLUME_MOUNTED)
         mark_started(here, job_id, chunk)
         tell(START_WRITTEN)
@@ -378,21 +382,39 @@ def folder_of(prefix: str) -> str:
     return prefix.rstrip("/")
 
 
-def with_the_folders_of_a_job(
+def with_the_folder_of_its_job(
+    function: modal.Function, storage: Storage, gpu: str | None, job_id: str
+) -> modal.Function:
+    volumes = folder_to_mount(storage, folder_of(job_prefix(job_id)))
+    if gpu or volumes:
+        return function.with_options(gpu=gpu, volumes=volumes)
+    return function
+
+
+def copy_the_snapshot_into_the_job(
+    storage: Storage, job_id: str, snapshot_id: str
+) -> None:
+    """Puts a copy of the snapshot below the folder of the job, inside the Volume.
+
+    A worker mounts the folder of its job and nothing else, so its snapshot has
+    to be there. Modal makes the copy.
+    """
+    if not isinstance(storage, ModalVolumeStorage):
+        return
+    for stored in storage.list(snapshot_prefix(snapshot_id)):
+        storage.copy(stored.key, job_prefix(job_id) + stored.key)
+    say(job_id, SNAPSHOT_COPIED)
+
+
+def worker_of_a_job(
     function: modal.Function,
     storage: Storage,
     gpu: str | None,
     job_id: str,
     snapshot_id: str,
 ) -> modal.Function:
-    volumes = folders_to_mount(
-        storage,
-        to_write=folder_of(job_prefix(job_id)),
-        to_read=[folder_of(snapshot_prefix(snapshot_id))],
-    )
-    if gpu or volumes:
-        return function.with_options(gpu=gpu, volumes=volumes)
-    return function
+    copy_the_snapshot_into_the_job(storage, job_id, snapshot_id)
+    return with_the_folder_of_its_job(function, storage, gpu, job_id)
 
 
 def render_on_workers(
@@ -411,7 +433,7 @@ def render_on_workers(
 ) -> list[object]:
     if spec.blender_version not in tasks:
         raise no_worker_for(spec.blender_version, list(tasks))
-    task = with_the_folders_of_a_job(
+    task = worker_of_a_job(
         tasks[spec.blender_version], storage, gpu, job_id, spec.snapshot_id
     )
     volume = volume_to_hand_on(storage)

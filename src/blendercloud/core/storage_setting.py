@@ -1,4 +1,5 @@
 import os
+from collections.abc import Sequence
 from pathlib import Path
 
 from modal.config import config
@@ -35,8 +36,17 @@ def on_its_mount(storage: Storage) -> Storage:
 
 
 def on_its_mount_alone(
-    storage: Storage, volume: MountedVolume | None, writes_below: str = ""
+    storage: Storage,
+    volume: MountedVolume | None,
+    writes_below: str = "",
+    found_there: Sequence[str] = (),
 ) -> Storage:
+    """The storage of a container that has only a mount and the Volume handed to it.
+
+    With `writes_below`, that folder of the Volume is all that is mounted. A
+    folder of `found_there` is then read from its copy below `writes_below`:
+    a link stands where it would be mounted.
+    """
     if not isinstance(storage, ModalVolumeStorage):
         return storage
     folder = Path(mount_folder(storage.volume))
@@ -50,6 +60,10 @@ def on_its_mount_alone(
                 else "It is not mounted there."
             )
         )
+    for name in found_there:
+        link = folder / name
+        if not link.is_symlink() and not link.exists():
+            link.symlink_to(folder / writes_below / name, target_is_directory=True)
     staging = folder / writes_below / STAGING_DIRECTORY
     return MountOnlyStorage(
         volume, LocalFolderStorage(folder, staging), writes_below=writes_below

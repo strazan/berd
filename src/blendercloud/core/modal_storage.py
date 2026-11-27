@@ -264,19 +264,26 @@ class ModalVolumeStorage:
         if source == destination:
             self._require(source)
             return
-        # Modal copies into a folder, as cp does, so the destination must not be one.
-        self._has_file_where_one_can_be(destination)
         try:
-            with reading(source):
-                self._ask(
-                    f"{source!r} was copied to {destination!r} in",
-                    partial(self._volume.copy_files, [source], destination),
-                )
+            self.copy(source, destination)
         except ObjectNotFoundError:
             self.put(destination, self._created(source))
         else:
             self._remove(source)
         self._forget(source)
+
+    def copy(self, source: str, destination: str) -> None:
+        """Copies a file inside the Volume. Modal makes the copy, and no byte of
+        it passes through the caller."""
+        validate_key(source)
+        validate_key(destination)
+        # Modal copies into a folder, as cp does, so the destination must not be one.
+        self._has_file_where_one_can_be(destination)
+        with reading(source):
+            self._ask(
+                f"{source!r} was copied to {destination!r} in",
+                partial(self._volume.copy_files, [source], destination),
+            )
 
     def delete(self, key: str) -> None:
         validate_key(key)
@@ -509,26 +516,19 @@ def volumes_to_mount(storage: object) -> dict[str, modal.Volume]:
     return {}
 
 
-def folders_to_mount(
-    storage: object, to_write: str, to_read: Sequence[str]
-) -> dict[str, modal.Volume]:
-    """Folders of the Volume of a storage, mounted where their keys lie.
+def folder_to_mount(storage: object, folder: str) -> dict[str, modal.Volume]:
+    """One folder of the Volume of a storage, mounted where its keys lie.
 
-    Each folder is mounted at its place under the folder the whole Volume would
-    be mounted at, so a key is the same path either way. `to_write` can be
-    written, the folders of `to_read` cannot, and the rest of the Volume is not
-    there.
+    The folder is mounted at its place under the folder the whole Volume would
+    be mounted at, so a key below it is the same path either way. The rest of
+    the Volume is not there. Modal mounts a Volume once in a container, so it
+    is one folder and not several.
     """
     if not isinstance(storage, ModalVolumeStorage):
         return {}
     volume = volume_named(storage.volume, create=False)
-    whole = mount_folder(storage.volume)
-    mounts = {f"{whole}/{to_write}": volume.with_mount_options(sub_path=f"/{to_write}")}
-    for folder in to_read:
-        mounts[f"{whole}/{folder}"] = volume.with_mount_options(
-            sub_path=f"/{folder}", read_only=True
-        )
-    return mounts
+    place = f"{mount_folder(storage.volume)}/{folder}"
+    return {place: volume.with_mount_options(sub_path=f"/{folder}")}
 
 
 def volume_to_hand_on(storage: object) -> modal.Volume | None:
