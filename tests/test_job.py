@@ -362,47 +362,109 @@ def test_job_that_is_at_work_has_run_from_its_submit_until_now() -> None:
     assert rendering == JobStatus(JobState.RENDERING, 1, 24)
 
 
-def test_rest_of_a_rendering_job_is_estimated_from_the_frames_done_so_far() -> None:
+def left(
+    frames: dict[int, float], now: float, spec: JobSpec = SPEC, **limits: Any
+) -> int | None:
     written = {
         spec_key(JOB_ID): SUBMITTED,
-        frame_key(JOB_ID, 1): after(40),
-        frame_key(JOB_ID, 3): after(100),
-        frame_key(JOB_ID, 2): after(60),
+        **{frame_key(JOB_ID, frame): after(time) for frame, time in frames.items()},
+    }
+    status = JobStatus(JobState.RENDERING, len(frames), len(spec.frames))
+    return with_times(
+        status, JOB_ID, replace(spec, **limits), written, after(now)
+    ).seconds_left
+
+
+def test_rest_of_a_job_on_one_worker_is_its_frames_left_at_the_time_between_frames() -> (
+    None
+):
+    seconds = left({1: 40, 3: 100, 2: 60}, now=130)
+
+    half_a_minute_a_frame = (100 - 40) / 2
+    rest_of_the_chunk = 5 * half_a_minute_a_frame - (130 - 100)
+    assert seconds == rest_of_the_chunk + 16 * half_a_minute_a_frame == 600
+
+
+def test_start_of_the_workers_does_not_count_as_time_spent_on_frames() -> None:
+    six_chunks = replace(SPEC, frame_end=48)
+    first_two_of_each = {
+        frame: time
+        for chunk in range(6)
+        for frame, time in ((chunk * 8 + 1, 14), (chunk * 8 + 2, 18))
     }
 
-    status = with_times(
-        JobStatus(JobState.RENDERING, 3, 24), JOB_ID, SPEC, written, after(130)
-    )
+    seconds = left(first_two_of_each, now=20, spec=six_chunks, max_workers=6)
 
-    assert status.seconds_left == round(100 / 3 * 21) == 700
-    assert status.seconds_running == 130
+    assert seconds == 6 * 4 - 2 == 22
+
+
+def test_rest_is_not_estimated_until_one_worker_has_done_two_frames() -> None:
+    first_of_each_chunk = {1: 14, 9: 15, 17: 13}
+
+    assert left(first_of_each_chunk, now=16, max_workers=3) is None
+    assert left({**first_of_each_chunk, 2: 20}, now=20, max_workers=3) == 7 * 6 - 5
+
+
+@pytest.mark.parametrize(
+    ("max_workers", "seconds"),
+    [(2, 58 + 80), (3, 80), (10, 80)],
+    ids=["two", "three", "more-than-chunks"],
+)
+def test_chunk_that_no_worker_has_started_waits_for_the_first_worker_that_is_free(
+    max_workers: int, seconds: int
+) -> None:
+    two_chunks_at_work = {1: 10, 2: 20, 9: 12, 10: 22}
+
+    assert left(two_chunks_at_work, now=22, max_workers=max_workers) == seconds
+
+
+def test_last_chunk_takes_its_own_time_whatever_the_other_workers_did() -> None:
+    all_but_six = {frame: 10 * frame for frame in range(1, 17)} | {17: 30, 18: 40}
+
+    assert left(all_but_six, now=160, max_workers=3) == 0
+    assert left(all_but_six, now=45, max_workers=3) == 6 * 10 - 5
+
+
+def test_job_of_chunks_of_one_frame_is_estimated_from_the_time_between_its_frames() -> (
+    None
+):
+    single_frames = replace(SPEC, chunk_size=1)
+
+    assert left({1: 10, 2: 14, 3: 18}, now=19, spec=single_frames) == 21 * 4
+    assert left({1: 10}, now=19, spec=single_frames) is None
+
+
+def test_frames_written_in_the_same_second_tell_no_time_for_a_frame() -> None:
+    assert left({1: 40, 2: 40, 3: 40}, now=41) is None
 
 
 def test_estimate_counts_only_the_frames_of_the_job() -> None:
     written = {
         spec_key(JOB_ID): SUBMITTED,
         frame_key(JOB_ID, 1): after(30),
+        frame_key(JOB_ID, 2): after(60),
         frame_key(JOB_ID, 99): after(90),
-        f"{job_prefix(JOB_ID)}incoming/5f2c/frame_0002.png": after(95),
+        f"{job_prefix(JOB_ID)}incoming/5f2c/frame_0003.png": after(95),
         f"{job_prefix(JOB_ID)}open": after(1),
     }
 
     status = with_times(
-        JobStatus(JobState.RENDERING, 1, 24), JOB_ID, SPEC, written, after(100)
+        JobStatus(JobState.RENDERING, 2, 24), JOB_ID, SPEC, written, after(60)
     )
 
-    assert status.seconds_left == 30 * 23
+    assert status.seconds_left == 30 * 22
 
 
 @pytest.mark.parametrize(
     ("status", "frames"),
     [
         (JobStatus(JobState.RENDERING, 0, 24), range(0)),
+        (JobStatus(JobState.RENDERING, 1, 24), range(1, 2)),
         (JobStatus(JobState.STITCHING, 24, 24), SPEC.frames),
     ],
-    ids=["no-frame-yet", "stitching"],
+    ids=["no-frame-yet", "one-frame", "stitching"],
 )
-def test_rest_is_not_estimated_before_the_first_frame_or_while_stitching(
+def test_rest_is_not_estimated_before_the_second_frame_or_while_stitching(
     status: JobStatus, frames: range
 ) -> None:
     written = {
@@ -457,13 +519,14 @@ def test_times_count_from_the_submit_whatever_carries_an_older_time() -> None:
         spec_key(JOB_ID): SUBMITTED,
         f"{job_prefix(JOB_ID)}open": after(-20),
         frame_key(JOB_ID, 1): after(40),
+        frame_key(JOB_ID, 2): after(80),
     }
 
     status = with_times(
-        JobStatus(JobState.RENDERING, 1, 24), JOB_ID, SPEC, written, after(100)
+        JobStatus(JobState.RENDERING, 2, 24), JOB_ID, SPEC, written, after(100)
     )
 
-    assert (status.seconds_running, status.seconds_left) == (100, 40 * 23)
+    assert (status.seconds_running, status.seconds_left) == (100, 40 * 22 - 20)
 
 
 def test_job_has_run_for_no_time_when_the_clock_is_behind_the_storage() -> None:

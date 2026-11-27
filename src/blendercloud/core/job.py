@@ -1,4 +1,5 @@
 import hashlib
+import heapq
 import json
 import math
 import re
@@ -20,6 +21,7 @@ NO_GPU = (
     "The scene is set to GPU compute, but Cycles had no GPU to use "
     "and rendered on the CPU."
 )
+NO_TIME = timedelta()
 
 
 class JobError(ValueError):
@@ -283,18 +285,63 @@ def with_times(
     if submitted is None:
         return status
     ended = now if status.state in RUNNING else max(written.values())
-    frames = [
-        written[key]
-        for frame in spec.frames
-        if (key := frame_key(job_id, frame)) in written
-    ]
     left = None
-    if status.state is JobState.RENDERING and frames:
-        per_frame = (max(frames) - submitted) / len(frames)
-        left = whole_seconds(per_frame * (status.frames_total - len(frames)))
+    if status.state is JobState.RENDERING:
+        left = time_left(spec, frame_times(job_id, spec, written), now)
     return replace(
-        status, seconds_running=whole_seconds(ended - submitted), seconds_left=left
+        status,
+        seconds_running=whole_seconds(ended - submitted),
+        seconds_left=None if left is None else whole_seconds(left),
     )
+
+
+def frame_times(
+    job_id: str, spec: JobSpec, written: Mapping[str, datetime]
+) -> list[list[datetime]]:
+    return [
+        sorted(
+            written[key]
+            for frame in chunk.frames
+            if (key := frame_key(job_id, frame)) in written
+        )
+        for chunk in spec.chunks()
+    ]
+
+
+def time_between_frames(runs: Iterable[list[datetime]]) -> timedelta | None:
+    spans = [(frames[-1] - frames[0], len(frames) - 1) for frames in runs if frames]
+    time = sum((span for span, _ in spans), NO_TIME)
+    steps = sum(steps for _, steps in spans)
+    return time / steps if time and steps else None
+
+
+def time_left(
+    spec: JobSpec, done: list[list[datetime]], now: datetime
+) -> timedelta | None:
+    chunks = list(zip(spec.chunks(), done, strict=True))
+    if spec.chunk_size == 1:
+        every_frame = sorted(frame for frames in done for frame in frames)
+        between = time_between_frames([every_frame])
+        return between and between * (len(chunks) - len(every_frame))
+    per_frame = time_between_frames(done)
+    if per_frame is None:
+        return None
+    workers = [
+        max(
+            NO_TIME,
+            per_frame * (len(chunk.frames) - len(frames))
+            - max(NO_TIME, now - frames[-1]),
+        )
+        for chunk, frames in chunks
+        if 0 < len(frames) < len(chunk.frames)
+    ]
+    workers += [NO_TIME] * (spec.max_workers - len(workers))
+    heapq.heapify(workers)
+    for chunk, frames in chunks:
+        if not frames:
+            free = heapq.heappop(workers)
+            heapq.heappush(workers, free + per_frame * len(chunk.frames))
+    return max(workers)
 
 
 def whole_seconds(time: timedelta) -> int:
