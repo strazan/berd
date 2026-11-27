@@ -16,7 +16,6 @@ KERNELS_FOLDER = "kernels"
 KEPT_FOLDER = "kernels-kept"
 LOCKS = frozenset({".gclock"})
 MB = 1000 * 1000
-DATABASE = b"SQLite format 3\0"
 TIME_OF_LAST_USE = "timestamp"
 
 HELD_ALREADY = "this container holds kernel caches already, none is fetched"
@@ -57,14 +56,10 @@ def fingerprint(folders: Folders) -> str | None:
 
 
 def what_it_holds(path: Path) -> bytes:
-    with path.open("rb") as file:
-        is_a_database = file.read(len(DATABASE)) == DATABASE
-    if is_a_database:
-        try:
-            return rows_without_the_time_of_last_use(path)
-        except sqlite3.Error:
-            pass
-    return path.read_bytes()
+    try:
+        return rows_without_the_time_of_last_use(path)
+    except sqlite3.Error:
+        return path.read_bytes()
 
 
 def quoted(name: str) -> str:
@@ -93,7 +88,6 @@ def rows_without_the_time_of_last_use(database: Path) -> bytes:
             rows = held.execute(
                 f"SELECT {chosen} FROM {quoted(table)} ORDER BY {chosen}"
             )
-            same_for_the_same_rows.update(f"{table}\0{chosen}\0".encode())
             for row in rows:
                 same_for_the_same_rows.update(repr(row).encode())
     return same_for_the_same_rows.digest()
