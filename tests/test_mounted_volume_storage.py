@@ -545,13 +545,35 @@ def test_container_handed_its_volume_works_on_the_mount_alone(
 
     assert alone == MountOnlyStorage(handed, alone.files)
     assert alone.files.root == tmp_path / "renders"
-    handed_nothing = on_its_mount_alone(renders, None)
-    assert handed_nothing == MountedVolumeStorage(renders, handed_nothing.files)
-    assert handed_nothing.files.root == tmp_path / "renders"
-    assert on_its_mount_alone(ModalVolumeStorage("not-mounted"), handed) == (
-        ModalVolumeStorage("not-mounted")
-    )
     assert on_its_mount_alone(folder, handed) is folder
+    assert on_its_mount_alone(folder, None) is folder
+
+
+def test_volume_that_is_not_mounted_or_not_handed_over_is_not_reached_another_way(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        storage_setting, "mount_folder", lambda volume: str(tmp_path / volume)
+    )
+    (tmp_path / "renders").mkdir()
+    handed = MountedCopy(tmp_path / "renders", tmp_path / "volume")
+
+    with pytest.raises(ModalStorageError) as not_handed:
+        on_its_mount_alone(ModalVolumeStorage("renders"), None)
+    with pytest.raises(ModalStorageError) as not_mounted:
+        on_its_mount_alone(ModalVolumeStorage("elsewhere"), handed)
+
+    assert str(not_handed.value) == (
+        f"The Volume renders is reached here only as the folder {tmp_path / 'renders'}, "
+        "through the Volume that is handed over with the call. "
+        "No Volume was handed over."
+    )
+    assert str(not_mounted.value) == (
+        f"The Volume elsewhere is reached here only as the folder "
+        f"{tmp_path / 'elsewhere'}, through the Volume that is handed over with the "
+        "call. It is not mounted there."
+    )
+    assert handed.did == []
 
 
 def test_volume_to_hand_on_is_the_one_of_the_storage_looked_up(
