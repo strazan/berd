@@ -20,7 +20,6 @@ from blendercloud.backends.chunk_calls import ChunkCall, results_of
 from blendercloud.backends.chunk_start import (
     DEFAULT_START_MINUTES,
     StartWatch,
-    container_of,
     mark_started,
     started_chunks,
 )
@@ -50,9 +49,11 @@ from blendercloud.backends.modal_call import (
     has_ended,
 )
 from blendercloud.backends.modal_containers import (
+    Containers,
     WorkersOfAJob,
+    calls_to_list,
+    containers_of_calls,
     stop_container,
-    this_container,
 )
 from blendercloud.backends.modal_expiry import (
     expire_storages,
@@ -288,7 +289,7 @@ def rendered_chunk(
             storage, volume, folder_of(job_prefix(job_id)), [SNAPSHOTS_FOLDER]
         )
         tell(VOLUME_MOUNTED if here is not storage else NO_VOLUME_MOUNTED)
-        mark_started(here, job_id, chunk, this_container())
+        mark_started(here, job_id, chunk)
         tell(START_WRITTEN)
         looks: list[float] = []
 
@@ -465,7 +466,7 @@ def render_on_workers(
     keep: Callable[[Estimate], object] = lambda estimate: None,
     started: Callable[[], Mapping[Chunk, float]] | None = None,
     start_minutes: float | None = None,
-    container_of_chunk: Callable[[Chunk], str | None] | None = None,
+    containers_listed: Callable[[str, int], Containers] | None = None,
     stop_worker: Callable[[str], object] = stop_container,
 ) -> list[object]:
     if spec.blender_version not in tasks:
@@ -484,9 +485,13 @@ def render_on_workers(
     starts = StartWatch(start_minutes, started, clock) if started else None
     free = (
         WorkersOfAJob(
-            chunks, container_of_chunk, stop_worker, partial(say, job_id), clock
+            len(chunks),
+            lambda: containers_listed(id_of(task), calls_to_list(workers)),
+            stop_worker,
+            partial(say, job_id),
+            clock,
         )
-        if container_of_chunk
+        if containers_listed
         else None
     )
 
@@ -504,7 +509,7 @@ def render_on_workers(
         say(job_id, of_chunk(chunk, f"{CALL_STARTED} {id_of(call)}"))
         if starts:
             starts.went(chunk)
-        return free.watched(chunk, call) if free else call
+        return free.watched(id_of(call), call) if free else call
 
     def estimate() -> None:
         if looked and clock() - looked[-1] < FRAME_TIMES_LOOK_SECONDS:
@@ -555,6 +560,7 @@ def run_job_on_workers(
     ffmpeg: Path | str = FFMPEG,
     own_call: Callable[[], str | None] = modal.current_function_call_id,
     start_minutes: float | None = DEFAULT_START_MINUTES,
+    containers_listed: Callable[[str, int], Containers] | None = None,
     stop_worker: Callable[[str], object] = stop_container,
 ) -> None:
     here = on_its_mount(storage)
@@ -571,7 +577,7 @@ def run_job_on_workers(
         ),
         started=partial(started_chunks, here, job_id),
         start_minutes=start_minutes,
-        container_of_chunk=partial(container_of, here, job_id),
+        containers_listed=containers_listed,
         stop_worker=stop_worker,
     )
 
@@ -608,7 +614,13 @@ def run_job(
     gpu: str | None = None,
     start_minutes: float | None = DEFAULT_START_MINUTES,
 ) -> None:
-    run_job_on_workers(storage, job_id, gpu, start_minutes=start_minutes)
+    run_job_on_workers(
+        storage,
+        job_id,
+        gpu,
+        start_minutes=start_minutes,
+        containers_listed=containers_of_calls,
+    )
 
 
 @app.function(

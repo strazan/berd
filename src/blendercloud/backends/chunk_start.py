@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 from blendercloud.backends.job_process import JobFailedError
 from blendercloud.core.job import Chunk, started_key, started_prefix
-from blendercloud.core.storage import ObjectNotFoundError, Storage
+from blendercloud.core.storage import Storage
 
 DEFAULT_START_MINUTES = 10.0
 LOOK_SECONDS = 2.0
@@ -17,18 +17,8 @@ WAIT_LONGER = (
 )
 
 
-def mark_started(
-    storage: Storage, job_id: str, chunk: Chunk, container: str = ""
-) -> None:
-    storage.put(started_key(job_id, chunk), container.encode())
-
-
-def container_of(storage: Storage, job_id: str, chunk: Chunk) -> str | None:
-    """The container that wrote last that it started on the chunk, if it said."""
-    try:
-        return storage.get(started_key(job_id, chunk)).decode() or None
-    except ObjectNotFoundError:
-        return None
+def mark_started(storage: Storage, job_id: str, chunk: Chunk) -> None:
+    storage.put(started_key(job_id, chunk), b"")
 
 
 def started_chunks(

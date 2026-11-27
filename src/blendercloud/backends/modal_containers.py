@@ -1,6 +1,5 @@
-import os
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Set
 from dataclasses import dataclass, field
 
 from modal._utils.async_utils import synchronizer
@@ -8,14 +7,12 @@ from modal.client import _Client
 from modal_proto import api_pb2
 
 from blendercloud.backends.chunk_calls import ChunkCall
-from blendercloud.core.job import Chunk
 
-CONTAINER_VARIABLE = "MODAL_TASK_ID"
 LOOK_SECONDS = 2.0
+CALLS_LISTED = 20
+CALLS_LISTED_FOR_A_WORKER = 4
 
-
-def this_container() -> str:
-    return os.environ.get(CONTAINER_VARIABLE, "")
+Containers = Mapping[str, Set[str]]
 
 
 @synchronizer.create_blocking
@@ -24,6 +21,29 @@ async def stop_container(container: str) -> None:
     await client._stub.ContainerStop(
         api_pb2.ContainerStopRequest(task_id=container, graceful=False)
     )
+
+
+@synchronizer.create_blocking
+async def containers_of_calls(function_id: str, calls: int) -> dict[str, set[str]]:
+    """What Modal lists for the last calls of a function: the containers of each."""
+    client = await _Client.from_env()
+    answer = await client._stub.FunctionCallFetch(
+        api_pb2.FunctionCallFetchRequest(
+            function_id=function_id,
+            tail=api_pb2.FunctionCallFetchRequest.Tail(count=calls),
+        )
+    )
+    containers: dict[str, set[str]] = {}
+    for listed in answer.function_call_inputs:
+        if listed.container_id:
+            containers.setdefault(listed.function_call_id, set()).add(
+                listed.container_id
+            )
+    return containers
+
+
+def calls_to_list(workers: int) -> int:
+    return max(CALLS_LISTED, CALLS_LISTED_FOR_A_WORKER * workers)
 
 
 @dataclass
@@ -46,53 +66,61 @@ class WorkersOfAJob:
 
     Modal keeps a container some ten to thirty seconds after its last call and
     bills them. Only the job process knows that no call will come: when every
-    chunk is out and a worker has started on each, a container that holds no
+    chunk is out and a container has taken each, a container that holds no
     chunk that still renders has nothing left to do.
+
+    Which container holds a call is taken from Modal alone, for the calls this
+    job process made. Nothing a worker wrote is read for it: a worker runs a
+    scene that may be hostile, and what it writes could name the container of
+    another job.
     """
 
-    chunks: Sequence[Chunk]
-    container_of: Callable[[Chunk], str | None]
+    chunks: int
+    listed_by_modal: Callable[[], Containers]
     stop: Callable[[str], object]
     tell: Callable[[str], object] = lambda line: None
     clock: Callable[[], float] = time.monotonic
-    out: set[Chunk] = field(default_factory=set, init=False)
-    done: set[Chunk] = field(default_factory=set, init=False)
-    held_by: dict[Chunk, str] = field(default_factory=dict, init=False)
+    out: set[str] = field(default_factory=set, init=False)
+    done: set[str] = field(default_factory=set, init=False)
     stopped: set[str] = field(default_factory=set, init=False)
     looked: float | None = field(default=None, init=False)
+    not_listed: str | None = field(default=None, init=False)
 
-    def watched(self, chunk: Chunk, call: ChunkCall) -> ChunkCall:
-        self.out.add(chunk)
-        return TellsItsEnd(call, lambda: self.done.add(chunk))
+    def watched(self, call_id: str, call: ChunkCall) -> ChunkCall:
+        self.out.add(call_id)
+        return TellsItsEnd(call, lambda: self.done.add(call_id))
 
     def look(self) -> None:
-        if len(self.out) < len(self.chunks):
+        if len(self.out) < self.chunks:
             return
         now = self.clock()
         if self.looked is not None and now - self.looked < LOOK_SECONDS:
             return
         self.looked = now
+        containers = self.of_this_job()
         rendering = self.out - self.done
-        self.learn(self.out - self.held_by.keys() | rendering)
-        if rendering - self.held_by.keys():
+        if rendering - containers.keys():
             return
-        self.stop_all_but({self.held_by[chunk] for chunk in rendering})
+        self.stop_all_but(
+            containers, {c for call in rendering for c in containers[call]}
+        )
 
     def stop_all(self) -> None:
+        self.stop_all_but(self.of_this_job(), set())
+
+    def of_this_job(self) -> dict[str, Set[str]]:
         try:
-            self.learn(self.out)
+            listed = self.listed_by_modal()
         except Exception as error:
-            self.tell(f"the containers of the job could not be read: {error}")
-        self.stop_all_but(set())
+            if self.not_listed != str(error):
+                self.not_listed = str(error)
+                self.tell(f"Modal did not list the containers of the workers: {error}")
+            return {}
+        return {call: listed[call] for call in self.out & listed.keys()}
 
-    def learn(self, chunks: set[Chunk]) -> None:
-        for chunk in chunks:
-            container = self.container_of(chunk)
-            if container:
-                self.held_by[chunk] = container
-
-    def stop_all_but(self, busy: set[str]) -> None:
-        for container in sorted(set(self.held_by.values()) - busy - self.stopped):
+    def stop_all_but(self, containers: Containers, busy: Set[str]) -> None:
+        free = {c for held in containers.values() for c in held} - busy - self.stopped
+        for container in sorted(free):
             self.stopped.add(container)
             try:
                 self.stop(container)
