@@ -84,6 +84,10 @@ TOKEN_CLAIMS = {
 }
 CLOUD_ACCOUNT_VARIABLE = "BLENDERCLOUD_TEST_AZURE_ACCOUNT"
 FOLDER = "folder"
+MODAL_MARKER = "modal"
+MODAL_TOKEN_VARIABLES = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
+NO_MODAL_TOKEN = f"needs Modal: set {' and '.join(MODAL_TOKEN_VARIABLES)} to run it"
+NOT_RUN_FOR_MODAL = pytest.StashKey[list[str]]()
 AZURE_STORAGES = {
     "azure-key": "azure_storage_with_the_account_key",
     "azure-identity": "azure_storage_with_an_identity",
@@ -95,6 +99,57 @@ AddonAnswering = Callable[
     [bytes | None], AbstractContextManager[tuple[int, list[bytes]]]
 ]
 Service = Callable[[Callable[[socket.socket], None]], AbstractContextManager[int]]
+
+
+def has_modal_token() -> bool:
+    return all(os.environ.get(name) for name in MODAL_TOKEN_VARIABLES)
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(
+    config: pytest.Config, items: list[pytest.Item]
+) -> None:
+    not_run = config.stash.setdefault(NOT_RUN_FOR_MODAL, [])
+    if has_modal_token():
+        return
+    for item in items:
+        if item.get_closest_marker(MODAL_MARKER):
+            item.add_marker(pytest.mark.skip(reason=NO_MODAL_TOKEN))
+            not_run.append(item.nodeid)
+
+
+def pytest_terminal_summary(
+    terminalreporter: pytest.TerminalReporter, config: pytest.Config
+) -> None:
+    not_run = config.stash.get(NOT_RUN_FOR_MODAL, [])
+    if not not_run:
+        return
+    title = (
+        "NOT RUN: 1 test that needs Modal"
+        if len(not_run) == 1
+        else f"NOT RUN: {len(not_run)} tests that need Modal"
+    )
+    reason = f"{' and '.join(MODAL_TOKEN_VARIABLES)} are not both set"
+    terminalreporter.section(title, yellow=True)
+    terminalreporter.write_line(
+        f"{reason}, so nothing here was checked against Modal. Skipped, not passed:"
+    )
+    for test in not_run:
+        terminalreporter.write_line(f"  {test}")
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        terminalreporter.write_line(
+            f"::warning title={title}::{reason} in this run, "
+            "so nothing was checked against Modal."
+        )
+
+
+@pytest.fixture(autouse=True)
+def modal_token_only_for_marked_tests(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if request.node.get_closest_marker(MODAL_MARKER) is None:
+        for name in MODAL_TOKEN_VARIABLES:
+            monkeypatch.delenv(name, raising=False)
 
 
 def media_tool(name: str) -> Path:

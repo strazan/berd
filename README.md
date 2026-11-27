@@ -154,6 +154,25 @@ BLENDERCLOUD_TEST_AZURE_ACCOUNT=https://<account>.blob.core.windows.net uv run p
 
 Each test then also runs in a new container of that account and deletes it afterwards.
 
+### Tests that need Modal
+
+Modal has no emulator, so a test that needs Modal runs against the real service, with the token in `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`. Such a test carries the marker `modal`:
+
+```python
+@pytest.mark.modal
+def test_job_renders_on_modal() -> None: ...
+```
+
+- **Without both variables the test is skipped, and the run says so.** After the results comes a section `NOT RUN: 3 tests that need Modal` that lists them, so a run that passed is not taken for a run that checked Modal. A variable that is set but empty counts as not set.
+- **With both variables the test runs**, and a token that Modal refuses fails it.
+- **CI passes the repository's secrets `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` to the tests.** While the repository has no such secrets the variables are empty there: the tests are skipped, CI stays green, and the run carries a warning with the same title as the section. Once the secrets exist the tests run, with no change to the workflow.
+- **A test without the marker never sees a token.** Both variables are taken out of its environment, so it does the same on a machine with a token as in CI without one. A test that needs Modal and lacks the marker fails everywhere.
+- **A test that needs Modal makes what it needs under a name of its own and removes it afterwards**: apps, Volumes, Dicts. Runs then do not meet each other, and nothing is left running.
+
+```bash
+MODAL_TOKEN_ID=... MODAL_TOKEN_SECRET=... uv run pytest -m modal
+```
+
 ## Snapshot
 
 A snapshot is a copy of the scene that is open in Blender, packed with every file the scene uses. Renders run from snapshots, so the scene can be edited while it renders.
