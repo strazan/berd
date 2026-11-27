@@ -51,6 +51,7 @@ from blendercloud.blender_executable import (
 )
 from blendercloud.core.blender_lock import pinned_version
 from blendercloud.core.modal_sign_in import only_one_is_set
+from blendercloud.core.storage_setting import MODAL_VOLUME, STORAGE_VARIABLE
 from blendercloud.modal_token import KEPT, NOT_KEPT, SAME, STORE, VARIABLES
 
 COMMAND = "bcloud setup"
@@ -88,6 +89,7 @@ NO_DISPLAY = (
 )
 START = "Start"
 START_WITH_A_TOKEN = "Once Modal has a token, start"
+ONLY_MODAL = "this machine has no display and renders on Modal"
 NOT_FOUND = (
     "No {client} was found on this machine: the entry is for one that is "
     "installed later."
@@ -324,9 +326,56 @@ def blender_with_the_pinned_version() -> Path | None:
     return None
 
 
-def blender_part() -> tuple[Part, Path | None]:
+def client_files(home: Path) -> dict[str, Path]:
+    return {
+        "Cursor": home / ".cursor" / "mcp.json",
+        "Claude Desktop": claude_desktop_config(home, sys.platform),
+    }
+
+
+def storage_of(entry: Any) -> str | None:
+    environment = entry.get("env") if isinstance(entry, dict) else None
+    return environment.get(STORAGE_VARIABLE) if isinstance(environment, dict) else None
+
+
+def keeps_files_in_a_folder(home: Path) -> bool:
+    try:
+        entries = [
+            servers_in(path, text_of(path), COMMAND).get(SERVER)
+            for path in client_files(home).values()
+        ]
+    except (ClientError, OSError):
+        return True
+    entries.append(claude_code_servers(claude_code_config(home)).get(SERVER))
+    settings = [os.environ.get(STORAGE_VARIABLE), *map(storage_of, entries)]
+    return any(
+        setting and not str(setting).startswith(MODAL_VOLUME) for setting in settings
+    )
+
+
+def uses_no_blender(modal: Part, home: Path) -> bool:
+    return (
+        not has_a_display()
+        and modal.state == OK
+        and not keeps_files_in_a_folder(home)
+        and kept_for_clients().in_config != NOT_KEPT
+    )
+
+
+def blender_part(modal: Part, home: Path) -> tuple[Part, Path | None]:
     try:
         blender = blender_with_the_pinned_version()
+        if blender is None and uses_no_blender(modal, home):
+            say(f"Skipped Blender: {ONLY_MODAL}")
+            return (
+                Part(
+                    "Blender",
+                    SKIPPED,
+                    f"not installed: {ONLY_MODAL}. For a render on this machine: "
+                    "bcloud blender install",
+                ),
+                None,
+            )
         if blender is None:
             build = pinned_build()
             say(f"Installing Blender {build.version}")
@@ -526,8 +575,9 @@ def run(options: argparse.Namespace) -> int:
     home = Path.home()
     app_folders = MAC_APP_FOLDERS if sys.platform == "darwin" else ()
     claude_desktop = has_claude_desktop(home, sys.platform, app_folders)
+    files = client_files(home)
     parts = [modal_part(options.store_token)]
-    blender_state, blender = blender_part()
+    blender_state, blender = blender_part(parts[0], home)
     parts.append(blender_state)
     if blender is not None:
         parts.append(addon_part(blender))
@@ -536,13 +586,13 @@ def run(options: argparse.Namespace) -> int:
         server_part(variables),
         file_part(
             "Cursor",
-            home / ".cursor" / "mcp.json",
+            files["Cursor"],
             variables,
             has_cursor(home, sys.platform, app_folders),
         ),
         file_part(
             "Claude Desktop",
-            claude_desktop_config(home, sys.platform),
+            files["Claude Desktop"],
             variables,
             claude_desktop,
         ),
@@ -576,7 +626,8 @@ def add_command(commands: Any) -> None:
             "browser when the machine has no Modal token, registers bcloud mcp "
             "with Cursor, Claude Desktop and Claude Code, installs the rule and "
             "the skills, finds the pinned Blender or installs it, and puts the "
-            "add-on of bcloud into it. Ends with a line per part that says "
+            "add-on of bcloud into it. A machine with no display that renders on "
+            "Modal gets no Blender. Ends with a line per part that says "
             "whether it works. With a Modal token it asks nothing, and a second "
             "run changes nothing."
         ),
