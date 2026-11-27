@@ -81,8 +81,10 @@ def test_with_one_of_the_two_variables_the_line_names_the_one_that_is_missing(
 
     assert line == (
         f"No Modal token was found: {there} is set in the environment bcloud was "
-        f"started with and {missing} is not, and Modal's config holds none. "
-        f"{HOW_TO_GIVE_ONE}"
+        f"started with and {missing} is not, and Modal's config holds none. Set "
+        f"{missing} as well and run `bcloud setup --store-token`, or unset {there} "
+        "and run `bcloud setup` in a terminal to sign in to Modal with the browser. "
+        "An AI client that is running then has to start its server again."
     )
     assert value not in line
 
@@ -115,10 +117,11 @@ def test_setup_names_the_variable_that_is_missing_with_the_same_sentence(
         assert part.detail == (
             "No Modal token was found: MODAL_TOKEN_ID is set in the environment "
             "bcloud was started with and MODAL_TOKEN_SECRET is not, and Modal's "
-            f"config holds none. {setup.IN_A_TERMINAL}. An agent sets "
-            f"MODAL_TOKEN_ID and MODAL_TOKEN_SECRET and runs {setup.STORE_STEP}."
+            "config holds none. Set MODAL_TOKEN_SECRET as well and run "
+            f"{setup.STORE_STEP}, or unset MODAL_TOKEN_ID and run `{setup.COMMAND}` "
+            "in a terminal to sign in to Modal with the browser."
         )
-        assert no_token().startswith(part.detail.removesuffix("."))
+        assert no_token().startswith(f"{part.detail} ")
 
 
 def test_snapshot_of_a_workstation_names_the_variable_that_is_missing(

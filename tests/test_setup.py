@@ -437,6 +437,78 @@ def test_machine_without_a_token_signs_in_with_modal_when_someone_is_at_a_termin
     )
 
 
+def one_of_the_two(there: str, missing: str) -> tuple[str, str]:
+    return (
+        "missing",
+        f"No Modal token was found: {there} is set in the environment bcloud was "
+        f"started with and {missing} is not, and Modal's config holds none. Set "
+        f"{missing} as well and run {STORE_STEP}, or unset {there} and run "
+        "`bcloud setup` in a terminal to sign in to Modal with the browser.",
+    )
+
+
+def test_token_id_alone_starts_no_sign_in_at_a_terminal_and_names_the_two_ways_out(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MODAL_TOKEN_ID", "ak-of-half-a-token")
+    machine.modal.token = NO_TOKEN
+    machine.modal.terminal = True
+    machine.modal.after_sign_in = IN_THE_CONFIG
+
+    assert bcloud_setup() == 1
+
+    output = capsys.readouterr().out
+    assert machine.modal.sign_ins == 0
+    assert "Signing in" not in output
+    assert check_of(output)["Modal"] == one_of_the_two(
+        "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"
+    )
+    assert "ak-of-half-a-token" not in output
+    assert servers_in(machine.cursor_config) == {"blendercloud": SERVER}
+
+
+def test_token_secret_alone_starts_no_sign_in_at_a_terminal_and_names_the_two_ways_out(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MODAL_TOKEN_SECRET", "as-of-half-a-token")
+    machine.modal.token = NO_TOKEN
+    machine.modal.terminal = True
+    machine.modal.after_sign_in = IN_THE_CONFIG
+
+    assert bcloud_setup() == 1
+
+    output = capsys.readouterr().out
+    assert machine.modal.sign_ins == 0
+    assert "Signing in" not in output
+    assert check_of(output)["Modal"] == one_of_the_two(
+        "MODAL_TOKEN_SECRET", "MODAL_TOKEN_ID"
+    )
+    assert "as-of-half-a-token" not in output
+
+
+@pytest.mark.parametrize("options", [(), ("--store-token",)])
+def test_one_variable_of_the_two_without_a_terminal_says_the_same_and_stores_nothing(
+    options: tuple[str, ...],
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MODAL_TOKEN_ID", "ak-of-half-a-token")
+    machine.modal.token = NO_TOKEN
+
+    assert bcloud_setup(*options) == 1
+
+    output = capsys.readouterr().out
+    assert (machine.modal.sign_ins, machine.modal.stored) == (0, 0)
+    assert check_of(output)["Modal"] == one_of_the_two(
+        "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"
+    )
+
+
 def test_without_a_terminal_nobody_is_asked_to_sign_in_and_the_rest_is_set_up(
     machine: Machine, capsys: pytest.CaptureFixture[str]
 ) -> None:
