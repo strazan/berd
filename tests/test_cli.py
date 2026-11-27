@@ -537,6 +537,9 @@ def test_wait_that_status_does_not_take_is_refused_with_the_range_it_takes(
         ("--max-cost", "a lot", "dollars"),
         ("--keep-days", "0", "days"),
         ("--keep-days", "for ever", "days"),
+        ("--start-minutes", "0", "minutes"),
+        ("--start-minutes", "inf", "minutes"),
+        ("--start-minutes", "a while", "minutes"),
     ],
 )
 def test_limit_that_submit_does_not_take_is_refused(
@@ -568,10 +571,11 @@ def test_limits_of_submit_go_to_the_backend_that_renders_the_job(
     monkeypatch.setattr(cli.operations, "submit", lambda *arguments: {})
 
     limits = ["--max-workers", "8", "--max-cost", "2.5", "--keep-days", "7"]
-    assert main(["submit", SNAPSHOT_ID, *limits]) == 0
+    wait = ["--start-minutes", "0.5"]
+    assert main(["submit", SNAPSHOT_ID, *limits, *wait]) == 0
     assert main(["submit", SNAPSHOT_ID]) == 0
 
-    assert asked == [(None, None, 8, 2.5, 7), (None, None, None, None, None)]
+    assert asked == [(None, None, 8, 2.5, 7, 0.5), (None,) * 6]
 
 
 def test_storage_option_names_another_folder_than_the_variable(

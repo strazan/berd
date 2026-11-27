@@ -14,7 +14,8 @@ def backend_for(
     max_workers: int | None = None,
     max_cost: float | None = None,
     keep_days: float | None = None,
+    start_minutes: float | None = None,
 ) -> RenderBackend:
     if isinstance(storage, ModalVolumeStorage):
-        return modal_backend(storage, max_workers, max_cost, keep_days)
+        return modal_backend(storage, max_workers, max_cost, keep_days, start_minutes)
     return local_backend(storage, blender, ffmpeg)
