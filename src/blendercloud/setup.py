@@ -50,6 +50,7 @@ from blendercloud.blender_executable import (
     why_it_cannot_draw,
 )
 from blendercloud.core.blender_lock import pinned_version
+from blendercloud.core.modal_sign_in import only_one_is_set
 from blendercloud.modal_token import KEPT, NOT_KEPT, SAME, STORE, VARIABLES
 
 COMMAND = "bcloud setup"
@@ -238,7 +239,7 @@ def modal_part(store: bool) -> Part:
         if sign_in():
             token = token_state()
     if token.where is None:
-        reason = token.problem or "No Modal token on this machine."
+        reason = token.problem or only_one_is_set() or "No Modal token on this machine."
         return Part(
             "Modal",
             MISSING,

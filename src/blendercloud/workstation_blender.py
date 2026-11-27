@@ -19,7 +19,7 @@ from blendercloud.core.live_blender import (
     BlenderUnreachableError,
     LiveBlender,
 )
-from blendercloud.core.modal_sign_in import NO_TOKEN, token_found
+from blendercloud.core.modal_sign_in import no_token, token_found
 from blendercloud.core.modal_storage import ModalVolumeStorage
 from blendercloud.core.snapshot import (
     MANIFEST_NAME,
@@ -129,7 +129,7 @@ class WorkstationBlender:
     ) -> Manifest:
         if not isinstance(storage, ModalVolumeStorage):
             if not token_found():
-                raise SnapshotError(NO_TOKEN)
+                raise SnapshotError(no_token())
             raise SnapshotError(
                 f"A snapshot of workstation {self.name} is saved in a Modal Volume, "
                 "which the workstation mounts. Set BLENDERCLOUD_STORAGE to "
