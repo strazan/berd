@@ -510,19 +510,18 @@ def skills_part(home: Path, claude_desktop: bool) -> Part:
             "now. Fix: bcloud skills --force",
         )
     clients = "Cursor and Claude Code" if claude_code else "Cursor"
-    zip_files = f"the zip files in {home / skills.ZIP_FOLDER}"
+    folder = home / skills.ZIP_FOLDER
     if claude_desktop:
         return Part(
             "Skills",
             OK,
-            f"for {clients}. Claude Desktop takes them as an upload: {zip_files}, "
-            "under Customize, Skills",
+            f"for {clients}. Claude Desktop takes them as an upload: the zip files "
+            f"in {folder}, under Customize, Skills",
         )
     return Part(
         "Skills",
         OK,
-        f"for {clients}. No Claude Desktop was found on this machine: {zip_files} "
-        "are for one that is installed later.",
+        f"for {clients}. {skills.NO_CLAUDE_DESKTOP.format(folder=folder)}",
     )
 
 
