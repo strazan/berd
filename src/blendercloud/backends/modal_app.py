@@ -489,7 +489,7 @@ def render_on_workers(
         )
         keep(estimates[0])
         if spec.max_cost is not None and estimates[0].cost > spec.max_cost:
-            raise above_the_limit(estimates[0], spec.max_cost)
+            raise above_the_limit(estimates[0], spec.max_cost, gpu)
 
     def each_round(running: int) -> None:
         if starts:

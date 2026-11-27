@@ -141,7 +141,7 @@ def store_job(storage: Storage, frames: tuple[int, ...] = ()) -> None:
 
 
 def progress(status: dict[str, Any]) -> dict[str, Any]:
-    beside = (*TIMES, "rendered_on", "estimated_seconds", "estimated_cost")
+    beside = (*TIMES, "rendered_on", "estimated_seconds", "estimated_cost", "gpu")
     return {name: value for name, value in status.items() if name not in beside}
 
 
@@ -522,6 +522,7 @@ def test_open_scene_goes_from_snapshot_to_a_playable_video_through_the_verbs(
         "frame_rate": 24 / 1.001,
         "max_workers": 1,
         "max_cost": None,
+        "gpu": None,
     }
     assert seen[0]["state"] == "rendering"
     assert progress(seen[-1]) == {
@@ -810,8 +811,10 @@ def test_limits_of_submit_go_to_the_backend_that_renders_the_job(
     wait = ["--start-minutes", "0.5"]
     assert main(["submit", SNAPSHOT_ID, *limits, *wait]) == 0
     assert main(["submit", SNAPSHOT_ID]) == 0
+    assert main(["submit", SNAPSHOT_ID, "--gpu"]) == 0
 
-    assert asked == [(None, None, 8, 2.5, 7, 0.5), (None,) * 6]
+    without_a_gpu, with_a_gpu = (*(None,) * 6, False), (*(None,) * 6, True)
+    assert asked == [(None, None, 8, 2.5, 7, 0.5, False), without_a_gpu, with_a_gpu]
 
 
 def test_storage_option_names_another_folder_than_the_variable(

@@ -46,13 +46,14 @@ SAVE_SNAPSHOT_DESCRIPTION = (
 SUBMIT_RENDER_DESCRIPTION = (
     "Starts a job that renders every frame of a snapshot into a video. "
     "Returns job_id at once: the job runs in the background. "
-    "Call job_status to follow it."
+    "Call job_status to follow it.\n"
+    "gpu: on Modal, a Cycles scene renders on a GPU."
 )
 JOB_STATUS_DESCRIPTION = (
     "How far a job is: state (rendering, stitching, done, failed or cancelled), "
     "frames_done, frames_total, last_error, seconds_running, seconds_left, "
-    "rendered_on (devices per frame range), estimated_seconds and estimated_cost "
-    "(whole job, dollars). Estimates: null if unknown.\n"
+    "rendered_on (devices per frame range), gpu, estimated_seconds and "
+    "estimated_cost (whole job, dollars). Estimates: null if unknown.\n"
     "wait_seconds: waits up to that many seconds for state to change. "
     f"{MAX_WAIT_SECONDS} at most."
 )
@@ -175,9 +176,9 @@ def save_snapshot(project: str | None = None, force: bool = False) -> dict[str, 
     description=SUBMIT_RENDER_DESCRIPTION, annotations=ADDS, structured_output=False
 )
 @on_a_thread
-def submit_render(snapshot_id: str) -> dict[str, Any]:
+def submit_render(snapshot_id: str, gpu: bool = False) -> dict[str, Any]:
     storage = chosen_storage()
-    return operations.submit(storage, backend_for(storage), snapshot_id)
+    return operations.submit(storage, backend_for(storage, gpu=gpu), snapshot_id)
 
 
 @server.tool(

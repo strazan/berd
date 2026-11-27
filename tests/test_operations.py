@@ -194,7 +194,7 @@ def keys(storage: Storage) -> set[str]:
 
 
 def progress(status: dict[str, Any]) -> dict[str, Any]:
-    beside = (*TIMES, "rendered_on", "estimated_seconds", "estimated_cost")
+    beside = (*TIMES, "rendered_on", "estimated_seconds", "estimated_cost", "gpu")
     return {name: value for name, value in status.items() if name not in beside}
 
 
@@ -333,6 +333,7 @@ def test_submit_starts_a_job_with_the_frames_and_the_frame_rate_of_the_snapshot(
         "frame_rate": 24 / 1.001,
         "max_workers": 1,
         "max_cost": None,
+        "gpu": None,
     }
     spec = JobSpec.from_json(storage.get(spec_key(job_id)))
     assert spec == SPEC
@@ -528,6 +529,7 @@ def test_cancel_asks_the_backend_and_returns_the_status_it_gives() -> None:
         "rendered_on": [],
         "estimated_seconds": None,
         "estimated_cost": None,
+        "gpu": None,
     }
     assert backend.asked == [("cancel", JOB_ID), ("status", JOB_ID)]
 

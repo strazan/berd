@@ -143,7 +143,7 @@ def call_tool(
 
 
 def progress(status: dict[str, Any]) -> dict[str, Any]:
-    beside = (*TIMES, "rendered_on", "estimated_seconds", "estimated_cost")
+    beside = (*TIMES, "rendered_on", "estimated_seconds", "estimated_cost", "gpu")
     return {name: value for name, value in status.items() if name not in beside}
 
 
@@ -295,6 +295,7 @@ def test_open_scene_goes_from_snapshot_to_a_video_link_through_the_tools(
         "frame_rate": 24,
         "max_workers": 1,
         "max_cost": None,
+        "gpu": None,
     }
     assert seen[-1] == operations.status(storage, job_id)
     assert progress(seen[-1]) == {

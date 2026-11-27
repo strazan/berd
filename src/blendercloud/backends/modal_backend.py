@@ -51,10 +51,12 @@ from blendercloud.backends.modal_jobs import (
 from blendercloud.backends.modal_prices import NoPriceError, gpu_second
 from blendercloud.backends.modal_registers import registers_of
 from blendercloud.backends.modal_sweep import Register, register_named
+from blendercloud.blender_executable import ENGINES_THAT_DRAW
 from blendercloud.core.blender_lock import pinned_blenders
 from blendercloud.core.job import JobError, JobSpec, JobStatus
 from blendercloud.core.modal_sign_in import not_signed_in
-from blendercloud.core.storage import Storage
+from blendercloud.core.snapshot import read_manifest
+from blendercloud.core.storage import InvalidKeyError, ObjectNotFoundError, Storage
 from blendercloud.core.time_limit import TookTooLongError, within
 
 DEPLOY = "Run `bcloud deploy`, then submit again."
@@ -63,6 +65,8 @@ ANSWER_SECONDS = 60.0
 DEPLOY_SECONDS = 900.0
 DEFAULT_MAX_WORKERS = 4
 DEFAULT_MAX_COST = 1.0
+JOB_GPU = "RTX-PRO-6000"
+GPU_ENGINE = "CYCLES"
 KEEP_DAYS_VARIABLE = "BLENDERCLOUD_KEEP_DAYS"
 MAX_WORKERS_VARIABLE = "BLENDERCLOUD_MAX_WORKERS"
 MAX_COST_VARIABLE = "BLENDERCLOUD_MAX_COST"
@@ -156,6 +160,8 @@ class ModalBackend:
             ) from error
 
     def _check(self, job: JobSpec) -> None:
+        if self.gpu:
+            self._check_a_gpu_renders_it(job)
         try:
             deployed = self._deployed()
         except modal.exception.Error as error:
@@ -278,6 +284,21 @@ class ModalBackend:
         if self.open_storages is not None:
             return self.open_storages()
         return storages_named(registers_of(self.app)[1])
+
+    def _check_a_gpu_renders_it(self, job: JobSpec) -> None:
+        try:
+            engine = self._ask(
+                partial(read_manifest, self.storage, job.snapshot_id)
+            ).engine
+        except (ObjectNotFoundError, InvalidKeyError):
+            return
+        if engine != GPU_ENGINE:
+            raise CannotRunJobError(
+                f"The snapshot renders with {ENGINES_THAT_DRAW.get(engine, engine)}, "
+                "and a job is given a GPU on Modal for Cycles only: Cycles was "
+                "measured there on a GPU, and no other engine was run on one yet. "
+                "Submit the snapshot without a GPU, and it renders on CPU workers."
+            )
 
     def _with_limits(self, job: JobSpec) -> JobSpec:
         return replace(
@@ -421,9 +442,11 @@ def modal_backend(
     keep_days: float | None = None,
     start_minutes: float | None = None,
     environment: Mapping[str, str] = os.environ,
+    gpu: bool = False,
 ) -> ModalBackend:
     return ModalBackend(
         storage,
+        gpu=JOB_GPU if gpu else None,
         max_workers=limit_setting(
             max_workers, MAX_WORKERS_VARIABLE, int, DEFAULT_MAX_WORKERS, environment
         ),
