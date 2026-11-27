@@ -1,0 +1,257 @@
+import argparse
+import json
+import shlex
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from datetime import timedelta
+from functools import partial
+from importlib.metadata import version
+from pathlib import Path
+from typing import Any
+
+import modal
+from modal.exception import AuthError, InputCancellation
+
+from blendercloud.backends import job_process
+from blendercloud.backends.job_process import (
+    JobCancelledError,
+    JobFailedError,
+    chunk_failed,
+    new_staged_video_key,
+    stitch_failed,
+    stitch_staged,
+)
+from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
+from blendercloud.core.job import Chunk, JobSpec, spec_key
+from blendercloud.core.storage import Storage
+from blendercloud.worker.render_chunk import render_chunk
+
+APP_NAME = "blendercloud"
+JOB_PROCESS = "run_job"
+WORKER_PLATFORM = "linux-x86_64"
+PYTHON_VERSION = "3.13"
+BLENDER_FOLDER = "/opt/blender"
+BLENDER = f"{BLENDER_FOLDER}/blender"
+FFMPEG = "ffmpeg"
+# Where the NVIDIA driver is told to keep the kernels it compiles for OptiX.
+# Nothing is mounted there yet: see the README on what the first GPU run decides.
+KERNEL_CACHE = "/var/cache/blendercloud/kernels"
+BLENDER_LIBRARIES = (
+    "libegl1",
+    "libgl1",
+    "libgl1-mesa-dri",
+    "libglx0",
+    "libice6",
+    "libsm6",
+    "libvulkan1",
+    "libx11-6",
+    "libxext6",
+    "libxfixes3",
+    "libxi6",
+    "libxkbcommon0",
+    "libxrender1",
+    "libxxf86vm1",
+)
+DOWNLOAD_TOOLS = ("ca-certificates", "curl", "xz-utils")
+# What the worker and the job process import besides the package and the Modal client.
+REQUIREMENTS = ("zstandard",)
+ATTEMPTS = 3
+MAX_WORKERS = 10
+CHUNK_CPU_CORES = 4.0
+CHUNK_MEMORY_MIB = 8192
+CHUNK_TIMEOUT = timedelta(hours=2)
+JOB_CPU_CORES = 1.0
+JOB_MEMORY_MIB = 2048
+JOB_TIMEOUT = timedelta(hours=24)
+IDLE_SECONDS = 2
+
+RenderChunks = Callable[[str, Sequence[Chunk]], Sequence[object]]
+
+app = modal.App(APP_NAME, include_source=False)
+
+
+def fetch_blender(blender: PinnedBlender, folder: str = BLENDER_FOLDER) -> str:
+    archive = shlex.quote(f"/tmp/{blender.archive}")
+    checksum = shlex.quote(f"{blender.sha256}  /tmp/{blender.archive}")
+    fetched = " || ".join(
+        f"(curl -fsSL --retry 3 -o {archive} {shlex.quote(url)}"
+        f" && echo {checksum} | sha256sum -c -)"
+        for url in blender.urls
+    )
+    folder = shlex.quote(folder)
+    return (
+        f"set -eu; {fetched}; mkdir -p {folder}; "
+        f"tar -xf {archive} --strip-components=1 -C {folder}; "
+        f"rm {archive}; {folder}/blender --version"
+    )
+
+
+def with_the_package(image: modal.Image) -> modal.Image:
+    pinned = [f"{name}=={version(name)}" for name in REQUIREMENTS]
+    return image.pip_install(*pinned).add_local_python_source(
+        "blendercloud", ignore=["**/__pycache__"]
+    )
+
+
+def worker_image(blender: PinnedBlender) -> modal.Image:
+    return with_the_package(
+        modal.Image.debian_slim(python_version=PYTHON_VERSION)
+        .apt_install(*DOWNLOAD_TOOLS, *BLENDER_LIBRARIES)
+        .run_commands(fetch_blender(blender), f"mkdir -p {KERNEL_CACHE}")
+        .env({"OPTIX_CACHE_PATH": f"{KERNEL_CACHE}/optix"})
+    )
+
+
+def job_image() -> modal.Image:
+    return with_the_package(
+        modal.Image.debian_slim(python_version=PYTHON_VERSION).apt_install(FFMPEG)
+    )
+
+
+def chunk_task_name(blender_version: str) -> str:
+    return f"render_chunk_blender_{blender_version.replace('.', '_')}"
+
+
+def render_chunk_task(storage: Storage, job_id: str, start: int, end: int) -> list[int]:
+    return render_chunk(storage, job_id, Chunk(start, end), blender=BLENDER)
+
+
+CHUNK_TASKS: dict[str, modal.Function] = {
+    blender.version: app.function(
+        name=chunk_task_name(blender.version),
+        image=worker_image(blender),
+        cpu=CHUNK_CPU_CORES,
+        memory=CHUNK_MEMORY_MIB,
+        timeout=int(CHUNK_TIMEOUT.total_seconds()),
+        retries=modal.Retries(
+            max_retries=ATTEMPTS - 1, initial_delay=0.0, backoff_coefficient=1.0
+        ),
+        max_containers=MAX_WORKERS,
+        scaledown_window=IDLE_SECONDS,
+    )(render_chunk_task)
+    for blender in pinned_blenders(WORKER_PLATFORM)
+}
+
+
+def reason_of(error: BaseException) -> str:
+    return str(error) or type(error).__name__
+
+
+def no_worker_for(blender_version: str, pinned: Sequence[str]) -> JobFailedError:
+    return JobFailedError(
+        f"The job needs Blender {blender_version}, and this app has workers for "
+        f"Blender {', '.join(sorted(pinned))} only."
+    )
+
+
+def render_and_stitch(
+    storage: Storage,
+    job_id: str,
+    render_chunks: RenderChunks,
+    ffmpeg: Path | str = FFMPEG,
+) -> str:
+    spec = JobSpec.from_json(storage.get(spec_key(job_id)))
+    chunks = spec.chunks()
+    results = render_chunks(spec.blender_version, chunks)
+    for chunk, result in zip(chunks, results, strict=True):
+        if isinstance(result, Exception):
+            raise chunk_failed(chunk, ATTEMPTS, reason_of(result))
+    staged_video_key = new_staged_video_key(job_id)
+    for _ in range(ATTEMPTS):
+        try:
+            stitch_staged(storage, job_id, ffmpeg, staged_video_key)
+        except Exception as error:
+            failure = reason_of(error)
+        else:
+            return staged_video_key
+    raise stitch_failed(ATTEMPTS, failure)
+
+
+def render_on_workers(
+    storage: Storage,
+    job_id: str,
+    gpu: str | None,
+    blender_version: str,
+    chunks: Sequence[Chunk],
+    tasks: Mapping[str, modal.Function] = CHUNK_TASKS,
+) -> list[object]:
+    if blender_version not in tasks:
+        raise no_worker_for(blender_version, list(tasks))
+    task = tasks[blender_version]
+    if gpu:
+        task = task.with_options(gpu=gpu)
+    inputs = [(storage, job_id, chunk.start, chunk.end) for chunk in chunks]
+    try:
+        return list(task.starmap(inputs, return_exceptions=True))
+    except InputCancellation as cancelled:
+        raise JobCancelledError from cancelled
+
+
+def run_job_on_workers(
+    storage: Storage,
+    job_id: str,
+    gpu: str | None = None,
+    tasks: Mapping[str, modal.Function] = CHUNK_TASKS,
+    ffmpeg: Path | str = FFMPEG,
+) -> None:
+    render_chunks = partial(render_on_workers, storage, job_id, gpu, tasks=tasks)
+    job_process.run_job(
+        storage,
+        job_id,
+        partial(render_and_stitch, storage, job_id, render_chunks, ffmpeg),
+    )
+
+
+@app.function(
+    name=JOB_PROCESS,
+    image=job_image(),
+    cpu=JOB_CPU_CORES,
+    memory=JOB_MEMORY_MIB,
+    timeout=int(JOB_TIMEOUT.total_seconds()),
+    scaledown_window=IDLE_SECONDS,
+)
+def run_job(storage: Storage, job_id: str, gpu: str | None = None) -> None:
+    run_job_on_workers(storage, job_id, gpu)
+
+
+def deploy(name: str = APP_NAME) -> dict[str, Any]:
+    app.deploy(name=name)
+    return {
+        "app": name,
+        "job_process": JOB_PROCESS,
+        "workers": {
+            blender_version: chunk_task_name(blender_version)
+            for blender_version in sorted(CHUNK_TASKS)
+        },
+    }
+
+
+def run(options: argparse.Namespace) -> int:
+    try:
+        deployed = deploy()
+    except AuthError as error:
+        print(
+            "bcloud deploy: Modal took no token from this machine. Set "
+            "MODAL_TOKEN_ID and MODAL_TOKEN_SECRET to a token of the workspace the "
+            f"app is to run in. Modal said: {error}",
+            file=sys.stderr,
+        )
+        return 1
+    except modal.exception.Error as error:
+        print(f"bcloud deploy: {reason_of(error)}", file=sys.stderr)
+        return 1
+    print(json.dumps(deployed, indent=2))
+    return 0
+
+
+def add_command(commands: Any) -> None:
+    commands.add_parser(
+        "deploy",
+        help="put the app that renders jobs into the Modal workspace of the token",
+        description=(
+            f"Deploy the Modal app {APP_NAME}: the job process, and for each pinned "
+            "Blender version a worker with that Blender. Modal builds the images the "
+            "first time, which takes about a minute. Deploying again replaces the "
+            "app. Nothing runs, and nothing costs, until a job is submitted."
+        ),
+    ).set_defaults(run=run)
