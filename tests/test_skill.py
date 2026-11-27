@@ -45,9 +45,10 @@ WHAT_THE_SHORT_JOB_RESTS_ON = [
     "more than 48 frames",
     "24 frames at half the size",
     "250 frames at 1920 by 1080",
-    "14 to 24 seconds",
-    "60 to 100 minutes of a worker",
-    "about $1.00 to $1.70",
+    "6.3 seconds a frame",
+    "40 minutes of a worker and $0.72",
+    "about 10 minutes and $0.68",
+    "about 10 seconds of a worker and $0.003",
     "nobody to ask",
 ]
 SCENE_TO_SHORTEN = """
