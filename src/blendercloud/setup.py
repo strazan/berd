@@ -236,13 +236,16 @@ def token_of_the_environment(detail: str, store: bool) -> Part:
 
 def modal_part(store: bool) -> Part:
     token = token_state()
+    one_of_the_two = only_one_is_set()
+    if token.where is None and one_of_the_two:
+        return Part("Modal", MISSING, one_of_the_two)
     refused = token.accepted is False and not token.from_environment
     if (token.where is None or refused) and at_a_terminal():
         say("Signing in to Modal in the browser")
         if sign_in():
             token = token_state()
     if token.where is None:
-        reason = token.problem or only_one_is_set() or "No Modal token on this machine."
+        reason = token.problem or "No Modal token on this machine."
         return Part(
             "Modal",
             MISSING,
