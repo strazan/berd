@@ -163,7 +163,7 @@ That block is for a Blender on the same machine as the AI client. For a Blender 
 }
 ```
 
-`BLENDERCLOUD_STORAGE` in the same place names the storage for snapshots, frames and videos: a folder, or `modal://<name>` for a [Modal Volume](../README.md#modal-volume). Without it they go to the Modal Volume `blendercloud` when the server has a Modal token, and the job renders on Modal; without a token they go to the folder `blendercloud` in the home directory, and the job renders on the machine. See [Where a job renders](../README.md#where-a-job-renders).
+`BLENDERCLOUD_STORAGE` in the same place names the storage for snapshots, frames and videos: a folder, or `modal://<name>` for a [Modal Volume](../DEVELOPMENT.md#modal-volume). Without it they go to the Modal Volume `blendercloud` when the server has a Modal token, and the job renders on Modal; without a token they go to the folder `blendercloud` in the home directory, and the job renders on the machine. See [Where a job renders](../README.md#where-a-job-renders).
 
 ## Render flow
 
