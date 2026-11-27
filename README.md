@@ -291,7 +291,7 @@ bcloud-worker render-chunk --job <job id> --start 1 --end 8
 bcloud-worker stitch --job <job id>
 ```
 
-`render-chunk` renders the frames of the range that storage does not hold yet, in one Blender process, and stores each as `jobs/<job id>/frames/frame_0001.png` as soon as it is rendered. Running it again, or twice at once, is harmless. It refuses a Blender other than the version the job names, and it does not run scripts embedded in the scene.
+`render-chunk` renders the frames of the range that storage does not hold yet, in one Blender process, and stores each as `jobs/<job id>/frames/frame_0001.png` as soon as it is rendered. Running it again, or twice at once, is harmless. It refuses a Blender other than the version the job names, and it does not run scripts embedded in the scene. It refuses a job that is cancelled, one that has `jobs/<job id>/cancelled` in storage: it starts no Blender then and exits 1. A cancel that comes while it renders does not stop it; stopping work in progress is up to the backend that started it.
 
 `stitch` checks that every frame of the job is a complete PNG of the same size, then encodes them with ffmpeg into `jobs/<job id>/video/render.mp4` (H.264) at the frame rate of the job. If a frame is missing or bad it writes the reason to `jobs/<job id>/error.txt` and writes no video.
 
@@ -326,7 +326,7 @@ backend.cancel(job_id)
 ```
 
 - A chunk or a stitch that fails or takes too long is stopped and tried again, `attempts` times in all (default 3). After that the reason is written to `jobs/<job id>/error.txt` and the job is `failed`. The time allowed is `frame_timeout` for each frame of a chunk and `stitch_timeout` for the stitch (default one hour each).
-- `cancel` takes effect at once and for good: a cancelled job never becomes `done`. The work in progress is stopped within about a second.
+- `cancel` takes effect at once and for good: a cancelled job never becomes `done`. The work in progress is stopped within about a second, and a chunk that starts after the cancel renders nothing.
 - Jobs do not queue. Two jobs submitted together render at the same time.
 
 ### The Modal app

@@ -15,6 +15,7 @@ from blendercloud.core.job import (
     Chunk,
     JobError,
     JobSpec,
+    cancel_key,
     frame_key,
     frames_prefix,
     job_prefix,
@@ -293,6 +294,24 @@ def test_frames_outside_the_job_are_refused(
         render_chunk(storage, JOB_ID, Chunk(start, end), blender=NO_BLENDER)
 
     assert keys(storage.list(frames_prefix(JOB_ID))) == []
+
+
+@pytest.mark.parametrize("rendered_earlier", [(), (1, 2)])
+def test_chunk_of_a_cancelled_job_is_refused_and_starts_no_blender(
+    storage: Storage, rendered_earlier: tuple[int, ...]
+) -> None:
+    for frame in rendered_earlier:
+        storage.put(frame_key(JOB_ID, frame), b"rendered earlier")
+    storage.put(cancel_key(JOB_ID), b"")
+    before = keys(storage.list())
+
+    with pytest.raises(JobError) as refused:
+        render_chunk(storage, JOB_ID, Chunk(1, 2), blender=NO_BLENDER)
+
+    assert str(refused.value) == (
+        f"Job {JOB_ID} is cancelled, and a cancelled job renders no frames"
+    )
+    assert keys(storage.list()) == before
 
 
 def test_blender_other_than_the_one_the_job_names_is_refused(
