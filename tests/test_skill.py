@@ -68,6 +68,9 @@ ARGUMENT = re.compile(r"`(\w+)`( \(optional\))?")
 MODE = re.compile(r'`mode` "(\w+)"')
 WAIT = re.compile(r"`wait_seconds` (\d+)")
 SERVER = re.compile(r"MCP server `([^`]+)`")
+STEP_THAT_SUBMITS = re.compile(
+    r"^\d+\. \*\*Submit the render\.\*\*.*?(?=^\d+\. )", re.M | re.S
+)
 PLACEHOLDER = re.compile(r"<([^>]+)>")
 OPERATIONS = ["snapshot", "submit", "status", "fetch_preview", "fetch_video", "cancel"]
 COMMANDS_THAT_ARE_NO_STEP = {
@@ -396,6 +399,12 @@ def test_readme_gives_the_short_job_as_the_skill_does() -> None:
     for figure in WHAT_THE_SHORT_JOB_RESTS_ON:
         assert figure in said, figure
         assert figure in read, figure
+
+
+def test_skill_deploys_before_the_first_job_in_the_step_that_submits() -> None:
+    [step] = STEP_THAT_SUBMITS.findall(skill()[1])
+
+    assert step.index("`bcloud deploy`") < step.index("before you submit")
 
 
 def test_skill_names_every_state_a_job_can_be_in() -> None:
