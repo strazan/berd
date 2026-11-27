@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import uuid
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,9 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 CLAUDE_DESKTOP_CONFIG = "claude_desktop_config.json"
+CLAUDE_CODE_CONFIG = ".claude.json"
+CLAUDE_CODE_FOLDER_VARIABLE = "CLAUDE_CONFIG_DIR"
+BACKUP = "before-bcloud"
 CLAUDE_CODE_SECONDS = 60
 CHECK_SECONDS = 60
 
@@ -24,9 +28,7 @@ class ClientError(Exception):
     pass
 
 
-def with_servers(
-    path: Path, config: str, servers: Mapping[str, Server], command: str
-) -> str:
+def settings_in(path: Path, config: str, command: str) -> dict[str, Any]:
     try:
         settings = json.loads(config) if config.strip() else {}
     except ValueError as error:
@@ -40,7 +42,18 @@ def with_servers(
             f"{path} does not hold a JSON object with an object under mcpServers. "
             f"Repair or remove it, then run {command} again."
         )
-    merged = {**settings, "mcpServers": {**listed, **servers}}
+    return {**settings, "mcpServers": listed}
+
+
+def servers_in(path: Path, config: str, command: str) -> dict[str, Any]:
+    return settings_in(path, config, command)["mcpServers"]
+
+
+def with_servers(
+    path: Path, config: str, servers: Mapping[str, Server], command: str
+) -> str:
+    settings = settings_in(path, config, command)
+    merged = {**settings, "mcpServers": {**settings["mcpServers"], **servers}}
     if merged == settings:
         return config
     return json.dumps(merged, indent=2, ensure_ascii=False) + "\n"
@@ -54,6 +67,29 @@ def claude_desktop_config(home: Path, platform: str) -> Path:
     else:
         folder = home / ".config"
     return folder / "Claude" / CLAUDE_DESKTOP_CONFIG
+
+
+def claude_code_config(home: Path) -> Path:
+    return (
+        Path(os.environ.get(CLAUDE_CODE_FOLDER_VARIABLE) or home) / CLAUDE_CODE_CONFIG
+    )
+
+
+def claude_code_servers(config: Path) -> dict[str, Any]:
+    try:
+        listed = json.loads(config.read_bytes()).get("mcpServers")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return listed if isinstance(listed, dict) else {}
+
+
+def backed_up(path: Path) -> Path:
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
+    backup = path.with_name(f"{path.name}.{BACKUP}-{stamp}")
+    with backup.open("xb") as file:
+        file.write(path.read_bytes())
+    shutil.copystat(path, backup)
+    return backup
 
 
 def text_of(path: Path) -> str:
@@ -111,7 +147,9 @@ def register_with_claude_code(servers: Mapping[str, Server]) -> bool:
 
 
 async def tools_of(server: Server) -> list[str]:
-    parameters = StdioServerParameters(command=server["command"], args=server["args"])
+    parameters = StdioServerParameters(
+        command=server["command"], args=server["args"], env=server.get("env")
+    )
     with tempfile.TemporaryFile("w+", errors="replace") as errors:
         try:
             async with (

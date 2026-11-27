@@ -53,6 +53,7 @@ def render_chunk(
     chunk: Chunk,
     *,
     blender: Path | str = "blender",
+    on_frame: Callable[[int], object] = lambda frame: None,
     tell: Callable[[str], object] = tell_nobody,
 ) -> list[int]:
     spec = JobSpec.from_json(storage.get(spec_key(job_id)))
@@ -86,6 +87,7 @@ def render_chunk(
             storage.put(device_record_key(job_id, chunk, record), record)
         store_frame(storage, job_id, frame, image, incoming)
         stored.append(frame)
+        on_frame(frame)
         if len(stored) == 1:
             tell(FIRST_FRAME_STORED)
 
