@@ -32,7 +32,14 @@ from blendercloud.core.snapshot import (
 )
 from blendercloud.core.storage import Storage
 from blendercloud.core.storage_setting import MODAL_VOLUME, modal_token_found
-from blendercloud.scene_files import Folder, Sent, not_sent, to_send
+from blendercloud.scene_files import (
+    Folder,
+    Sent,
+    no_project_for,
+    not_sent,
+    path_in,
+    to_send,
+)
 from blendercloud.workstation import (
     ANSWER_SECONDS,
     APP_NAME,
@@ -81,12 +88,17 @@ class WorkstationBlender:
         )
         return self._checked(answer)["result"]
 
-    def open_scene(self, scene: Path) -> dict[str, Any]:
+    def open_scene(self, scene: Path, project: Path | None = None) -> dict[str, Any]:
+        refusal = None if project is None else no_project_for(scene, project)
+        if refusal:
+            raise WorkstationError(refusal)
         folder = Folder(
-            here=scene.parent,
+            here=scene.parent if project is None else project,
             there=f"{SANDBOX.scenes}/{secrets.token_hex(SCENE_FOLDER_HEX_BYTES)}",
+            of_a_project=project is not None,
         )
-        there = f"{folder.there}/{scene.name}"
+        there = f"{folder.there}/{path_in(folder.here, scene)}"
+        files = f"beside {scene}" if project is None else f"{scene} uses from {project}"
         asked(
             SCENE_SECONDS,
             f"{scene} was sent to workstation {self.name}",
@@ -102,15 +114,16 @@ class WorkstationBlender:
                 break
             asked(
                 SCENE_SECONDS,
-                f"the files beside {scene} were sent to workstation {self.name}",
+                f"the files {files} were sent to workstation {self.name}",
                 "The scene is open there without them. Try again.",
                 partial(self._copy_into_the_workstation, sending),
             )
             opened = self.run(open_it)
-        return opened | {
+        opened |= {
             "files_sent": sent.files,
             "not_sent": not_sent(folder, opened["missing_files"], sent),
         }
+        return opened if project is None else opened | {"project": folder.there}
 
     def save_snapshot(
         self, storage: Storage, *, project: Path | None = None, force: bool = False
@@ -252,8 +265,8 @@ def workstation_of_this_process() -> str | None:
     return OF_THIS_PROCESS.workstation
 
 
-def open_scene(name: str, scene: Path) -> dict[str, Any]:
-    return WorkstationBlender(name).open_scene(scene)
+def open_scene(name: str, scene: Path, project: Path | None = None) -> dict[str, Any]:
+    return WorkstationBlender(name).open_scene(scene, project)
 
 
 def workstation_of_this_machine() -> WorkstationBlender | None:

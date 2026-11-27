@@ -130,7 +130,15 @@ It does five things, each with a command that already exists, and goes on with t
 | AI clients | Registers the MCP server `blendercloud`, which is `bcloud mcp`, with Cursor (`~/.cursor/mcp.json`), with Claude Desktop (`claude_desktop_config.json`), and with Claude Code through `claude mcp` when `claude` is on `PATH` | [Connecting an AI client](agent/README.md#connecting-an-ai-client) |
 | Skills | Installs [the rule and the skills](agent/README.md#installing-the-rule-and-the-skills) | `bcloud skills` |
 
-- **The check at the end** has a line for each part: `ok`, `missing`, `unchecked` or `skipped`, and for what is missing the command that fixes it. For the line `MCP server`, the command starts the server it registered, the way a client starts it, and counts its tools. `unchecked` is a token that Modal could not be asked about, for example without a network. `skipped` is a part this machine does not need: Claude Code where it is not installed, and ffmpeg, which only a render on this machine uses.
+- **The check at the end** has a line for each part: `ok`, `missing`, `unchecked` or `skipped`, and for what is missing the command that fixes it. For the line `MCP server`, the command starts the server it registered, the way a client starts it, and counts its tools. `unchecked` is a token that Modal could not be asked about, for example without a network. `skipped` is a part this machine does not need: Claude Code where it is not installed, and ffmpeg and what Blender draws with, which only a render on this machine uses.
+- **On Linux the check has one more line, `EEVEE`.** EEVEE and Workbench draw their frames with the graphics libraries of the system; Cycles does not. A Blender that starts and tells its version can still lack them: without a display it needs `libegl1`, and without it a job of such a scene on this machine fails in its first frame. Blender's default scene renders with EEVEE. So the check starts Blender in the background, with the handful of variables an AI client passes on to its server and so without a display, and has it ask for something to draw with:
+
+  ```text
+  ok         EEVEE           Blender draws in the background, for a render with EEVEE or Workbench on this machine
+  skipped    EEVEE           Blender in the background got nothing to draw with: Couldn't open libEGL.so.1: libEGL.so.1: cannot open shared object file: No such file or directory. Only a render with EEVEE or Workbench on this machine needs it. On Debian and Ubuntu, as root: apt-get install --yes --no-install-recommends libegl1 libgl1 libice6 libsm6 libx11-6 libxext6 libxfixes3 libxi6 libxkbcommon0 libxrender1. Then: bcloud setup
+  ```
+
+  It is `skipped` and not `missing`, as for ffmpeg: a machine that renders on Modal does not need it, since the image of the workers has the libraries. A client that passes its display on to the server draws through that; `bcloud submit` asks again, in the environment the job runs in.
 - **A client that is not on the machine.** The entries for Cursor and Claude Desktop are written on every machine, so a client that is installed later finds its server. Where setup finds no such client, the line says so after the entry: `ok  Cursor  blendercloud in /home/agent/.cursor/mcp.json. No Cursor was found on this machine: the entry is for one that is installed later.` Cursor is found by `cursor` or `cursor-agent` on `PATH`, by its settings folder (`~/Library/Application Support/Cursor` on a Mac, `~/.config/Cursor` on Linux), or on a Mac by `Cursor.app` under `/Applications` and `~/Applications`. Claude Desktop is found by `Claude.app` in those two folders, or by anything in the folder of its configuration that is not that configuration or a copy of it, since the app keeps its own files there.
 - **The last lines** say what to do next. When a part is missing, the first names it: `Not set up yet: Modal. Its line above says what to do.` Then comes the step that follows, also when a part is missing: on a machine with a display to open Blender and start the AI client again, and on [a machine with no display](#a-workstation-from-the-tools) what the tool `start_workstation` is for. Only a machine that has a display and no Blender of the pinned version gets no such step.
 - **Exit code.** 0 when nothing is missing, otherwise 1.
@@ -218,7 +226,7 @@ Every command prints one JSON object and exits 0. When it cannot do its work it 
 
 - The snapshot must be complete in storage.
 - The scene must render every frame of its range. A frame step other than 1 is refused.
-- For a job on this machine: the Blender executable must exist and be the version that saved the snapshot, and ffmpeg must exist and have the `libx264` encoder.
+- For a job on this machine: the Blender executable must exist and be the version that saved the snapshot, and ffmpeg must exist and have the `libx264` encoder. On Linux, for a scene that renders with EEVEE or Workbench, that Blender must also get something to draw with when it runs in the background: `bcloud submit` starts it once to ask, which takes about a second. The refusal says what Blender said, names the libraries to install, and says that a scene set to Cycles needs none of them.
 - For a job on Modal: Modal must have a worker with the Blender version that saved the snapshot. `bcloud submit` deploys the app that renders when it is missing or older than this `bcloud`. See [the Modal backend](DEVELOPMENT.md#the-modal-backend).
 
 The frame rate of the video is the one of the scene. Blender keeps the base of its frame rate as a 32-bit number, so 24 over 1.001 arrives as 24 over 1.0010000467; the snapshot rounds the base to six decimals, and the video plays at exactly 24000/1001.
@@ -284,7 +292,7 @@ The storage decides it, and nothing else does.
 | `fetch_preview_frame` | `bcloud preview` | `job_id`; `frame` and `size`, both optional | A JSON object with `job_id`, `frame`, `width` and `height`, then the JPEG as an image the model sees. No file is written |
 | `fetch_video` | `bcloud video` | `job_id`; `expires_in_minutes`, optional | The JSON object the command prints |
 | `cancel_job` | `bcloud cancel` | `job_id` | The JSON object the command prints |
-| `start_workstation` | `bcloud up` | `scene`, optional | The JSON object the command prints, or `"state": "starting"` while the start takes longer than a client waits. See [A workstation from the tools](#a-workstation-from-the-tools) |
+| `start_workstation` | `bcloud up` | `scene` and `project`, both optional | The JSON object the command prints, or `"state": "starting"` while the start takes longer than a client waits. See [A workstation from the tools](#a-workstation-from-the-tools) |
 | `stop_workstation` | `bcloud down` | none | The JSON object the command prints |
 
 - **No tool waits for a render.** `submit_render` returns the job id, and the job goes on in the background, also after the client has closed the server. The client calls `job_status` to see how far it is.
@@ -294,7 +302,7 @@ The storage decides it, and nothing else does.
 - **Version.** The server tells a client the version of the `blendercloud` package it runs from, as the version of the server `blendercloud`. A client that shows the versions of its servers shows which `bcloud` answers.
 - **Where the files are.** The tools run on the machine `bcloud mcp` runs on. With a storage folder, the link of `fetch_video` is a `file://` address on that machine. With a Modal Volume it is an `https://` address that opens anywhere.
 - **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job`, `run_python`, `start_workstation` and `stop_workstation` as destructive: a start with a `scene` replaces what is open in the workstation, and a stop loses it.
-- **Size.** The definitions of all ten tools together stay under 4,800 characters, so they cost a client little context. A test fails when they grow past that. They are at 4,793. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
+- **Size.** The definitions of all ten tools together stay under 4,800 characters, so they cost a client little context. A test fails when they grow past that. They are at 4,791. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
 - **Order.** [The render-flow skill](agent/README.md#render-flow) teaches an agent which tool to call when, from the open scene to the video. [`bcloud skills`](agent/README.md#installing-the-rule-and-the-skills) installs it for Cursor, Claude Code and Claude Desktop.
 
 ### `run_python`
@@ -335,7 +343,7 @@ bcloud blender install
 - **What it prints.** One JSON object: `version`, `blender` (the path of the executable) and `source` (the address the archive came from). It then exits 0.
 - **`bcloud` then finds that Blender with no setting.** `bcloud submit`, the tools of `bcloud mcp` and `bcloud-worker` take, in this order: the Blender named with `--blender`, the one `BLENDERCLOUD_BLENDER` names, the installed one, and `blender` on `PATH`. So a Blender the user points to still wins, and the command says so on stderr when the variable names another Blender than the installed one. The installed Blender is looked up by the pinned version: after an upgrade of `bcloud` to another pin, run the command again.
 - **A second run does nothing.** It prints the same object with `source` as `null`.
-- **It starts the Blender it installed** with `--version`. When that Blender does not start, the command exits 1 with what Blender said. On Linux it then names the system libraries Blender loads and the `apt-get` line that installs them on Debian and Ubuntu. That line needs root, which the command never asks for. Blender stays installed, and a second run checks it again.
+- **It starts the Blender it installed** with `--version`. When that Blender does not start, the command exits 1 with what Blender said. On Linux it then names the system libraries Blender loads and the `apt-get` line that installs them on Debian and Ubuntu. That line needs root, which the command never asks for. Blender stays installed, and a second run checks it again. The line also has `libegl1`, which Blender starts without and which EEVEE and Workbench draw with on a machine without a display; `bcloud setup` and `bcloud submit` say when Blender has nothing to draw with.
 - **macOS.** The build is a disk image. The command mounts it with `hdiutil`, without showing it in Finder, copies `Blender.app` out with `ditto` and detaches it. Both tools are part of macOS. This path has not run on a Mac yet: the tests run it against stand-ins for the two tools.
 - **Not installed:** ffmpeg, and a Blender for Windows.
 
@@ -430,23 +438,32 @@ bcloud down
 ### A scene file in a workstation
 
 ```bash
-bcloud up --scene shots/launch.blend
+bcloud up --scene launch.blend
+bcloud up --scene shots/launch.blend --project .
 ```
 
-With `--scene FILE`, `bcloud up` sends that `.blend` file of this machine into the workstation, with the files it uses from beside it, and opens it there, also in a workstation that already runs. What was open there is replaced, unsaved changes included. Without the option a new workstation shows Blender's default scene. The answer gets one more field:
+With `--scene FILE`, `bcloud up` sends that `.blend` file of this machine into the workstation, with the files it uses, and opens it there, also in a workstation that already runs. What was open there is replaced, unsaved changes included. Without the option a new workstation shows Blender's default scene.
+
+| Option | Sets |
+| --- | --- |
+| `--scene FILE` | The scene file to open. The files it uses are sent from the folder it is in and the folders below that one |
+| `--project FOLDER` | The folder of the project the scene belongs to: the folder the scene file is in, or one above it. The files the scene uses are then sent from this folder and the folders below it. For a project that keeps its scenes in one folder and its textures in another beside it |
+
+The answer gets one more field. For the second command above, in a project with the folders `shots`, `textures` and `library`:
 
 ```json
 "scene": {
-  "file": "/root/scenes/3f9a1c0b/launch.blend",
+  "file": "/root/scenes/3f9a1c0b/shots/launch.blend",
   "engine": "CYCLES",
   "frame_start": 1,
   "frame_end": 120,
   "resolution": [1920, 1080],
-  "missing_files": ["/root/scenes/3f9a1c0b/../plates/sky.exr"],
+  "missing_files": ["/root/scenes/3f9a1c0b/shots/../../plates/sky.exr"],
   "files_sent": 14,
   "not_sent": [
-    "Outside the folder of the scene, and so not sent: /root/scenes/3f9a1c0b/../plates/sky.exr. Only files in the folder the scene is in, and in folders below it, are sent."
-  ]
+    "Outside the project folder /home/ada/film, and so not sent: /root/scenes/3f9a1c0b/shots/../../plates/sky.exr. Only files in that folder, and in folders below it, are sent."
+  ],
+  "project": "/root/scenes/3f9a1c0b"
 }
 ```
 
@@ -455,16 +472,22 @@ With `--scene FILE`, `bcloud up` sends that `.blend` file of this machine into t
 | `missing_files` | Every file the scene looks for in the workstation and does not find, at the path where it looks |
 | `files_sent` | How many files were sent after the scene file |
 | `not_sent` | A line for each reason a file that is missing was held back. Empty when nothing was |
+| `project` | With `--project` only: the folder in the workstation that stands for the project folder. It is the one to name as `project` for [a snapshot](#a-snapshot-of-the-scene-in-a-workstation) |
 
 - **The files a scene uses are sent with it,** such as textures and linked libraries, and the files those libraries use.
-  - The scene is opened in the workstation, which names the files it misses. `bcloud` looks for each at the same place beside the scene file on this machine, sends those it finds and has the scene opened again. A library that arrived names its own files then, so this repeats until the scene names nothing more that can be sent, 10 times at most.
+  - The scene is opened in the workstation, which names the files it misses. `bcloud` looks for each at the same place on this machine, beside the scene file or in the project folder, sends those it finds and has the scene opened again. A library that arrived names its own files then, so this repeats until the scene names nothing more that can be sent, 10 times at most.
   - Files packed into the `.blend` are in it and are not sent.
   - A snapshot of a scene that still has missing files is refused by [the pre-flight check](DEVELOPMENT.md#pre-flight), as on any machine.
-- **Only from the folder of the scene.** A file is sent when it is in the folder the scene file is in, or in a folder below it. A file anywhere else stays missing, and `not_sent` says so: one the scene reaches with `..`, one at an absolute path, and one that is a link leading out of the folder. So a scene file cannot make `bcloud` send a file of the machine that does not belong to it. A scene that keeps its textures in a folder beside its own has to be moved with them, or have them packed into it (in Blender: File, External Data, Pack Resources).
+- **Only from one folder: the scene's own, or the project folder that was named.** Without `--project`, a file is sent when it is in the folder the scene file is in, or in a folder below it. With `--project FOLDER`, when it is in that folder or in a folder below it. A file anywhere else stays missing, and `not_sent` says so: one the scene reaches with `..` beyond that folder, one at an absolute path, and one that is a link leading out of the folder.
+  - **The folder is the caller's word, never a guess.** `bcloud` does not look for the root of a project by itself, and a scene file cannot widen the folder: the paths come out of the scene file, which somebody else may have made, and a scene that names `//../../.ssh/id_rsa` gets nothing from outside what was named. So name the folder of the project and no more than it. Naming a home folder lets a scene file take any file in it.
+  - **Why it is needed.** Many projects keep `shots/launch.blend` beside `textures/` and `library/`, and the scene reaches them with `//../textures/wood.png`. Without `--project` those files stay missing, and `not_sent` names the option.
+  - **The scene file has to be in the project folder,** and the folder has to be one. Otherwise, and for `--project` without `--scene`, no workstation is started and the command says why. Whether the scene file is in the folder is read from the two paths as they are written, with `..` taken out and links not followed.
+  - A file outside the folder has to be moved into the project, or be packed into the scene (in Blender: File, External Data, Pack Resources).
 - **1,000 files and 1 GiB at most.** The files sent with one scene, the scene file not counted. They are taken in the order of their paths while they fit; one that does not fit stays missing, and `not_sent` names it with the limit. The two numbers are `MAX_FILES` and `MAX_BYTES` in `blendercloud.scene_files`.
 - **Not sent:** the further files of an image sequence or of a tiled image, of which the scene names one path; a folder the scene names, such as a cache. They stay missing.
-- **Each scene gets a folder of its own** in the workstation, `/root/scenes/<8 hex digits>/`, with the files below it as beside the scene on this machine. A scene opened earlier keeps its files, and a file of that scene cannot be taken for one of the next. Nothing there is deleted before the workstation ends.
-- **How it gets there.** Through Modal's file copy into a sandbox (`Sandbox.filesystem.copy_from_local`), one file per request, then Blender opens the scene. The files do not pass through the storage and end with the workstation. Each round of sending is bounded at 30 minutes.
+  - **Nothing names the further files of an image sequence.** Seen with the pinned Blender: with the first file of a sequence sent, `missing_files` is empty, a snapshot is saved without a finding, and a job renders the frames that use the other files without them. Until such files are sent, a scene that uses an image sequence is to be saved from a machine that has its files.
+- **Each scene gets a folder of its own** in the workstation, `/root/scenes/<8 hex digits>/`, with the files below it as beside the scene on this machine. With `--project` that folder stands for the project folder, and the scene file is below it where it is in the project: `/root/scenes/<8 hex digits>/shots/launch.blend`. A scene opened earlier keeps its files, and a file of that scene cannot be taken for one of the next. Nothing there is deleted before the workstation ends.
+- **How it gets there.** Through Modal's file copy into a sandbox (`Sandbox.filesystem.copy_from_local`), one file per request, then Blender opens the scene. A file goes to the path the scene named with the `..` taken out, so `shots/../textures/wood.png` is sent to `textures/wood.png`, and a file the scene names in two ways is sent once. The files do not pass through the storage and end with the workstation. Each round of sending is bounded at 30 minutes.
 - **A file that is not there is found before anything starts.** `bcloud up --scene` with a path that is no file starts no workstation and says so. A file that Blender cannot open leaves open what was open, and the command prints what Blender said.
 
 ### A workstation from the tools
@@ -473,7 +496,7 @@ A machine with no display has no Blender to open: a cloud machine an agent works
 
 | Tool | Does |
 | --- | --- |
-| `start_workstation` | What `bcloud up` does, for the workstation of this machine: starts it, or finds it when it runs. With `scene`, what `bcloud up --scene` does. From then on `look`, `run_python` and `save_snapshot` of this server use that workstation |
+| `start_workstation` | What `bcloud up` does, for the workstation of this machine: starts it, or finds it when it runs. With `scene`, what `bcloud up --scene` does, and with `project` beside it, what `--project` does. From then on `look`, `run_python` and `save_snapshot` of this server use that workstation |
 | `stop_workstation` | What `bcloud down` does for it. The three tools then use the Blender on the machine again |
 
 - **Nothing else starts a workstation.** No tool starts one on the side, and a server that finds no Blender only says so. The definition of the tool says what an hour costs, and so does its answer.
@@ -566,7 +589,8 @@ When the Blender they take is a workstation ([which one](#which-blender-a-tool-o
 - **The snapshot is made inside the workstation.** The side in the sandbox copies the open scene, packs it with the files it uses, checks it as [the pre-flight](DEVELOPMENT.md#pre-flight) does and writes scene, files and manifest into the mounted folder. It writes them as plain files: it builds no storage, since the storage of the command is the Volume as the user's machine sees it. `bcloud` on the user's machine then moves them to `snapshots/<snapshot id>/` inside the Volume, the manifest last, so a snapshot that can be listed is whole.
 - **Why a mount, and not a copy through the user's machine.** A scene with its files can be gigabytes. Through the mount they go from the workstation to the Volume inside Modal. The other way, the files would come down to the machine of the user or the agent and go up again, at the speed of that connection, and need that much free disk there.
 - **What the sandbox can reach.** The folder `workstations/<name>/` of the one Volume, to read and to write. It does not get the Modal token, the other snapshots, the jobs, the frames or the videos. Code that runs in Blender there (a script of a scene file, or what `run_python` was given) can therefore spoil a snapshot of that workstation before it is moved, and nothing else in the storage.
-- **`project`** names a folder in the workstation.
+- **`project`** names a folder in the workstation. For a scene that was sent with `--project`, that is the folder `project` in the answer of `bcloud up`, such as `/root/scenes/3f9a1c0b`: with it, the files of the project get no warning. The folder of the project on the user's machine is not a folder of the workstation, and naming it gets a warning for every file.
+- **A scene that was sent with its files keeps them in the snapshot,** also the files from the folders beside the scene's that came with `--project`. The snapshot is packed in the workstation as on any machine: every file the scene uses there goes into it, wherever it is, and the paths in the copy of the scene are rewritten to where the files are in the snapshot. A job that renders the snapshot finds them there.
 - **Errors**, each on one line:
 
   | When | The command says |
@@ -576,7 +600,7 @@ When the Blender they take is a workstation ([which one](#which-blender-a-tool-o
   | The storage of the command is not a Modal Volume | To set `BLENDERCLOUD_STORAGE` to `modal://<volume>` for `bcloud up` and for the command |
   | The pre-flight check finds an error | Every finding, as for a local Blender. `--force` and `force` save anyway |
 
-`tests/test_workstation_blender.py` runs `WorkstationBlender` against the pinned Blender with a window on the machine of the tests, with a stand-in for the sandbox that runs each command on that machine, and a folder in the place of the Volume. One test with the marker `modal` does the same against a sandbox of half a core and a Volume, which it removes afterwards; it also sends a scene file in and opens it.
+`tests/test_workstation_blender.py` runs `WorkstationBlender` against the pinned Blender with a window on the machine of the tests, with a stand-in for the sandbox that runs each command on that machine, and a folder in the place of the Volume. Two tests with the marker `modal` do the same against a sandbox of half a core and a Volume, which they remove afterwards: one sends a scene file in with the file beside it, opens it and saves a snapshot, the other does so for a scene with the folder of its project.
 
 The start command of the sandbox is tested on the machine of the tests: `tests/test_workstation.py` runs it with a real Xvfb and the pinned Blender, with stand-ins for `x11vnc` and `websockify`, so it needs `Xvfb` on `PATH` (`sudo apt-get install xvfb`) and runs on Linux only. `bcloud up` and `bcloud down` are tested with stand-ins for Modal. Two tests carry the marker `modal`: each starts a sandbox of half a core in an app named `blendercloud-test-` and 12 hex digits, for under half a minute, and stops the app afterwards.
 
