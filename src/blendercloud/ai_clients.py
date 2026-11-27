@@ -6,7 +6,7 @@ import stat
 import subprocess
 import tempfile
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -18,6 +18,7 @@ CLAUDE_DESKTOP_CONFIG = "claude_desktop_config.json"
 CLAUDE_CODE_CONFIG = ".claude.json"
 CLAUDE_CODE_FOLDER_VARIABLE = "CLAUDE_CONFIG_DIR"
 CURSOR_PROGRAMS = ("cursor", "cursor-agent")
+MAC_APP_FOLDERS = (Path("/Applications"), Path("~/Applications"))
 BACKUP = "before-bcloud"
 CLAUDE_CODE_SECONDS = 60
 CHECK_SECONDS = 60
@@ -72,19 +73,25 @@ def claude_desktop_config(home: Path, platform: str) -> Path:
     return app_settings(home, platform) / "Claude" / CLAUDE_DESKTOP_CONFIG
 
 
-def has_app(name: str, app_folders: Sequence[Path]) -> bool:
-    return any((folder.expanduser() / f"{name}.app").exists() for folder in app_folders)
+def app_folders(platform: str) -> list[Path]:
+    if platform != "darwin":
+        return []
+    return [folder.expanduser() for folder in MAC_APP_FOLDERS]
 
 
-def has_cursor(home: Path, platform: str, app_folders: Sequence[Path]) -> bool:
+def has_app(name: str, platform: str) -> bool:
+    return any((folder / f"{name}.app").exists() for folder in app_folders(platform))
+
+
+def has_cursor(home: Path, platform: str) -> bool:
     return (
         any(shutil.which(program) for program in CURSOR_PROGRAMS)
         or (app_settings(home, platform) / "Cursor").is_dir()
-        or has_app("Cursor", app_folders)
+        or has_app("Cursor", platform)
     )
 
 
-def has_claude_desktop(home: Path, platform: str, app_folders: Sequence[Path]) -> bool:
+def has_claude_desktop(home: Path, platform: str) -> bool:
     config = claude_desktop_config(home, platform)
     written_by_bcloud = (config.name, f".{config.name}")
     try:
@@ -95,7 +102,7 @@ def has_claude_desktop(home: Path, platform: str, app_folders: Sequence[Path]) -
         ]
     except OSError:
         its_own = []
-    return bool(its_own) or has_app("Claude", app_folders)
+    return bool(its_own) or has_app("Claude", platform)
 
 
 def claude_code_config(home: Path) -> Path:
