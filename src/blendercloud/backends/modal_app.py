@@ -18,9 +18,11 @@ from blendercloud.backends import job_process
 from blendercloud.backends.chunk_calls import ChunkCall, results_of
 from blendercloud.backends.cost_limit import CostMeter
 from blendercloud.backends.job_estimate import (
+    TEST_FRAMES,
     above_the_limit,
     estimate_from,
-    first_frames,
+    first_frame_times,
+    keep_frame_times,
 )
 from blendercloud.backends.job_process import (
     JobCancelledError,
@@ -115,6 +117,7 @@ SWEEP_CPU_CORES = 0.125
 SWEEP_MEMORY_MIB = 256
 SWEEP_TIMEOUT = timedelta(minutes=4)
 SWEEP_MINUTES = 5
+FRAME_TIMES_LOOK_SECONDS = 2.0
 
 RenderChunks = Callable[[JobSpec, Sequence[Chunk]], Sequence[object]]
 
@@ -195,8 +198,11 @@ def render_chunk_task(
     start: int,
     end: int,
     volume: MountedVolume | None = None,
-) -> list[float]:
-    return rendered_chunk(storage, job_id, Chunk(start, end), volume=volume)
+    frame_times: bool = False,
+) -> list[int]:
+    return rendered_chunk(
+        storage, job_id, Chunk(start, end), volume=volume, frame_times=frame_times
+    )
 
 
 def rendered_chunk(
@@ -205,7 +211,8 @@ def rendered_chunk(
     chunk: Chunk,
     render: Callable[..., list[int]] = render_chunk,
     volume: MountedVolume | None = None,
-) -> list[float]:
+    frame_times: bool = False,
+) -> list[int]:
     def tell(what: str) -> None:
         say(job_id, of_chunk(chunk, what))
 
@@ -215,18 +222,19 @@ def rendered_chunk(
     try:
         here = on_its_mount_alone(storage, volume)
         tell(VOLUME_MOUNTED if here is not storage else NO_VOLUME_MOUNTED)
-        render(
-            here,
-            job_id,
-            chunk,
-            blender=BLENDER,
-            on_frame=lambda frame: stored_after.append(time.monotonic() - began),
-            tell=tell,
+
+        def on_frame(frame: int) -> None:
+            stored_after.append(time.monotonic() - began)
+            if frame_times and len(stored_after) == TEST_FRAMES:
+                keep_frame_times(here, job_id, chunk, stored_after)
+
+        frames = render(
+            here, job_id, chunk, blender=BLENDER, on_frame=on_frame, tell=tell
         )
     except TimeoutError as error:
         raise ChunkTimedOutError(reason_of(error)) from error
     tell(f"{len(stored_after)} frames are stored, the chunk is done")
-    return stored_after
+    return frames
 
 
 CHUNK_TASKS: dict[str, modal.Function] = {
@@ -303,6 +311,7 @@ def render_on_workers(
     tasks: Mapping[str, modal.Function] = CHUNK_TASKS,
     clock: Callable[[], float] = time.monotonic,
     look_for_the_end: Callable[[], object] = lambda: None,
+    frame_times: Callable[[], Sequence[float] | None] = lambda: None,
     keep: Callable[[Estimate], object] = lambda estimate: None,
 ) -> list[object]:
     if spec.blender_version not in tasks:
@@ -311,38 +320,53 @@ def render_on_workers(
     volume = volume_to_hand_on(storage)
     meter = CostMeter(spec.max_cost, JOB_SECOND, worker_second(gpu), clock)
 
+    workers = min(spec.max_workers, MAX_WORKERS)
+    began = clock()
+    estimates: list[Estimate] = []
+    looked: list[float] = []
+
     def start(chunk: Chunk) -> ChunkCall:
         say(job_id, of_chunk(chunk, CALL_STARTS))
-        call = task.spawn(storage, job_id, chunk.start, chunk.end, volume)
+        call = task.spawn(
+            storage,
+            job_id,
+            chunk.start,
+            chunk.end,
+            volume,
+            frame_times=not estimates,
+        )
         say(job_id, of_chunk(chunk, f"{CALL_STARTED} {id_of(call)}"))
         return call
+
+    def estimate() -> None:
+        if looked and clock() - looked[-1] < FRAME_TIMES_LOOK_SECONDS:
+            return
+        looked.append(clock())
+        stored_after = frame_times()
+        if stored_after is None:
+            return
+        estimates.append(
+            estimate_from(
+                spec,
+                stored_after,
+                clock() - began,
+                workers,
+                worker_second(gpu),
+                JOB_SECOND,
+                meter.spent,
+            )
+        )
+        keep(estimates[0])
+        if spec.max_cost is not None and estimates[0].cost > spec.max_cost:
+            raise above_the_limit(estimates[0], spec.max_cost)
 
     def each_round(running: int) -> None:
         meter.count(running)
         look_for_the_end()
+        if not estimates:
+            estimate()
 
-    workers = min(spec.max_workers, MAX_WORKERS)
-    render = partial(results_of, start, at_once=workers, each_round=each_round)
-    first = first_frames(spec)
-    if first is not None:
-        began = clock()
-        (stored_after,) = render([first])
-        if isinstance(stored_after, Exception):
-            raise chunk_failed(first, ATTEMPTS, reason_of(stored_after))
-        estimate = estimate_from(
-            spec,
-            stored_after,
-            clock() - began,
-            workers,
-            worker_second(gpu),
-            JOB_SECOND,
-            meter.spent,
-        )
-        if estimate is not None:
-            keep(estimate)
-            if spec.max_cost is not None and estimate.cost > spec.max_cost:
-                raise above_the_limit(estimate, spec.max_cost)
-    return render(chunks)
+    return results_of(start, chunks, workers, each_round=each_round)
 
 
 def run_job_on_workers(
@@ -361,6 +385,7 @@ def run_job_on_workers(
         gpu,
         tasks=tasks,
         look_for_the_end=EndWatch(here, job_id).look,
+        frame_times=partial(first_frame_times, here, job_id),
         keep=lambda estimate: here.put(
             estimate_key(job_id), estimate.to_json().encode()
         ),

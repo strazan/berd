@@ -9,10 +9,17 @@ from blendercloud.backends.job_estimate import (
     TEST_FRAMES,
     above_the_limit,
     estimate_from,
-    first_frames,
+    first_frame_times,
+    keep_frame_times,
 )
 from blendercloud.backends.job_process import open_job
-from blendercloud.core.job import Chunk, Estimate, JobSpec, estimate_key
+from blendercloud.core.job import (
+    Chunk,
+    Estimate,
+    JobSpec,
+    estimate_key,
+    frame_times_key,
+)
 from blendercloud.core.local_storage import LocalFolderStorage
 
 SPEC = JobSpec(
@@ -22,44 +29,37 @@ SPEC = JobSpec(
     frame_end=250,
     frame_rate=24,
 )
-WORKER_SECOND = 0.001
-JOB_SECOND = 0.0001
+JOB_ID = "5c07d2e9a1b4"
 
 
-def test_first_three_frames_of_a_job_are_rendered_before_the_rest() -> None:
-    assert TEST_FRAMES == 3
-    assert first_frames(SPEC) == Chunk(11, 13)
-    assert first_frames(replace(SPEC, frame_end=14)) == Chunk(11, 13)
+@pytest.fixture
+def storage(tmp_path: Path) -> LocalFolderStorage:
+    return LocalFolderStorage(tmp_path / "storage")
 
 
-@pytest.mark.parametrize("frame_end", [11, 12, 13])
-def test_job_of_three_frames_or_fewer_is_rendered_without_a_test(
-    frame_end: int,
-) -> None:
-    assert first_frames(replace(SPEC, frame_end=frame_end)) is None
-
-
-def test_whole_job_is_estimated_from_when_its_first_frames_were_stored() -> None:
+def test_whole_job_is_estimated_from_when_one_chunk_stored_its_first_three_frames() -> (
+    None
+):
     estimate = estimate_from(
         SPEC,
         stored_after=[30.0, 40.0, 50.0],
-        call_seconds=65.0,
+        elapsed=65.0,
         workers=4,
-        worker_second=WORKER_SECOND,
-        job_second=JOB_SECOND,
+        worker_second=0.001,
+        job_second=0.0001,
         spent=0.07,
     )
 
     ten_seconds_a_frame = 10.0
     start_of_blender = 30.0 - ten_seconds_a_frame
-    start_of_a_worker = 65.0 - 50.0
-    rendering = 237 * ten_seconds_a_frame + 30 * start_of_blender
-    left = start_of_a_worker + rendering / 4
-    cost = 0.07 + (rendering + 4 * start_of_a_worker) * 0.001 + left * 0.0001
+    frames_left = 240 - 4 * 3
+    rendering = frames_left * ten_seconds_a_frame + (30 - 4) * start_of_blender
+    left = rendering / 4
+    cost = 0.07 + rendering * 0.001 + left * 0.0001
     assert estimate == Estimate(
         seconds=round(65 + left), cost=round(cost, 4), frames=3, seconds_per_frame=10.0
     )
-    assert (estimate.seconds, estimate.cost) == (822, 3.1758)
+    assert (estimate.seconds, estimate.cost) == (765, 2.94)
 
 
 def test_job_with_fewer_chunks_than_workers_is_estimated_on_as_many_as_it_has_chunks() -> (
@@ -69,17 +69,15 @@ def test_job_with_fewer_chunks_than_workers_is_estimated_on_as_many_as_it_has_ch
 
     estimate = estimate_from(two_chunks, [5.0, 6.0, 7.0], 10.0, 10, 0.0, 0.0)
 
-    start_of_blender, start_of_a_worker = 4.0, 3.0
-    assert estimate.seconds == round(
-        10 + start_of_a_worker + (13 * 1.0 + 2 * start_of_blender) / 2
-    )
+    assert estimate.seconds == 10 + (16 - 2 * 3) * 1.0 / 2
 
 
-@pytest.mark.parametrize("stored_after", [[], [12.5]])
-def test_nothing_is_estimated_from_fewer_than_two_frames(
-    stored_after: list[float],
-) -> None:
-    assert estimate_from(SPEC, stored_after, 20.0, 4, 0.001, 0.0001) is None
+def test_job_whose_first_chunks_hold_all_its_frames_has_nothing_left_but_them() -> None:
+    one_chunk = replace(SPEC, frame_end=13)
+
+    estimate = estimate_from(one_chunk, [5.0, 6.0, 7.0], 10.0, 4, 0.001, 0.0001, 0.02)
+
+    assert (estimate.seconds, estimate.cost) == (10, 0.02)
 
 
 def test_estimate_above_the_limit_says_what_the_job_would_cost_and_how_to_go_on() -> (
@@ -89,10 +87,36 @@ def test_estimate_above_the_limit_says_what_the_job_would_cost_and_how_to_go_on(
 
     assert str(above_the_limit(estimate, 1.0)) == (
         "The first 3 frames took 10 seconds each. At that rate the whole job costs "
-        "about $3.17, which is above its cost limit of $1.00, so no more frames "
-        "were rendered. To render the whole job, submit the snapshot again with a "
+        "about $3.17, which is above its cost limit of $1.00, so the job was "
+        "stopped. To render the whole job, submit the snapshot again with a "
         "higher limit: `bcloud submit --max-cost`, or BLENDERCLOUD_MAX_COST."
     )
+
+
+def test_frame_times_a_worker_keeps_are_the_ones_the_job_process_finds(
+    storage: LocalFolderStorage,
+) -> None:
+    assert TEST_FRAMES == 3
+    assert first_frame_times(storage, JOB_ID) is None
+
+    keep_frame_times(storage, JOB_ID, Chunk(19, 26), [30.01234, 40.5, 50.98765])
+
+    assert frame_times_key(JOB_ID, Chunk(19, 26)) == (
+        f"jobs/{JOB_ID}/frame-times/frames_0019_0026.json"
+    )
+    assert first_frame_times(storage, JOB_ID) == [30.012, 40.5, 50.988]
+
+
+@pytest.mark.parametrize("stored", [b"", b"{}", b"[12.5]", b'["a", "b"]', b"not json"])
+def test_frame_times_that_cannot_be_read_are_passed_over_for_the_next(
+    storage: LocalFolderStorage, stored: bytes
+) -> None:
+    storage.put(frame_times_key(JOB_ID, Chunk(11, 18)), stored)
+    assert first_frame_times(storage, JOB_ID) is None
+
+    keep_frame_times(storage, JOB_ID, Chunk(19, 26), [3.0, 4.0, 5.0])
+
+    assert first_frame_times(storage, JOB_ID) == [3.0, 4.0, 5.0]
 
 
 def test_estimate_survives_a_round_trip_through_estimate_json() -> None:
@@ -108,8 +132,9 @@ def test_estimate_survives_a_round_trip_through_estimate_json() -> None:
     assert Estimate.from_json(estimate.to_json().encode()) == estimate
 
 
-def test_status_of_a_job_tells_its_estimate_once_there_is_one(tmp_path: Path) -> None:
-    storage = LocalFolderStorage(tmp_path / "storage")
+def test_status_of_a_job_tells_its_estimate_once_there_is_one(
+    storage: LocalFolderStorage,
+) -> None:
     job_id = open_job(storage, SPEC)
     before = job_status(storage, job_id)
     estimate = Estimate(seconds=823, cost=3.1743, frames=3, seconds_per_frame=10.0)
@@ -124,9 +149,8 @@ def test_status_of_a_job_tells_its_estimate_once_there_is_one(tmp_path: Path) ->
 
 @pytest.mark.parametrize("stored", [b"", b"[]", b'{"seconds": 823}', b"not json"])
 def test_estimate_that_cannot_be_read_is_left_out_of_the_status(
-    tmp_path: Path, stored: bytes
+    storage: LocalFolderStorage, stored: bytes
 ) -> None:
-    storage = LocalFolderStorage(tmp_path / "storage")
     job_id = open_job(storage, SPEC)
     storage.put(estimate_key(job_id), stored)
 

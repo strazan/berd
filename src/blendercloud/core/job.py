@@ -213,6 +213,14 @@ def estimate_key(job_id: str) -> str:
     return job_prefix(job_id) + "estimate.json"
 
 
+def frame_times_prefix(job_id: str) -> str:
+    return job_prefix(job_id) + "frame-times/"
+
+
+def frame_times_key(job_id: str, chunk: Chunk) -> str:
+    return f"{frame_times_prefix(job_id)}frames_{chunk.start:04d}_{chunk.end:04d}.json"
+
+
 def devices_prefix(job_id: str) -> str:
     return job_prefix(job_id) + "devices/"
 
