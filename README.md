@@ -18,7 +18,7 @@ bcloud video <job id>
 | --- | --- | --- |
 | `bcloud snapshot` | Saves a packed copy of the open scene to storage, unsaved changes included. See [Snapshot](#snapshot) | The manifest without its list of files: `snapshot_id`, `size`, `sha256`, frame range, `frame_rate`, `engine`, `resolution`, `findings` |
 | `bcloud submit <snapshot id>` | Starts a job that renders every frame of the snapshot and encodes the video. Returns at once; the job keeps running in the background | `job_id`, `snapshot_id`, `frame_start`, `frame_end`, `frame_rate` |
-| `bcloud status <job id>` | Shows how far the job is | `state` (`rendering`, `stitching`, `done`, `failed` or `cancelled`), `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left` |
+| `bcloud status <job id>` | Shows how far the job is | `state` (`rendering`, `stitching`, `done`, `failed` or `cancelled`), `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left`, `rendered_on` |
 | `bcloud preview <job id>` | Writes one rendered frame as a JPEG, scaled down to at most 1024 pixels on its longer side | `frame`, `image` (the path of the JPEG), `width`, `height` |
 | `bcloud video <job id>` | Gives a link to the video of a job that is `done` | `link`, `size` in bytes, `duration` in seconds, `expires_at` |
 | `bcloud cancel <job id>` | Stops a job. A job that has ended stays as it is | The same as `status` |
@@ -57,6 +57,25 @@ A preview of a frame with transparency shows it over black.
 - `seconds_left` is an estimate for a job that is rendering: the frames that are left, times the time a frame has taken so far, counted from the submit. It is `null` before the first frame is done, while the video is encoded, and for a job that has ended.
 
 Both are worked out from the times storage keeps for the objects of the job, so they need nothing from the backend that renders it. With a storage that keeps no times both are `null`.
+
+`bcloud status` also tells which devices Cycles rendered on, in `rendered_on`. It has one entry for each range of frames that rendered on the same devices, so a job that rendered on one machine has one entry:
+
+```json
+"rendered_on": [
+  {
+    "frame_start": 1,
+    "frame_end": 24,
+    "scene_device": "GPU",
+    "devices": [{"type": "CPU", "name": "Apple M5 Max"}],
+    "note": "The scene is set to GPU compute, but Cycles had no GPU to use and rendered on the CPU."
+  }
+]
+```
+
+- `scene_device` is what the render settings of the scene are set to: `CPU` or `GPU`, which Blender shows as GPU Compute.
+- `devices` are the devices Cycles says it path traced on. They are read from the report Cycles logs after a frame, not from a setting. `type` is `CPU`, `METAL`, `OPTIX`, `CUDA`, `HIP`, `HIPRT` or `ONEAPI`, and `name` is the name Cycles gives the device.
+- `note` is a sentence when the scene is set to GPU compute and only the CPU rendered. Otherwise it is `null`.
+- A range appears once the first frame of its chunk is rendered. Frames that render with another engine than Cycles have no entry.
 
 The same operations are plain functions in `blendercloud.operations`: `snapshot`, `submit`, `status`, `cancel`, `fetch_preview` and `fetch_video`. `bcloud` only parses the command line, calls them and prints what they return.
 
@@ -292,6 +311,8 @@ bcloud-worker stitch --job <job id>
 ```
 
 `render-chunk` renders the frames of the range that storage does not hold yet, in one Blender process, and stores each as `jobs/<job id>/frames/frame_0001.png` as soon as it is rendered. Running it again, or twice at once, is harmless. It refuses a Blender other than the version the job names, and it does not run scripts embedded in the scene. It refuses a job that is cancelled, one that has `jobs/<job id>/cancelled` in storage: it starts no Blender then and exits 1. A cancel that comes while it renders does not stop it; stopping work in progress is up to the backend that started it.
+
+`render-chunk` also records which devices Cycles rendered the chunk on, before it stores the first frame: `jobs/<job id>/devices/frames_0001_0008.<8 hex digits>.json`, with the `scene_device`, `devices` and `note` that [`bcloud status`](#rendering-a-scene) shows. Blender runs with `--log cycles --log-level info` for this, and the record holds the devices of the line `Path tracing on:` in the report of the first frame. The hex digits are a hash of the record, so chunks that rendered on the same devices have the same digits, and `bcloud status` reads one record for all of them.
 
 `stitch` checks that every frame of the job is a complete PNG of the same size, then encodes them with ffmpeg into `jobs/<job id>/video/render.mp4` (H.264) at the frame rate of the job. If a frame is missing or bad it writes the reason to `jobs/<job id>/error.txt` and writes no video.
 
