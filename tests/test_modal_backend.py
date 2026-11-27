@@ -46,7 +46,7 @@ from blendercloud.core.job import (
     job_prefix,
     video_key,
 )
-from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.local_storage import STAGING_DIRECTORY, LocalFolderStorage
 from blendercloud.core.modal_storage import ModalVolumeStorage
 from blendercloud.core.snapshot import scene_key
 from blendercloud.core.storage import ObjectNotFoundError, Storage
@@ -66,6 +66,7 @@ GPU = "RTX-PRO-6000"
 CALL_ID = "fc-01KBACKENDTEST"
 JOB_SECONDS = 120
 FRAMES = 20
+SLOW_FRAMES = 60
 CALL_ENDS_SECONDS = 60
 LAST_FRAME_SECONDS = 10
 POLL_SECONDS = 1
@@ -114,6 +115,10 @@ class FunctionStandIn:
         if self._place not in self._modal.deployed:
             raise NotFoundError(f"Lookup failed for Function {self._place}")
 
+    def with_options(self, **options: object) -> "FunctionStandIn":
+        self._modal.options.append(options)
+        return self
+
 
 class AppStandIn:
     def __init__(self, stamp: dict[str, str]) -> None:
@@ -128,6 +133,7 @@ class ModalStandIn:
         self.deployed: set[tuple[str, str]] = set()
         self.stamps: dict[str, dict[str, str]] = {}
         self.refuses: Exception | None = None
+        self.options: list[dict[str, object]] = []
         self.starts_nothing: Exception | None = None
         self.deploys: list[str] = []
         self.spawned: list[tuple[object, ...]] = []
@@ -472,11 +478,27 @@ def test_submit_starts_the_job_process_of_the_app_and_keeps_its_call(
     assert backend.status(job_id).state is JobState.RENDERING
 
 
+def test_job_process_of_a_job_in_a_modal_volume_is_started_with_the_volume_mounted(
+    storage: LocalFolderStorage,
+    on_modal: ModalStandIn,
+    backend: ModalBackend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    volumes = {"/mnt/modal-volume-renders": "the Volume renders"}
+    monkeypatch.setattr(modal_app, "volumes_to_mount", lambda storage: volumes)
+
+    job_id = backend.submit(job())
+
+    assert on_modal.options == [{"gpu": None, "volumes": volumes}]
+    assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None)]
+
+
 def test_gpu_of_the_backend_goes_to_the_job_process(
     storage: LocalFolderStorage, on_modal: ModalStandIn
 ) -> None:
     job_id = on_modal.backend(storage, gpu=GPU).submit(job())
 
+    assert on_modal.options == []
     assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, GPU)]
 
 
@@ -794,6 +816,8 @@ def test_job_submitted_where_no_app_is_deployed_gets_the_app_and_ends_with_a_vid
     assert modal.App.lookup(modal_app_name).get_tags() == modal_app.stamp()
     done = wait_until(lambda status: status.state not in RUNNING, backend, job_id)
     assert done == JobStatus(JobState.DONE, 4, 4)
+    volume = modal.Volume.from_name(modal_volume_storage.volume)
+    assert STAGING_DIRECTORY in [entry.path for entry in volume.listdir("/")]
     modal_volume_storage.get_file(video_key(job_id), tmp_path / "render.mp4")
     assert probe_video(tmp_path / "render.mp4")["nb_read_frames"] == "4"
     backend.cancel(job_id)
@@ -805,12 +829,12 @@ def test_job_cancelled_on_modal_while_it_renders_stops_rendering(
     deployed_app: str,
     modal_volume_storage: ModalVolumeStorage,
     blender_version: str,
-    scene_file: Path,
+    slow_scene_file: Path,
 ) -> None:
-    modal_volume_storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    modal_volume_storage.put_file(scene_key(SNAPSHOT_ID), slow_scene_file)
     backend = ModalBackend(modal_volume_storage, app=deployed_app)
     job_id = backend.submit(
-        replace(job(blender_version), frame_end=FRAMES, chunk_size=FRAMES)
+        replace(job(blender_version), frame_end=SLOW_FRAMES, chunk_size=SLOW_FRAMES)
     )
     wait_until(lambda status: status.frames_done > 0, backend, job_id)
 
@@ -823,7 +847,9 @@ def test_job_cancelled_on_modal_while_it_renders_stops_rendering(
     after_the_last_frame = backend.status(job_id)
     time.sleep(LAST_FRAME_SECONDS)
     assert (
-        backend.status(job_id).frames_done == after_the_last_frame.frames_done < FRAMES
+        backend.status(job_id).frames_done
+        == after_the_last_frame.frames_done
+        < SLOW_FRAMES
     )
     assert after_the_last_frame.state is JobState.CANCELLED
 

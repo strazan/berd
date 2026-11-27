@@ -51,6 +51,7 @@ XVFB_SCREEN = "-screen 0 1280x800x24"
 HELLO_REQUEST = OFFICIAL.request(HELLO)
 HELLO_ANSWER = b'{"status": "ok", "result": {}}\0'
 SCENE_SIZE = (96, 54)
+SLOW_SCENE_SIZE = (1920, 1080)
 STARTUP_SCENE_SIZE = (640, 360)
 SET_STARTUP_SCENE_SIZE = f"""
 import bpy
@@ -290,9 +291,7 @@ def preview_size(startup_scene_size: tuple[int, int]) -> list[int]:
     return [width // 2, height // 2]
 
 
-@pytest.fixture(scope="session")
-def scene_file(blender: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
-    path = tmp_path_factory.mktemp("scene") / "scene.blend"
+def build_scene(blender: Path, path: Path, size: tuple[int, int]) -> Path:
     subprocess.run(
         [
             blender,
@@ -304,13 +303,27 @@ def scene_file(blender: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
             BUILD_SCENE,
             "--",
             path,
-            *map(str, SCENE_SIZE),
+            *map(str, size),
         ],
         check=True,
         capture_output=True,
         timeout=BLENDER_TIMEOUT_SECONDS,
     )
     return path
+
+
+@pytest.fixture(scope="session")
+def scene_file(blender: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return build_scene(
+        blender, tmp_path_factory.mktemp("scene") / "scene.blend", SCENE_SIZE
+    )
+
+
+@pytest.fixture(scope="session")
+def slow_scene_file(blender: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return build_scene(
+        blender, tmp_path_factory.mktemp("slow-scene") / "scene.blend", SLOW_SCENE_SIZE
+    )
 
 
 @pytest.fixture(scope="session")

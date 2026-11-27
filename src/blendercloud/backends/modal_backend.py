@@ -27,6 +27,7 @@ from blendercloud.backends.modal_app import (
     WORKER_PLATFORM,
     chunk_task_name,
     reason_of,
+    with_its_volume,
 )
 from blendercloud.backends.time_limit import TookTooLongError, within
 from blendercloud.core.blender_lock import pinned_blenders
@@ -201,7 +202,8 @@ class ModalBackend:
         return f"Modal did not answer within {self.answer_seconds:g} seconds"
 
     def _start(self, job_id: str) -> Any:
-        return self.find_function(self.app, JOB_PROCESS).spawn(
+        job_process = self.find_function(self.app, JOB_PROCESS)
+        return with_its_volume(job_process, self.storage).spawn(
             self.storage, job_id, self.gpu
         )
 
