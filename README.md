@@ -74,25 +74,38 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
    | --- | --- | --- |
    | Start a Blender on Modal, here with a scene file | `start_workstation`, with `scene` | `bcloud up --scene FILE` |
    | See the scene, change it | `look`, `run_python` | `bcloud look`, `bcloud python -c CODE` |
-   | Make the first job a short one | `run_python`, with the code below | `bcloud python FILE`, with the code below in that file |
    | Save a snapshot of the scene | `save_snapshot` | `bcloud snapshot` |
+   | For a long scene, save a snapshot of a short job as well | `run_python`, `save_snapshot`, `run_python`, with the two codes below | `bcloud python FILE`, `bcloud snapshot`, `bcloud python FILE`, with a code in each file |
    | Stop the workstation, which a job does not need | `stop_workstation` | `bcloud down` |
-   | Start the job | `submit_render` | `bcloud submit <snapshot id>` |
+   | Start the job, the short one first | `submit_render` | `bcloud submit <snapshot id>` |
    | Follow it until it has ended, which is `state` `done` when it went well | `job_status`, with `wait_seconds` 30 | `bcloud status <job id> --wait 30` |
    | Look at a frame | `fetch_preview_frame` | `bcloud preview <job id>` |
    | Get the link to the video | `fetch_video` | `bcloud video <job id>` |
 
-   - **Keep the first job short.** A job renders every frame of the scene at its full size, and on Modal it renders on CPUs. The scene Blender starts with has 250 frames at 1920 by 1080 and renders with EEVEE: on 4 cores of the worker image, not on Modal itself, a frame of it took 14 to 24 seconds, which makes the whole job about $1.00 to $1.70 as a job counts its cost, so the limit of $1 can stop it. This code, given to `run_python` before the snapshot, leaves one second of video at half the size:
+   - **A long scene gets a short job first.** A job on Modal renders on CPUs, and it is stopped when it has cost $1, unless its limit is set to another amount. The scene Blender starts with has 250 frames at 1920 by 1080 and renders with EEVEE: on 4 cores of the worker image, not on Modal itself, a frame of it took 14 to 24 seconds. A worker counts as about $1 an hour, so that is 60 to 100 minutes of a worker and about $1.00 to $1.70, and the job can be stopped before it has a video. [The render-flow skill](agent/README.md#render-flow) therefore has an agent do this when the job renders on Modal, the user named no frames and no size, and the snapshot has more than 48 frames:
+     - **Say what the scene as it is comes to:** its frames times 14 to 24 seconds as the time of one worker, and that time at $1 an hour as the cost, both as a first figure.
+     - **Offer a short job first,** 24 frames at half the size. An agent with nobody to ask renders the short job first and says so, and renders the whole scene after it only when its task asks for the whole video.
+     - **Frames and a size the user named are rendered as they are.**
+     - **When the short job is done,** `seconds_running` and `estimated_cost` in its status say how long it ran and about what it cost. The whole scene has so many times its frames, at four times the pixels.
+     - **The short job is a second snapshot.** The first code below shortens the scene and returns the two values it changed. After the snapshot, the second puts them back, with the two values in the place of 250 and 100. The scene is then as it was. The first snapshot is the whole scene, for the job after the short one. From a shell, `bcloud python` runs each code, from a file or after `-c`.
 
      ```python
      import bpy
 
      scene = bpy.context.scene
+     render = scene.render
+     result = {"frame_end": scene.frame_end, "percentage": render.resolution_percentage}
      scene.frame_end = scene.frame_start + 23
-     scene.render.resolution_percentage = 50
+     render.resolution_percentage = max(1, render.resolution_percentage // 2)
      ```
 
-     From a shell, `bcloud python` runs the same five lines, from a file or after `-c`. `estimated_cost` in the status of a job says, after its first three frames, what the whole job costs.
+     ```python
+     import bpy
+
+     scene = bpy.context.scene
+     scene.frame_end = 250
+     scene.render.resolution_percentage = 100
+     ```
    - Without a scene file, `start_workstation` and `bcloud up` show the scene Blender starts with, and `run_python` builds a scene from there.
    - [The render-flow skill](agent/README.md#render-flow), which step 2 installed, says for each step what to read in the answer, what to tell the user and what to do when it fails.
    - The steps in detail: [Workstation on Modal](#workstation-on-modal), [Rendering a scene](#rendering-a-scene) and [As MCP tools](#as-mcp-tools).
