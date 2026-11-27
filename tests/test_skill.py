@@ -90,7 +90,12 @@ STARTED = {
     "storage": "modal://scenes",
     "dollars_per_hour": 0.38,
     "stop": "bcloud down --name ws-3f9a1c0b",
-    "scene": {"file": "/root/scenes/scene.blend", "missing_files": []},
+    "scene": {
+        "file": "/root/scenes/3f9a1c0b/scene.blend",
+        "missing_files": [],
+        "files_sent": 0,
+        "not_sent": [],
+    },
 }
 MANIFEST = Manifest(
     snapshot_id=SNAPSHOT_ID,

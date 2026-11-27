@@ -47,15 +47,15 @@ Mode `render`:
 
 ### The first render on a GPU
 
-The first time Cycles renders on a GPU, it compiles its kernels, and Blender answers nothing meanwhile. It compiles again the first time a scene needs kernels it has not compiled. Measured on an Apple M5 Max with Metal, without MetalRT: about 160 seconds for the first render, 49 for the first with an ambient occlusion node, 64 for the first with caustics. An AI client gives up on a tool call after about one minute, so `look` waits for none of it:
+The first time Cycles renders on a GPU, it compiles its kernels, and Blender answers nothing meanwhile. It compiles again the first time a scene needs kernels it has not compiled. Measured on an Apple M5 Max with Metal, without MetalRT: 137 to 159 seconds for the first render, 49 to 59 for the first with an ambient occlusion node, 61 to 68 for the first with caustics. An AI client gives up on a tool call after about one minute, so `look` waits for none of it:
 
 - **Until the GPU has rendered with the kernels the open scene needs, a look renders on the CPU.** The first such look also starts a second Blender in the background, which renders 32-pixel images on the GPU and so compiles the kernels.
 - **Once those renders have succeeded, looks use the GPU.** Cycles keeps the compiled kernels on disk, so this holds after Blender is restarted.
 - **The second Blender** is the same executable, started with `--background --factory-startup` and given the Cycles preferences the look renders with. It has a scene of its own and changes nothing in the first: no setting, no file, not the latest image. It goes on when the first Blender is closed, and ends itself after an hour at the latest.
 - **On Metal a look renders without hardware ray tracing.** It switches MetalRT off for its render and puts the preference back afterwards. The reason is what the open Blender can take over from the second one:
-  - Without MetalRT, Cycles keeps every kernel it compiles as a file. The open Blender reads the files the second Blender wrote. On the M5 Max its first look on Metal then took about a second.
+  - Without MetalRT, Cycles keeps every kernel it compiles as a file. The open Blender reads the files the second Blender wrote. On the M5 Max its first look on Metal after a second Blender then took 0.9 to 1.7 seconds, also where that Blender had compiled for a minute. The one exception is the first look on Metal of all, see below.
   - With MetalRT, Cycles keeps seven kernels out of its files and leaves them to a cache of macOS. What the second Blender compiled of those did not reach the Blender that was already open: its first look on Metal compiled them again and took 19 to 65 seconds, however long it waited before.
-  - Cycles traces the same paths either way; only the search for what a ray hits is its own code in place of Apple's. The two images have not been compared on a Mac. A heavy scene may render slower than with MetalRT; how much is not measured. Final renders are not affected: a job renders with the preferences as they are.
+  - Cycles traces the same paths either way; only the search for what a ray hits is its own code in place of Apple's. Measured on the M5 Max with the test scene made heavier, every mesh subdivided four more levels at 1920 by 1080: a look took 2.15 seconds without MetalRT against 1.76 with it, 1.2 times as long, and of the values of the two images 0.007 % were more than 2 of 255 apart, the furthest 5. A real heavy scene has not been measured. Final renders are not affected: a job renders with the preferences as they are.
 
 These features of a file count, on Metal and on OptiX:
 
@@ -67,14 +67,17 @@ These features of a file count, on Metal and on OptiX:
 | `thick_hair`, `ribbon_hair` | There are hair curves or hair particles. Thick: the curve shape of the scene is not Rounded Ribbons, or there are hair curves, which Cycles renders thick when they are of the poly type. Ribbons: the curve shape is Rounded Ribbons |
 | `point_clouds` | There is a point cloud |
 
-- **Which of them compile.** By the source of Cycles, OptiX compiles for each of them. Metal without MetalRT compiles for `ray_tracing` and `caustics` only. The others count on Metal all the same, so that no look takes the GPU for a kind of scene the second Blender has not rendered; where nothing compiles, that render takes about a second.
+- **Which of them compile.** By the source of Cycles, OptiX compiles for each of them. Metal without MetalRT compiles for `ray_tracing` and `caustics` only, by the source and as measured: with kernels the M5 Max had never compiled, the second Blender needed 0.6 to 1.0 seconds for motion blur, for hair and for a point cloud. They count on Metal all the same, so that no look takes the GPU for a kind of scene the second Blender has not rendered.
 - **A feature counts when the file has it, used or not.** A node that is linked to nothing counts, and so does a hair object that is hidden. So a look never takes the GPU for kernels it has not seen compiled, and sometimes waits for kernels the render does not use.
 - **Every combination is rendered.** For the features of the open scene, the second Blender renders a scene with each combination of them, the smallest first: four renders for motion blur with an occlusion node. A look takes the GPU once all of them have succeeded. A combination that has succeeded before is not rendered again.
 - **What is known about a GPU** is kept in `blendercloud/gpu-warm-up/` under `XDG_CACHE_HOME`, or under `~/.cache` when that is not set. Cycles keeps its kernels under the same folder, in `cycles/kernels/`. There is one JSON file per GPU setup and combination of features, with the `features`, a `state` of `warming`, `ready` or `failed`, the `seconds` its render took and the `error` of one that failed.
 - **A warm-up counts for one setup:** one build of Blender, one version of the system and of the NVIDIA driver, and one state of the Cycles preferences and their devices, with MetalRT off on Metal. When any of them changes, looks render on the CPU until a second Blender has rendered again. With the kernels still on disk that takes seconds.
 - **A warm-up that failed or was cut off** is started again by the first look that comes 15 minutes later. Until one succeeds, looks stay on the CPU.
 - **Other GPU backends.** CUDA and HIP ship their kernels compiled. For them and for oneAPI only the first render is warmed up.
-- **One slower look remains on a Mac.** The first look on Metal after the very first warm-up loads all the kernel files at once. That took 10 seconds on the M5 Max, once.
+- **One slower look remains on a Mac: about 9 seconds.** It is the first look on Metal of a Blender, and it does not come every time:
+  - Measured on the M5 Max: 9.0, 9.4 and 10.1 seconds in three Blenders, each on a new cache folder. After a restart on the same folder that look took 1.4 seconds. On a fourth new cache folder it took 0.9 seconds, so the folder alone does not decide it.
+  - The wait was the same whether the second Blender had compiled for 137 seconds or was done in one.
+  - The likely cause, not proven: before Cycles loads any kernel, Metal turns the kernel source into a library. Cycles keeps no file of that library, so only a cache of macOS can spare the step, and what the second Blender did there did not reach the open one.
 
 Not covered, so compiled inside the look: OSL shaders; with OptiX, hair and point clouds that geometry nodes make. What OptiX compiles is taken from the source of Cycles and has not been run on a GPU.
 
@@ -163,7 +166,7 @@ That block is for a Blender on the same machine as the AI client. For a Blender 
 }
 ```
 
-`BLENDERCLOUD_STORAGE` in the same place names the storage for snapshots, frames and videos: a folder, or `modal://<name>` for a [Modal Volume](../README.md#modal-volume). Without it they go to the Modal Volume `blendercloud` when the server has a Modal token, and the job renders on Modal; without a token they go to the folder `blendercloud` in the home directory, and the job renders on the machine. See [Where a job renders](../README.md#where-a-job-renders).
+`BLENDERCLOUD_STORAGE` in the same place names the storage for snapshots, frames and videos: a folder, or `modal://<name>` for a [Modal Volume](../DEVELOPMENT.md#modal-volume). Without it they go to the Modal Volume `blendercloud` when the server has a Modal token, and the job renders on Modal; without a token they go to the folder `blendercloud` in the home directory, and the job renders on the machine. See [Where a job renders](../README.md#where-a-job-renders).
 
 ## Render flow
 
