@@ -9,6 +9,7 @@ dependencies = [
     "certifi>=2026.11.20",
     "mcp>=1.30.0,<2",
     "modal==1.6.4",
+    "packaging>=24.0",
     "pillow>=13.0.0",
     "zstandard>=0.25.0",
 ]
