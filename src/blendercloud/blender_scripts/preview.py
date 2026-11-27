@@ -65,7 +65,7 @@ def render_preview(
     device = pick_device(preferences)
     if warm_up_script and device != "CPU":
         warm_device = runpy.run_path(warm_up_script)["warm_device"]
-        device = warm_device(preferences, device)
+        device = warm_device(scene, preferences, device)
     saved = snapshot(render) + snapshot(cycles) + snapshot(preferences)
     target = Path(path or DEFAULT_PATH)
     partial = target.with_name(f".{target.name}.{os.getpid()}.part")

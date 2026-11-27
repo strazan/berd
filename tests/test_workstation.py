@@ -1,0 +1,927 @@
+import contextlib
+import io
+import json
+import os
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+import modal
+import pytest
+from modal.exception import (
+    AlreadyExistsError,
+    ConflictError,
+    InvalidError,
+    NotFoundError,
+)
+
+from blendercloud import workstation
+from blendercloud.backends import modal_app
+from blendercloud.backends.modal_app import BLENDER, WORKER_PLATFORM
+from blendercloud.cli import main
+from blendercloud.core.blender_lock import pinned_blenders
+from blendercloud.workstation import (
+    APP_NAME,
+    CPU_CORES,
+    DEFAULT_NAME,
+    IDLE,
+    LIFETIME,
+    MEMORY_MIB,
+    VIEWER_PACKAGES,
+    Machine,
+    WorkstationError,
+    down,
+    ready_check,
+    start_command,
+    up,
+    viewer_link,
+    workstation_image,
+)
+
+PROGRAM_SECONDS = 120
+WINDOW_SECONDS = 120
+ENDS_WITHIN = timedelta(seconds=WINDOW_SECONDS)
+DISPLAYS = range(60, 100)
+PACKAGE = Path(workstation.__file__).parent
+URL = "https://a-ta-01-6p3fp-nrgpa.w.modal.host"
+TOKEN = "header.payload.signature-of_the.token"
+SESSION = {
+    "control": "c0ntRoL1",
+    "watch": "wAtch0n2",
+    "ends_at": 1795810517,
+    "idle_seconds": 600,
+}
+RECORDS_ITS_ARGUMENTS = """#!/bin/sh
+printf '%s\\n' "$@" > "$0.arguments"
+exit {status}
+"""
+RECORDS_ITS_DISPLAY = """#!/bin/sh
+printf '%s\\n' "$DISPLAY" "$@" > "$0.arguments"
+exit {status}
+"""
+SPLASH = """
+import sys
+from pathlib import Path
+
+import bpy
+
+Path(sys.argv[-1]).with_name("splash").write_text(
+    str(bpy.context.preferences.view.show_splash)
+)
+"""
+COMMAND = """
+import sys
+
+from blendercloud.cli import main
+
+sys.exit(main(sys.argv[1:]))
+"""
+SECURITY_TYPES_OF_THE_SCREEN = """
+import socket
+
+screen = socket.create_connection(("localhost", 5900), timeout=10)
+screen.recv(12)
+screen.sendall(b"RFB 003.008\\n")
+count = screen.recv(1)[0]
+print(",".join(str(kind) for kind in screen.recv(count)))
+"""
+VNC_PASSWORD = "2"
+
+
+def stand_in(folder: Path, name: str, script: str, status: int = 0) -> Path:
+    program = folder / name
+    program.write_text(script.format(status=status))
+    program.chmod(0o755)
+    return program
+
+
+def arguments_of(program: Path) -> list[str]:
+    return Path(f"{program}.arguments").read_text().splitlines()
+
+
+def free_display() -> int:
+    for number in sorted(DISPLAYS, key=lambda _: uuid.uuid4().int):
+        taken = (Path(f"/tmp/.X11-unix/X{number}"), Path(f"/tmp/.X{number}-lock"))
+        if not any(path.exists() for path in taken):
+            return number
+    pytest.fail("No free display number for a virtual display.")
+
+
+@dataclass
+class Started:
+    machine: Machine
+    programs: Path
+    process: subprocess.Popen[bytes]
+    started_at: datetime
+    lifetime: timedelta
+    idle: timedelta
+
+    def wait_for_the_window(self) -> None:
+        deadline = time.monotonic() + WINDOW_SECONDS
+        marker = Path(self.machine.window_marker)
+        while not marker.exists():
+            if self.process.poll() is not None or time.monotonic() > deadline:
+                pytest.fail("The start command did not open Blender's window.")
+            time.sleep(0.05)
+
+    @property
+    def session(self) -> dict[str, Any]:
+        return json.loads(Path(self.machine.session_file).read_text())
+
+
+Start = Callable[..., Started]
+
+
+@pytest.fixture
+def start(tmp_path: Path, unused_port: int) -> Iterator[Start]:
+    if sys.platform != "linux":
+        pytest.skip("The start command of a workstation runs on Linux.")
+    if shutil.which("Xvfb") is None:
+        pytest.fail("The start command of a workstation needs Xvfb. Install xvfb.")
+    started: list[Started] = []
+
+    def start_on_this_machine(blender: Path | str, screen_status: int = 0) -> Started:
+        programs = tmp_path / "programs"
+        programs.mkdir()
+        stand_in(programs, "x11vnc", RECORDS_ITS_ARGUMENTS, screen_status)
+        stand_in(programs, "websockify", RECORDS_ITS_ARGUMENTS)
+        machine = Machine(
+            blender=str(blender),
+            package=str(PACKAGE),
+            session=str(tmp_path / "session"),
+            display=free_display(),
+            viewer_port=unused_port,
+        )
+        lifetime, idle = timedelta(hours=3), timedelta(minutes=7)
+        process = subprocess.Popen(
+            ["bash", "-c", start_command(lifetime, idle, machine)],
+            env={**os.environ, "PATH": f"{programs}{os.pathsep}{os.environ['PATH']}"},
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        started.append(
+            Started(machine, programs, process, datetime.now(UTC), lifetime, idle)
+        )
+        return started[-1]
+
+    yield start_on_this_machine
+    for workstation_here in started:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(workstation_here.process.pid, signal.SIGTERM)
+        workstation_here.process.wait()
+
+
+def test_start_command_opens_blender_with_a_window_on_a_display_of_its_own(
+    start: Start, blender: Path
+) -> None:
+    started = start(blender)
+
+    started.wait_for_the_window()
+
+    assert started.process.poll() is None
+    assert Path(f"/tmp/.X11-unix/X{started.machine.display}").exists()
+
+
+def test_start_command_makes_one_password_to_control_and_another_to_watch(
+    start: Start, tmp_path: Path
+) -> None:
+    started = start(stand_in(tmp_path, "blender", RECORDS_ITS_DISPLAY))
+
+    assert started.process.wait(timeout=PROGRAM_SECONDS) == 0
+    session = started.session
+    control, watch = session["control"], session["watch"]
+    assert control != watch
+    for password in (control, watch):
+        assert len(password) == 8
+        assert password.isascii() and password.isalnum()
+    passwords = Path(started.machine.passwords_file)
+    assert passwords.read_text() == f"{control}\n__BEGIN_VIEWONLY__\n{watch}\n"
+    for secret in (passwords, Path(started.machine.session_file)):
+        assert stat.S_IMODE(secret.stat().st_mode) == 0o600
+    assert stat.S_IMODE(Path(started.machine.session).stat().st_mode) == 0o700
+
+
+def test_start_command_writes_when_the_workstation_ends_and_how_long_it_may_idle(
+    start: Start, tmp_path: Path
+) -> None:
+    started = start(stand_in(tmp_path, "blender", RECORDS_ITS_DISPLAY))
+
+    assert started.process.wait(timeout=PROGRAM_SECONDS) == 0
+    session = started.session
+    ends_at = datetime.fromtimestamp(session["ends_at"], UTC)
+    latest = started.started_at + started.lifetime
+    assert latest - timedelta(seconds=2) <= ends_at <= latest + ENDS_WITHIN
+    assert session["idle_seconds"] == started.idle.total_seconds()
+
+
+def test_start_command_shows_the_screen_to_the_machine_itself_only_and_asks_a_password(
+    start: Start, tmp_path: Path
+) -> None:
+    started = start(stand_in(tmp_path, "blender", RECORDS_ITS_DISPLAY))
+
+    assert started.process.wait(timeout=PROGRAM_SECONDS) == 0
+    screen = arguments_of(started.programs / "x11vnc")
+    display = f":{started.machine.display}"
+    assert screen[screen.index("-display") + 1] == display
+    assert screen[screen.index("-rfbport") + 1] == "5900"
+    assert screen[screen.index("-passwdfile") + 1] == started.machine.passwords_file
+    assert "-localhost" in screen
+    assert "-forever" in screen
+    assert "-shared" in screen
+    assert "-bg" in screen
+    assert not {"-nopw", "-listen", "-viewonly"} & set(screen)
+
+
+def test_start_command_serves_the_viewer_page_and_the_screen_on_the_viewer_port(
+    start: Start, tmp_path: Path
+) -> None:
+    started = start(stand_in(tmp_path, "blender", RECORDS_ITS_DISPLAY))
+
+    assert started.process.wait(timeout=PROGRAM_SECONDS) == 0
+    assert arguments_of(started.programs / "websockify") == [
+        "--web",
+        "/usr/share/novnc",
+        str(started.machine.viewer_port),
+        "localhost:5900",
+    ]
+
+
+def test_start_command_runs_blender_on_the_display_with_the_script_that_marks_the_window(
+    start: Start, tmp_path: Path
+) -> None:
+    blender = stand_in(tmp_path, "blender", RECORDS_ITS_DISPLAY)
+    started = start(blender)
+
+    assert started.process.wait(timeout=PROGRAM_SECONDS) == 0
+    assert arguments_of(blender) == [
+        f":{started.machine.display}",
+        "--python",
+        str(PACKAGE / "blender_scripts" / "announce_window.py"),
+        "--",
+        started.machine.window_marker,
+    ]
+    assert (PACKAGE / "blender_scripts" / "announce_window.py").is_file()
+
+
+def test_start_command_ends_when_blender_quits_with_the_status_of_blender(
+    start: Start, tmp_path: Path
+) -> None:
+    started = start(stand_in(tmp_path, "blender", RECORDS_ITS_DISPLAY, status=7))
+
+    assert started.process.wait(timeout=PROGRAM_SECONDS) == 7
+
+
+def test_start_command_fails_before_blender_when_the_screen_cannot_be_shown(
+    start: Start, tmp_path: Path
+) -> None:
+    blender = stand_in(tmp_path, "blender", RECORDS_ITS_DISPLAY)
+    started = start(blender, screen_status=3)
+
+    assert started.process.wait(timeout=PROGRAM_SECONDS) == 3
+    assert not Path(f"{blender}.arguments").exists()
+    assert not (started.programs / "websockify.arguments").exists()
+
+
+def test_start_command_in_the_sandbox_uses_the_blender_and_the_package_of_the_image() -> (
+    None
+):
+    command = start_command(LIFETIME, IDLE)
+
+    assert command.splitlines()[-1] == (
+        f"exec {BLENDER} --python "
+        "/root/blendercloud/blender_scripts/announce_window.py -- "
+        "/run/blendercloud/window"
+    )
+    assert Machine() == Machine(
+        blender=BLENDER,
+        package="/root/blendercloud",
+        session="/run/blendercloud",
+        display=1,
+        viewer_port=6080,
+    )
+
+
+def test_blender_without_a_window_marks_none_and_shows_no_splash(
+    blender: Path, tmp_path: Path
+) -> None:
+    marker = tmp_path / "window"
+
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+            PACKAGE / "blender_scripts" / "announce_window.py",
+            "--python-expr",
+            SPLASH,
+            "--",
+            marker,
+        ],
+        check=True,
+        capture_output=True,
+        timeout=PROGRAM_SECONDS,
+    )
+
+    assert not marker.exists()
+    assert (tmp_path / "splash").read_text() == "False"
+
+
+@pytest.mark.parametrize(
+    ("window_marked", "port_answers", "ready"),
+    [(True, True, True), (False, True, False), (True, False, False)],
+)
+def test_workstation_is_ready_when_the_window_is_marked_and_the_viewer_port_answers(
+    tmp_path: Path, window_marked: bool, port_answers: bool, ready: bool
+) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = listener.getsockname()[1]
+        machine = Machine(session=str(tmp_path), viewer_port=port)
+        if window_marked:
+            Path(machine.window_marker).touch()
+        if not port_answers:
+            listener.close()
+
+        completed = subprocess.run(
+            ["bash", "-c", ready_check(machine)],
+            capture_output=True,
+            timeout=PROGRAM_SECONDS,
+        )
+
+    assert (completed.returncode == 0) is ready
+
+
+def test_viewer_link_carries_the_token_in_its_query_and_the_password_in_its_fragment() -> (
+    None
+):
+    link = urlsplit(viewer_link(URL, TOKEN, "c0ntRoL1"))
+
+    assert f"{link.scheme}://{link.netloc}" == URL
+    assert link.path == "/vnc.html"
+    assert parse_qs(link.query) == {
+        "autoconnect": ["1"],
+        "resize": ["scale"],
+        "_modal_connect_token": [TOKEN],
+    }
+    assert link.fragment == "password=c0ntRoL1"
+
+
+def test_watch_link_tells_the_viewer_to_send_no_input() -> None:
+    link = urlsplit(viewer_link(URL, TOKEN, "wAtch0n2", watch_only=True))
+
+    assert parse_qs(link.query) == {
+        "autoconnect": ["1"],
+        "resize": ["scale"],
+        "view_only": ["1"],
+        "_modal_connect_token": [TOKEN],
+    }
+    assert link.fragment == "password=wAtch0n2"
+
+
+class ProcessStandIn:
+    def __init__(self, output: str, error: str = "", status: int = 0) -> None:
+        self.stdout = io.StringIO(output)
+        self.stderr = io.StringIO(error)
+        self.status = status
+
+    def wait(self) -> int:
+        return self.status
+
+
+@dataclass
+class SandboxStandIn:
+    session: str = field(default_factory=lambda: json.dumps(SESSION))
+    not_ready: Exception | None = None
+    exit_status: int | None = None
+    cannot_read: bool = False
+    waited_for: list[int] = field(default_factory=list)
+    commands: list[tuple[str, ...]] = field(default_factory=list)
+    token_ports: list[int] = field(default_factory=list)
+    terminated: list[bool] = field(default_factory=list)
+
+    def wait_until_ready(self, *, timeout: int) -> None:
+        self.waited_for.append(timeout)
+        if self.not_ready is not None:
+            raise self.not_ready
+
+    def exec(self, *command: str) -> ProcessStandIn:
+        self.commands.append(command)
+        if self.cannot_read:
+            return ProcessStandIn("", "cat: no such file\n", status=1)
+        return ProcessStandIn(self.session)
+
+    def create_connect_token(self, *, port: int) -> SimpleNamespace:
+        self.token_ports.append(port)
+        return SimpleNamespace(url=URL, token=f"{TOKEN}{len(self.token_ports)}")
+
+    def terminate(self, *, wait: bool = False) -> int | None:
+        self.terminated.append(wait)
+        self.exit_status = 137
+        return 137 if wait else None
+
+    def poll(self) -> int | None:
+        return self.exit_status
+
+    def get_dashboard_url(self) -> str:
+        return "https://modal.com/id/sb-1"
+
+
+class WorkspaceStandIn:
+    def __init__(self) -> None:
+        self.running: dict[tuple[str, str], SandboxStandIn] = {}
+        self.created: list[tuple[tuple[str, ...], dict[str, Any]]] = []
+        self.apps: list[tuple[str, bool]] = []
+        self.new_sandbox = SandboxStandIn
+        self.started_meanwhile: SandboxStandIn | None = None
+
+    def from_name(self, app_name: str, name: str) -> SandboxStandIn:
+        if (app_name, name) not in self.running:
+            raise NotFoundError("Sandbox not found")
+        return self.running[app_name, name]
+
+    def lookup(self, name: str, *, create_if_missing: bool = False) -> str:
+        self.apps.append((name, create_if_missing))
+        return f"app of {name}"
+
+    def create(self, *command: str, **options: Any) -> SandboxStandIn:
+        key = (options["app"].removeprefix("app of "), options["name"])
+        if self.started_meanwhile is not None:
+            self.running[key] = self.started_meanwhile
+        if key in self.running:
+            raise AlreadyExistsError(f'sandbox name "{key[1]}" is already in use')
+        self.created.append((command, options))
+        self.running[key] = self.new_sandbox()
+        return self.running[key]
+
+
+@pytest.fixture
+def workspace(monkeypatch: pytest.MonkeyPatch) -> WorkspaceStandIn:
+    stand_in_workspace = WorkspaceStandIn()
+    monkeypatch.setattr(modal.Sandbox, "from_name", stand_in_workspace.from_name)
+    monkeypatch.setattr(modal.Sandbox, "create", stand_in_workspace.create)
+    monkeypatch.setattr(modal.App, "lookup", stand_in_workspace.lookup)
+    monkeypatch.setattr(workstation, "workstation_image", lambda blender: blender)
+    return stand_in_workspace
+
+
+def test_up_starts_a_sandbox_under_the_name_that_runs_the_start_command(
+    workspace: WorkspaceStandIn,
+) -> None:
+    up("bert", "studio")
+
+    ((command, options),) = workspace.created
+    assert command == ("bash", "-c", start_command(LIFETIME, IDLE))
+    assert workspace.apps == [("studio", True)]
+    assert options["app"] == "app of studio"
+    assert options["name"] == "bert"
+    assert options["image"] == pinned_blenders(WORKER_PLATFORM)[0]
+
+
+def test_up_gives_the_sandbox_its_size_its_lifetime_and_the_time_it_may_idle(
+    workspace: WorkspaceStandIn,
+) -> None:
+    up()
+
+    ((_, options),) = workspace.created
+    assert options["cpu"] == CPU_CORES == 2
+    assert options["memory"] == MEMORY_MIB == 4096
+    assert options["timeout"] == LIFETIME.total_seconds() == 8 * 60 * 60
+    assert options["idle_timeout"] == IDLE.total_seconds() == 10 * 60
+    assert (DEFAULT_NAME, APP_NAME) == ("workstation", "blendercloud-workstations")
+    assert list(workspace.running) == [(APP_NAME, DEFAULT_NAME)]
+
+
+def test_up_asks_for_no_gpu_and_opens_no_port_of_the_sandbox(
+    workspace: WorkspaceStandIn,
+) -> None:
+    up()
+
+    ((_, options),) = workspace.created
+    assert set(options) == {
+        "app",
+        "name",
+        "image",
+        "cpu",
+        "memory",
+        "timeout",
+        "idle_timeout",
+        "readiness_probe",
+    }
+
+
+def test_up_waits_until_the_window_is_marked_and_the_viewer_port_answers(
+    workspace: WorkspaceStandIn,
+) -> None:
+    up(ready_seconds=45)
+
+    ((_, options),) = workspace.created
+    probe = options["readiness_probe"]
+    assert list(probe.exec_argv) == ["bash", "-c", ready_check()]
+    assert workspace.running[APP_NAME, DEFAULT_NAME].waited_for == [45]
+
+
+def test_up_tells_the_links_to_control_and_to_watch_and_when_the_workstation_ends(
+    workspace: WorkspaceStandIn,
+) -> None:
+    started = up("bert")
+
+    sandbox = workspace.running[APP_NAME, "bert"]
+    assert sandbox.commands == [("cat", "/run/blendercloud/session.json")]
+    assert sandbox.token_ports == [6080]
+    assert started == {
+        "workstation": "bert",
+        "state": "running",
+        "viewer": viewer_link(URL, f"{TOKEN}1", SESSION["control"]),
+        "watch": viewer_link(URL, f"{TOKEN}1", SESSION["watch"], watch_only=True),
+        "ends_at": "2026-11-27T20:15:17+00:00",
+        "idle_minutes": 10,
+    }
+
+
+def test_up_of_a_running_workstation_starts_no_second_one_and_tells_its_links_again(
+    workspace: WorkspaceStandIn,
+) -> None:
+    first = up("bert")
+
+    second = up("bert")
+
+    assert len(workspace.created) == 1
+    sandbox = workspace.running[APP_NAME, "bert"]
+    assert sandbox.waited_for == [workstation.READY_SECONDS] * 2
+    assert sandbox.terminated == []
+    assert urlsplit(second["viewer"]).fragment == urlsplit(first["viewer"]).fragment
+    assert second["ends_at"] == first["ends_at"]
+
+
+def test_up_takes_the_workstation_another_up_started_at_the_same_moment(
+    workspace: WorkspaceStandIn,
+) -> None:
+    workspace.started_meanwhile = SandboxStandIn()
+
+    started = up("bert")
+
+    assert workspace.created == []
+    assert workspace.started_meanwhile.waited_for == [workstation.READY_SECONDS]
+    assert started["state"] == "running"
+
+
+def test_workstations_of_two_names_are_two_sandboxes(
+    workspace: WorkspaceStandIn,
+) -> None:
+    up("bert")
+    up("agent-1")
+
+    assert [options["name"] for _, options in workspace.created] == ["bert", "agent-1"]
+
+
+def test_up_stops_a_workstation_whose_window_does_not_open_in_time(
+    workspace: WorkspaceStandIn,
+) -> None:
+    workspace.new_sandbox = lambda: SandboxStandIn(
+        not_ready=modal.exception.TimeoutError("Timeout expired")
+    )
+
+    with pytest.raises(WorkstationError) as failure:
+        up("bert", ready_seconds=45)
+
+    assert workspace.running[APP_NAME, "bert"].terminated == [True]
+    assert str(failure.value) == (
+        "Blender did not open its window in workstation bert within 45 seconds, "
+        "so the workstation was stopped. Its output is at https://modal.com/id/sb-1."
+    )
+
+
+def test_up_tells_when_the_workstation_ended_before_its_viewer_was_ready(
+    workspace: WorkspaceStandIn,
+) -> None:
+    workspace.new_sandbox = lambda: SandboxStandIn(
+        not_ready=ConflictError("Sandbox has already terminated"), exit_status=1
+    )
+
+    with pytest.raises(WorkstationError) as failure:
+        up("bert")
+
+    assert workspace.running[APP_NAME, "bert"].terminated == []
+    assert str(failure.value) == (
+        "Workstation bert ended before its viewer was ready. "
+        "Its output is at https://modal.com/id/sb-1."
+    )
+
+
+def test_up_fails_with_what_the_workstation_said_when_its_session_cannot_be_read(
+    workspace: WorkspaceStandIn,
+) -> None:
+    workspace.new_sandbox = lambda: SandboxStandIn(cannot_read=True)
+
+    with pytest.raises(WorkstationError) as failure:
+        up()
+
+    assert str(failure.value) == (
+        "cat /run/blendercloud/session.json failed in the workstation: "
+        "cat: no such file"
+    )
+
+
+def test_down_stops_the_running_workstation_and_waits_until_it_has_ended(
+    workspace: WorkspaceStandIn,
+) -> None:
+    up("bert", "studio")
+    sandbox = workspace.running["studio", "bert"]
+
+    stopped = down("bert", "studio")
+
+    assert sandbox.terminated == [True]
+    assert stopped == {"workstation": "bert", "state": "stopped"}
+
+
+def test_down_leaves_a_workstation_of_another_name_running(
+    workspace: WorkspaceStandIn,
+) -> None:
+    up("bert")
+    up("agent-1")
+
+    down("agent-1")
+
+    assert workspace.running[APP_NAME, "bert"].terminated == []
+    assert workspace.running[APP_NAME, "agent-1"].terminated == [True]
+
+
+def test_down_without_a_running_workstation_says_so_and_starts_nothing(
+    workspace: WorkspaceStandIn,
+) -> None:
+    stopped = down("bert")
+
+    assert stopped == {"workstation": "bert", "state": "not running"}
+    assert workspace.created == []
+    assert workspace.apps == []
+
+
+class ImageStandIn:
+    def __init__(self, steps: tuple[Any, ...] = ()) -> None:
+        self.steps = steps
+
+    def apt_install(self, *packages: str) -> "ImageStandIn":
+        return ImageStandIn((*self.steps, ("apt_install", packages)))
+
+
+def test_workstation_image_is_the_blender_image_with_the_viewer_and_then_the_package(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    blender = pinned_blenders(WORKER_PLATFORM)[0]
+    monkeypatch.setattr(
+        workstation, "blender_image", lambda pinned: ImageStandIn((pinned,))
+    )
+    monkeypatch.setattr(
+        workstation,
+        "with_the_package",
+        lambda image: ImageStandIn((*image.steps, "the package")),
+    )
+
+    image = workstation_image(blender)
+
+    assert image.steps == (blender, ("apt_install", VIEWER_PACKAGES), "the package")
+    assert set(VIEWER_PACKAGES) == {"novnc", "websockify", "x11vnc", "xvfb"}
+    assert modal_app.blender_image is not None
+
+
+@pytest.mark.parametrize("command", ["up", "down"])
+def test_help_names_the_commands_of_the_workstation(
+    command: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit):
+        main(["--help"])
+
+    listed = [line.split()[0] for line in capsys.readouterr().out.splitlines() if line]
+    assert command in listed
+
+
+def test_up_prints_what_it_started(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    started = {"workstation": "workstation", "state": "running", "viewer": URL}
+    names = []
+    monkeypatch.setattr(workstation, "up", lambda name: names.append(name) or started)
+
+    status = main(["up"])
+
+    assert status == 0
+    assert names == ["workstation"]
+    assert json.loads(capsys.readouterr().out) == started
+
+
+def test_down_prints_what_it_stopped(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stopped = {"workstation": "bert", "state": "stopped"}
+    names = []
+    monkeypatch.setattr(workstation, "down", lambda name: names.append(name) or stopped)
+
+    status = main(["down", "--name", "bert"])
+
+    assert status == 0
+    assert names == ["bert"]
+    assert json.loads(capsys.readouterr().out) == stopped
+
+
+@pytest.mark.parametrize("command", ["up", "down"])
+def test_command_names_the_workstation_it_is_given(
+    command: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    names = []
+    monkeypatch.setattr(workstation, command, lambda name: names.append(name) or {})
+
+    main([command, "--name", "agent-1.scene_2"])
+
+    assert names == ["agent-1.scene_2"]
+
+
+@pytest.mark.parametrize("command", ["up", "down"])
+@pytest.mark.parametrize("name", ["", "has space", "ünïcode", "a/b", "x" * 64])
+def test_command_refuses_a_name_modal_would_not_take(
+    command: str,
+    name: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(workstation, command, lambda name: pytest.fail("It ran."))
+
+    with pytest.raises(SystemExit) as exit_:
+        main([command, "--name", name])
+
+    assert exit_.value.code == 2
+    assert (
+        f"{name!r} is not a name of 1 to 63 letters, digits, dots, dashes and "
+        "underscores" in capsys.readouterr().err
+    )
+
+
+def test_name_of_63_characters_is_taken(monkeypatch: pytest.MonkeyPatch) -> None:
+    names = []
+    monkeypatch.setattr(workstation, "down", lambda name: names.append(name) or {})
+
+    main(["down", "--name", "x" * 63])
+
+    assert names == ["x" * 63]
+
+
+@pytest.mark.parametrize("command", ["up", "down"])
+def test_command_that_fails_exits_1_with_the_reason_on_one_line(
+    command: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fails(name: str) -> dict[str, Any]:
+        raise WorkstationError("Workstation bert ended before its viewer was ready.")
+
+    monkeypatch.setattr(workstation, command, fails)
+
+    status = main([command])
+
+    captured = capsys.readouterr()
+    assert status == 1
+    assert captured.out == ""
+    assert captured.err == (
+        f"bcloud {command}: Workstation bert ended before its viewer was ready.\n"
+    )
+
+
+@pytest.mark.parametrize("command", ["up", "down"])
+def test_command_that_modal_refuses_exits_1_with_what_modal_said_on_one_line(
+    command: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def refused(name: str) -> dict[str, Any]:
+        raise InvalidError(
+            "Invalid Sandbox name: 'sb-1'.\n\nNames cannot conflict with App ID strings."
+        )
+
+    monkeypatch.setattr(workstation, command, refused)
+
+    status = main([command])
+
+    captured = capsys.readouterr()
+    assert status == 1
+    assert captured.out == ""
+    assert captured.err == (
+        f"bcloud {command}: Invalid Sandbox name: 'sb-1'. "
+        "Names cannot conflict with App ID strings.\n"
+    )
+
+
+@pytest.mark.parametrize("command", ["up", "down"])
+def test_command_without_a_modal_token_exits_1_and_names_the_variables_to_set(
+    command: str, tmp_path: Path
+) -> None:
+    without_a_token = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith("MODAL_")
+    }
+
+    completed = subprocess.run(
+        [sys.executable, "-c", COMMAND, command],
+        cwd=tmp_path,
+        env={**without_a_token, "HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=PROGRAM_SECONDS,
+    )
+
+    assert completed.returncode == 1
+    assert completed.stdout == ""
+    assert completed.stderr.startswith(
+        f"bcloud {command}: Modal took no token from this machine. Set "
+        "MODAL_TOKEN_ID and MODAL_TOKEN_SECRET to a token of the workspace the "
+        "workstation is to run in. Modal said: Token missing."
+    )
+    assert completed.stderr.count("\n") == 1
+
+
+SMALL = {"cpu": 0.5, "memory": 1024}
+
+
+def answer_of(link: str, with_token: bool = True) -> int:
+    address = link.partition("#")[0]
+    if not with_token:
+        address = address.partition("&_modal_connect_token=")[0]
+    try:
+        with urllib.request.urlopen(address, timeout=60) as response:
+            return response.status
+    except urllib.error.HTTPError as refused:
+        return refused.code
+
+
+@pytest.fixture
+def test_app() -> Iterator[str]:
+    name = f"blendercloud-test-{uuid.uuid4().hex[:12]}"
+    try:
+        yield name
+    finally:
+        try:
+            app = modal.App.lookup(name)
+        except NotFoundError:
+            return
+        for sandbox in modal.Sandbox.list(app_id=app.app_id):
+            sandbox.terminate()
+        app.stop()
+
+
+@pytest.mark.modal
+def test_workstation_on_modal_shows_its_viewer_to_who_has_the_link_until_it_is_stopped(
+    test_app: str,
+) -> None:
+    started = up("bert", test_app, **SMALL, idle=timedelta(minutes=2))
+    sandbox = modal.Sandbox.from_name(test_app, "bert")
+
+    again = up("bert", test_app, **SMALL, idle=timedelta(minutes=2))
+
+    app = modal.App.lookup(test_app)
+    assert [found.object_id for found in modal.Sandbox.list(app_id=app.app_id)] == [
+        sandbox.object_id
+    ]
+    assert urlsplit(again["viewer"]).fragment == urlsplit(started["viewer"]).fragment
+    assert again["ends_at"] == started["ends_at"]
+    assert sandbox.tunnels() == {}
+    for link in (started["viewer"], started["watch"], again["viewer"]):
+        assert answer_of(link) == 200
+        assert answer_of(link, with_token=False) == 401
+    types = workstation.output_of(sandbox, "python", "-c", SECURITY_TYPES_OF_THE_SCREEN)
+    assert types.strip() == VNC_PASSWORD
+
+    stopped = down("bert", test_app)
+
+    assert stopped == {"workstation": "bert", "state": "stopped"}
+    assert sandbox.poll() is not None
+    assert workstation.running(test_app, "bert") is None
+    assert answer_of(started["viewer"]) != 200
+    assert down("bert", test_app) == {"workstation": "bert", "state": "not running"}
+
+
+@pytest.mark.modal
+def test_workstation_on_modal_that_nobody_connects_to_ends_on_its_own(
+    test_app: str,
+) -> None:
+    idle = timedelta(seconds=20)
+    up("bert", test_app, **SMALL, idle=idle)
+    sandbox = modal.Sandbox.from_name(test_app, "bert")
+
+    deadline = time.monotonic() + 3 * idle.total_seconds()
+    while sandbox.poll() is None and time.monotonic() < deadline:
+        time.sleep(1)
+
+    assert sandbox.poll() is not None
+    assert workstation.running(test_app, "bert") is None

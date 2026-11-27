@@ -53,7 +53,7 @@ from blendercloud.core.job import (
     video_key,
 )
 from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.modal_storage import ModalVolumeStorage
+from blendercloud.core.modal_storage import LINKS_FUNCTION, ModalVolumeStorage
 from blendercloud.core.storage import StoredObject
 from blendercloud.worker.render_chunk import RenderError, render_chunk, scene_key
 
@@ -545,6 +545,9 @@ def test_deploy_puts_the_app_under_the_given_name_and_tells_what_is_in_it(
     monkeypatch.setattr(
         modal_app.app, "set_tags", lambda tags: done.append(("stamp", tags))
     )
+    monkeypatch.setattr(
+        modal_app.links, "get_web_url", lambda: f"https://{done[0][1]}.example"
+    )
 
     deployed = modal_app.deploy("render-farm")
 
@@ -553,6 +556,7 @@ def test_deploy_puts_the_app_under_the_given_name_and_tells_what_is_in_it(
         "app": "render-farm",
         "version": version("blendercloud"),
         "job_process": "run_job",
+        "links": "https://render-farm.example",
         "workers": {
             blender.version: chunk_task_name(blender.version)
             for blender in pinned_blenders(WORKER_PLATFORM)
@@ -648,16 +652,21 @@ def test_deploy_leaves_the_job_process_and_a_worker_for_each_pinned_blender(
     deployed = modal_app.deploy(deployed_app)
 
     assert modal.App.lookup(deployed_app).get_tags() == modal_app.stamp()
+    links = modal.Function.from_name(deployed_app, LINKS_FUNCTION).get_web_url()
     assert deployed == {
         "app": deployed_app,
         "version": version("blendercloud"),
         "job_process": JOB_PROCESS,
+        "links": links,
         "workers": {
             version: chunk_task_name(version) for version in sorted(CHUNK_TASKS)
         },
     }
+    assert links.startswith("https://")
+    assert deployed_app in links
     for function in (JOB_PROCESS, *deployed["workers"].values()):
         modal.Function.from_name(deployed_app, function).hydrate()
+        assert not modal.Function.from_name(deployed_app, function).get_web_url()
 
 
 @pytest.mark.modal
