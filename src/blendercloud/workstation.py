@@ -1,0 +1,296 @@
+import argparse
+import json
+import re
+import shlex
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from functools import partial
+from typing import Any
+from urllib.parse import urlencode
+
+import modal
+from modal.exception import AlreadyExistsError, AuthError, ConflictError, NotFoundError
+
+from blendercloud.backends.modal_app import (
+    BLENDER,
+    WORKER_PLATFORM,
+    blender_image,
+    with_the_package,
+)
+from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
+
+APP_NAME = "blendercloud-workstations"
+DEFAULT_NAME = "workstation"
+MAX_NAME_LENGTH = 63
+NAME = re.compile(rf"[A-Za-z0-9._-]{{1,{MAX_NAME_LENGTH}}}")
+VIEWER_PACKAGES = ("novnc", "websockify", "x11vnc", "xvfb")
+VIEWER_FILES = "/usr/share/novnc"
+VIEWER_PAGE = "vnc.html"
+VNC_PORT = 5900
+SCREEN = "1920x1080x24"
+PASSWORD_LENGTH = 8
+CPU_CORES = 2.0
+MEMORY_MIB = 4096
+LIFETIME = timedelta(hours=8)
+IDLE = timedelta(minutes=10)
+READY_SECONDS = 120
+TOKEN_QUERY = "_modal_connect_token"
+
+
+class WorkstationError(Exception):
+    pass
+
+
+def workstation_image(blender: PinnedBlender) -> modal.Image:
+    return with_the_package(blender_image(blender).apt_install(*VIEWER_PACKAGES))
+
+
+@dataclass(frozen=True)
+class Machine:
+    blender: str = BLENDER
+    package: str = "/root/blendercloud"
+    session: str = "/run/blendercloud"
+    display: int = 1
+    viewer_port: int = 6080
+
+    @property
+    def passwords_file(self) -> str:
+        return f"{self.session}/vnc_passwords"
+
+    @property
+    def session_file(self) -> str:
+        return f"{self.session}/session.json"
+
+    @property
+    def window_marker(self) -> str:
+        return f"{self.session}/window"
+
+
+SANDBOX = Machine()
+
+
+def start_command(
+    lifetime: timedelta, idle: timedelta, machine: Machine = SANDBOX
+) -> str:
+    display = f":{machine.display}"
+    passwords = shlex.quote(machine.passwords_file)
+    ends_at = f"$(( $(date +%s) + {int(lifetime.total_seconds())} ))"
+    session = '{"control": "%s", "watch": "%s", "ends_at": %d, "idle_seconds": %d}\\n'
+    blender = shlex.join(
+        [
+            machine.blender,
+            "--python",
+            f"{machine.package}/blender_scripts/announce_window.py",
+            "--",
+            machine.window_marker,
+        ]
+    )
+    return "\n".join(
+        [
+            "set -eu",
+            "umask 077",
+            f"mkdir -p {shlex.quote(machine.session)}",
+            "password() { tr -dc A-Za-z0-9 < /dev/urandom "
+            f"| head -c {PASSWORD_LENGTH}; }}",
+            "control=$(password)",
+            "watch=$(password)",
+            'printf \'%s\\n__BEGIN_VIEWONLY__\\n%s\\n\' "$control" "$watch" '
+            f"> {passwords}",
+            f'printf \'{session}\' "$control" "$watch" "{ends_at}" '
+            f"{int(idle.total_seconds())} > {shlex.quote(machine.session_file)}",
+            f"Xvfb {display} -screen 0 {SCREEN} -nolisten tcp &",
+            f"until [ -e /tmp/.X11-unix/X{machine.display} ]; do sleep 0.1; done",
+            f"x11vnc -display {display} -rfbport {VNC_PORT} -localhost -forever "
+            f"-shared -passwdfile {passwords} -quiet -bg",
+            f"websockify --web {VIEWER_FILES} {machine.viewer_port} "
+            f"localhost:{VNC_PORT} > /dev/null 2>&1 &",
+            f"export DISPLAY={display}",
+            f"exec {blender}",
+        ]
+    )
+
+
+def ready_check(machine: Machine = SANDBOX) -> str:
+    return (
+        f"test -e {shlex.quote(machine.window_marker)} "
+        f"&& echo > /dev/tcp/localhost/{machine.viewer_port}"
+    )
+
+
+def viewer_link(url: str, token: str, password: str, watch_only: bool = False) -> str:
+    settings = {"autoconnect": "1", "resize": "scale"}
+    if watch_only:
+        settings["view_only"] = "1"
+    settings[TOKEN_QUERY] = token
+    return f"{url}/{VIEWER_PAGE}?{urlencode(settings)}#password={password}"
+
+
+def running(app_name: str, name: str) -> modal.Sandbox | None:
+    try:
+        return modal.Sandbox.from_name(app_name, name)
+    except NotFoundError:
+        return None
+
+
+def start(
+    app_name: str,
+    name: str,
+    cpu: float,
+    memory: int,
+    lifetime: timedelta,
+    idle: timedelta,
+) -> modal.Sandbox:
+    blender = pinned_blenders(WORKER_PLATFORM)[0]
+    try:
+        return modal.Sandbox.create(
+            "bash",
+            "-c",
+            start_command(lifetime, idle),
+            app=modal.App.lookup(app_name, create_if_missing=True),
+            name=name,
+            image=workstation_image(blender),
+            cpu=cpu,
+            memory=memory,
+            timeout=int(lifetime.total_seconds()),
+            idle_timeout=int(idle.total_seconds()),
+            readiness_probe=modal.Probe.with_exec("bash", "-c", ready_check()),
+        )
+    except AlreadyExistsError:
+        return modal.Sandbox.from_name(app_name, name)
+
+
+def output_of(sandbox: modal.Sandbox, *command: str) -> str:
+    process = sandbox.exec(*command)
+    output = process.stdout.read()
+    if process.wait() != 0:
+        raise WorkstationError(
+            f"{shlex.join(command)} failed in the workstation: "
+            f"{process.stderr.read().strip()}"
+        )
+    return output
+
+
+def up(
+    name: str = DEFAULT_NAME,
+    app_name: str = APP_NAME,
+    *,
+    cpu: float = CPU_CORES,
+    memory: int = MEMORY_MIB,
+    lifetime: timedelta = LIFETIME,
+    idle: timedelta = IDLE,
+    ready_seconds: int = READY_SECONDS,
+) -> dict[str, Any]:
+    sandbox = running(app_name, name) or start(
+        app_name, name, cpu, memory, lifetime, idle
+    )
+    try:
+        sandbox.wait_until_ready(timeout=ready_seconds)
+    except (modal.exception.TimeoutError, ConflictError) as error:
+        output = f"Its output is at {sandbox.get_dashboard_url()}."
+        if sandbox.poll() is not None:
+            raise WorkstationError(
+                f"Workstation {name} ended before its viewer was ready. {output}"
+            ) from error
+        sandbox.terminate(wait=True)
+        raise WorkstationError(
+            f"Blender did not open its window in workstation {name} within "
+            f"{ready_seconds} seconds, so the workstation was stopped. {output}"
+        ) from error
+    session = json.loads(output_of(sandbox, "cat", SANDBOX.session_file))
+    viewer = sandbox.create_connect_token(port=SANDBOX.viewer_port)
+    ends_at = datetime.fromtimestamp(session["ends_at"], UTC)
+    return {
+        "workstation": name,
+        "state": "running",
+        "viewer": viewer_link(viewer.url, viewer.token, session["control"]),
+        "watch": viewer_link(
+            viewer.url, viewer.token, session["watch"], watch_only=True
+        ),
+        "ends_at": ends_at.isoformat(timespec="seconds"),
+        "idle_minutes": session["idle_seconds"] // 60,
+    }
+
+
+def down(name: str = DEFAULT_NAME, app_name: str = APP_NAME) -> dict[str, Any]:
+    sandbox = running(app_name, name)
+    if sandbox is None:
+        return {"workstation": name, "state": "not running"}
+    sandbox.terminate(wait=True)
+    return {"workstation": name, "state": "stopped"}
+
+
+def one_line(error: BaseException) -> str:
+    return " ".join(str(error).split()) or type(error).__name__
+
+
+def report(command: str, work: Callable[[], dict[str, Any]]) -> int:
+    try:
+        result = work()
+    except AuthError as error:
+        reason = (
+            "Modal took no token from this machine. Set MODAL_TOKEN_ID and "
+            "MODAL_TOKEN_SECRET to a token of the workspace the workstation is to "
+            f"run in. Modal said: {one_line(error)}"
+        )
+    except (WorkstationError, modal.exception.Error) as error:
+        reason = one_line(error)
+    else:
+        print(json.dumps(result, indent=2))
+        return 0
+    print(f"bcloud {command}: {reason}", file=sys.stderr)
+    return 1
+
+
+def workstation_name(value: str) -> str:
+    if not NAME.fullmatch(value):
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is not a name of 1 to {MAX_NAME_LENGTH} letters, digits, "
+            "dots, dashes and underscores"
+        )
+    return value
+
+
+def run_up(options: argparse.Namespace) -> int:
+    return report("up", partial(up, options.name))
+
+
+def run_down(options: argparse.Namespace) -> int:
+    return report("down", partial(down, options.name))
+
+
+def add_commands(commands: Any) -> None:
+    idle_minutes = IDLE // timedelta(minutes=1)
+    lifetime_hours = LIFETIME // timedelta(hours=1)
+    started = commands.add_parser(
+        "up",
+        help="start a workstation on Modal: Blender with a window, seen in a browser",
+        description=(
+            "Start a workstation in the Modal workspace of the token: a sandbox "
+            "with Blender on a virtual display. Prints two links that open "
+            "Blender's window in a browser tab: viewer, which also takes the mouse "
+            "and the keyboard, and watch, which only shows. A workstation that is "
+            "already running is not started again; its links are printed anew. It "
+            f"ends when nothing has been connected to it for {idle_minutes} "
+            f"minutes, {lifetime_hours} hours after its start at the latest, when "
+            "Blender quits, and with bcloud down. It costs while it runs."
+        ),
+    )
+    started.set_defaults(run=run_up)
+    stopped = commands.add_parser(
+        "down",
+        help="stop a workstation on Modal",
+        description=(
+            "Stop a workstation and wait until it has ended. What was not saved "
+            "outside it is lost."
+        ),
+    )
+    stopped.set_defaults(run=run_down)
+    for command in (started, stopped):
+        command.add_argument(
+            "--name",
+            type=workstation_name,
+            default=DEFAULT_NAME,
+            help=f"name of the workstation (default: {DEFAULT_NAME})",
+        )

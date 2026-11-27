@@ -1,5 +1,6 @@
 import json
 import os
+import runpy
 import sys
 from pathlib import Path
 
@@ -30,9 +31,11 @@ def record_the_start() -> None:
     partial.replace(state_file.with_suffix(".start"))
 
 
-# The first Blender gets the functions of warm_gpu.py from this file, so the second
-# Blender it starts runs this file, which records the start instead of rendering.
+# The first Blender gets warm_device from this file and is told that this file is
+# where it came from, so the second Blender it starts runs this file, which records
+# the start instead of rendering.
 if __name__ == "__main__":
     record_the_start()
 else:
-    exec(compile(WARM_UP_SCRIPT.read_text(), __file__, "exec"))
+    warm_device = runpy.run_path(str(WARM_UP_SCRIPT))["warm_device"]
+    warm_device.__globals__["__file__"] = __file__

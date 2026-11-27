@@ -1,12 +1,15 @@
 import argparse
 import json
+import os
 import shlex
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import timedelta
 from functools import partial
 from importlib.metadata import version
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import modal
@@ -21,13 +24,16 @@ from blendercloud.backends.job_process import (
     stitch_failed,
     stitch_staged,
 )
+from blendercloud.backends.modal_links import WsgiApplication, serve_links
 from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
 from blendercloud.core.job import Chunk, JobSpec, spec_key
+from blendercloud.core.modal_storage import LINKS_APP, LINKS_FUNCTION
 from blendercloud.core.storage import Storage
 from blendercloud.worker.render_chunk import render_chunk
 
-APP_NAME = "blendercloud"
+APP_NAME = LINKS_APP
 JOB_PROCESS = "run_job"
+GIT_FOLDER = "GIT_DIR"
 WORKER_PLATFORM = "linux-x86_64"
 PYTHON_VERSION = "3.13"
 BLENDER_FOLDER = "/opt/blender"
@@ -64,6 +70,14 @@ JOB_CPU_CORES = 1.0
 JOB_MEMORY_MIB = 2048
 JOB_TIMEOUT = timedelta(hours=24)
 IDLE_SECONDS = 2
+LINKS_CPU_CORES = 0.25
+LINKS_MEMORY_MIB = 512
+LINKS_TIMEOUT = timedelta(hours=1)
+# A browser that plays a video asks several times. The container stays that long
+# after a request, so only the first one waits for a container to start.
+LINKS_IDLE_SECONDS = 60
+LINKS_AT_ONCE = 4
+MAX_LINK_CONTAINERS = 2
 
 RenderChunks = Callable[[str, Sequence[Chunk]], Sequence[object]]
 
@@ -93,8 +107,8 @@ def with_the_package(image: modal.Image) -> modal.Image:
     )
 
 
-def worker_image(blender: PinnedBlender) -> modal.Image:
-    return with_the_package(
+def blender_image(blender: PinnedBlender) -> modal.Image:
+    return (
         modal.Image.debian_slim(python_version=PYTHON_VERSION)
         .apt_install(*DOWNLOAD_TOOLS, *BLENDER_LIBRARIES)
         .run_commands(fetch_blender(blender), f"mkdir -p {KERNEL_CACHE}")
@@ -102,10 +116,18 @@ def worker_image(blender: PinnedBlender) -> modal.Image:
     )
 
 
+def worker_image(blender: PinnedBlender) -> modal.Image:
+    return with_the_package(blender_image(blender))
+
+
 def job_image() -> modal.Image:
     return with_the_package(
         modal.Image.debian_slim(python_version=PYTHON_VERSION).apt_install(FFMPEG)
     )
+
+
+def links_image() -> modal.Image:
+    return with_the_package(modal.Image.debian_slim(python_version=PYTHON_VERSION))
 
 
 def chunk_task_name(blender_version: str) -> str:
@@ -214,11 +236,42 @@ def run_job(storage: Storage, job_id: str, gpu: str | None = None) -> None:
     run_job_on_workers(storage, job_id, gpu)
 
 
+@app.function(
+    name=LINKS_FUNCTION,
+    image=links_image(),
+    cpu=LINKS_CPU_CORES,
+    memory=LINKS_MEMORY_MIB,
+    timeout=int(LINKS_TIMEOUT.total_seconds()),
+    scaledown_window=LINKS_IDLE_SECONDS,
+    max_containers=MAX_LINK_CONTAINERS,
+)
+@modal.concurrent(max_inputs=LINKS_AT_ONCE)
+@modal.wsgi_app()
+def links() -> WsgiApplication:
+    return serve_links()
+
+
+@contextmanager
+def no_checkout_for_git() -> Iterator[None]:
+    before = os.environ.get(GIT_FOLDER)
+    with TemporaryDirectory() as not_a_repository:
+        os.environ[GIT_FOLDER] = not_a_repository
+        try:
+            yield
+        finally:
+            if before is None:
+                del os.environ[GIT_FOLDER]
+            else:
+                os.environ[GIT_FOLDER] = before
+
+
 def deploy(name: str = APP_NAME) -> dict[str, Any]:
-    app.deploy(name=name)
+    with no_checkout_for_git():
+        app.deploy(name=name)
     return {
         "app": name,
         "job_process": JOB_PROCESS,
+        "links": links.get_web_url(),
         "workers": {
             blender_version: chunk_task_name(blender_version)
             for blender_version in sorted(CHUNK_TASKS)

@@ -12,6 +12,7 @@ from blendercloud.backends.local import (
     LocalBackend,
     local_backend,
 )
+from blendercloud.backends.modal_backend import ModalBackend
 from blendercloud.core.local_storage import LocalFolderStorage
 
 PACKAGE = Path(__file__).resolve().parent.parent / "src" / "blendercloud"
@@ -64,8 +65,8 @@ def test_only_one_module_picks_the_backend_of_a_storage() -> None:
         for name, module in modules.items()
     }
 
-    assert LocalBackend.__name__ in backends
+    assert {LocalBackend.__name__, ModalBackend.__name__} <= backends
     assert {name: made for name, made in makes_one.items() if made} == {
-        "backends/backend_choice.py": ["local_backend"],
+        "backends/backend_choice.py": ["ModalBackend", "local_backend"],
         "backends/local.py": ["LocalBackend"],
     }
