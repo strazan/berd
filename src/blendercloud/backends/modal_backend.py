@@ -35,6 +35,7 @@ from blendercloud.backends.modal_app import (
     with_its_volume,
 )
 from blendercloud.backends.modal_call import call_key
+from blendercloud.backends.modal_jobs import STOP_JOBS, jobs_not_ended, not_ended_on
 from blendercloud.backends.modal_prices import NoPriceError, gpu_second
 from blendercloud.backends.modal_sweep import Register, register_named
 from blendercloud.backends.time_limit import TookTooLongError, within
@@ -145,6 +146,7 @@ class ModalBackend:
         self._check_it_is_not_ahead(deployed)
         if self._is_behind(deployed):
             self._check_a_deploy_harms_no_job(deployed)
+            self._check_no_job_is_in_flight(deployed)
             if job.blender_version not in pinned_for_modal():
                 raise CannotRunJobError(
                     self._no_worker(job.blender_version, pinned_for_modal())
@@ -299,6 +301,18 @@ class ModalBackend:
                 "job is rendering, then submit again."
             )
 
+    def _check_no_job_is_in_flight(self, deployed: DeployedApp | None) -> None:
+        if deployed is None:
+            return
+        not_ended = self._ask(lambda: jobs_not_ended(self.open_register()))
+        if not_ended:
+            raise CannotRunJobError(
+                f"{not_ended_on(self.app, list(not_ended))} The app was built from "
+                "other source than this bcloud, and a deploy over it stops every "
+                "job on it. Wait until they have ended, or stop them and replace "
+                f"the app with `bcloud deploy {STOP_JOBS}`. Then submit again."
+            )
+
     def _deploy_if_behind(self) -> None:
         try:
             deployed = self._deployed()
@@ -306,6 +320,7 @@ class ModalBackend:
             if not self._is_behind(deployed):
                 return
             self._check_a_deploy_harms_no_job(deployed)
+            self._check_no_job_is_in_flight(deployed)
             print(
                 f"Deploying the app {self.app} to Modal before the job is submitted. "
                 "The first deploy to a workspace takes about a minute.",

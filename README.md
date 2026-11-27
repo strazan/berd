@@ -484,12 +484,21 @@ bcloud deploy
 The first deploy builds the images on Modal, which took 45 s when it was tried. After that a deploy takes about 2 s and replaces the app. A deployed app runs nothing until a job is submitted, except [the sweep](#the-sweep): a few seconds every five minutes, which costs about a cent a day. It works the same from a checkout and from an installed `bcloud`.
 
 - **A deploy stamps the app** with three tags: `blendercloud-version`, the version of the package that deployed it, `blender-versions`, the Blender versions it has workers for, joined by `_`, and `blendercloud-source`, a fingerprint of what the app is built from: 16 hex digits of a hash over every `.py` and `.toml` file of the package and over the versions of the packages its images install. Two installs of the same code have the same fingerprint, whatever else lies in the folder. Anyone with the token reads them without starting anything: `modal.App.lookup("blendercloud").get_tags()`. A version such as `0.2.0+local` is stamped as `0.2.0`, because a tag takes no plus sign. An app that was deployed before the stamp existed has no tags.
-- **A deploy while jobs render.** Modal replaces the app without stopping it. Tried on a small app of the same shape, where one call hands its inputs to a worker function, two at a time:
-  - A job that is running goes on with the workers it has, also for the inputs that still wait, and ends as it would have. It runs the code it started with.
-  - A job that was submitted and has not started yet runs the new code.
-  - For a while a worker of the old app takes inputs of new jobs too: until it has had nothing to do for 10 to 15 seconds.
-  - **A deploy that no longer has the worker function of a running job fails that job.** Every input of it that is running or waiting fails at once, and trying again does not help. That is the case when the new `bcloud` no longer pins the Blender version the job renders with.
-  - The first point was tried with the app itself as well: a job of 16 frames, and a deploy of changed code when 3 frames were done. The job ended with its 16 frames and its video.
+- **A deploy ends every container of the old app.** Every deploy, by `bcloud deploy` and by a submit, uses Modal's strategy `recreate`. Measured on a small app of the same shape, where one call hands its inputs to a worker function, two at a time:
+  - After the deploy every call ran the new code: the first ones too, and calls made through a handle from before the deploy. No container of the old app took a call.
+  - A call that was running at the deploy was started again from its beginning on the new code, with the arguments it had.
+  - Modal's default strategy, `rolling`, which the app used before, leaves the old containers up. Then a running job went on with its old workers, and for 10 to 15 seconds old workers took the calls of new jobs too. A job could so run on other code than its submitter deployed, and a later chunk of a running job could reach the new app.
+  - **A deploy that no longer has the worker function of a running job fails that job**, with either strategy. That is the case when the new `bcloud` no longer pins the Blender version the job renders with.
+- **So nothing deploys over the app while a job on it has not ended.** The jobs are found in the register of [the sweep](#the-sweep): every job a submit started, until the sweep has seen its end. A job counts as not ended while it is written and not closed.
+  - `bcloud deploy` then refuses, deploys nothing and exits 1: `bcloud deploy: 2 jobs have not ended on the app blendercloud on Modal: 0a1b2c3d4e5f, 5f4e3d2c1b0a. A deploy stops every job on the app. Wait until they have ended, or stop them and deploy with `bcloud deploy --stop-jobs`.`
+  - `bcloud deploy --stop-jobs` cancels those jobs, deploys, and prints their ids as `stopped_jobs`. The jobs read `cancelled`.
+  - A submit that would deploy refuses in the same way; see [the Modal backend](#the-modal-backend).
+  - With no job that has not ended, and where the workspace has no app yet, `bcloud deploy` deploys as before.
+- **What this does not close.**
+  - A job that another `bcloud` submits in the second or two between the look into the register and the deploy is stopped by the deploy. Modal starts its call again on the new code, where it then runs or fails.
+  - A job whose process is gone and that the sweep has not ended yet keeps a deploy away until it is swept, which happens within five minutes, or cancelled.
+  - The container that serves the links of videos is ended as well, so a download in progress at the moment of a deploy breaks.
+  - Two builds of one version wait for each other's jobs to end.
 
 | Function of the app | Arguments | Does |
 | --- | --- | --- |
@@ -538,15 +547,17 @@ The machine that submits needs neither Blender nor ffmpeg: `--blender`, `--ffmpe
 | The app on Modal | `bcloud submit` |
 | --- | --- |
 | Is not there | Deploys it, then submits. The first deploy to a workspace builds the images and takes about a minute; after that a deploy takes a second or two |
-| Was built from other source than this `bcloud`, and is of the same version or an older one, or has no stamp | Deploys over it, then submits. Jobs that are rendering go on, as [measured](#the-modal-app) |
-| As the row above, and has a worker with a Blender version that this `bcloud` has none for | Refuses, and deploys nothing: a deploy would take that worker away and fail the jobs that render on it. Run `bcloud deploy` when no job is rendering |
+| Was built from other source than this `bcloud`, and is of the same version or an older one, or has no stamp | Deploys over it, then submits, if no job on the app is left that has not ended |
+| As the row above, and a job on the app has not ended | Refuses, and deploys nothing: a deploy [ends every container of the app](#the-modal-app), and so every job on it. The line names the jobs and says to wait for their end, or to stop them and replace the app with `bcloud deploy --stop-jobs` |
+| As the second row, and the app has a worker with a Blender version that this `bcloud` has none for | Refuses, and deploys nothing: a deploy would take that worker away and fail the jobs that render on it. Run `bcloud deploy` when no job is rendering |
 | Was built from other source, and is of a newer version | Refuses, and deploys nothing: an older `bcloud` does not replace a newer app, and a job from it may not fit that app. The line says to upgrade `bcloud`. `bcloud deploy` from the older one would replace the app for everyone on the workspace, so the line does not name it |
 | Was built from the same source as this `bcloud` | Submits to it as it is |
 
 - While it deploys, the command writes one line to stderr that says so. The JSON on stdout is the same.
 - Through `submit_render` the first deploy to a workspace can take longer than an AI client waits for a tool. `bcloud deploy` once from a shell avoids that.
 - The source decides, not the version alone. An app and a `bcloud` of the same version can differ: a build between two releases, an install from git, a checkout. Before the fingerprint, such an app was left as it was, and when the two no longer fitted, every job failed with `job.json does not match the job spec`. Now a submit deploys over it, or says to run `bcloud deploy`.
-- Two people whose `bcloud` is built from different source do not share an app. With the same version, each submit of one deploys over the app of the other; jobs that are rendering go on. With different versions, the older `bcloud` is refused until it is upgraded.
+- Two people whose `bcloud` is built from different source do not share an app. With the same version, a submit of one deploys over the app of the other once no job on it is left that has not ended, and is refused until then. With different versions, the older `bcloud` is refused until it is upgraded.
+- A job runs on the code its submitter deployed: a deploy ends every container of the old app, and no deploy comes while the job has not ended. What that leaves open is listed under [the Modal app](#the-modal-app).
 
 - **`check`** reads the stamp of the app, which starts no container, and deploys nothing. Where `submit` will deploy, the job can run if this `bcloud` pins the Blender version of the job. Otherwise `check` asks Modal whether the app has the job process and a worker with that version. What it refuses says what to do: for a snapshot of a Blender that Modal has no worker for, `Modal has no worker with Blender 4.5.0, which saved the snapshot. A snapshot renders with the version that saved it. Save the snapshot from a Blender that Modal renders with: 5.2.5.`
 - **`submit`** deploys the app if the table above says so, writes the job to storage, puts it into the register of [the sweep](#the-sweep), starts `run_job` of the app with the storage and the job id, with the Volume mounted, and returns at once: 2 to 3 seconds when it was tried, without a deploy. If the deploy fails, no job is written. It keeps the id of that call as `jobs/<job id>/modal-call`, and so does the job process when it starts, so a submit that stops between the two leaves a job that can still be cancelled. If Modal does not start the call, the job is cancelled and the command says that nothing renders.

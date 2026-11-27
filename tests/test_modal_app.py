@@ -21,7 +21,7 @@ from modal._utils.git_utils import get_git_commit_info
 from modal.client import _Client
 from modal.exception import ImageBuildError, InputCancellation
 
-from blendercloud.backends import chunk_calls, job_process, modal_app
+from blendercloud.backends import chunk_calls, job_process, modal_app, modal_deploy
 from blendercloud.backends.base import job_status
 from blendercloud.backends.cost_limit import about
 from blendercloud.backends.job_process import (
@@ -1051,7 +1051,9 @@ def test_deploy_puts_the_app_under_the_given_name_and_tells_what_is_in_it(
 ) -> None:
     done = []
     monkeypatch.setattr(
-        modal_app.app, "deploy", lambda *, name: done.append(("deploy", name))
+        modal_app.app,
+        "deploy",
+        lambda *, name, strategy: done.append(("deploy", name, strategy)),
     )
     monkeypatch.setattr(
         modal_app.app, "set_tags", lambda tags: done.append(("stamp", tags))
@@ -1062,7 +1064,10 @@ def test_deploy_puts_the_app_under_the_given_name_and_tells_what_is_in_it(
 
     deployed = modal_app.deploy("render-farm")
 
-    assert done == [("deploy", "render-farm"), ("stamp", modal_app.stamp())]
+    assert done == [
+        ("deploy", "render-farm", "recreate"),
+        ("stamp", modal_app.stamp()),
+    ]
     assert deployed == {
         "app": "render-farm",
         "version": version("blendercloud"),
@@ -1216,7 +1221,7 @@ def test_deploy_from_a_checkout_lets_modal_learn_nothing_from_git(
     commit = git("rev-parse", "HEAD").stdout.strip()
     told_during_the_deploy = []
 
-    def modal_deploys(*, name: str) -> None:
+    def modal_deploys(*, name: str, strategy: str) -> None:
         told_during_the_deploy.append(what_git_tells())
         told_during_the_deploy.append(git("remote", "get-url", "origin").stdout)
 
@@ -1248,7 +1253,7 @@ def test_deploy_hides_a_checkout_that_git_is_pointed_at_from_elsewhere(
     monkeypatch.setattr(
         modal_app.app,
         "deploy",
-        lambda *, name: told_during_the_deploy.append(what_git_tells()),
+        lambda *, name, strategy: told_during_the_deploy.append(what_git_tells()),
     )
     monkeypatch.setattr(modal_app.app, "set_tags", lambda tags: None)
     monkeypatch.setattr(modal_app.links, "get_web_url", lambda: "")
@@ -1266,7 +1271,7 @@ def test_git_finds_the_checkout_again_after_a_deploy_that_failed(
 ) -> None:
     monkeypatch.chdir(checkout)
 
-    def modal_refuses(*, name: str) -> None:
+    def modal_refuses(*, name: str, strategy: str) -> None:
         raise modal.exception.AuthError("Token missing.")
 
     monkeypatch.setattr(modal_app.app, "deploy", modal_refuses)
@@ -1288,6 +1293,7 @@ def test_deploy_prints_what_it_deployed(
 ) -> None:
     deployed = {"app": APP_NAME, "job_process": JOB_PROCESS, "workers": {}}
     monkeypatch.setattr(modal_app, "deploy", lambda: deployed)
+    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", dict)
 
     status = main(["deploy"])
 
@@ -1302,6 +1308,7 @@ def test_deploy_that_modal_refuses_exits_1_with_what_modal_said(
         raise ImageBuildError("Image build for im-1 failed.", "im-1")
 
     monkeypatch.setattr(modal_app, "deploy", image_does_not_build)
+    monkeypatch.setattr(modal_deploy, "jobs_on_the_app", dict)
 
     status = main(["deploy"])
 
