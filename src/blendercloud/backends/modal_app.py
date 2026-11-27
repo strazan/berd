@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import os
 import shlex
@@ -47,16 +48,22 @@ from blendercloud.core.job import Chunk, Estimate, JobSpec, estimate_key, spec_k
 from blendercloud.core.modal_storage import (
     LINKS_APP,
     LINKS_FUNCTION,
+    MountedVolume,
+    volume_to_hand_on,
     volumes_to_mount,
 )
 from blendercloud.core.storage import Storage
-from blendercloud.core.storage_setting import on_its_mount
+from blendercloud.core.storage_setting import on_its_mount, on_its_mount_alone
 from blendercloud.worker.render_chunk import render_chunk
 
 PACKAGE = "blendercloud"
 APP_NAME = LINKS_APP
 VERSION_TAG = "blendercloud-version"
 BLENDERS_TAG = "blender-versions"
+SOURCE_TAG = "blendercloud-source"
+PACKAGE_FOLDER = Path(__file__).resolve().parent.parent
+SOURCE_SUFFIXES = (".py", ".toml")
+FINGERPRINT_LENGTH = 16
 JOB_PROCESS = "run_job"
 SWEEP = "sweep"
 GIT_FOLDER = "GIT_DIR"
@@ -172,9 +179,13 @@ def chunk_task_name(blender_version: str) -> str:
 
 
 def render_chunk_task(
-    storage: Storage, job_id: str, start: int, end: int
+    storage: Storage,
+    job_id: str,
+    start: int,
+    end: int,
+    volume: MountedVolume | None = None,
 ) -> list[float]:
-    return rendered_chunk(storage, job_id, Chunk(start, end))
+    return rendered_chunk(storage, job_id, Chunk(start, end), volume=volume)
 
 
 def rendered_chunk(
@@ -182,12 +193,13 @@ def rendered_chunk(
     job_id: str,
     chunk: Chunk,
     render: Callable[..., list[int]] = render_chunk,
+    volume: MountedVolume | None = None,
 ) -> list[float]:
     began = time.monotonic()
     stored_after: list[float] = []
     try:
         render(
-            on_its_mount(storage),
+            on_its_mount_alone(storage, volume),
             job_id,
             chunk,
             blender=BLENDER,
@@ -276,10 +288,11 @@ def render_on_workers(
     if spec.blender_version not in tasks:
         raise no_worker_for(spec.blender_version, list(tasks))
     task = with_its_volume(tasks[spec.blender_version], storage, gpu)
+    volume = volume_to_hand_on(storage)
     meter = CostMeter(spec.max_cost, JOB_SECOND, worker_second(gpu), clock)
 
     def start(chunk: Chunk) -> ChunkCall:
-        return task.spawn(storage, job_id, chunk.start, chunk.end)
+        return task.spawn(storage, job_id, chunk.start, chunk.end, volume)
 
     def each_round(running: int) -> None:
         meter.count(running)
@@ -387,10 +400,27 @@ def sweep(register: str = REGISTER) -> dict[str, list[str]]:
     return sweep_jobs(register_named(register))
 
 
+def source_fingerprint(package: Path = PACKAGE_FOLDER) -> str:
+    built_from = hashlib.sha256()
+    files = (
+        path
+        for path in package.rglob("*")
+        if path.suffix in SOURCE_SUFFIXES and "__pycache__" not in path.parts
+    )
+    for path in sorted(files, key=lambda path: path.relative_to(package).as_posix()):
+        content = path.read_bytes()
+        name = path.relative_to(package).as_posix()
+        built_from.update(f"{name}\0{len(content)}\0".encode() + content)
+    for name in REQUIREMENTS:
+        built_from.update(f"{name}=={version(name)}\0".encode())
+    return built_from.hexdigest()[:FINGERPRINT_LENGTH]
+
+
 def stamp() -> dict[str, str]:
     return {
         VERSION_TAG: version(PACKAGE).partition("+")[0],
         BLENDERS_TAG: "_".join(sorted(CHUNK_TASKS)),
+        SOURCE_TAG: source_fingerprint(),
     }
 
 

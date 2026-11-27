@@ -82,7 +82,9 @@ from blendercloud.core.modal_storage import (
     LINKS_FUNCTION,
     ModalVolumeStorage,
     MountedVolumeStorage,
+    MountOnlyStorage,
     volume_named,
+    volume_to_hand_on,
 )
 from blendercloud.core.storage import Storage, StoredObject
 from blendercloud.worker.render_chunk import RenderError, render_chunk, scene_key
@@ -158,7 +160,7 @@ class WorkerStandIn:
         return self.with_those_options
 
     def spawn(self, *arguments: Any) -> "CallStandIn":
-        if arguments[2:] == FIRST_FRAMES:
+        if arguments[2:4] == FIRST_FRAMES:
             self.first_frames.append(arguments)
             return CallStandIn(FIRST_FRAMES_STORED_AFTER)
         self.calls.append(arguments)
@@ -183,7 +185,9 @@ class RendersHere(WorkerStandIn):
         super().__init__()
         self.blender = blender
 
-    def spawn(self, storage: Storage, job_id: str, start: int, end: int) -> CallStandIn:
+    def spawn(
+        self, storage: Storage, job_id: str, start: int, end: int, volume: None
+    ) -> CallStandIn:
         return CallStandIn(
             render_chunk(storage, job_id, Chunk(start, end), blender=self.blender)
         )
@@ -208,7 +212,7 @@ class CancelledWorker(WorkerStandIn):
 
 
 class CancelledWhileItRenders(WorkerStandIn):
-    def spawn(self, storage: Storage, job_id: str, start: int, end: int) -> CallStandIn:
+    def spawn(self, storage: Storage, job_id: str, *chunk: Any) -> CallStandIn:
         cancel_job(storage, job_id)
         raise InputCancellation
 
@@ -388,7 +392,10 @@ def test_chunks_go_to_the_worker_of_the_blender_version_without_a_gpu(
     )
 
     assert results == [[1, 2], failure]
-    assert worker.calls == [(storage, "job-a", 1, 2), (storage, "job-a", 3, 4)]
+    assert worker.calls == [
+        (storage, "job-a", 1, 2, None),
+        (storage, "job-a", 3, 4, None),
+    ]
     assert worker.asked_for == []
     assert other.calls == []
 
@@ -405,10 +412,24 @@ def test_gpu_of_a_job_is_asked_of_the_worker_for_that_job_only(
     assert results == [[1, 2]]
     assert worker.asked_for == [{"gpu": GPU, "volumes": {}}]
     assert worker.calls == []
-    assert worker.with_those_options.calls == [(storage, "job-a", 1, 2)]
+    assert worker.with_those_options.calls == [(storage, "job-a", 1, 2, None)]
 
 
-def test_worker_of_a_job_in_a_modal_volume_is_asked_to_mount_the_volume() -> None:
+@pytest.fixture
+def volume_is_looked_up(monkeypatch: pytest.MonkeyPatch) -> list[modal.Volume]:
+    looked_up = []
+
+    def hydrate(volume: modal.Volume) -> modal.Volume:
+        looked_up.append(volume)
+        return volume
+
+    monkeypatch.setattr(modal.Volume, "hydrate", hydrate)
+    return looked_up
+
+
+def test_worker_of_a_job_in_a_modal_volume_mounts_the_volume_and_is_handed_it(
+    volume_is_looked_up: list[modal.Volume],
+) -> None:
     storage = ModalVolumeStorage("renders")
     worker = WorkerStandIn([[1, 2]])
 
@@ -425,8 +446,10 @@ def test_worker_of_a_job_in_a_modal_volume_is_asked_to_mount_the_volume() -> Non
             },
         }
     ]
+    renders = volume_named("renders", create=False)
     assert worker.calls == []
-    assert worker.with_those_options.calls == [(storage, "job-a", 1, 2)]
+    assert worker.with_those_options.calls == [(storage, "job-a", 1, 2, renders)]
+    assert volume_is_looked_up == [renders]
 
 
 def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
@@ -434,6 +457,7 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     decides_here: ModalVolumeStorage,
+    volume_is_looked_up: list[modal.Volume],
 ) -> None:
     monkeypatch.setattr(
         storage_setting, "mount_folder", lambda volume: str(tmp_path / volume)
@@ -462,21 +486,27 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
     ) -> None:
         given.append((storage, job_id, chunk))
 
-    run_job_on_workers(renders, "job-a", tasks={spec.blender_version: worker})
-    rendered_chunk(renders, "job-a", Chunk(1, 2), render)
-    rendered_chunk(ModalVolumeStorage("elsewhere"), "job-a", Chunk(1, 2), render)
+    handed = volume_named("renders", create=False)
+    elsewhere = ModalVolumeStorage("elsewhere")
 
-    in_job_process, in_worker, without_the_mount = given
+    run_job_on_workers(renders, "job-a", tasks={spec.blender_version: worker})
+    rendered_chunk(renders, "job-a", Chunk(1, 2), render, handed)
+    rendered_chunk(renders, "job-a", Chunk(1, 2), render)
+    rendered_chunk(elsewhere, "job-a", Chunk(1, 2), render, handed)
+
+    in_job_process, in_worker, handed_nothing, without_the_mount = given
     in_job_process[2]()
-    for storage in (in_job_process[0], in_worker[0], given[-1]):
+    assert in_worker[0] == MountOnlyStorage(handed, in_worker[0].files)
+    for storage in (in_job_process[0], handed_nothing[0], given[-1]):
         assert storage == MountedVolumeStorage(renders, storage.files)
+    for storage in (in_job_process[0], in_worker[0], handed_nothing[0], given[-1]):
         assert storage.files.root == tmp_path / "renders"
     assert in_job_process[1] == "job-a"
-    assert in_worker[1:] == ("job-a", Chunk(1, 2))
-    assert without_the_mount == (ModalVolumeStorage("elsewhere"), "job-a", Chunk(1, 2))
+    assert in_worker[1:] == handed_nothing[1:] == ("job-a", Chunk(1, 2))
+    assert without_the_mount == (elsewhere, "job-a", Chunk(1, 2))
     assert worker.with_those_options.calls == [
-        (renders, "job-a", 1, 2),
-        (renders, "job-a", 3, 4),
+        (renders, "job-a", 1, 2, handed),
+        (renders, "job-a", 3, 4, handed),
     ]
 
 
@@ -514,7 +544,7 @@ class SlowWorker(WorkerStandIn):
         self.stopped: list[tuple[Any, ...]] = []
 
     def spawn(self, *arguments: Any) -> "SlowCall | CallStandIn":
-        if arguments[2:] == FIRST_FRAMES:
+        if arguments[2:4] == FIRST_FRAMES:
             return super().spawn(*arguments)
         self.calls.append(arguments)
         call = SlowCall(self, arguments)
@@ -595,7 +625,10 @@ def test_job_that_reaches_its_cost_limit_fails_and_its_chunks_are_stopped(
     two_workers_a_minute = 60 * (JOB_SECOND + 2 * worker_second(None))
     assert two_workers_a_minute < 0.05 < 2 * two_workers_a_minute
     assert a_minute_each_round.now == 180
-    assert worker.calls == [(storage, "job-a", 1, 1), (storage, "job-a", 2, 2)]
+    assert worker.calls == [
+        (storage, "job-a", 1, 1, None),
+        (storage, "job-a", 2, 2, None),
+    ]
     assert worker.stopped == worker.calls
 
 
@@ -635,8 +668,11 @@ def test_first_frames_of_a_job_render_alone_and_the_job_keeps_what_they_tell(
 
     run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
 
-    assert worker.first_frames == [(storage, job_id, 1, 3)]
-    assert worker.calls == [(storage, job_id, 1, 2), (storage, job_id, 3, 4)]
+    assert worker.first_frames == [(storage, job_id, 1, 3, None)]
+    assert worker.calls == [
+        (storage, job_id, 1, 2, None),
+        (storage, job_id, 3, 4, None),
+    ]
     kept = Estimate.from_json(storage.get(estimate_key(job_id)))
     assert (kept.frames, kept.seconds_per_frame) == (3, 0.5)
     status = job_status(storage, job_id)
@@ -656,7 +692,7 @@ def test_job_whose_estimate_is_above_its_cost_limit_stops_after_its_first_frames
 
     run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
 
-    assert worker.first_frames == [(storage, job_id, 1, 3)]
+    assert worker.first_frames == [(storage, job_id, 1, 3, None)]
     assert worker.calls == []
     status = job_status(storage, job_id)
     assert status.state is JobState.FAILED
@@ -697,7 +733,10 @@ def test_job_of_three_frames_renders_without_a_test_and_has_no_estimate(
     run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
 
     assert worker.first_frames == []
-    assert worker.calls == [(storage, job_id, 1, 2), (storage, job_id, 3, 3)]
+    assert worker.calls == [
+        (storage, job_id, 1, 2, None),
+        (storage, job_id, 3, 3, None),
+    ]
     assert estimate_key(job_id) not in [stored.key for stored in storage.list()]
 
 
@@ -802,8 +841,8 @@ class CancelledInStorageWhileItRenders(SlowWorker):
         self.gets_until_the_cancel = at_the_get
         self.cancelled_at: float | None = None
 
-    def spawn(self, storage: Storage, job_id: str, start: int, end: int) -> SlowCall:
-        call = super().spawn(storage, job_id, start, end)
+    def spawn(self, storage: Storage, job_id: str, *chunk: Any) -> SlowCall:
+        call = super().spawn(storage, job_id, *chunk)
         still_running = call.get
 
         def get(timeout: float) -> object:
@@ -837,7 +876,10 @@ def test_job_cancelled_in_storage_alone_stops_its_chunks_within_the_watch(
             look_for_the_end=EndWatch(storage, job_id, half_a_second_each_look).look,
         )
 
-    assert worker.calls == [(storage, job_id, 1, 2), (storage, job_id, 3, 4)]
+    assert worker.calls == [
+        (storage, job_id, 1, 2, None),
+        (storage, job_id, 3, 4, None),
+    ]
     assert worker.stopped == worker.calls
     assert 0 < half_a_second_each_look.now - worker.cancelled_at <= WATCH_SECONDS + 1
 
@@ -1043,6 +1085,7 @@ def test_stamp_of_the_app_is_the_version_of_the_package_and_the_blenders_it_rend
         "blender-versions": "_".join(
             sorted(blender.version for blender in pinned_blenders(WORKER_PLATFORM))
         ),
+        "blendercloud-source": modal_app.source_fingerprint(),
     }
 
     monkeypatch.setattr(modal_app, "version", lambda package: "0.2.0rc1+checkout.7")
@@ -1053,10 +1096,79 @@ def test_stamp_of_the_app_is_the_version_of_the_package_and_the_blenders_it_rend
     assert stamped == {
         "blendercloud-version": "0.2.0rc1",
         "blender-versions": "5.2.5_5.3.0",
+        "blendercloud-source": modal_app.source_fingerprint(),
     }
     assert all(
         TAG_MODAL_TAKES.fullmatch(text) for tag in stamped.items() for text in tag
     )
+
+
+def package_in(folder: Path, files: dict[str, str]) -> Path:
+    for name, content in files.items():
+        path = folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    return folder
+
+
+SOURCE = {"cli.py": "print(1)", "locks/versions.toml": "[blender]", "core/job.py": ""}
+
+
+def test_fingerprint_of_the_source_is_the_same_for_the_same_code_and_pins(
+    tmp_path: Path,
+) -> None:
+    here = package_in(tmp_path / "here", SOURCE)
+    there = package_in(tmp_path / "there", dict(reversed(SOURCE.items())))
+    package_in(
+        there,
+        {
+            "__pycache__/cli.cpython-313.pyc": "compiled",
+            "core/__pycache__/job.py": "left by a tool",
+            "agent/skill.md": "text",
+            ".DS_Store": "of a Mac",
+        },
+    )
+
+    assert modal_app.source_fingerprint(here) == modal_app.source_fingerprint(there)
+    assert TAG_MODAL_TAKES.fullmatch(modal_app.source_fingerprint(here))
+    assert len(modal_app.source_fingerprint()) == 16
+    assert modal_app.source_fingerprint() == modal_app.source_fingerprint()
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"cli.py": "print(2)"},
+        {"locks/versions.toml": "[blender]\nversion = 1"},
+        {"core/new.py": ""},
+    ],
+    ids=["code", "pins", "new module"],
+)
+def test_fingerprint_of_the_source_changes_with_the_code_and_with_the_pins(
+    tmp_path: Path, changed: dict[str, str]
+) -> None:
+    before = package_in(tmp_path / "before", SOURCE)
+    after = package_in(tmp_path / "after", {**SOURCE, **changed})
+
+    assert modal_app.source_fingerprint(before) != modal_app.source_fingerprint(after)
+
+
+def test_fingerprint_of_the_source_changes_with_a_requirement_of_the_images(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = package_in(tmp_path / "package", SOURCE)
+    before = modal_app.source_fingerprint(package)
+
+    monkeypatch.setattr(modal_app, "version", lambda name: "99.0")
+
+    assert modal_app.source_fingerprint(package) != before
+
+
+def test_moving_a_file_of_the_source_changes_the_fingerprint(tmp_path: Path) -> None:
+    before = package_in(tmp_path / "before", {"a.py": "one", "b.py": ""})
+    after = package_in(tmp_path / "after", {"a.py": "", "b.py": "one"})
+
+    assert modal_app.source_fingerprint(before) != modal_app.source_fingerprint(after)
 
 
 def git(*arguments: str, folder: Path | None = None) -> subprocess.CompletedProcess:
@@ -1369,10 +1481,12 @@ def test_worker_on_modal_refuses_a_chunk_of_a_job_that_was_cancelled_after_it_mo
         storage,
     )
 
-    worker.remote(storage, job_id, 1, 2)
+    volume = volume_to_hand_on(storage)
+
+    worker.remote(storage, job_id, 1, 2, volume)
     cancel_job(storage, job_id)
     with pytest.raises(JobError, match="is cancelled"):
-        worker.remote(storage, job_id, 3, 4)
+        worker.remote(storage, job_id, 3, 4, volume)
 
     assert sorted(stored.key for stored in storage.list(frames_prefix(job_id))) == [
         frame_key(job_id, 1),
