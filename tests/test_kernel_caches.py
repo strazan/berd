@@ -200,6 +200,20 @@ def test_caches_are_kept_only_when_a_render_changed_them(
     assert told[1] == told[3] == NOT_CHANGED
 
 
+def test_caches_that_are_gone_after_a_render_are_not_kept_as_an_empty_archive(
+    storage: CountsWrites, container: Callable[[], Folders]
+) -> None:
+    folders = container()
+    compile_kernels(folders, {"optix/optix7cache.db": OPTIX_DATABASE})
+    caches = caches_of(storage, folders, [])
+    caches.fetch()
+
+    (folders["optix"] / "optix7cache.db").unlink()
+    caches.keep()
+
+    assert storage.written == []
+
+
 def test_chunk_that_starts_in_a_container_with_caches_keeps_none_it_did_not_change(
     storage: CountsWrites, container: Callable[[], Folders]
 ) -> None:
@@ -268,27 +282,31 @@ def test_fingerprint_is_the_same_for_the_same_files_and_none_for_no_file(
 def test_archive_puts_nothing_outside_the_folders_of_the_driver(
     storage: CountsWrites, container: Callable[[], Folders], tmp_path: Path
 ) -> None:
-    folders = container()
+    folders, told = container(), []
     outside = folders["optix"].parent / "outside"
     archive = archive_of(
         tmp_path,
         {
-            "optix/optix7cache.db": OPTIX_DATABASE,
+            "optix/a-link": None,
+            "elsewhere/kernel.bin": b"a folder the driver does not have",
+            "kernel.bin": b"in no folder",
+            "compute": b"a file in the place of a folder",
             "optix/../outside": b"one folder up",
             f"optix/{outside}": b"by its whole path",
             "compute/../../outside": b"two folders up",
-            "elsewhere/kernel.bin": b"a folder the driver does not have",
-            "kernel.bin": b"in no folder",
-            "optix/a-link": None,
+            "optix/optix7cache.db": OPTIX_DATABASE,
         },
     )
     storage.put_file(kernels_key(BACKEND), archive)
 
-    caches_of(storage, folders, []).fetch()
+    caches_of(storage, folders, told).fetch()
 
     assert held_by(folders) == {"optix/optix7cache.db": OPTIX_DATABASE}
     assert not outside.exists()
     assert sorted(path.name for path in folders["optix"].parent.iterdir()) == ["optix"]
+    assert [line.partition(":")[0] for line in told] == [
+        "the kernel caches are fetched from storage"
+    ]
 
 
 def test_archive_that_cannot_be_read_is_told_and_replaced_by_what_the_render_compiles(

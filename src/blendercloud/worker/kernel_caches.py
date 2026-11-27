@@ -36,7 +36,6 @@ def files_of(folders: Folders) -> list[tuple[str, Path]]:
     return [
         (f"{name}/{path.relative_to(folder).as_posix()}", path)
         for name, folder in sorted(folders.items())
-        if folder.is_dir()
         for path in sorted(folder.rglob("*"))
         if path.is_file() and path.name not in LOCKS
     ]

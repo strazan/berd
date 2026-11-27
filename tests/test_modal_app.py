@@ -918,6 +918,20 @@ def test_kernel_caches_of_a_volume_are_copied_into_the_folder_of_a_job_inside_mo
     ]
 
 
+@pytest.mark.parametrize(("gpu", "copied"), [(GPU, 1), (None, 0)])
+def test_job_process_copies_the_kernel_caches_for_the_workers_of_a_job_with_a_gpu_only(
+    modal_volume: tuple[ModalVolumeStorage, list], gpu: str | None, copied: int
+) -> None:
+    storage, copies = modal_volume
+    worker = WorkerStandIn()
+
+    worker_of_a_job(worker, storage, gpu, "job-a", SNAPSHOT_ID)
+
+    in_the_job = [("kernels/OPTIX.tar", "jobs/job-a/kernels/OPTIX.tar")]
+    assert copies == in_the_job * copied
+    assert [options["gpu"] for options in worker.asked_for] == [gpu]
+
+
 def test_kernel_caches_that_modal_does_not_copy_do_not_fail_the_job(
     modal_volume: tuple[ModalVolumeStorage, list],
     monkeypatch: pytest.MonkeyPatch,
