@@ -24,8 +24,8 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import CallToolResult, ImageContent
 
+from blendercloud.ai_clients import claude_desktop_config
 from blendercloud.cli import main
-from blendercloud.connect import claude_desktop_config
 from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
 
 BCLOUD = Path(sys.executable).with_name("bcloud")
