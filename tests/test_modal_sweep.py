@@ -26,6 +26,7 @@ from blendercloud.backends.job_process import (
 from blendercloud.backends.modal_app import SWEEP, chunk_task_name, with_its_volume
 from blendercloud.backends.modal_backend import ModalBackend
 from blendercloud.backends.modal_call import call_key
+from blendercloud.backends.modal_expiry import EXPIRY_STARTED, storages_named
 from blendercloud.backends.modal_sweep import (
     NEVER_STARTED,
     STARTING,
@@ -345,7 +346,7 @@ def test_sweep_on_modal_ends_a_job_whose_call_was_cancelled_there_and_forgets_th
 ) -> None:
     storage = modal_volume_storage
     storage.put_file(scene_key(SPEC.snapshot_id), scene_file)
-    register = f"{deployed_app}-jobs"
+    register, storages = f"{deployed_app}-jobs", f"{deployed_app}-storages"
     backend = ModalBackend(
         storage,
         app=deployed_app,
@@ -365,6 +366,7 @@ def test_sweep_on_modal_ends_a_job_whose_call_was_cancelled_there_and_forgets_th
         return job_status(storage, job_id).frames_done
 
     try:
+        storages_named(storages)[EXPIRY_STARTED] = datetime.now(UTC)
         cancelled = backend.submit(one_long_chunk)
         backend.cancel(cancelled)
         process_is_gone = open_job(storage, one_long_chunk)
@@ -379,12 +381,13 @@ def test_sweep_on_modal_ends_a_job_whose_call_was_cancelled_there_and_forgets_th
             time.sleep(1)
         registered = sorted(register_named(register).keys())
 
-        modal.Function.from_name(deployed_app, SWEEP).remote(register)
+        modal.Function.from_name(deployed_app, SWEEP).remote(register, storages)
 
         assert registered == sorted([process_is_gone, cancelled])
         assert list(register_named(register).keys()) == []
     finally:
-        modal.Dict.objects.delete(register, allow_missing=True)
+        for made in (register, storages):
+            modal.Dict.objects.delete(made, allow_missing=True)
     stored = chunk.get(timeout=WORKER_STOPS_SECONDS)
     time.sleep(LAST_FRAME_SECONDS)
     assert stored == list(range(1, len(stored) + 1))

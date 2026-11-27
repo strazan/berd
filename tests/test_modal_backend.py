@@ -1,14 +1,20 @@
 import argparse
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, get_protocol_members
 
 import modal
 import pytest
-from modal.exception import AuthError, ConnectionError, NotFoundError, RemoteError
+from modal.exception import (
+    AuthError,
+    ConnectionError,
+    InvalidError,
+    NotFoundError,
+    RemoteError,
+)
 
 from blendercloud import cli, operations
 from blendercloud.backends import modal_app
@@ -33,6 +39,7 @@ from blendercloud.backends.modal_app import (
     VERSION_TAG,
     WORKER_PLATFORM,
     chunk_task_name,
+    no_room_for_a_schedule,
 )
 from blendercloud.backends.modal_backend import (
     DEFAULT_MAX_COST,
@@ -63,7 +70,7 @@ from blendercloud.core.job import (
 from blendercloud.core.local_storage import STAGING_DIRECTORY, LocalFolderStorage
 from blendercloud.core.modal_storage import ModalVolumeStorage
 from blendercloud.core.snapshot import scene_key
-from blendercloud.core.storage import ObjectNotFoundError, Storage
+from blendercloud.core.storage import ObjectNotFoundError, Storage, StoredObject
 
 SNAPSHOT_ID = "launch-20261127"
 PINNED_BLENDER_VERSION = pinned_version()
@@ -256,6 +263,28 @@ class NeverStores(LocalFolderStorage):
         if key.endswith(self.never_stored):
             self.stores_after_all.wait(HANG_SECONDS)
         super().create(key, data)
+
+
+class RecordsRequests(LocalFolderStorage):
+    def __init__(self, root: Path, asked: list[str]) -> None:
+        super().__init__(root)
+        self.asked = asked
+
+    def list(self, prefix: str = "") -> Sequence[StoredObject]:
+        self.asked.append(f"list {prefix}")
+        return super().list(prefix)
+
+    def get(self, key: str) -> bytes:
+        self.asked.append(f"get {key}")
+        return super().get(key)
+
+    def create(self, key: str, data: bytes) -> None:
+        self.asked.append(f"create {key}")
+        super().create(key, data)
+
+    def put(self, key: str, data: bytes) -> None:
+        self.asked.append(f"put {key}")
+        super().put(key, data)
 
 
 class RefusesTheCallId(LocalFolderStorage):
@@ -564,6 +593,34 @@ def test_older_app_with_a_worker_this_bcloud_has_none_for_is_not_deployed_over(
     assert on_modal.deploys == []
     assert on_modal.spawned == []
     assert storage.list() == []
+
+
+def test_submit_that_cannot_deploy_for_the_limit_of_scheduled_functions_says_what_to_do(
+    storage: LocalFolderStorage,
+) -> None:
+    on_modal = ModalStandIn()
+    on_modal.refuses = no_room_for_a_schedule(
+        APP_NAME,
+        InvalidError(
+            "Deployment failed: reached limit of 5 scheduled functions "
+            "(# already deployed => 4, # in this app => 2).\nPlease upgrade your "
+            "workspace plan and re-deploy: https://modal.com/settings/studio/plans"
+        ),
+    )
+
+    with pytest.raises(ModalBackendError) as failed:
+        on_modal.backend(storage).submit(job())
+
+    assert str(failed.value) == (
+        "Modal did not take the app blendercloud, so nothing renders. The Modal "
+        "workspace may have 5 functions with a schedule over all its apps, and with "
+        "the app blendercloud it would have more, so the app was not deployed. Stop "
+        "an app that is not needed (`modal app list`, then `modal app stop <app>`), "
+        "or move the workspace to a plan that allows more. Modal said: Deployment "
+        "failed: reached limit of 5 scheduled functions (# already deployed => 4, "
+        "# in this app => 2)."
+    )
+    assert list(storage.list()) == []
 
 
 def test_deploy_that_modal_refuses_submits_no_job(
@@ -1108,6 +1165,99 @@ def test_cancel_whose_stop_modal_never_answers_says_so_in_time_and_stops_the_cal
     assert closed_key(job_id) in keys_of(storage, job_id)
 
 
+@pytest.fixture
+def asked(on_modal: ModalStandIn) -> list[str]:
+    return on_modal.cancelled
+
+
+@pytest.fixture
+def requests(tmp_path: Path, asked: list[str]) -> RecordsRequests:
+    return RecordsRequests(tmp_path / "storage", asked)
+
+
+def test_cancel_of_a_job_that_renders_asks_the_storage_five_times_and_modal_once(
+    requests: RecordsRequests, on_modal: ModalStandIn, asked: list[str]
+) -> None:
+    backend = on_modal.backend(requests)
+    job_id = backend.submit(job())
+    asked.clear()
+
+    backend.cancel(job_id)
+
+    assert asked == [
+        f"list jobs/{job_id}/",
+        f"create {claim_key(job_id)}",
+        f"put {cancel_key(job_id)}",
+        f"get {call_key(job_id)}",
+        CALL_ID,
+        f"put {closed_key(job_id)}",
+    ]
+
+
+def test_cancel_of_a_closed_job_asks_the_storage_twice(
+    requests: RecordsRequests, on_modal: ModalStandIn, asked: list[str]
+) -> None:
+    backend = on_modal.backend(requests)
+    job_id = backend.submit(job())
+    backend.cancel(job_id)
+    asked.clear()
+
+    backend.cancel(job_id)
+
+    assert asked == [f"list jobs/{job_id}/", f"get {claim_key(job_id)}"]
+
+
+def test_cancel_again_after_a_stop_that_modal_refused_asks_the_storage_four_times_and_modal_once(
+    requests: RecordsRequests, on_modal: ModalStandIn, asked: list[str]
+) -> None:
+    backend = on_modal.backend(requests)
+    job_id = backend.submit(job())
+    on_modal.refuses = ConnectionError("Could not connect to the Modal server.")
+    with pytest.raises(ModalBackendError):
+        backend.cancel(job_id)
+    on_modal.refuses = None
+    asked.clear()
+
+    backend.cancel(job_id)
+
+    assert asked == [
+        f"list jobs/{job_id}/",
+        f"get {claim_key(job_id)}",
+        f"get {call_key(job_id)}",
+        CALL_ID,
+        f"put {closed_key(job_id)}",
+    ]
+
+
+def test_cancel_of_a_job_that_has_its_result_asks_the_storage_twice(
+    requests: RecordsRequests, on_modal: ModalStandIn, asked: list[str]
+) -> None:
+    backend = on_modal.backend(requests)
+    job_id = backend.submit(job())
+    claim(requests, job_id, RESULT)
+    asked.clear()
+
+    backend.cancel(job_id)
+
+    assert asked == [f"list jobs/{job_id}/", f"get {claim_key(job_id)}"]
+
+
+def test_cancel_of_a_job_whose_call_is_not_written_yet_looks_for_it_after_the_mark(
+    requests: RecordsRequests, on_modal: ModalStandIn, asked: list[str]
+) -> None:
+    job_id = open_job(requests, job())
+    asked.clear()
+
+    on_modal.backend(requests).cancel(job_id)
+
+    assert asked == [
+        f"list jobs/{job_id}/",
+        f"create {claim_key(job_id)}",
+        f"put {cancel_key(job_id)}",
+        f"get {call_key(job_id)}",
+    ]
+
+
 def test_cancel_of_a_job_that_has_no_call_on_modal_only_marks_it_cancelled(
     storage: LocalFolderStorage, on_modal: ModalStandIn, backend: ModalBackend
 ) -> None:
@@ -1270,7 +1420,12 @@ def test_job_on_modal_with_one_worker_is_stopped_when_it_has_cost_what_it_may(
     backend = ModalBackend(
         modal_volume_storage, app=deployed_app, max_workers=1, max_cost=0.006
     )
-    job_id = backend.submit(replace(job(blender_version), frame_end=400, chunk_size=50))
+    too_short_for_an_estimate = 2
+    job_id = backend.submit(
+        replace(
+            job(blender_version), frame_end=400, chunk_size=too_short_for_an_estimate
+        )
+    )
 
     stopped = wait_until(lambda status: status.state not in RUNNING, backend, job_id)
 
@@ -1278,6 +1433,7 @@ def test_job_on_modal_with_one_worker_is_stopped_when_it_has_cost_what_it_may(
     assert stopped.last_error.startswith(
         "The job reached its cost limit of $0.006, and its workers were stopped."
     )
+    assert stopped.estimated_cost is None
     time.sleep(LAST_FRAME_SECONDS)
     rendered = sorted(
         stored.key for stored in modal_volume_storage.list(frames_prefix(job_id))
