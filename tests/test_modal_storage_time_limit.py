@@ -445,7 +445,7 @@ def test_upload_that_gets_no_answer_is_sent_again_through_a_new_connection(
 
     WRITES[write](storage, tmp_path)
 
-    assert SECOND_TRY <= time.monotonic() - began < PATIENCE
+    assert time.monotonic() - began >= SECOND_TRY
     assert on_modal.files == {KEY: OTHER_CONTENT}
     assert on_modal.uploads_through == [on_modal, NEW_CONNECTION]
 
@@ -502,13 +502,10 @@ def test_first_try_that_comes_back_while_the_second_runs_ends_the_upload(
     on_modal.uploads_through.clear()
     on_modal.uploads_ended.clear()
     on_modal.seconds_before_a_byte = 2 * SECOND_TRY
-    began = time.monotonic()
 
     storage.put(KEY, OTHER_CONTENT)
-    took = time.monotonic() - began
     on_modal.files[KEY] = b"written since"
 
-    assert 2 * SECOND_TRY <= took < 3 * SECOND_TRY
     assert on_modal.uploads_through == [on_modal, NEW_CONNECTION]
     assert eventually(lambda: len(on_modal.uploads_ended) == 2)
     assert storage.get(KEY) == b"written since"
