@@ -264,19 +264,26 @@ class ModalVolumeStorage:
         if source == destination:
             self._require(source)
             return
-        # Modal copies into a folder, as cp does, so the destination must not be one.
-        self._has_file_where_one_can_be(destination)
         try:
-            with reading(source):
-                self._ask(
-                    f"{source!r} was copied to {destination!r} in",
-                    partial(self._volume.copy_files, [source], destination),
-                )
+            self.copy(source, destination)
         except ObjectNotFoundError:
             self.put(destination, self._created(source))
         else:
             self._remove(source)
         self._forget(source)
+
+    def copy(self, source: str, destination: str) -> None:
+        """Copies a file inside the Volume. Modal makes the copy, and no byte of
+        it passes through the caller."""
+        validate_key(source)
+        validate_key(destination)
+        # Modal copies into a folder, as cp does, so the destination must not be one.
+        self._has_file_where_one_can_be(destination)
+        with reading(source):
+            self._ask(
+                f"{source!r} was copied to {destination!r} in",
+                partial(self._volume.copy_files, [source], destination),
+            )
 
     def delete(self, key: str) -> None:
         validate_key(key)
@@ -509,6 +516,21 @@ def volumes_to_mount(storage: object) -> dict[str, modal.Volume]:
     return {}
 
 
+def folder_to_mount(storage: object, folder: str) -> dict[str, modal.Volume]:
+    """One folder of the Volume of a storage, mounted where its keys lie.
+
+    The folder is mounted at its place under the folder the whole Volume would
+    be mounted at, so a key below it is the same path either way. The rest of
+    the Volume is not there. Modal mounts a Volume once in a container, so it
+    is one folder and not several.
+    """
+    if not isinstance(storage, ModalVolumeStorage):
+        return {}
+    volume = volume_named(storage.volume, create=False)
+    place = f"{mount_folder(storage.volume)}/{folder}"
+    return {place: volume.with_mount_options(sub_path=f"/{folder}")}
+
+
 def volume_to_hand_on(storage: object) -> modal.Volume | None:
     """The Volume of a storage, looked up, so that it can be an argument of a call.
 
@@ -640,8 +662,10 @@ class MountOnlyStorage:
 
     volume: MountedVolume
     files: LocalFolderStorage
+    writes_below: str = ""
 
     def put(self, key: str, data: bytes) -> None:
+        self._may_write(key)
         file_where_one_can_be(self.files.root, key)
         before_it_appears = self.volume.commit if data else nothing
         self.files.put(key, data, before_it_appears=before_it_appears)
@@ -656,6 +680,7 @@ class MountOnlyStorage:
         )
 
     def put_file(self, key: str, source: Path) -> None:
+        self._may_write(key)
         file_where_one_can_be(self.files.root, key)
         self.files.put_file(key, source, before_it_appears=self.volume.commit)
         self.volume.commit()
@@ -669,6 +694,8 @@ class MountOnlyStorage:
         self.files.get_file(key, destination)
 
     def rename(self, source: str, destination: str) -> None:
+        self._may_write(source)
+        self._may_write(destination)
         file_where_one_can_be(self.files.root, destination)
         self._reload_unless_there(source)
         self.files.rename(source, destination)
@@ -676,6 +703,7 @@ class MountOnlyStorage:
             self.volume.commit()
 
     def delete(self, key: str) -> None:
+        self._may_write(key)
         self._reload_unless_there(key)
         self.files.delete(key)
         self.volume.commit()
@@ -697,3 +725,11 @@ class MountOnlyStorage:
         validate_key(key)
         if not (self.files.root / key).is_file():
             self.volume.reload()
+
+    def _may_write(self, key: str) -> None:
+        validate_key(key)
+        if self.writes_below and not key.startswith(f"{self.writes_below}/"):
+            raise ModalStorageError(
+                f"{key!r} cannot be written from here: this container may write "
+                f"below {self.writes_below!r} only."
+            )
