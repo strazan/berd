@@ -3,15 +3,18 @@ import subprocess
 import tempfile
 import uuid
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from blendercloud import blender_scripts
 from blendercloud.core.job import (
     Chunk,
+    Device,
     JobError,
     JobSpec,
     cancel_key,
+    device_record,
+    device_record_key,
     frame_key,
     frame_name,
     job_prefix,
@@ -21,11 +24,14 @@ from blendercloud.core.job import (
 from blendercloud.core.snapshot import fetch_snapshot
 from blendercloud.core.snapshot import scene_key as scene_key
 from blendercloud.core.storage import Storage
+from blendercloud.worker.cycles_log import path_tracing_device
 from blendercloud.worker.png import PngError, png_size
 
 RENDER_SCRIPT = Path(blender_scripts.__file__).with_name("render_frames.py")
 FRAME_MARKER = "blendercloud-frame "
 LOG_TAIL_LINES = 20
+
+OnFrame = Callable[[int, Path, str | None, Sequence[Device]], None]
 
 
 class RenderError(Exception):
@@ -57,7 +63,12 @@ def render_chunk(
     incoming = f"{job_prefix(job_id)}incoming/{uuid.uuid4().hex}/"
     stored = []
 
-    def store(frame: int, image: Path) -> None:
+    def store(
+        frame: int, image: Path, scene_device: str | None, devices: Sequence[Device]
+    ) -> None:
+        if not stored and devices:
+            record = device_record(scene_device, devices)
+            storage.put(device_record_key(job_id, chunk, record), record)
         store_frame(storage, job_id, frame, image, incoming)
         stored.append(frame)
 
@@ -67,6 +78,10 @@ def render_chunk(
             [
                 str(blender),
                 "--background",
+                "--log",
+                "cycles",
+                "--log-level",
+                "info",
                 "--python-exit-code",
                 "1",
                 "--python",
@@ -86,8 +101,9 @@ def render_chunk(
     return stored
 
 
-def run_blender(command: list[str], on_frame: Callable[[int, Path], None]) -> None:
+def run_blender(command: list[str], on_frame: OnFrame) -> None:
     log = deque(maxlen=LOG_TAIL_LINES)
+    devices: list[Device] = []
     with subprocess.Popen(
         command,
         stdin=subprocess.DEVNULL,
@@ -101,9 +117,17 @@ def run_blender(command: list[str], on_frame: Callable[[int, Path], None]) -> No
                 _, marker, report = line.partition(FRAME_MARKER)
                 if marker:
                     rendered = json.loads(report)
-                    on_frame(rendered["frame"], Path(rendered["path"]))
+                    on_frame(
+                        rendered["frame"],
+                        Path(rendered["path"]),
+                        rendered["scene_device"],
+                        devices,
+                    )
+                    devices = []
                 else:
                     log.append(line)
+                    if device := path_tracing_device(line):
+                        devices.append(device)
         except BaseException:
             blender.kill()
             raise

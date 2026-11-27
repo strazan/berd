@@ -54,8 +54,8 @@ SUBMIT_RENDER_DESCRIPTION = (
 )
 JOB_STATUS_DESCRIPTION = (
     "How far a job is: state (rendering, stitching, done, failed or cancelled), "
-    "frames_done, frames_total, last_error, seconds_running and seconds_left "
-    "(an estimate, null if unknown).\n"
+    "frames_done, frames_total, last_error, seconds_running, seconds_left "
+    "(an estimate, null if unknown) and rendered_on (devices per frame range).\n"
     "wait_seconds: answers when state changes, or after that many seconds "
     f"with the progress as it is then. {MAX_WAIT_SECONDS} at most."
 )
@@ -140,7 +140,7 @@ def save_snapshot(project: str | None = None, force: bool = False) -> dict[str, 
     try:
         return operations.snapshot(
             chosen_storage(),
-            project=Path(project).expanduser() if project else None,
+            project=Path(project) if project else None,
             force=force,
         )
     except PreflightError as error:
