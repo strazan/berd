@@ -43,6 +43,24 @@ def files_in(folder: Path) -> set[str]:
     }
 
 
+def contents_in(folder: Path) -> set[bytes]:
+    return {path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+
+
+def seen_outside(view: Path, committed: set[bytes], key: str) -> bytes | None:
+    """What a reader outside Modal got of a file in a container, on real Modal.
+
+    The name and the size of a file reach the outside by themselves within
+    seconds. Its bytes do so only once a commit has taken them; until then a
+    reader gets zeros of the full length.
+    """
+    file = view / key
+    if not file.is_file():
+        return None
+    data = file.read_bytes()
+    return data if data in committed else bytes(len(data))
+
+
 class Container(MountedVolumeStorage):
     def __init__(self, decides: ModalVolumeStorage, view: Path, volume: Path) -> None:
         super().__init__(decides, LocalFolderStorage(view))
@@ -51,9 +69,17 @@ class Container(MountedVolumeStorage):
         object.__setattr__(self, "volume", volume)
         object.__setattr__(self, "known", set())
         object.__setattr__(self, "did", [])
+        object.__setattr__(self, "committed", set())
+        object.__setattr__(self, "outside_at_each_commit", [])
+        object.__setattr__(self, "watched", [])
+
+    def seen_outside(self, key: str) -> bytes | None:
+        return seen_outside(self.view, self.committed, key)
 
     def _commit(self) -> None:
         self.did.append(COMMIT)
+        self.outside_at_each_commit.extend(map(self.seen_outside, self.watched))
+        self.committed.update(contents_in(self.view))
         present = files_in(self.view)
         for name in self.known - present:
             (self.volume / name).unlink(missing_ok=True)
@@ -97,7 +123,7 @@ def test_every_write_is_committed_before_it_returns(
     writer.create("jobs/a/claim", b"result")
     writer.rename("jobs/a/job.json", "jobs/a/moved.json")
 
-    assert writer.did.count(COMMIT) == 4
+    assert writer.did.count(COMMIT) == 7
     assert files_in(other.volume) == {
         "jobs/a/claim",
         "jobs/a/moved.json",
@@ -113,7 +139,7 @@ def test_frame_put_then_renamed_by_one_container_is_stored_without_a_reload(
     worker.put("jobs/a/incoming/frame_0001.png", b"frame")
     worker.rename("jobs/a/incoming/frame_0001.png", "jobs/a/frames/frame_0001.png")
 
-    assert worker.did == [COMMIT, COMMIT]
+    assert worker.did == [COMMIT, COMMIT, COMMIT]
     assert other.get("jobs/a/frames/frame_0001.png") == b"frame"
 
 
@@ -288,7 +314,7 @@ def test_commit_and_reload_are_those_of_the_volume_of_the_storage(
     storage.put("jobs/a/job.json", b"{}")
     listed = storage.list()
 
-    assert did == [(COMMIT, "renders"), (RELOAD, "renders")]
+    assert did == [(COMMIT, "renders"), (COMMIT, "renders"), (RELOAD, "renders")]
     assert list(listed) == [StoredObject("jobs/a/job.json", 2)]
 
 
@@ -333,9 +359,17 @@ class MountedCopy:
     volume: Path
     did: list[str] = field(default_factory=list)
     known: set[str] = field(default_factory=set)
+    committed: set[bytes] = field(default_factory=set)
+    outside_at_each_commit: list[bytes | None] = field(default_factory=list)
+    watched: list[str] = field(default_factory=list)
+
+    def seen_outside(self, key: str) -> bytes | None:
+        return seen_outside(self.view, self.committed, key)
 
     def commit(self) -> None:
         self.did.append(COMMIT)
+        self.outside_at_each_commit.extend(map(self.seen_outside, self.watched))
+        self.committed.update(contents_in(self.view))
         present = files_in(self.view)
         for name in self.known - present:
             (self.volume / name).unlink(missing_ok=True)
@@ -379,7 +413,7 @@ def test_container_that_reaches_only_its_mount_commits_every_write(
     writer.rename("jobs/a/job.json", "jobs/a/moved.json")
     writer.rename("jobs/a/moved.json", "jobs/a/moved.json")
 
-    assert writer.volume.did == [COMMIT, COMMIT, COMMIT]
+    assert writer.volume.did == [COMMIT] * 5
     assert files_in(writer.volume.volume) == {
         "jobs/a/moved.json",
         "jobs/a/video/render.mp4",
@@ -448,7 +482,7 @@ def test_container_that_reaches_only_its_mount_creates_nothing_and_gives_no_link
     with pytest.raises(NoLinkError, match="links are made with the Dict"):
         storage.link("jobs/a/video/render.mp4", timedelta(minutes=5))
 
-    assert storage.volume.did == [COMMIT]
+    assert storage.volume.did == [COMMIT, COMMIT]
     assert files_in(storage.volume.volume) == {"jobs/a/video/render.mp4"}
 
 
@@ -475,7 +509,7 @@ def test_container_that_reaches_only_its_mount_refuses_what_is_not_a_key(
     with pytest.raises(ValueError, match="lifetime"):
         storage.link("jobs/a/job.json", timedelta(0))
 
-    assert storage.volume.did == [COMMIT]
+    assert storage.volume.did == [COMMIT, COMMIT]
     assert files_in(tmp_path) == {"volume/jobs/a/job.json", "view-a/jobs/a/job.json"}
 
 
@@ -497,7 +531,7 @@ def test_container_that_reaches_only_its_mount_keeps_objects_apart_from_folders(
         with pytest.raises(ModalStorageError, match="beside the other keys"):
             write()
 
-    assert storage.volume.did == [COMMIT]
+    assert storage.volume.did == [COMMIT, COMMIT]
     assert storage.get("jobs/a/job.json") == b"{}"
 
 
@@ -529,6 +563,122 @@ def test_chunk_is_rendered_and_the_job_stitched_by_containers_that_reach_only_th
     assert {frame_key(job_id, 1), frame_key(job_id, 2), video_key(job_id)} <= files_in(
         worker.volume.volume
     )
+
+
+KEY = "jobs/a/devices/frames_0001_0008.json"
+OLD = b"what the object held before"
+NEW = b"what the object holds now"
+
+
+def put_file(storage: MountedVolumeStorage | MountOnlyStorage, folder: Path) -> None:
+    source = folder / "source.bin"
+    source.write_bytes(NEW)
+    storage.put_file(KEY, source)
+
+
+def rename_of_a_created_object(storage: MountedVolumeStorage, folder: Path) -> None:
+    storage.through_modal._decide("jobs/a/claim", NEW)
+    storage.rename("jobs/a/claim", KEY)
+
+
+WRITES_OF_AN_OBJECT = {
+    "put": lambda storage, folder: storage.put(KEY, NEW),
+    "put_file": put_file,
+    "create": lambda storage, folder: storage.create(KEY, NEW),
+    "rename of an object that only the Dict holds": rename_of_a_created_object,
+}
+
+
+def test_file_a_container_wrote_and_has_not_committed_reads_as_zeros_outside(
+    containers: tuple[Container, Container],
+) -> None:
+    writer, _ = containers
+
+    writer.files.put(KEY, NEW)
+    before_the_commit = writer.seen_outside(KEY)
+    writer._commit()
+
+    assert before_the_commit == bytes(len(NEW))
+    assert writer.seen_outside(KEY) == NEW
+
+
+@pytest.mark.parametrize("write", WRITES_OF_AN_OBJECT)
+def test_reader_outside_gets_an_object_whole_or_not_at_all_while_it_is_written(
+    containers: tuple[Container, Container], tmp_path: Path, write: str
+) -> None:
+    writer, _ = containers
+    writer.watched.append(KEY)
+
+    WRITES_OF_AN_OBJECT[write](writer, tmp_path)
+
+    assert writer.outside_at_each_commit == [None, NEW]
+    assert writer.seen_outside(KEY) == NEW
+
+
+@pytest.mark.parametrize("write", ["put", "put_file"])
+def test_reader_outside_gets_the_old_object_until_the_new_one_is_whole(
+    containers: tuple[Container, Container],
+    cut_off_containers: tuple[MountOnlyStorage, MountOnlyStorage],
+    tmp_path: Path,
+    write: str,
+) -> None:
+    for writer, mount in (
+        (containers[0], containers[0]),
+        (cut_off_containers[0], cut_off_containers[0].volume),
+    ):
+        writer.put(KEY, OLD)
+        mount.outside_at_each_commit.clear()
+        mount.watched.append(KEY)
+
+        WRITES_OF_AN_OBJECT[write](writer, tmp_path)
+
+        assert mount.outside_at_each_commit == [OLD, NEW]
+        assert mount.seen_outside(KEY) == NEW
+
+
+@pytest.mark.parametrize("write", ["put", "put_file"])
+def test_reader_outside_gets_whole_what_a_container_that_reaches_only_its_mount_writes(
+    cut_off_containers: tuple[MountOnlyStorage, MountOnlyStorage],
+    tmp_path: Path,
+    write: str,
+) -> None:
+    writer, _ = cut_off_containers
+    writer.volume.watched.append(KEY)
+
+    WRITES_OF_AN_OBJECT[write](writer, tmp_path)
+
+    assert writer.volume.outside_at_each_commit == [None, NEW]
+    assert writer.volume.seen_outside(KEY) == NEW
+
+
+def test_object_without_bytes_is_committed_once(
+    containers: tuple[Container, Container],
+    cut_off_containers: tuple[MountOnlyStorage, MountOnlyStorage],
+) -> None:
+    for writer, mount in (
+        (containers[0], containers[0]),
+        (cut_off_containers[0], cut_off_containers[0].volume),
+    ):
+        mount.watched.append("jobs/a/closed")
+
+        writer.put("jobs/a/closed", b"")
+
+        assert mount.did == [COMMIT]
+        assert mount.outside_at_each_commit == [b""]
+        assert mount.seen_outside("jobs/a/closed") == b""
+
+
+def test_frame_renamed_to_its_key_is_whole_outside_before_the_rename_is_committed(
+    cut_off_containers: tuple[MountOnlyStorage, MountOnlyStorage],
+) -> None:
+    worker, _ = cut_off_containers
+    frame = "jobs/a/frames/frame_0001.png"
+    worker.volume.watched.append(frame)
+
+    worker.put("jobs/a/incoming/frame_0001.png", NEW)
+    worker.rename("jobs/a/incoming/frame_0001.png", frame)
+
+    assert worker.volume.outside_at_each_commit == [None, None, NEW]
 
 
 def test_container_handed_its_volume_works_on_the_mount_alone(

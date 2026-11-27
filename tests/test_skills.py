@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from blendercloud import skills
+from blendercloud import ai_clients, skills
 from blendercloud.cli import main
 
 AGENT_DIR = Path(__file__).resolve().parent.parent / "src" / "blendercloud" / "agent"
@@ -26,6 +26,10 @@ RULE_NEEDS_A_PROJECT = (
 UPLOAD = (
     "Claude Desktop reads no folder. "
     "Upload the zip files in {home}/blendercloud-skills under Customize, Skills.\n"
+)
+NO_CLAUDE_DESKTOP = (
+    "No Claude Desktop was found on this machine: the zip files in "
+    "{home}/blendercloud-skills are for one that is installed later.\n"
 )
 KEPT_ONE = (
     "bcloud skills: 1 file was kept, because bcloud did not write what is in there "
@@ -73,6 +77,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tmp_path / "tools").mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PATH", str(tmp_path / "tools"))
+    monkeypatch.setattr(ai_clients, "MAC_APP_FOLDERS", (Path("~/Applications"),))
     return home
 
 
@@ -106,7 +111,7 @@ def test_skills_go_to_cursor_as_folders_and_to_claude_desktop_as_zip_files(
         lines("Wrote", *cursor, *zips, record(home))
         + NOT_FOR_CLAUDE_CODE.format(home=home)
         + RULE_NEEDS_A_PROJECT
-        + UPLOAD.format(home=home)
+        + NO_CLAUDE_DESKTOP.format(home=home)
     )
     for skill, folder, archive in zip(SKILLS, cursor, zips, strict=True):
         assert folder.read_bytes() == shipped(f"{skill}/SKILL.md")
@@ -116,6 +121,92 @@ def test_skills_go_to_cursor_as_folders_and_to_claude_desktop_as_zip_files(
     assert sorted(tree(home)) == sorted(
         str(path.relative_to(home)) for path in (*cursor, *zips, record(home))
     )
+
+
+def settings_of_claude_desktop(home: Path, platform: str) -> None:
+    folder = ai_clients.claude_desktop_config(home, platform).parent
+    folder.mkdir(parents=True)
+    (folder / "config.json").write_text("{}")
+
+
+def claude_app(home: Path, platform: str) -> None:
+    (home / "Applications" / "Claude.app").mkdir(parents=True)
+
+
+def entry_that_bcloud_setup_wrote(home: Path, platform: str) -> None:
+    config = ai_clients.claude_desktop_config(home, platform)
+    config.parent.mkdir(parents=True)
+    config.write_text('{"mcpServers": {}}')
+    ai_clients.backed_up(config)
+
+
+@pytest.mark.parametrize(
+    ("there", "platform"),
+    [
+        (settings_of_claude_desktop, "linux"),
+        (settings_of_claude_desktop, "darwin"),
+        (claude_app, "darwin"),
+    ],
+)
+def test_machine_with_claude_desktop_is_told_to_upload_the_zip_files(
+    home: Path,
+    bcloud: Bcloud,
+    monkeypatch: pytest.MonkeyPatch,
+    there: Callable[[Path, str], None],
+    platform: str,
+) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    there(home, platform)
+
+    exit_status, out, err = bcloud("skills")
+
+    assert (exit_status, err) == (0, "")
+    assert out.endswith(RULE_NEEDS_A_PROJECT + UPLOAD.format(home=home))
+    assert "No Claude Desktop" not in out
+
+
+@pytest.mark.parametrize(
+    ("there", "platform"),
+    [
+        (entry_that_bcloud_setup_wrote, "linux"),
+        (entry_that_bcloud_setup_wrote, "darwin"),
+        (claude_app, "linux"),
+    ],
+)
+def test_machine_without_claude_desktop_is_not_told_to_upload_anything(
+    home: Path,
+    bcloud: Bcloud,
+    monkeypatch: pytest.MonkeyPatch,
+    there: Callable[[Path, str], None],
+    platform: str,
+) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    there(home, platform)
+
+    exit_status, out, err = bcloud("skills")
+
+    assert (exit_status, err) == (0, "")
+    assert out.endswith(RULE_NEEDS_A_PROJECT + NO_CLAUDE_DESKTOP.format(home=home))
+    assert "Upload" not in out
+    assert zip_files(home)[0].is_file()
+
+
+@pytest.mark.parametrize(
+    "there", [None, settings_of_claude_desktop, entry_that_bcloud_setup_wrote]
+)
+def test_bcloud_skills_finds_claude_desktop_where_bcloud_setup_does(
+    home: Path,
+    bcloud: Bcloud,
+    there: Callable[[Path, str], None] | None,
+) -> None:
+    if there:
+        there(home, sys.platform)
+    found_by_setup = ai_clients.has_claude_desktop(home, sys.platform)
+
+    _, out, _ = bcloud("skills")
+
+    assert ("Upload the zip files" in out) == found_by_setup
+    assert ("No Claude Desktop was found" in out) != found_by_setup
 
 
 def test_every_skill_folder_of_the_package_is_installed(
@@ -156,7 +247,7 @@ def test_claude_code_gets_the_skills_and_the_rule_when_it_is_on_the_machine(
             record(home),
         )
         + RULE_NEEDS_A_PROJECT
-        + UPLOAD.format(home=home)
+        + NO_CLAUDE_DESKTOP.format(home=home)
     )
     assert rule.read_bytes() == shipped(f"{RULE}.md")
     for skill, folder in zip(SKILLS, claude_code, strict=True):
@@ -205,7 +296,7 @@ def test_second_run_changes_no_file(home: Path, bcloud: Bcloud, tmp_path: Path) 
             *zip_files(home),
             record(home),
         )
-        + UPLOAD.format(home=home)
+        + NO_CLAUDE_DESKTOP.format(home=home)
     )
 
 
