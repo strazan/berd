@@ -24,10 +24,13 @@ class EndWatch:
     clock: Callable[[], float] = time.monotonic
     looked: float | None = field(default=None, init=False)
 
-    def look(self) -> None:
+    def sees_the_end(self) -> bool:
         now = self.clock()
         if self.looked is not None and now - self.looked < WATCH_SECONDS:
-            return
+            return False
         self.looked = now
-        if has_ended(self.storage, self.job_id):
+        return has_ended(self.storage, self.job_id)
+
+    def look(self) -> None:
+        if self.sees_the_end():
             raise JobCancelledError

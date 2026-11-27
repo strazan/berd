@@ -91,6 +91,7 @@ LOOKUP_OF_THE_APP = "lookup of the app"
 LOOKUP_OF_A_FUNCTION = "lookup of a function"
 SPAWN = "spawn"
 DEPLOY = "deploy"
+CANCEL_OF_THE_CALL = "cancel of the call"
 NO_ANSWER = "Modal did not answer within 0.3 seconds"
 NOTHING_RENDERS = "The job is cancelled, so nothing renders."
 
@@ -101,6 +102,7 @@ class CallStandIn:
         self._modal = modal_stand_in
 
     def cancel(self) -> None:
+        self._modal.answer(CANCEL_OF_THE_CALL)
         if self._modal.refuses is not None:
             raise self._modal.refuses
         self._modal.cancelled.append(self.object_id)
@@ -1011,6 +1013,31 @@ def test_cancel_that_modal_refuses_says_so_and_stops_the_call_when_tried_again(
     assert closed_key(job_id) not in keys_of(storage, job_id)
 
     on_modal.refuses = None
+    backend.cancel(job_id)
+
+    assert on_modal.cancelled == [CALL_ID]
+    assert closed_key(job_id) in keys_of(storage, job_id)
+
+
+def test_cancel_whose_stop_modal_never_answers_says_so_in_time_and_stops_the_call_when_tried_again(
+    storage: LocalFolderStorage, on_modal: ModalStandIn, backend: ModalBackend
+) -> None:
+    job_id = backend.submit(job())
+    on_modal.never_answers = {CANCEL_OF_THE_CALL}
+    began = time.monotonic()
+
+    with pytest.raises(ModalBackendError) as failed:
+        backend.cancel(job_id)
+
+    assert time.monotonic() - began < HANG_SECONDS / 2
+    assert str(failed.value) == (
+        f"Job {job_id} is cancelled, and its call {CALL_ID} on Modal was not "
+        f"stopped, so it may still render. Cancel the job again. {NO_ANSWER}."
+    )
+    assert backend.status(job_id).state is JobState.CANCELLED
+    assert closed_key(job_id) not in keys_of(storage, job_id)
+
+    on_modal.never_answers = set()
     backend.cancel(job_id)
 
     assert on_modal.cancelled == [CALL_ID]
