@@ -11,9 +11,9 @@ from blendercloud.core.job import (
     Chunk,
     JobError,
     JobSpec,
+    cancel_key,
     frame_key,
     frame_name,
-    frames_prefix,
     job_prefix,
     rendered_frames,
     spec_key,
@@ -45,7 +45,11 @@ def render_chunk(
             f"Frames {chunk.start} to {chunk.end} are not a range inside "
             f"the job's frames {spec.frame_start} to {spec.frame_end}"
         )
-    keys = [stored.key for stored in storage.list(frames_prefix(job_id))]
+    keys = [stored.key for stored in storage.list(job_prefix(job_id))]
+    if cancel_key(job_id) in keys:
+        raise JobError(
+            f"Job {job_id} is cancelled, and a cancelled job renders no frames"
+        )
     done = rendered_frames(job_id, spec, keys)
     frames = [frame for frame in chunk.frames if frame not in done]
     if not frames:
