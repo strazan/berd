@@ -221,7 +221,7 @@ def finished_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     looked = Look(image=jpeg(), path=tmp_path / "latest.jpg", seconds=0.1)
     monkeypatch.setenv(STORAGE_VARIABLE, str(tmp_path / "storage"))
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    monkeypatch.setattr(mcp_server, "look_at_blender", lambda mode, blender: looked)
+    monkeypatch.setattr(operations, "look_at_blender", lambda mode, blender: looked)
     monkeypatch.setattr(LiveBlender, "run", lambda blender, code: {})
     monkeypatch.setattr(operations, "save_snapshot", lambda *_, **__: MANIFEST)
     monkeypatch.setattr(LocalBackend, "check", lambda backend, job: None)
