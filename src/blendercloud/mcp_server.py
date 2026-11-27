@@ -54,8 +54,9 @@ SUBMIT_RENDER_DESCRIPTION = (
 )
 JOB_STATUS_DESCRIPTION = (
     "How far a job is: state (rendering, stitching, done, failed or cancelled), "
-    "frames_done, frames_total, last_error, seconds_running, seconds_left "
-    "(an estimate, null if unknown) and rendered_on (devices per frame range).\n"
+    "frames_done, frames_total, last_error, seconds_running, seconds_left, "
+    "rendered_on (devices per frame range), estimated_seconds and estimated_cost "
+    "(whole job, dollars). Estimates are null if unknown.\n"
     "wait_seconds: answers when state changes, or after that many seconds "
     f"with the progress as it is then. {MAX_WAIT_SECONDS} at most."
 )
