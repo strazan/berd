@@ -3915,7 +3915,10 @@ def test_job_on_modal_is_estimated_while_it_renders_and_stops_above_its_limit(
     assert stopped.estimated_cost > 0.1
     assert 3 <= stopped.frames_done < 2000
     assert done == JobStatus(JobState.DONE, 8, 8)
-    assert outside_chunks(2, worker_second(None)) < done.estimated_cost < 0.1
+    held_for_two_containers_the_job_process_stops = outside_chunks(
+        2, worker_second(None), STOPPED_SECONDS
+    )
+    assert held_for_two_containers_the_job_process_stops < done.estimated_cost < 0.1
     assert 0 < done.estimated_seconds < 120
     time.sleep(8)
     assert job_status(storage, too_long).frames_done == stopped.frames_done
