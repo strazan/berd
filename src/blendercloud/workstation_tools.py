@@ -15,6 +15,7 @@ from blendercloud.core.modal_sign_in import not_signed_in
 from blendercloud.operations import OperationError
 from blendercloud.workstation import (
     CPU_CORES,
+    GPU,
     IDLE,
     MEMORY_MIB,
     WorkstationError,
@@ -34,10 +35,16 @@ START_TOOL = "start_workstation"
 STOP_TOOL = "stop_workstation"
 
 
+@dataclass(frozen=True)
+class Start:
+    outcome: Future[dict[str, Any]]
+    gpu: bool
+
+
 @dataclass
 class UnderWay:
     lock: threading.Lock = field(default_factory=threading.Lock)
-    starts: dict[str, Future[dict[str, Any]]] = field(default_factory=dict)
+    starts: dict[str, Start] = field(default_factory=dict)
 
 
 UNDER_WAY = UnderWay()
@@ -60,33 +67,32 @@ def name_for_the_tools() -> str:
     return workstation_of_this_process() or default_name()
 
 
-def dollars_an_hour() -> float:
-    return round(sandbox_hour(CPU_CORES, MEMORY_MIB), 2)
+def dollars_an_hour(gpu: bool = False) -> float:
+    return round(sandbox_hour(CPU_CORES, MEMORY_MIB, GPU if gpu else None), 2)
 
 
 def way_to_stop(name: str) -> str:
     return f"the tool {STOP_TOOL}, or `bcloud down --name {name}` in a shell"
 
 
-def still_starting(name: str, call_again: str) -> dict[str, Any]:
+def still_starting(name: str, call_again: str, gpu: bool = False) -> dict[str, Any]:
     return {
         "workstation": name,
         "state": STARTING,
-        "dollars_per_hour": dollars_an_hour(),
+        "gpu": GPU if gpu else None,
+        "dollars_per_hour": dollars_an_hour(gpu),
         "stop": way_to_stop(name),
         "next": f"Call {call_again} again: the start is still under way.",
     }
 
 
-def outcome_of(
-    name: str, start: Future[dict[str, Any]], wait: float
-) -> dict[str, Any] | None:
+def outcome_of(name: str, start: Start, wait: float) -> dict[str, Any] | None:
     try:
-        return start.result(timeout=wait)
+        return start.outcome.result(timeout=wait)
     except NotDoneYet:
         return None
     finally:
-        if start.done():
+        if start.outcome.done():
             with UNDER_WAY.lock:
                 if UNDER_WAY.starts.get(name) is start:
                     del UNDER_WAY.starts[name]
@@ -108,18 +114,22 @@ def said_to_a_tool[**P, T](work: Callable[P, T]) -> Callable[P, T]:
 def start(
     scene: Path | None = None,
     project: Path | None = None,
+    gpu: bool = False,
     wait: float = WAIT_SECONDS,
 ) -> dict[str, Any]:
     name = name_for_the_tools()
     with UNDER_WAY.lock:
         if name not in UNDER_WAY.starts:
-            UNDER_WAY.starts[name] = in_the_background(
-                lambda: workstation.started(name, scene, project, open_scene)
+            start_it = in_the_background(
+                lambda: workstation.started(name, scene, project, open_scene, gpu)
             )
+            UNDER_WAY.starts[name] = Start(start_it, gpu)
         under_way = UNDER_WAY.starts[name]
     started = outcome_of(name, under_way, wait)
     if started is None:
-        return still_starting(name, START_TOOL)
+        return still_starting(name, START_TOOL, under_way.gpu)
+    if gpu and not started["gpu"]:
+        started = workstation.started(name, None, None, open_scene, gpu)
     if workstation_of_this_process() != name:
         use_workstation(name)
     return started | {"stop": way_to_stop(name)}
@@ -136,7 +146,7 @@ def stop(wait: float = WAIT_SECONDS) -> dict[str, Any]:
         except Exception:
             still_under_way = False
         if still_under_way:
-            return still_starting(name, STOP_TOOL)
+            return still_starting(name, STOP_TOOL, under_way.gpu)
     stopped = workstation.down(name)
     let_go_of_the_workstation()
     return stopped
