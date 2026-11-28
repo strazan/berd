@@ -68,6 +68,7 @@ class StartWatch:
     not_counted: float = field(default=0.0, init=False)
     containers: set[str] = field(default_factory=set, init=False)
     new_containers: int = field(default=0, init=False)
+    later: set[Chunk] = field(default_factory=set, init=False)
 
     def went(self, chunk: Chunk) -> None:
         self.went_out[chunk] = self.clock()
@@ -84,9 +85,11 @@ class StartWatch:
         new, self.new_containers = self.new_containers, 0
         return new
 
-    def started_in(self, container: str | None) -> None:
+    def started_in(self, chunk: Chunk, container: str | None) -> None:
         if container is None or container not in self.containers:
             self.new_containers += 1
+        else:
+            self.later.add(chunk)
         if container:
             self.containers.add(container)
 
@@ -99,7 +102,7 @@ class StartWatch:
         self.looked = now
         for chunk, seconds_ago in self.started().items():
             if chunk in self.went_out and chunk not in self.seen:
-                self.started_in(self.container(chunk))
+                self.started_in(chunk, self.container(chunk))
                 self.seen.add(chunk)
                 self.not_counted += min(seconds_ago, now - self.went_out[chunk])
         if self.minutes is None:

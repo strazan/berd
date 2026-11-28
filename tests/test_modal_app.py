@@ -49,7 +49,11 @@ from blendercloud.backends.chunk_start import (
     started_chunks,
 )
 from blendercloud.backends.cost_limit import about, outside_chunks
-from blendercloud.backends.job_estimate import first_frame_times, keep_frame_times
+from blendercloud.backends.job_estimate import (
+    first_frame_times,
+    keep_frame_times,
+    start_of_a_later_chunk,
+)
 from blendercloud.backends.job_process import (
     CANCEL,
     RESULT,
@@ -110,6 +114,8 @@ from blendercloud.core.job import (
     devices_prefix,
     estimate_key,
     frame_key,
+    frame_times_key,
+    frame_times_prefix,
     frames_prefix,
     job_prefix,
     spec_key,
@@ -1295,7 +1301,7 @@ def test_job_is_estimated_from_the_frame_times_of_a_chunk_while_all_chunks_rende
         (storage, job_id, start, start + 7, None) for start in (1, 9, 17, 25)
     ]
     assert worker.most_at_once == 2
-    assert worker.asked_for_frame_times == [True, True, False, False]
+    assert worker.asked_for_frame_times == [True, True, True, True]
     kept = Estimate.from_json(storage.get(estimate_key(job_id)))
     assert (kept.frames, kept.seconds_per_frame) == (3, 0.5)
     status = job_status(storage, job_id)
@@ -1306,6 +1312,148 @@ def test_job_is_estimated_from_the_frame_times_of_a_chunk_while_all_chunks_rende
     start_and_stay_of_two_workers = outside_chunks(2, worker_second(None))
     assert 0 < kept.cost - start_and_stay_of_two_workers < 0.01
     assert worker.stopped == []
+
+
+class RendersInContainers(SlowWorker):
+    def __init__(
+        self,
+        rounds: int,
+        containers: int,
+        in_a_new_one: Sequence[float],
+        in_one_that_rendered: Sequence[float],
+    ) -> None:
+        super().__init__(rounds)
+        self.containers = containers
+        self.in_a_new_one = in_a_new_one
+        self.in_one_that_rendered = in_one_that_rendered
+        self.rendered: set[str] = set()
+        self.estimates: list[Estimate] = []
+
+    def spawn(
+        self, *arguments: Any, frame_times: bool = False, **settings: Any
+    ) -> SlowCall:
+        storage, job_id, start, end = arguments[:4]
+        container = f"container {len(self.calls) % self.containers}"
+        mark_started(storage, job_id, Chunk(start, end), container)
+        if frame_times:
+            times = (
+                self.in_one_that_rendered
+                if container in self.rendered
+                else self.in_a_new_one
+            )
+            keep_frame_times(storage, job_id, Chunk(start, end), times)
+        self.rendered.add(container)
+        return super().spawn(*arguments, frame_times=frame_times, **settings)
+
+
+SIX_CHUNKS = replace(WIDE_SPEC, frame_end=48, chunk_size=8, max_workers=2)
+
+
+def estimates_of(
+    storage: Storage, worker: "RendersInContainers", spec: JobSpec = SIX_CHUNKS
+) -> list[Estimate]:
+    render_on_workers(
+        storage,
+        "job-a",
+        None,
+        spec,
+        spec.chunks(),
+        tasks={"5.2.5": worker},
+        clock=SetClock(),
+        frame_times=partial(first_frame_times, storage, "job-a"),
+        keep=worker.estimates.append,
+        started=partial(started_chunks, storage, "job-a"),
+        container=partial(container_of, storage, "job-a"),
+        later_start=partial(start_of_a_later_chunk, storage, "job-a"),
+    )
+    return worker.estimates
+
+
+@pytest.fixture
+def looks_every_round(monkeypatch: pytest.MonkeyPatch, no_pause: None) -> None:
+    monkeypatch.setattr(chunk_start, "LOOK_SECONDS", 0)
+    monkeypatch.setattr(modal_app, "FRAME_TIMES_LOOK_SECONDS", 0)
+
+
+def test_estimate_counts_the_slow_start_once_for_a_worker_and_then_what_a_later_chunk_took(
+    storage: CountsListings, looks_every_round: None
+) -> None:
+    worker = RendersInContainers(
+        rounds=3,
+        containers=2,
+        in_a_new_one=[12.4, 12.9, 13.4],
+        in_one_that_rendered=[2.5, 3.0, 3.5],
+    )
+
+    at_first, with_the_later_start = estimates_of(storage, worker)
+
+    frames_left, later_chunks, later_start = 48 - 2 * 3, 6 - 2, 2.0
+    held = outside_chunks(2, worker_second(None))
+    assert at_first.cost == pytest.approx(
+        held + frames_left * 0.5 * worker_second(None), abs=0.0005
+    )
+    assert with_the_later_start.cost == pytest.approx(
+        at_first.cost + later_chunks * later_start * worker_second(None), abs=0.0001
+    )
+    assert with_the_later_start.seconds == at_first.seconds + 4
+    assert worker.asked_for_frame_times == [True, True, True, True, False, False]
+
+
+def test_job_is_stopped_when_the_start_of_its_later_chunks_takes_it_above_its_limit(
+    storage: CountsListings, looks_every_round: None
+) -> None:
+    worker = RendersInContainers(
+        rounds=3,
+        containers=2,
+        in_a_new_one=[12.4, 12.9, 13.4],
+        in_one_that_rendered=[60.5, 61.0, 61.5],
+    )
+
+    with pytest.raises(JobFailedError) as stopped:
+        estimates_of(storage, worker, replace(SIX_CHUNKS, max_cost=0.05))
+
+    at_first, with_the_later_start = worker.estimates
+    assert at_first.cost < 0.05 < with_the_later_start.cost
+    assert str(stopped.value).startswith(
+        "The first 3 frames took 0.5 seconds each. At that rate the whole job "
+        f"costs about {about(with_the_later_start.cost)}, which is above its cost "
+        "limit of $0.05, so the job was stopped."
+    )
+    assert len(worker.calls) == 4
+    assert [call[2] for call in worker.stopped] == [17, 25]
+
+
+def test_later_chunk_in_a_new_container_does_not_tell_how_later_chunks_start(
+    storage: CountsListings, looks_every_round: None
+) -> None:
+    worker = RendersInContainers(
+        rounds=3,
+        containers=6,
+        in_a_new_one=[12.4, 12.9, 13.4],
+        in_one_that_rendered=[2.5, 3.0, 3.5],
+    )
+
+    estimates = estimates_of(storage, worker)
+
+    assert len(estimates) == 1
+    assert worker.asked_for_frame_times == [True] * 6
+
+
+def test_job_with_no_more_chunks_than_workers_is_estimated_once(
+    storage: CountsListings, looks_every_round: None
+) -> None:
+    worker = RendersInContainers(
+        rounds=3,
+        containers=2,
+        in_a_new_one=[12.4, 12.9, 13.4],
+        in_one_that_rendered=[2.5, 3.0, 3.5],
+    )
+    two_chunks = replace(SIX_CHUNKS, frame_end=16)
+
+    estimates = estimates_of(storage, worker, two_chunks)
+
+    assert len(estimates) == 1
+    assert worker.asked_for_frame_times == [True, True]
 
 
 def test_job_whose_estimate_is_above_its_cost_limit_stops_the_chunks_that_render(
@@ -2955,6 +3103,36 @@ def test_worker_on_modal_without_a_gpu_fails_a_chunk_that_is_to_render_with_opti
 
     assert list(storage.list(frames_prefix(job_id))) == []
     assert list(storage.list(devices_prefix(job_id))) == []
+
+
+@pytest.mark.modal
+def test_job_on_modal_takes_the_start_of_later_chunks_from_one_whose_container_rendered(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    scene_file: Path,
+) -> None:
+    storage = modal_volume_storage
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    run_job = with_its_volume(
+        modal.Function.from_name(deployed_app, JOB_PROCESS), storage
+    )
+    four_chunks = replace(spec, frame_end=32, chunk_size=8, max_workers=1, max_cost=0.1)
+    chunks = four_chunks.chunks()
+    job_id = open_job(storage, four_chunks)
+
+    run_job.spawn(storage, job_id).get(timeout=240)
+
+    status = job_status(storage, job_id)
+    assert (status.state, status.frames_done) == (JobState.DONE, 32)
+    assert 0 < status.estimated_cost < 0.1
+    containers = [container_of(storage, job_id, chunk) for chunk in chunks]
+    assert None not in containers
+    assert len(set(containers)) < len(chunks)
+    keys = [stored.key for stored in storage.list(frame_times_prefix(job_id))]
+    wrote = [chunk for chunk in chunks if frame_times_key(job_id, chunk) in keys]
+    assert wrote[:2] == chunks[:2]
+    assert chunks[-1] not in wrote
 
 
 @pytest.mark.modal
