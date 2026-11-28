@@ -69,6 +69,30 @@ BLENDERCLOUD_TEST_AZURE_ACCOUNT=https://<account>.blob.core.windows.net uv run p
 
 Each test then also runs in a new container of that account and deletes it afterwards.
 
+### The screen of a workstation
+
+A workstation shows Blender's window with [TigerVNC](https://tigervnc.org)'s Xvnc: one program that is the X display and serves it to VNC viewers. `tests/test_workstation.py` runs the start command of a workstation on the machine of the tests, with that Xvnc for real. So on Linux the tests need what the image of a workstation has:
+
+```bash
+sudo apt-get install tigervnc-standalone-server tigervnc-tools xprintidle libglu1-mesa libxtst6 libxv1
+uv run python -c "from blendercloud.workstation import fetch_virtualgl; print(fetch_virtualgl())" | sudo sh
+```
+
+- **`Xtigervnc` and `tigervncpasswd`** are the screen and the tool that writes its password file. Every test that runs the start command starts a screen of its own, on a free display and a free port.
+- **`xprintidle`** says how long a display has had no input. The tests of a workstation with a GPU that ends when nobody uses it read the real one, after a viewer has moved the mouse.
+- **VirtualGL** is not in Debian or Ubuntu. The second line fetches the release the image of a workstation with a GPU installs, checks its SHA256 and installs it: it is the command of that image. One test runs Blender through it on Mesa's software EGL, so it needs no GPU. The three libraries of the first line are the ones VirtualGL needs.
+- **A test that misses one of them fails and names it.** On macOS and Windows these tests are skipped: the start command runs on Linux.
+
+What they hold to, each with the real programs:
+
+- **Two passwords from one file.** The start command gives `tigervncpasswd -f` the password that controls and the one that watches. A viewer gets in with either and with no other.
+- **Who watches cannot use it.** The mouse and a key of a viewer who came with the password that controls are input on the display, which `xprintidle` shows. Those of one who came with the password that watches are not, also when that viewer sends them.
+- **A workstation with a GPU runs on while who controls it moves the mouse**, and ends although who watches it does.
+- **Blender opens its window on the screen**, by itself and under VirtualGL.
+- **The screen is for the machine itself only**, asks a password, and shows two viewers at once.
+
+The tests speak to the screen as a VNC viewer does. The password check of VNC is DES, which they take from `cryptography`, a package of the development environment.
+
 ### Tests that need Modal
 
 Modal has no emulator, so a test that needs Modal runs against the real service, with the token in `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`. Such a test carries the marker `modal`:
@@ -636,16 +660,16 @@ A worker that cannot start cannot say so: Modal refuses a cut-off container the 
 - **The image.** `workstation_image(blender, gpu)` is the image without a GPU with two more layers before the package: `GPU_PACKAGES` (`xprintidle`, and three libraries VirtualGL needs) and VirtualGL 3.1.5.
   - VirtualGL is not in Debian. It is fetched from its release on GitHub and installed with `dpkg -i` only when its SHA256 is `VIRTUALGL_SHA256`, the way the Blender archive is checked.
   - The layers come after those of the image without a GPU, so that image is the same as before.
-- **Why VirtualGL.** The display of a workstation is Xvfb, which no card drives. Blender's window on it uses GLX and gets Mesa's software drawing, with or without a card in the machine. VirtualGL is preloaded into Blender, runs its GLX on the EGL of a card (`vglrun -d egl`, the first EGL device) and copies each finished picture into the window.
+- **Why VirtualGL.** The display of a workstation is Xvnc, which no card drives. Blender's window on it uses GLX and gets Mesa's software drawing, with or without a card in the machine. VirtualGL is preloaded into Blender, runs its GLX on the EGL of a card (`vglrun -d egl`, the first EGL device) and copies each finished picture into the window.
   - On Modal a GPU container has NVIDIA's EGL, and Blender's window was drawn by the card through it: see the table below.
-  - Run on a machine without a GPU, with Mesa's software EGL device as the device: Blender 5.2.5 under `vglrun -d egl` on Xvfb opens its window with `libvglfaker.so` and `libEGL_mesa.so` loaded where `libGLX_mesa.so` was; a look of the viewport took 0.16 s and 0.17 s in two runs; the second Blender of a render look started from it and ended `ready`.
+  - Run on a machine without a GPU, with Mesa's software EGL device as the device: Blender 5.2.5 under `vglrun -d egl` opens its window with `libvglfaker.so` and `libEGL_mesa.so` loaded where `libGLX_mesa.so` was. That is a test now, on Xvnc. On Xvfb, the display before Xvnc, a look of the viewport took 0.16 s and 0.17 s in two runs, and the second Blender of a render look started from it and ended `ready`.
 - **The start command.** `blender_lines` ends it. Without a GPU it is `exec blender ...`, as before. With one:
   - Blender runs in the background under `vglrun -d egl`, with `use_optix.py` before the two other scripts.
   - A loop ends it when it is unused, see below.
   - `wait` returns Blender's status, so the sandbox ends when Blender ends, as without a GPU.
 - **`use_optix.py`** selects OptiX in the Cycles preferences of that Blender and switches its devices on, when it finds any. `announce_window.py`, which runs after it, then writes what Cycles renders on.
 - **The end when unused** is `lines_that_end_it_unused`. Every `UNUSED_CHECK_SECONDS` it takes the smaller of two times and ends Blender when that reaches the idle time:
-  - **The seconds since the last input on the display**, from `xprintidle`. x11vnc puts the mouse and the keys of a viewer into the display as input. Run with the real programs: a pointer event and a key through VNC each set the time back to under half a second; through a view-only server they did not.
+  - **The seconds since the last input on the display**, from `xprintidle`. Xvnc takes the mouse and the keys of a viewer who came with the password that controls as input of the display, and nothing from one who came with the password that watches. Tests hold both, with the real Xvnc and the real `xprintidle`: see [The screen of a workstation](#the-screen-of-a-workstation).
   - **The seconds since the file `used` in the session folder was touched.** `in_workstation` touches it when a command starts and every 30 seconds while it runs; its path comes in `BLENDERCLOUD_WORKSTATION_USED`. The loop touches it too when something below the folder of the scenes has changed, which is how files that arrive count.
   - A reading that fails counts as unused, so a workstation that cannot tell ends.
   - Run for real with an idle time of 24 seconds: the mouse, calls through `in_workstation` and files that arrived each kept it running for 64 seconds; with nothing it ended after 32 seconds, with status 143 and the line "Nobody has used this workstation for 24 seconds: it ends."
@@ -654,9 +678,9 @@ A worker that cannot start cannot say so: Modal refuses a cut-off container the 
   - `sandbox_hour(cpu, memory, gpu)` is an hour at rest: the cores and the memory the sandbox asks for, and `gpu_second(gpu)` for an hour. Without a GPU the cores and the memory count at the sandbox rates, with one at a third of them (`GPU_SANDBOX_CPU_CORE_HOUR`, `GPU_SANDBOX_MEMORY_GIB_HOUR`).
   - `sandbox_hour_every_core_busy` is the same hour with `CORES_ABOVE_THE_REQUEST` more cores: the 16 that Modal lets a container take above what it asks for.
   - No limit is set on the cores. With `cpu=(2, 4)` a render look of a workstation without a GPU took three to four times as long.
-- **The tests give Modal no GPU and start no card.** Modal is a stand-in, and so are `vglrun` and `xprintidle`; the start command itself runs for real, with Xvfb.
+- **The tests give Modal no GPU and start no card.** Modal is a stand-in. The start command itself runs for real, with Xvnc. `vglrun` and `xprintidle` are stand-ins in most tests and the real ones in those that are about them.
 
-**What a workstation with a GPU on Modal showed.** One, on 28 November 2026, from `bcloud up --gpu` to its own end 31 minutes later; the figures for its user are in [the README](README.md#a-workstation-with-a-gpu):
+**What a workstation with a GPU on Modal showed.** One, on 28 November 2026, from `bcloud up --gpu` to its own end 31 minutes later; the figures for its user are in [the README](README.md#a-workstation-with-a-gpu). Its display was Xvfb, shown by x11vnc: that is what the rows of the live view and of the end by itself were read with.
 
 | Question | Seen |
 | --- | --- |

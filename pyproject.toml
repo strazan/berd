@@ -27,6 +27,7 @@ bcloud-worker = "blendercloud.worker.cli:main"
 [dependency-groups]
 dev = [
     "blendercloud[azure]",
+    "cryptography>=50.0.2",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
 ]
