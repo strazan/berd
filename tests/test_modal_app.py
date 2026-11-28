@@ -2088,6 +2088,44 @@ class ClockOfTheTest:
         return self.now
 
 
+class TellsHowItWasWritten(CountsListings):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.put_alone: list[str] = []
+        self.put_together: list[list[str]] = []
+
+    def put(self, key: str, data: bytes) -> None:
+        self.put_alone.append(key)
+        super().put(key, data)
+
+    def put_all(self, objects: Mapping[str, bytes]) -> None:
+        self.put_together.append(list(objects))
+        super().put_all(objects)
+
+
+def test_worker_stores_its_frame_times_once_and_in_a_write_of_several_objects(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    spec: JobSpec,
+    scene_file: Path,
+    blender: Path,
+) -> None:
+    storage = TellsHowItWasWritten(tmp_path / "storage")
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    job_id = open_job(storage, spec)
+    monkeypatch.setattr(modal_app, "BLENDER", str(blender))
+
+    rendered_chunk(storage, job_id, Chunk(1, 4), frame_times=True)
+
+    frame_times = frame_times_key(job_id, Chunk(1, 4))
+    assert frame_times not in storage.put_alone
+    assert [frame_times in write for write in storage.put_together].count(True) == 1
+    written_after = first_frame_times(storage, job_id)
+    assert len(written_after) == 3
+    assert written_after == sorted(written_after)
+    assert longest_write(storage, job_id) > 0
+
+
 def test_frame_times_a_worker_writes_are_when_blender_wrote_the_frames(
     storage: CountsListings,
 ) -> None:
