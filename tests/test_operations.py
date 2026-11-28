@@ -26,6 +26,7 @@ from blendercloud.core.job import (
     NO_GPU,
     Chunk,
     Device,
+    Estimate,
     JobError,
     JobSpec,
     JobState,
@@ -34,6 +35,7 @@ from blendercloud.core.job import (
     device_record,
     device_record_key,
     error_key,
+    estimate_key,
     frame_key,
     spec_key,
     video_key,
@@ -825,6 +827,50 @@ def test_wait_ends_when_the_state_is_another_one_or_the_job_has_ended(
     first: tuple[JobState, int], found: tuple[JobState, int], ends_wait: bool
 ) -> None:
     assert operations.ends_wait(JobStatus(*first, 8), JobStatus(*found, 8)) is ends_wait
+
+
+@pytest.mark.parametrize(
+    ("first", "found", "ends_wait"),
+    [
+        ((None, None), (None, None), False),
+        ((None, None), (35, 0.1264), True),
+        ((35, 0.1264), (35, 0.1264), False),
+        ((35, 0.1264), (38, 0.133), True),
+        ((35, 0.1264), (35, 0.133), True),
+    ],
+    ids=["none", "appears", "the-same", "another-one", "another-cost"],
+)
+def test_wait_ends_when_the_estimate_is_there_or_is_another_one(
+    first: tuple[int | None, float | None],
+    found: tuple[int | None, float | None],
+    ends_wait: bool,
+) -> None:
+    def rendering(estimate: tuple[int | None, float | None]) -> JobStatus:
+        seconds, cost = estimate
+        return JobStatus(
+            JobState.RENDERING, 2, 8, estimated_seconds=seconds, estimated_cost=cost
+        )
+
+    assert operations.ends_wait(rendering(first), rendering(found)) is ends_wait
+
+
+@pytest.mark.parametrize(
+    "before", [None, Estimate(seconds=35, cost=0.1264, frames=3, seconds_per_frame=0.5)]
+)
+def test_status_that_waits_answers_as_soon_as_the_estimate_is_there_or_another_one(
+    storage: Storage, before: Estimate | None
+) -> None:
+    store_job(storage, frames=(3, 4))
+    if before:
+        storage.put(estimate_key(JOB_ID), before.to_json().encode())
+    written = Estimate(seconds=38, cost=0.133, frames=3, seconds_per_frame=0.5)
+
+    with later(storage.put, estimate_key(JOB_ID), written.to_json().encode()):
+        found, seconds = timed(lambda: operations.status(storage, JOB_ID, 30))
+
+    assert (found["state"], found["frames_done"]) == ("rendering", 2)
+    assert (found["estimated_seconds"], found["estimated_cost"]) == (38, 0.133)
+    assert seconds < LATER_SECONDS + SOON_SECONDS
 
 
 @pytest.mark.parametrize("wait_seconds", [31, 3600, -1])

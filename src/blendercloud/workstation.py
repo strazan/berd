@@ -324,14 +324,15 @@ def up(
             f"Blender did not open its window in workstation {name} within "
             f"{ready_seconds} seconds, so the workstation was stopped. {output}"
         ) from error
-    session = json.loads(
-        asked(
-            ANSWER_SECONDS,
-            "the session of the workstation was read",
-            runs,
-            partial(output_of, sandbox, "cat", SANDBOX.session_file),
-        )
+    written = asked(
+        ANSWER_SECONDS,
+        "the session of the workstation was read",
+        runs,
+        partial(output_of, sandbox, "cat", SANDBOX.session_file, SANDBOX.window_marker),
     )
+    session_line, _, window_line = written.partition("\n")
+    session = json.loads(session_line)
+    window = json.loads(window_line) if window_line.strip() else {}
     viewer = asked(
         ANSWER_SECONDS,
         "a link to the workstation was asked for",
@@ -350,6 +351,8 @@ def up(
         "idle_minutes": session["idle_seconds"] // 60,
         "storage": session["volume"] and MODAL_VOLUME + session["volume"],
         "dollars_per_hour": dollars_per_hour(session),
+        "drawn_by": window.get("drawn_by"),
+        "renders_on": window.get("renders_on"),
         "stop": f"bcloud down --name {name}",
     }
 
