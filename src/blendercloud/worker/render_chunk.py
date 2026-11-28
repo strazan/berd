@@ -11,6 +11,7 @@ from pathlib import Path
 
 from blendercloud import blender_scripts
 from blendercloud.core.job import (
+    CPU,
     Chunk,
     Device,
     JobError,
@@ -103,8 +104,8 @@ def render_chunk(
     def store(
         frame: int, image: Path, scene_device: str | None, devices: Sequence[Device]
     ) -> None:
-        if gpu_backend and scene_device:
-            require_backend(gpu_backend, frame, devices)
+        if gpu_backend:
+            require_the_gpu(gpu_backend, frame, scene_device, devices)
         if not stored and devices:
             record = device_record(scene_device, devices)
             storage.put(device_record_key(job_id, chunk, record), record)
@@ -148,14 +149,27 @@ def render_chunk(
     return stored
 
 
-def require_backend(backend: str, frame: int, devices: Sequence[Device]) -> None:
-    if any(device.type == backend for device in devices):
-        return
+def require_the_gpu(
+    backend: str, frame: int, scene_device: str | None, devices: Sequence[Device]
+) -> None:
+    """Refuses a frame of a job with a GPU that the GPU did not render.
+
+    A Cycles frame has to come from `backend`. A frame Blender drew, of a scene
+    without a device setting, has to come from a card and not from software.
+    """
     rendered_on = ", ".join(f'{device.type} "{device.name}"' for device in devices)
-    raise RenderError(
-        f"The job renders on a GPU with {backend}, and Cycles rendered frame {frame} "
-        f"on {rendered_on or 'a device it did not report'}. The frame is not stored."
-    )
+    if scene_device:
+        if not any(device.type == backend for device in devices):
+            raise RenderError(
+                f"The job renders on a GPU with {backend}, and Cycles rendered "
+                f"frame {frame} on {rendered_on or 'a device it did not report'}. "
+                "The frame is not stored."
+            )
+    elif devices and all(device.type == CPU for device in devices):
+        raise RenderError(
+            f"The job was given a GPU, and Blender drew frame {frame} in software, "
+            f"on {rendered_on}, and not with the card. The frame is not stored."
+        )
 
 
 class Tick:

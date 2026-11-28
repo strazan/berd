@@ -898,28 +898,49 @@ def test_job_with_a_gpu_stores_the_frames_of_another_engine_than_cycles(
     assert keys(storage.list(devices_prefix(JOB_ID))) == []
 
 
-@pytest.mark.parametrize(
-    ("log", "drawn_by"),
-    [
-        (DRAWN_BY_THE_CARD, CARD_THAT_DRAWS),
-        (DRAWN_IN_SOFTWARE, SOFTWARE_THAT_DRAWS),
-    ],
-    ids=["by-the-card-of-a-gpu-worker", "in-software-on-the-cpu"],
-)
-def test_job_with_a_gpu_stores_the_frames_blender_drew_and_records_what_drew_them(
-    storage: Storage,
-    stand_in_that_prints: Callable[..., Path],
-    log: str,
-    drawn_by: Device,
+def test_job_with_a_gpu_stores_the_frames_the_card_drew_and_records_the_card(
+    storage: Storage, stand_in_that_prints: Callable[..., Path]
 ) -> None:
-    draws = stand_in_that_prints(log, None)
+    draws = stand_in_that_prints(DRAWN_BY_THE_CARD, None)
 
     rendered = render_chunk(
         storage, JOB_ID, Chunk(1, 2), blender=draws, gpu_backend="OPTIX"
     )
 
     assert rendered == [1, 2]
-    assert device_records(storage) == [RenderedOn(1, 2, None, [drawn_by], None)]
+    assert device_records(storage) == [RenderedOn(1, 2, None, [CARD_THAT_DRAWS], None)]
+
+
+def test_job_with_a_gpu_stores_no_frame_that_blender_drew_in_software(
+    storage: Storage, stand_in_that_prints: Callable[..., Path]
+) -> None:
+    in_software = stand_in_that_prints(DRAWN_IN_SOFTWARE, None)
+
+    with pytest.raises(RenderError) as refused:
+        render_chunk(
+            storage, JOB_ID, Chunk(1, 2), blender=in_software, gpu_backend="OPTIX"
+        )
+
+    assert str(refused.value) == (
+        "The job was given a GPU, and Blender drew frame 1 in software, on CPU "
+        '"llvmpipe (LLVM 19.1.7, 256 bits)", and not with the card. The frame is '
+        "not stored."
+    )
+    assert keys(storage.list(job_prefix(JOB_ID))) == [spec_key(JOB_ID)]
+
+
+def test_job_with_a_gpu_stops_at_the_first_frame_that_blender_drew_in_software(
+    storage: Storage, stand_in_that_prints: Callable[..., Path]
+) -> None:
+    loses_its_card = stand_in_that_prints(DRAWN_BY_THE_CARD, DRAWN_IN_SOFTWARE, None)
+
+    with pytest.raises(RenderError, match="Blender drew frame 2 in software"):
+        render_chunk(
+            storage, JOB_ID, Chunk(1, 4), blender=loses_its_card, gpu_backend="OPTIX"
+        )
+
+    assert keys(storage.list(frames_prefix(JOB_ID))) == [frame_key(JOB_ID, 1)]
+    assert device_records(storage) == [RenderedOn(1, 4, None, [CARD_THAT_DRAWS], None)]
 
 
 def test_job_with_a_gpu_stops_at_the_first_frame_that_optix_did_not_render(
