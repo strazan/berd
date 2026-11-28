@@ -2100,7 +2100,7 @@ def test_job_process_marks_the_chunks_it_called_on_its_mount(
     run_job_on_workers(through_the_sdk, job_id, tasks={spec.blender_version: worker})
 
     marks = [called_key(job_id, chunk) for chunk in spec.chunks()]
-    assert marks in on_the_mount.put_together
+    assert [key for write in on_the_mount.put_together for key in write] == marks
     assert through_the_sdk.put_together == []
 
 
