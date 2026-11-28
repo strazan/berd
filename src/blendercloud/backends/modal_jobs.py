@@ -51,7 +51,7 @@ def jobs_not_ended(
             if gone(storage):
                 register.pop(job_id, None)
             else:
-                reason = str(error) or type(error).__name__
+                reason = " ".join(str(error).split()) or type(error).__name__
                 not_ended.unreadable[job_id] = Unreadable(storage, reason)
     return not_ended
 

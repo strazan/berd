@@ -137,7 +137,7 @@ class Device:
 class RenderedOn:
     frame_start: int
     frame_end: int
-    scene_device: str
+    scene_device: str | None
     devices: list[Device]
     note: str | None
 
@@ -241,7 +241,7 @@ def devices_prefix(job_id: str) -> str:
     return job_prefix(job_id) + "devices/"
 
 
-def device_record(scene_device: str, devices: Sequence[Device]) -> bytes:
+def device_record(scene_device: str | None, devices: Sequence[Device]) -> bytes:
     record = {
         "scene_device": scene_device,
         "devices": [asdict(device) for device in devices],
@@ -250,7 +250,7 @@ def device_record(scene_device: str, devices: Sequence[Device]) -> bytes:
     return (json.dumps(record, indent=2) + "\n").encode()
 
 
-def device_note(scene_device: str, devices: Sequence[Device]) -> str | None:
+def device_note(scene_device: str | None, devices: Sequence[Device]) -> str | None:
     on_the_cpu = all(device.type == CPU for device in devices)
     if scene_device == GPU_COMPUTE and on_the_cpu:
         return NO_GPU
@@ -298,7 +298,9 @@ def joined(chunks: Iterable[Chunk]) -> list[Chunk]:
     return ranges
 
 
-def read_device_record(key: str, record: bytes) -> tuple[str, list[Device], str | None]:
+def read_device_record(
+    key: str, record: bytes
+) -> tuple[str | None, list[Device], str | None]:
     try:
         fields = json.loads(record)
         devices = [Device(**device) for device in fields["devices"]]
