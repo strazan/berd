@@ -64,8 +64,8 @@ from blendercloud.backends.modal_expiry import (
 )
 from blendercloud.backends.modal_left_aside import remove_what_workers_left_aside
 from blendercloud.backends.modal_links import WsgiApplication, serve_links
-from blendercloud.backends.modal_log import of_chunk, say
-from blendercloud.backends.modal_prices import container_second
+from blendercloud.backends.modal_log import of_chunk, region_of_this_container, say
+from blendercloud.backends.modal_prices import NARROW_REGION_TIMES, container_second
 from blendercloud.backends.modal_rate_limit import trying_again_when_made_too_fast
 from blendercloud.backends.modal_registers import (
     APP_TAG,
@@ -154,9 +154,12 @@ CHUNK_MEMORY_MIB = 8192
 CHUNK_TIMEOUT = timedelta(hours=2)
 JOB_CPU_CORES = 1.0
 JOB_MEMORY_MIB = 2048
+JOB_REGION = "us-east"
 JOB_TIMEOUT = timedelta(hours=24)
 IDLE_SECONDS = 2
-JOB_SECOND = container_second(JOB_CPU_CORES, JOB_MEMORY_MIB)
+JOB_SECOND = container_second(
+    JOB_CPU_CORES, JOB_MEMORY_MIB, region_times=NARROW_REGION_TIMES
+)
 LINKS_CPU_CORES = 0.25
 LINKS_MEMORY_MIB = 512
 LINKS_TIMEOUT = timedelta(hours=1)
@@ -180,6 +183,7 @@ class ChunkTimedOutError(Exception):
 
 
 CHUNK_RECEIVED = "the chunk is received"
+WORKER_IN = "the worker is in"
 JOB_HAS_ENDED = "the job has ended, so the chunk stops"
 FIRST_LOOK = "the first look for the end of the job took"
 VOLUME_MOUNTED = "the Volume is mounted"
@@ -189,6 +193,7 @@ SNAPSHOT_COPIED = "the snapshot is copied into the folder of the job"
 CALL_STARTS = "the job process starts the call of the chunk"
 CALL_STARTED = "the call of the chunk is started,"
 JOB_PROCESS_RUNS = "the job process runs, its call is"
+JOB_PROCESS_IN = "the job process is in"
 CALL_ID_WRITTEN = "the id of the call is written to storage"
 
 
@@ -283,6 +288,7 @@ def rendered_chunk(
         say(job_id, of_chunk(chunk, what))
 
     tell(CHUNK_RECEIVED)
+    tell(f"{WORKER_IN} {region_of_this_container()}")
     began = clock()
     stored: list[int] = []
     stored_after: list[float] = []
@@ -414,11 +420,14 @@ def render_and_stitch(
 
 
 def with_its_volume(
-    function: modal.Function, storage: Storage, gpu: str | None = None
+    function: modal.Function,
+    storage: Storage,
+    gpu: str | None = None,
+    region: str | None = None,
 ) -> modal.Function:
     volumes = volumes_to_mount(storage)
-    if gpu or volumes:
-        return function.with_options(gpu=gpu, volumes=volumes)
+    if gpu or volumes or region:
+        return function.with_options(gpu=gpu, volumes=volumes, region=region)
     return function
 
 
@@ -621,6 +630,7 @@ def run_job_on_workers(
         try:
             call_id = own_call()
             say(job_id, f"{JOB_PROCESS_RUNS} {call_id}")
+            say(job_id, f"{JOB_PROCESS_IN} {region_of_this_container()}")
             if call_id:
                 here.put(call_key(job_id), call_id.encode())
                 say(job_id, CALL_ID_WRITTEN)
