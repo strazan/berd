@@ -20,29 +20,57 @@ from blendercloud.core.storage import ObjectNotFoundError, Storage
 
 TEST_FRAMES = 3
 OF_A_CHUNK = re.compile(r"frames_(\d+)_(\d+)\.json")
+WRITTEN_AFTER = "written_after"
+STORED_WITHIN = "stored_within"
 VIDEO_SECONDS = 5.0
 VIDEO_SECONDS_A_FRAME = 0.03
 
 
 def keep_frame_times(
-    storage: Storage, job_id: str, chunk: Chunk, stored_after: Sequence[float]
+    storage: Storage,
+    job_id: str,
+    chunk: Chunk,
+    written_after: Sequence[float],
+    stored_within: float = 0.0,
 ) -> None:
-    times = json.dumps([round(seconds, 3) for seconds in stored_after])
-    storage.put(frame_times_key(job_id, chunk), times.encode())
+    """Keeps when a chunk's first frames were written, and the longest one waited to be stored."""
+    told = {
+        WRITTEN_AFTER: [round(seconds, 3) for seconds in written_after],
+        STORED_WITHIN: round(stored_within, 3),
+    }
+    storage.put(frame_times_key(job_id, chunk), json.dumps(told).encode())
 
 
-def frame_times_in(storage: Storage, key: str) -> list[float] | None:
+def told_in(storage: Storage, key: str) -> tuple[list[float], float] | None:
+    """The frame times a chunk kept and its wait for storage, which is 0 where it kept none."""
     try:
-        times = json.loads(storage.get(key))
+        told = json.loads(storage.get(key))
     except (ValueError, ObjectNotFoundError):
         return None
+    times, within = told, 0.0
+    if isinstance(told, dict):
+        times, within = told.get(WRITTEN_AFTER), told.get(STORED_WITHIN, 0.0)
     if (
         isinstance(times, list)
         and len(times) >= 2
-        and all(type(seconds) in (int, float) for seconds in times)
+        and all(type(seconds) in (int, float) for seconds in [*times, within])
     ):
-        return times
+        return times, max(0.0, within)
     return None
+
+
+def frame_times_in(storage: Storage, key: str) -> list[float] | None:
+    told = told_in(storage, key)
+    return told[0] if told else None
+
+
+def longest_write(storage: Storage, job_id: str) -> float:
+    """The longest any chunk of a job has told that a frame waited from written to stored."""
+    told = (
+        told_in(storage, stored.key)
+        for stored in storage.list(frame_times_prefix(job_id))
+    )
+    return max((found[1] for found in told if found), default=0.0)
 
 
 def first_frame_times(storage: Storage, job_id: str) -> list[float] | None:
@@ -91,12 +119,15 @@ def estimate_from(
     spent: float = 0.0,
     containers: int = 0,
     later_start: float = 0.0,
+    write: float = 0.0,
 ) -> Estimate:
     per_frame = seconds_a_frame(stored_after)
     chunks = len(spec.chunks())
     at_once = min(workers, chunks)
     frames_left = max(0, len(spec.frames) - at_once * len(stored_after))
-    rendering = frames_left * per_frame + (chunks - at_once) * later_start
+    rendering = (
+        frames_left * per_frame + (chunks - at_once) * later_start + chunks * write
+    )
     left = rendering / at_once + video_seconds(len(spec.frames))
     to_start = outside_chunks(max(0, at_once - containers), worker_second)
     cost = spent + to_start + rendering * worker_second + left * job_second
