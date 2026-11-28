@@ -571,7 +571,8 @@ def test_scene_of_another_engine_than_cycles_is_asked_for_no_device_by_a_job_wit
     new_preferences: Preferences,
 ) -> None:
     storage.put_file(scene_key(SNAPSHOT_ID), workbench_scene)
-    without_optix = machine(preferences=new_preferences)
+    card = ("NVIDIA", "OPENGL", MODAL_CARD_WITH_OPENGL)
+    without_optix = machine(preferences=new_preferences, draws_with=card)
 
     rendered = render_chunk(
         storage, JOB_ID, Chunk(1, 1), blender=without_optix.blender, gpu_backend="OPTIX"
@@ -579,7 +580,35 @@ def test_scene_of_another_engine_than_cycles_is_asked_for_no_device_by_a_job_wit
 
     assert rendered == [1]
     assert without_optix.given_to_cycles() == [{**new_preferences, "asked_for": []}]
-    assert device_records(storage) == [RenderedOn(1, 1, None, [draws_here], None)]
+    assert device_records(storage) == [
+        RenderedOn(1, 1, None, [RecordedDevice("OPENGL", MODAL_CARD_WITH_OPENGL)], None)
+    ]
+
+
+def test_job_with_a_gpu_stores_no_frame_of_a_drawn_scene_that_software_drew(
+    storage: Storage,
+    workbench_scene: Path,
+    draws_here: RecordedDevice,
+    machine: Callable[..., Machine],
+) -> None:
+    storage.put_file(scene_key(SNAPSHOT_ID), workbench_scene)
+    software = ("SOFTWARE", "OPENGL", MODAL_SOFTWARE)
+    without_a_card = machine(preferences=NEW_ON_LINUX, draws_with=software)
+
+    with pytest.raises(RenderError) as refused:
+        render_chunk(
+            storage,
+            JOB_ID,
+            Chunk(1, 2),
+            blender=without_a_card.blender,
+            gpu_backend="OPTIX",
+        )
+
+    assert str(refused.value) == (
+        "The job was given a GPU, and Blender drew frame 1 in software, on CPU "
+        f'"{MODAL_SOFTWARE}", and not with the card. The frame is not stored.'
+    )
+    assert stored_for_the_job(storage) == []
 
 
 @pytest.mark.parametrize("engine", ["BLENDER_EEVEE", "BLENDER_WORKBENCH"])

@@ -24,7 +24,11 @@ from blendercloud.backends.chunk_start import (
     mark_started,
     started_chunks,
 )
-from blendercloud.backends.cost_limit import CostMeter
+from blendercloud.backends.cost_limit import (
+    LEFT_ALONE_SECONDS,
+    STOPPED_SECONDS,
+    CostMeter,
+)
 from blendercloud.backends.frame_prefetch import frames_fetched_as_they_come
 from blendercloud.backends.job_estimate import (
     TEST_FRAMES,
@@ -32,6 +36,7 @@ from blendercloud.backends.job_estimate import (
     estimate_from,
     first_frame_times,
     keep_frame_times,
+    longest_write,
     start_of_a_later_chunk,
 )
 from blendercloud.backends.job_process import (
@@ -332,11 +337,14 @@ def rendered_chunk(
         tell(START_WRITTEN)
         looks: list[float] = []
 
+        waited: list[float] = []
+
         def on_frame(frame: int, rendered_at: float) -> None:
             stored.append(frame)
             stored_after.append(rendered_at - began)
+            waited.append(clock() - rendered_at)
             if frame_times and len(stored_after) == TEST_FRAMES:
-                keep_frame_times(here, job_id, chunk, stored_after)
+                keep_frame_times(here, job_id, chunk, stored_after, max(waited))
 
         def look_for_the_end() -> None:
             looking = clock()
@@ -572,6 +580,7 @@ def render_on_workers(
     start_minutes: float | None = None,
     container: Callable[[Chunk], str | None] = lambda chunk: None,
     later_start: Callable[[Collection[Chunk]], float | None] = lambda later: None,
+    write_seconds: Callable[[], float] = lambda: 0.0,
     containers_listed: Callable[[str, int], Containers] | None = None,
     stop_worker: Callable[[str], object] = stop_container,
     beside: Callable[[Callable[[], object]], object] = at_once,
@@ -581,7 +590,13 @@ def render_on_workers(
         raise no_worker_for(spec.blender_version, list(tasks))
     gpu = gpu or spec.gpu
     workers = min(spec.max_workers, MAX_WORKERS)
-    meter = CostMeter(spec.max_cost, JOB_SECOND, worker_second(gpu), clock)
+    meter = CostMeter(
+        spec.max_cost,
+        JOB_SECOND,
+        worker_second(gpu),
+        clock,
+        seconds_outside=STOPPED_SECONDS if containers_listed else LEFT_ALONE_SECONDS,
+    )
     meter.must_hold(min(workers, len(chunks)))
     regions = regions_of_workers(gpu)
     function = tasks[spec.blender_version]
@@ -697,7 +712,7 @@ def render_on_workers(
             start = later_start(starts.later)
             if start is None:
                 return
-            estimates.append(first[0](later_start=start))
+            estimates.append(first[0](later_start=start, write=write_seconds()))
         else:
             stored_after = frame_times()
             if stored_after is None:
@@ -713,9 +728,10 @@ def render_on_workers(
                     JOB_SECOND,
                     meter.spent,
                     meter.containers,
+                    seconds_outside=meter.seconds_outside,
                 )
             )
-            estimates.append(first[0]())
+            estimates.append(first[0](write=write_seconds()))
         keep(estimates[-1])
         if spec.max_cost is not None and estimates[-1].cost > spec.max_cost:
             raise above_the_limit(estimates[-1], spec.max_cost, gpu)
@@ -732,6 +748,8 @@ def render_on_workers(
             estimate()
         if free:
             free.look()
+            if free.leaves_some:
+                meter.left_alone()
         if second:
             for call_id in second.to_call_again():
                 call_again_with_no_region(call_id)
@@ -772,6 +790,7 @@ def run_job_on_workers(
         start_minutes=start_minutes,
         container=partial(container_of, here, job_id),
         later_start=partial(start_of_a_later_chunk, here, job_id),
+        write_seconds=partial(longest_write, here, job_id),
         containers_listed=containers_listed,
         stop_worker=stop_worker,
         beside=stops,
