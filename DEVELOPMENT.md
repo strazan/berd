@@ -767,6 +767,29 @@ Not shown: whether Modal ends a sandbox with a GPU on its own. It did not in tho
   - **No container is billed while it waits:** Modal's row has 279.9 s of the card for the 288 s the two workstations lived.
 - Not shown on Modal: a picture that stays soft and the mouse that makes it whole, noVNC's slider, two viewers at once, a narrow link, a designer's own browser.
 
+### A start that waits for a machine
+
+Modal does not always have a machine for a sandbox at once, above all one with a GPU. `modal.Sandbox.create` then does not return: the client asks Modal every half second whether the sandbox has a container, for up to 21 minutes, and no container exists or is billed meanwhile. Until 28 Nov 2026 `bcloud up` said nothing in that time and had one limit of 15 minutes for the whole start. Now, in `blendercloud.workstation`, for a workstation with a GPU and without:
+
+- **The image is built first.** `start` calls `built_image`, which is `workstation_image(...).build(app)`, and then tells its caller that the image is built. So what follows, `Sandbox.create`, is only the request and the wait for a machine. Building an image that is built took under a second on Modal; the first start in a workspace builds it there, as it did inside `Sandbox.create` before.
+- **`given_a_machine` runs `start` in the background and looks at it every 5 seconds** (`MACHINE_CHECK_SECONDS`).
+  - **Before the image is built** the limit is `START_SECONDS`, 15 minutes, with the sentence it had: Modal did not answer when the workstation was to be started.
+  - **From then on the limit is `MACHINE_MINUTES`, 10 minutes,** counted from the moment the image was built.
+  - **It looks the workstation up by its name** (`looked_for`) until Modal has it. Modal has a sandbox under its name before the sandbox has a machine. A lookup that Modal does not answer within 5 seconds, or refuses, counts as not found, and the next look asks again.
+  - **Once Modal has it and `Sandbox.create` has still not returned, the workstation waits for a machine.** `without_a_machine` is called with the seconds since the image was built, at every look, and with `None` when the machine is there.
+- **At the limit it stops the sandbox it found** (`start_given_up`: `terminate`, and waits until it has ended) and raises the sentence that says so. `Sandbox.create` in the background then ends with Modal's `Sandbox was cancelled by user`, so nothing can start later.
+  - When Modal does not answer the stop within a minute, the sentence says that the workstation may still be given a machine, and names `bcloud down`.
+  - When Modal never had the workstation under its name in those 10 minutes, the sentence is the one of a start Modal did not answer.
+- **Ctrl-C** while Modal has the workstation stops it in the same way. Before that it passes on as it did.
+- **A workstation that ends while it waits,** as when `bcloud down` or `stop_workstation` stops it, makes `Sandbox.create` raise Modal's `ConflictError`; `up` says that the workstation ended before Modal had a machine for it, with Modal's words.
+- **What tells of the wait.** `up` takes `without_a_machine`. Left out, it is `ToldOfTheWait`, which writes to stderr: a first line when the wait is 10 seconds old (`FIRST_WORD_SECONDS`), one every 30 seconds (`NEXT_WORD_SECONDS`), one when the machine is there, and nothing for a wait under 10 seconds. The tools pass their own, `note_the_wait`, which keeps the seconds for the answer `starting`.
+- **The tools.** `still_starting` puts `waiting_for_a_machine` into the answer, and the sentence of the first line into `next`. `stop` during a wait calls `down` at once, where it otherwise waits for the start: while a start waits, Modal has the sandbox under its name, so `down` finds it.
+- **Why 10 minutes** is in [the README](README.md#workstation-on-modal), with the waits seen on 28 Nov 2026. It is the value of `DEFAULT_START_MINUTES`, which a chunk of a job gets for its worker, and a test holds the two equal. A job has an option and a variable for it; a workstation has neither, since no start has needed more.
+- **Why the wait is not read off `Sandbox.create` alone.** A start whose image builds would count as waiting for a machine. And a workstation of the same name that another call started in that time would be found under the name and stopped at the limit, though it runs. With the image built first, a sandbox found under the name while `Sandbox.create` has not returned is the one this call asked for: Modal refuses a second sandbox of a name at once.
+- **Not changed.** An `up` that finds a workstation another `up` started, while that one still waits for its machine: `wait_until_ready` of the client waits for the machine without a limit and then for the window, so that `up` cannot tell the two apart. It gives the workstation 3 minutes and then says that Modal did not answer.
+- **In the tests** Modal is a stand-in whose `create` puts the sandbox under its name and returns when the workspace has a machine, or raises `Sandbox was cancelled by user` when the sandbox was stopped.
+- Not shown on Modal: a wait that is told, the end at the limit, Ctrl-C. A wait cannot be ordered from Modal. The test marked `modal` holds the answer of `Sandbox.create` back, so that a start with a limit of 3 seconds finds its sandbox under the name, stops it and leaves nothing.
+
 ## Storage
 
 Snapshots, frames and videos are objects in a storage, each under a key such as `jobs/<job id>/frames/frame_0001.png`. `Storage` in `blendercloud.core.storage` is the interface; snapshots, workers and backends reach their files through it only.

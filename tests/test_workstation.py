@@ -2919,6 +2919,37 @@ def test_workstation_on_modal_shows_its_viewer_to_who_has_the_link_until_it_is_s
 
 
 @pytest.mark.modal
+def test_start_on_modal_that_gets_no_machine_in_time_is_stopped_and_leaves_nothing(
+    test_app: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ask_modal = modal.Sandbox.create
+    made: list[modal.Sandbox] = []
+    start_is_over = threading.Event()
+
+    def answered_late(*command: str, **options: Any) -> modal.Sandbox:
+        made.append(ask_modal(*command, **options))
+        start_is_over.wait(120)
+        return made[0]
+
+    monkeypatch.setattr(modal.Sandbox, "create", answered_late)
+    monkeypatch.setattr(workstation, "MACHINE_MINUTES", 3 / 60)
+
+    try:
+        with pytest.raises(WorkstationError) as failure:
+            up("bert", test_app, **SMALL)
+    finally:
+        start_is_over.set()
+
+    assert str(failure.value) == (
+        "Workstation bert never started: Modal had no machine for it within 0.05 "
+        "minutes, so the start was stopped. Nothing runs and nothing costs. Try "
+        "again later."
+    )
+    assert workstation.running(test_app, "bert") is None
+    assert all(sandbox.poll() is not None for sandbox in made)
+
+
+@pytest.mark.modal
 def test_workstation_on_modal_that_nobody_can_name_any_more_ends_on_its_own(
     test_app: str, machine_name_file: Path
 ) -> None:

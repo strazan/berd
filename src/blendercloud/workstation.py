@@ -423,6 +423,15 @@ class ToldOfTheWait:
             self.next_word = (seconds // NEXT_WORD_SECONDS + 1) * NEXT_WORD_SECONDS
 
 
+def never_started(name: str, gpu: str | None) -> WorkstationError:
+    return WorkstationError(
+        f"Workstation {name} never started: Modal had no {machine_with(gpu)} for it "
+        f"within {MACHINE_MINUTES:g} minutes, so the start was stopped. Nothing runs "
+        "and nothing costs. Try again later"
+        f"{', or start it without a GPU' if gpu else ''}."
+    )
+
+
 def looked_for(app_name: str, name: str) -> modal.Sandbox | None:
     with contextlib.suppress(TookTooLongError, modal.exception.Error):
         return within(MACHINE_CHECK_SECONDS, partial(running, app_name, name))
@@ -490,12 +499,7 @@ def given_a_machine(
                         f"{commands}",
                     )
                 start_given_up(name, waiting)
-                raise WorkstationError(
-                    f"Workstation {name} never started: Modal had no "
-                    f"{machine_with(gpu)} for it within {MACHINE_MINUTES:g} minutes, "
-                    "so the start was stopped. Nothing runs and nothing costs. Try "
-                    f"again later{', or start it without a GPU' if gpu else ''}."
-                )
+                raise never_started(name, gpu)
             if waiting is not None:
                 without_a_machine(waited)
     except KeyboardInterrupt:
@@ -845,7 +849,9 @@ def add_commands(commands: Any, open_scene: OpenScene) -> None:
             "with Blender on a virtual display. Prints two links that open "
             "Blender's window in a browser tab: viewer, which also takes the mouse "
             "and the keyboard, and watch, which only shows. A workstation that is "
-            "already running is not started again; its links are printed anew. It "
+            "already running is not started again; its links are printed anew. "
+            "While Modal has no machine for it, the start waits and says so on "
+            f"stderr, and gives up after {MACHINE_MINUTES:g} minutes. It "
             f"ends when nothing has been connected to it for {idle_minutes} "
             f"minutes, {lifetime_hours} hours after its start at the latest, when "
             "Blender quits, and with bcloud down. It costs while it runs: about "
