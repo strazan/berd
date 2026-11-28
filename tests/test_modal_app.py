@@ -1410,8 +1410,9 @@ def test_estimate_counts_the_slow_start_once_for_a_worker_and_then_what_a_later_
 
     frames_left, later_chunks, later_start = 48 - 2 * 3, 6 - 2, 2.0
     held = outside_chunks(2, worker_second(None))
+    job_process = at_first.seconds * JOB_SECOND
     assert at_first.cost == pytest.approx(
-        held + frames_left * 0.5 * worker_second(None), abs=0.0005
+        held + frames_left * 0.5 * worker_second(None) + job_process, abs=0.0005
     )
     assert with_the_later_start.cost == pytest.approx(
         at_first.cost + later_chunks * later_start * worker_second(None), abs=0.0001
