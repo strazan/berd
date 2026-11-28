@@ -326,9 +326,9 @@ def rendered_chunk(
         tell(START_WRITTEN)
         looks: list[float] = []
 
-        def on_frame(frame: int) -> None:
+        def on_frame(frame: int, rendered_at: float) -> None:
             stored.append(frame)
-            stored_after.append(clock() - began)
+            stored_after.append(rendered_at - began)
             if frame_times and len(stored_after) == TEST_FRAMES:
                 keep_frame_times(here, job_id, chunk, stored_after)
 
@@ -357,6 +357,7 @@ def rendered_chunk(
             on_clock=look_for_the_end,
             every=every,
             gpu_backend=gpu_backend,
+            clock=clock,
         )
         if kernels:
             kernels.keep()
