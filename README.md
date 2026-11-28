@@ -118,7 +118,7 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
    - The steps in detail: [Workstation on Modal](#workstation-on-modal), [Rendering a scene](#rendering-a-scene) and [As MCP tools](#as-mcp-tools).
 
 6. **What it costs.**
-   - A workstation costs about $0.38 an hour while it runs. It ends by itself when nothing has used it for 10 minutes, and 8 hours after its start at the latest.
+   - A workstation costs $0.38 an hour at rest and $2.65 with every core busy; [with a GPU](#a-workstation-with-a-gpu) about $3.16 and $3.91. It ends by itself when nothing has used it for 10 minutes, and 8 hours after its start at the latest.
    - A job is stopped when it has cost $1, unless [its limit](DEVELOPMENT.md#limits-of-a-job) is set to another amount. A worker with a GPU counts at about three times a worker without one for each second, $0.0009 against $0.0003, and renders a frame of Cycles or EEVEE far faster.
    - The limit is a ceiling, so it counts what it cannot see as the most that was measured: each worker holds 15 seconds of it for the time Modal bills its container outside its chunks, and 30 where the job cannot stop the container itself. That is $0.005 for a worker and $0.014 for one with a GPU, so the four workers of a job hold $0.02 of the limit, or $0.055 with the GPU. A limit below that is refused before a worker starts.
    - The deployed app costs about a cent a day when nothing renders.
@@ -562,6 +562,7 @@ bcloud down
   "storage": "modal://scenes",
   "gpu": null,
   "dollars_per_hour": 0.38,
+  "dollars_per_hour_every_core_busy": 2.65,
   "drawn_by": {"type": "CPU", "name": "llvmpipe (LLVM <version>, 256 bits)"},
   "renders_on": [{"type": "CPU", "name": "<name of the processor>"}],
   "note": null,
@@ -588,11 +589,16 @@ bcloud down
   - **When the file is lost,** the next command makes a new name, and the workstation of the old name can no longer be stopped without `--name`. It still ends by itself when nothing has been connected to it for 10 minutes, as every workstation does. `bcloud up` prints the name, and the Modal dashboard lists the sandboxes of the app `blendercloud-workstations` by name.
 - **Starting twice leaves one.** `bcloud up` for a name that is running starts nothing: it prints the links of the running workstation again, with the same passwords and a new token. Modal takes each name once, so of two `bcloud up` at the same moment one starts the sandbox and the other finds it.
 - **It ends on its own.** A workstation ends when nothing has been connected to it for 10 minutes, 8 hours after its start at the latest (`ends_at`), when Blender quits, and with `bcloud down`. Connected means a browser tab that shows it, or a command that runs in it. A tab left open keeps it running until `ends_at`, unless the workstation has [a GPU](#a-workstation-with-a-gpu): that one also ends when nobody has used it for 10 minutes.
-- **It costs while it runs,** and nothing after it has ended. `dollars_per_hour` in what `bcloud up` prints says how much, and `stop` is the command that ends it. The app `blendercloud-workstations`, which holds the sandboxes, stays in the workspace and costs nothing.
-  - The figure is Modal's price for a sandbox of that size: $0.1419 for a core and $0.024 for a GiB of memory, each for an hour. A workstation has 2 cores and 4 GiB, which makes 2 × 0.1419 + 4 × 0.024 = $0.38 an hour without a GPU. [With a GPU](#a-workstation-with-a-gpu) the card comes on top; that section also says what Modal billed for one, which was less than the figure.
-  - The two rates are in `blendercloud.backends.modal_prices`, as `modal billing rates` gave them on 27 November 2026 (`cpu_hour_cost_sandbox` and `mem_gib_hour_cost_sandbox`). A sandbox costs three times what a function costs for the same core. When Modal changes its rates, the two numbers there are the ones to change.
-  - The size is the one the workstation was made with: the start command writes it into the session file of the sandbox, and `bcloud up` works the figure out from there, also for a workstation that was started earlier. A workstation from before this, which does not say its size, gets `null`.
-  - It leaves out what leaves the workstation over the network (the viewer's picture): Modal bills that per GiB.
+- **It costs while it runs,** and nothing after it has ended. `stop` in what `bcloud up` prints is the command that ends it. The app `blendercloud-workstations`, which holds the sandboxes, stays in the workspace and costs nothing.
+  - **Two figures say what an hour costs: $0.38 at rest and $2.65 with every core busy.** `dollars_per_hour` is the price while the workstation rests. `dollars_per_hour_every_core_busy` is the price while Blender keeps every core busy, as a render on the CPU does. An hour of work costs something between the two.
+  - **Why two.** Modal bills a sandbox for what it asks for or what it uses, whichever is more. A workstation asks for 2 cores and 4 GiB, and Modal lets it take 16 cores more: Blender counts 18.
+  - **No limit is set on the cores.** With a limit of 4 a `look` in mode `render` took three to four times as long, and a second `look` of the viewport nearly three times.
+  - **How they are worked out.** Modal's price for a sandbox is $0.1419 for a core and $0.024 for a GiB of memory, each for an hour. At rest that is 2 × 0.1419 + 4 × 0.024 = $0.38, and with every core busy 18 × 0.1419 + 4 × 0.024 = $2.65. [With a GPU](#a-workstation-with-a-gpu) the card comes on top, and the cores and the memory cost a third.
+  - **Measured on Modal on 28 November 2026,** with sandboxes that each asked for 2 cores and 2 GiB. One that kept 18 processes busy was billed for 17.5 cores. One that did nothing was billed for 2. Each was billed for its 2 GiB. A workstation was billed $0.76 an hour while looks ran on it.
+  - **Memory above the 4 GiB costs too,** $0.024 for a GiB and hour by Modal's pages. Neither figure counts it, and it was not measured.
+  - The rates are in `blendercloud.backends.modal_prices`, as `modal billing rates` gave them (`cpu_hour_cost_sandbox` and `mem_gib_hour_cost_sandbox` on 27 November 2026, `cpu_hour_cost` and `mem_gib_hour_cost` for a sandbox with a GPU the day after). A sandbox without a GPU costs three times what a function costs for the same core. When Modal changes its rates, the numbers there are the ones to change.
+  - The size is the one the workstation was made with: the start command writes it into the session file of the sandbox, and `bcloud up` works both figures out from there, also for a workstation that was started earlier. A workstation from before this, which does not say its size, gets `null` for both.
+  - Both leave out what leaves the workstation over the network (the viewer's picture): Modal bills that per GiB.
 - **What draws it.** `drawn_by` is what Blender draws its window with in the workstation, and so what draws a `look` of the viewport and the picture in the browser tab. `renders_on` lists what Cycles renders on there, which is what a `look` in mode `render` takes.
   - `drawn_by` has the `type` `CPU` and the name of the software when Blender draws in software, as it does in a workstation without a GPU: the display is a virtual one, drawn by Mesa's llvmpipe. With a card that draws, as in [a workstation with a GPU](#a-workstation-with-a-gpu), the `type` is `OPENGL` or `VULKAN` and the `name` is the card's.
   - Both are what Blender itself says: it asks its own `gpu.platform` and the Cycles preferences when its window has opened, the way [a job](#a-job-on-a-gpu) asks for its frames, and writes the answer into the file that marks the window as open.
@@ -616,7 +622,8 @@ bcloud down
   "workstation": "ws-3f9a1c0b",
   "state": "running",
   "gpu": "RTX-PRO-6000",
-  "dollars_per_hour": 3.41,
+  "dollars_per_hour": 3.16,
+  "dollars_per_hour_every_core_busy": 3.91,
   "drawn_by": {"type": "OPENGL", "name": "NVIDIA RTX PRO 6000 Blackwell Server Edition/PCIe/SSE2"},
   "renders_on": [{"type": "OPTIX", "name": "NVIDIA RTX PRO 6000 Blackwell Server Edition"}],
   "note": null
@@ -633,7 +640,7 @@ bcloud down
 | The live view as Blender draws it, EEVEE, frames a second | 24.0 of 24 asked, 120.0 of 120 | 8.6 |
 | The same with 2 million faces in the scene | 24.0 of 24, 119.6 of 120 | not run |
 | The live view as the browser tab shows it, pictures a second | 17 to 22 | 8.5 with EEVEE, 13.3 with Cycles |
-| An hour as Modal billed it | about $3.20 | not read |
+| An hour as Modal billed it | about $3.20 | $0.76 while looks ran, for another one that afternoon |
 | The end by itself after the last use, with a viewer open | 616 to 617 s | no such rule |
 
 - **What the card does.**
@@ -646,10 +653,11 @@ bcloud down
 - **The answer says whether it does.** `gpu` is the GPU the workstation was started with, `null` without one. `drawn_by` and `renders_on` are [what Blender itself says](#workstation-on-modal).
   - **A new workstation whose card is left idle is stopped at once.** When Blender draws in software or Cycles finds no OptiX device, `bcloud up --gpu` stops what it started and says so on one line: `bcloud up: The workstation has a GPU, RTX-PRO-6000, and Blender draws its window in software, with llvmpipe (LLVM <version>, 256 bits): it pays for a card that does not do that work. The workstation was stopped, so it costs no more. Its output is at <address of the sandbox on Modal>.`
   - **For a workstation that already runs**, the first sentence of that line is the `note` of the answer, and nothing is stopped: there may be a scene open in it.
-- **What it costs: about $3.20 an hour as billed, where `dollars_per_hour` says 3.41.**
-  - **Billed:** $1.67 to $1.70 for the 31 minutes of that workstation, which is $3.19 to $3.24 an hour. The card was $3.03 an hour of it, at $0.000842 a second: Modal's price for an RTX PRO 6000, the one the figure counts and the one the cost limit of a job counts. The cores, the memory and the network were $0.16 to $0.21 an hour.
-  - **`dollars_per_hour` is the most it costs within 2 cores and 4 GiB:** the card and the $0.38 of a sandbox of that size. Modal bills the cores and the memory of a sandbox by what it uses, not by its size: over the two workstations of that day that was 1.2 cores and 1.5 GiB on average, about half of the $0.38.
-  - **It can use more than its size.** Blender took 5.5 to 6.3 cores while it played at 120 frames a second, where the workstation asks for 2. What an hour of such use is billed was not read.
+- **What it costs: about $3.16 an hour at rest and about $3.91 with every core busy.** `dollars_per_hour` and `dollars_per_hour_every_core_busy` say so. Both rest on one bill, and the second is not measured.
+  - **Billed:** $1.67 to $1.70 for the 31 minutes of that workstation, which is $3.19 to $3.24 an hour. The card was $3.03 an hour of it, at $0.000842 a second: Modal's price for an RTX PRO 6000, the one the figures count and the one the cost limit of a job counts. The cores, the memory and the network were $0.16 to $0.21 an hour.
+  - **The cores and the memory of a sandbox with a GPU cost a third of what they cost without one:** $0.0473 for a core and $0.008 for a GiB, each for an hour, which are Modal's rates for a function. That is read from this one bill. 4 GiB at $0.008 for the workstation with the card, and 4 GiB at $0.024 for the one without that ran before it, come to $0.0209, and Modal billed $0.0209 for memory. Modal's pages give a reason: a sandbox with a GPU can be preempted, and only what cannot be preempted costs three times.
+  - **At rest, worked out from that:** 3.03 + 2 × 0.0473 + 4 × 0.008 = $3.16. The bill is higher because Blender took more than its 2 cores for some minutes: 5.5 to 6.3 while it played at 120 frames a second.
+  - **With every core busy, worked out and not measured:** 3.03 + 18 × 0.0473 + 4 × 0.008 = $3.91. No workstation with a GPU has kept its cores busy for long, so no bill shows it. The figure takes the cores above the 2 to cost what the first 2 cost.
   - The pictures sent to the viewer were 0.17 GiB, about a cent an hour.
 - **It ends when nobody uses it.** It ends as every workstation does: 10 minutes after the last connection, 8 hours after its start, when Blender quits, with `bcloud down`. One rule is added, because a tab left open would keep a card running for 8 hours, about $26 at the price billed:
   - **It ends when nobody has used it for 10 minutes, also while a viewer is open.** `idle_minutes` is that time. On Modal it ended by itself 616 to 617 seconds after the last input, with a viewer tab and a watch tab open, and wrote `Nobody has used this workstation for 600 seconds: it ends.`
@@ -732,9 +740,9 @@ A machine with no display has no Blender to open: a cloud machine an agent works
 | `start_workstation` | What `bcloud up` does, for the workstation of this machine: starts it, or finds it when it runs. With `scene`, what `bcloud up --scene` does, and with `project` beside it, what `--project` does. With `gpu`, what `bcloud up --gpu` does: [a workstation with a GPU](#a-workstation-with-a-gpu). From then on `look`, `run_python` and `save_snapshot` of this server use that workstation |
 | `stop_workstation` | What `bcloud down` does for it. The three tools then use the Blender on the machine again |
 
-- **Nothing else starts a workstation.** No tool starts one on the side, and a server that finds no Blender only says so. The definition of the tool says what an hour costs, with and without a GPU, and so does its answer.
+- **Nothing else starts a workstation.** No tool starts one on the side, and a server that finds no Blender only says so. The definition of the tool says what an hour costs at rest and with every core busy, with and without a GPU, and so does its answer.
 - **A GPU only when the user asked for one.** The definition of the tool and [the render-flow skill](agent/README.md#render-flow) tell an agent to set `gpu` only when the user asked for a GPU or for a fast or live preview, and never by itself.
-- **The answer** is the one of `bcloud up`, with `dollars_per_hour`, and `stop` naming both ways to end it: the tool `stop_workstation`, or `bcloud down --name <name>` in a shell.
+- **The answer** is the one of `bcloud up`, with `dollars_per_hour` and `dollars_per_hour_every_core_busy`, and `stop` naming both ways to end it: the tool `stop_workstation`, or `bcloud down --name <name>` in a shell.
 - **A start that takes long answers anyway.** A client gives up on a tool call after about a minute, and the first start in a workspace builds an image, which can take longer. The start runs in the background of the server; a call waits 45 seconds for it and then answers `"state": "starting"`, with the cost and the way to stop. The next call joins the same start. A `stop_workstation` during a start waits for it in the same way and then stops what started, so a start cannot be lost track of.
 - **How the server knows its workstation.** In memory, from the call. No file of a client changes, and `bcloud setup` registers the same server for every machine. After a client has started the server again, the tools find the workstation of this machine by themselves while it runs and no Blender listens on the machine: see [Which Blender a tool or a command takes](#which-blender-a-tool-or-a-command-takes). `start_workstation` is needed again only when it has ended.
 - **Which workstation.** The one `--workstation` or `BLENDERCLOUD_WORKSTATION` names, else the one of this machine, as for `bcloud up`. A server that was started with `--workstation` keeps that workstation after a stop.

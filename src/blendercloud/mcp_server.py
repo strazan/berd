@@ -73,15 +73,15 @@ CANCEL_JOB_DESCRIPTION = (
 )
 START_WORKSTATION_DESCRIPTION = (
     "Starts a Blender on Modal for a machine with none, or finds the one it "
-    "started. look, run_python and save_snapshot then use it. About "
-    f"${workstation_tools.dollars_an_hour():.2f} an hour, "
-    f"${workstation_tools.dollars_an_hour(gpu=True):.2f} with gpu, until "
-    f"stop_workstation; ends after {workstation_tools.idle_minutes()} idle "
-    "minutes.\n"
-    "scene: a .blend file on this machine to open in it.\n"
-    "project: its folder; files the scene uses there are sent too.\n"
+    "started. look, run_python and save_snapshot then use it. "
+    f"{workstation_tools.dollars_an_hour_from_rest_to_every_core_busy()} an hour, "
+    f"{workstation_tools.dollars_an_hour_from_rest_to_every_core_busy(gpu=True)} "
+    "with gpu, until stop_workstation; ends after "
+    f"{workstation_tools.idle_minutes()} idle minutes.\n"
+    "scene: a .blend file on this machine to open.\n"
+    "project: its folder; the scene's files there are sent too.\n"
     "gpu: a GPU draws its looks. Only when the user asked for one.\n"
-    'While "starting", call again.'
+    "While starting, call again."
 )
 STOP_WORKSTATION_DESCRIPTION = (
     "Stops that workstation, so it costs no more. What is open in it is lost: "

@@ -650,7 +650,10 @@ A worker that cannot start cannot say so: Modal refuses a cut-off container the 
   - A reading that fails counts as unused, so a workstation that cannot tell ends.
   - Run for real with an idle time of 24 seconds: the mouse, calls through `in_workstation` and files that arrived each kept it running for 64 seconds; with nothing it ended after 32 seconds, with status 143 and the line "Nobody has used this workstation for 24 seconds: it ends."
 - **`up`** reads `gpu` from the session file of the sandbox. `card_left_idle` makes the sentence for a workstation with a GPU whose window is drawn in software or whose Cycles lists no OptiX device. For a workstation this call started it is the error, after a stop; for one that ran already it is the `note`.
-- **The price** is `sandbox_hour(cpu, memory, gpu)`: the sandbox rates and `gpu_second(gpu)` for an hour.
+- **The price** is two figures of `modal_prices`, because Modal bills a sandbox for what it asks for or what it uses, whichever is more:
+  - `sandbox_hour(cpu, memory, gpu)` is an hour at rest: the cores and the memory the sandbox asks for, and `gpu_second(gpu)` for an hour. Without a GPU the cores and the memory count at the sandbox rates, with one at a third of them (`GPU_SANDBOX_CPU_CORE_HOUR`, `GPU_SANDBOX_MEMORY_GIB_HOUR`).
+  - `sandbox_hour_every_core_busy` is the same hour with `CORES_ABOVE_THE_REQUEST` more cores: the 16 that Modal lets a container take above what it asks for.
+  - No limit is set on the cores. With `cpu=(2, 4)` a render look of a workstation without a GPU took three to four times as long.
 - **The tests give Modal no GPU and start no card.** Modal is a stand-in, and so are `vglrun` and `xprintidle`; the start command itself runs for real, with Xvfb.
 
 **What a workstation with a GPU on Modal showed.** One, on 28 November 2026, from `bcloud up --gpu` to its own end 31 minutes later; the figures for its user are in [the README](README.md#a-workstation-with-a-gpu):
@@ -665,7 +668,7 @@ A worker that cannot start cannot say so: Modal refuses a cut-off container the 
 | Does the second Blender of a render look work with VirtualGL preloaded on NVIDIA's EGL | Yes. The state file under `blendercloud/gpu-warm-up` said `ready` after 8.14 s, and the next render look rendered on OptiX |
 | The frames a second of the live view | Blender drew 24 of 24 and 120 of 120, also with 2 million faces; the browser tab showed 17 to 22 pictures a second. The card was 18 to 36% busy at 120, so the way to the browser sets the pace: x11vnc with the browser. Blender took 5.5 to 6.3 cores while it played at 120, of the 18 the sandbox sees; x11vnc 0.2 to 0.3 and Xvfb 0.3 to 0.4 |
 | Does it end by itself | Yes: 616 to 617 s after the last input, with a viewer tab and a watch tab open, status 143. Calls alone kept it running, and so did the mouse in the viewer alone; input in the watch tab did not |
-| What an hour costs | About $3.20 billed, against 3.41 in the answer. The card is billed at the $0.000842 a second the code counts. The cores and the memory are billed by use, not by the size the sandbox asks for, so `sandbox_hour` is the most a workstation costs while it stays within its size |
+| What an hour costs | About $3.20 billed. The card is billed at the $0.000842 a second the code counts. The cores and the memory of a sandbox with a GPU are billed at a third of the sandbox rates: the memory row of that bill is 4 GiB at $0.008 an hour. From that an hour is $3.16 at rest and $3.91 with every core busy; no bill shows the second |
 | The four tests marked `modal` of the workstation, which pass no GPU | All four passed |
 
 Not shown: whether Modal ends a sandbox with a GPU on its own. It did not in those 31 minutes, and longer was not tried.

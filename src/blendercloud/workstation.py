@@ -25,7 +25,10 @@ from blendercloud.backends.modal_app import (
     with_the_package,
 )
 from blendercloud.backends.modal_backend import JOB_GPU
-from blendercloud.backends.modal_prices import sandbox_hour
+from blendercloud.backends.modal_prices import (
+    sandbox_hour,
+    sandbox_hour_every_core_busy,
+)
 from blendercloud.backends.modal_rate_limit import trying_again_when_made_too_fast
 from blendercloud.blender_executable import DATA_HOME_VARIABLE, data_folder
 from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
@@ -449,6 +452,7 @@ def up(
         "storage": session["volume"] and MODAL_VOLUME + session["volume"],
         "gpu": given,
         "dollars_per_hour": dollars_per_hour(session),
+        "dollars_per_hour_every_core_busy": dollars_per_hour_every_core_busy(session),
         "drawn_by": window.get("drawn_by"),
         "renders_on": window.get("renders_on"),
         "note": idle_card,
@@ -479,16 +483,27 @@ def card_left_idle(gpu: str | None, window: dict[str, Any]) -> str | None:
     )
 
 
-def gpu_dollars_per_hour() -> float:
-    return sandbox_hour(CPU_CORES, MEMORY_MIB, GPU)
+HourOfASandbox = Callable[[float, int, str | None], float]
+
+
+def dollars_of(session: dict[str, Any], hour: HourOfASandbox) -> float | None:
+    if "cpu" not in session or "memory_mib" not in session:
+        return None
+    return round(hour(session["cpu"], session["memory_mib"], session.get("gpu")), 2)
 
 
 def dollars_per_hour(session: dict[str, Any]) -> float | None:
-    if "cpu" not in session or "memory_mib" not in session:
-        return None
-    return round(
-        sandbox_hour(session["cpu"], session["memory_mib"], session.get("gpu")), 2
-    )
+    return dollars_of(session, sandbox_hour)
+
+
+def dollars_per_hour_every_core_busy(session: dict[str, Any]) -> float | None:
+    return dollars_of(session, sandbox_hour_every_core_busy)
+
+
+def an_hour_costs(gpu: str | None = None) -> str:
+    at_rest = sandbox_hour(CPU_CORES, MEMORY_MIB, gpu)
+    every_core_busy = sandbox_hour_every_core_busy(CPU_CORES, MEMORY_MIB, gpu)
+    return f"${at_rest:.2f} an hour at rest and ${every_core_busy:.2f} with every core busy"
 
 
 def down(name: str = DEFAULT_NAME, app_name: str = APP_NAME) -> dict[str, Any]:
@@ -646,7 +661,8 @@ def add_commands(commands: Any, open_scene: OpenScene) -> None:
             "already running is not started again; its links are printed anew. It "
             f"ends when nothing has been connected to it for {idle_minutes} "
             f"minutes, {lifetime_hours} hours after its start at the latest, when "
-            "Blender quits, and with bcloud down. It costs while it runs."
+            "Blender quits, and with bcloud down. It costs while it runs: about "
+            f"{an_hour_costs()}."
         ),
     )
     up_command.set_defaults(run=partial(run_up, open_scene))
@@ -656,8 +672,7 @@ def add_commands(commands: Any, open_scene: OpenScene) -> None:
         help=(
             f"start the workstation with a GPU, an {GPU}, so that Blender draws "
             "its window with the card and Cycles renders with OptiX. It costs "
-            f"about ${gpu_dollars_per_hour():.2f} an hour in place of "
-            f"${sandbox_hour(CPU_CORES, MEMORY_MIB):.2f}, and it also ends when "
+            f"about {an_hour_costs(GPU)}, and it also ends when "
             f"nobody has used it for {idle_minutes} minutes although a viewer is "
             "open: used means the mouse or a key in the viewer, a look, Python "
             "or a snapshot through bcloud, or files of a scene that arrive "

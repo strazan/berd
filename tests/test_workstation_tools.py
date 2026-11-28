@@ -66,7 +66,8 @@ class Modal:
             "viewer": "https://viewer",
             "watch": "https://watch",
             "gpu": self.given[name],
-            "dollars_per_hour": 3.41 if self.given[name] else 0.38,
+            "dollars_per_hour": 3.16 if self.given[name] else 0.38,
+            "dollars_per_hour_every_core_busy": 3.91 if self.given[name] else 2.65,
             "stop": f"bcloud down --name {name}",
         }
 
@@ -133,6 +134,7 @@ def test_start_starts_the_workstation_of_this_machine_and_the_tools_then_use_it(
         "watch": "https://watch",
         "gpu": None,
         "dollars_per_hour": 0.38,
+        "dollars_per_hour_every_core_busy": 2.65,
         "stop": f"the tool stop_workstation, or `bcloud down --name {name}` in a shell",
     }
     assert modal_here.scenes == []
@@ -146,8 +148,9 @@ def test_start_with_a_gpu_starts_the_workstation_with_the_gpu_and_tells_its_pric
     found = workstation_tools.start()
 
     assert modal_here.gpus == ["RTX-PRO-6000", None]
-    assert (started["gpu"], started["dollars_per_hour"]) == ("RTX-PRO-6000", 3.41)
-    assert (found["gpu"], found["dollars_per_hour"]) == ("RTX-PRO-6000", 3.41)
+    for answer in (started, found):
+        assert (answer["gpu"], answer["dollars_per_hour"]) == ("RTX-PRO-6000", 3.16)
+        assert answer["dollars_per_hour_every_core_busy"] == 3.91
     assert workstation_tools.UNDER_WAY.with_a_gpu == set()
 
 
@@ -188,7 +191,8 @@ def test_start_with_a_gpu_that_takes_long_says_the_gpu_and_what_it_costs(
 
     for answer in (starting, stopping):
         assert answer["state"] == "starting"
-        assert (answer["gpu"], answer["dollars_per_hour"]) == ("RTX-PRO-6000", 3.41)
+        assert (answer["gpu"], answer["dollars_per_hour"]) == ("RTX-PRO-6000", 3.16)
+        assert answer["dollars_per_hour_every_core_busy"] == 3.91
 
 
 def test_tool_of_the_server_starts_a_workstation_with_a_gpu_only_when_asked(
@@ -325,6 +329,7 @@ def test_start_that_takes_long_answers_in_time_that_it_is_starting_and_what_it_c
         "state": "starting",
         "gpu": None,
         "dollars_per_hour": 0.38,
+        "dollars_per_hour_every_core_busy": 2.65,
         "stop": f"the tool stop_workstation, or `bcloud down --name {name}` in a shell",
         "next": "Call start_workstation again: the start is still under way.",
     }
@@ -601,10 +606,12 @@ def test_tool_whose_workstation_has_ended_says_that_its_scene_is_gone(
 
 def test_what_the_tools_say_an_hour_costs_is_the_price_of_the_size_they_start() -> None:
     assert workstation_tools.dollars_an_hour() == 0.38
-    assert workstation_tools.dollars_an_hour(gpu=True) == 3.41
+    assert workstation_tools.dollars_an_hour_every_core_busy() == 2.65
+    assert workstation_tools.dollars_an_hour(gpu=True) == 3.16
+    assert workstation_tools.dollars_an_hour_every_core_busy(gpu=True) == 3.91
     assert (workstation.CPU_CORES, workstation.MEMORY_MIB) == (2, 4096)
     assert (
-        "About $0.38 an hour, $3.41 with gpu, until stop_workstation"
+        "$0.38 to $2.65 an hour, $3.16 to $3.91 with gpu, until stop_workstation"
         in mcp_server.START_WORKSTATION_DESCRIPTION
     )
     assert "ends after 10 idle minutes" in mcp_server.START_WORKSTATION_DESCRIPTION

@@ -24,6 +24,10 @@ NARROW_REGION_TIMES = 1.75
 SANDBOX_RATES_READ_WITH = "modal billing rates"
 SANDBOX_CPU_CORE_HOUR = 0.1419
 SANDBOX_MEMORY_GIB_HOUR = 0.024
+GPU_SANDBOX_CPU_CORE_HOUR = 0.0473
+GPU_SANDBOX_MEMORY_GIB_HOUR = 0.008
+CORE_LIMIT_READ_FROM = "https://modal.com/docs/guide/resources"
+CORES_ABOVE_THE_REQUEST = 16
 MIB_IN_A_GIB = 1024
 SECONDS_IN_AN_HOUR = 3600
 
@@ -44,11 +48,24 @@ def gpu_second(gpu: str | None) -> float:
 
 
 def sandbox_hour(cpu_cores: float, memory_mib: int, gpu: str | None = None) -> float:
+    """What Modal bills for an hour of a sandbox that uses no more than it asks for."""
+    core_hour, gib_hour = (
+        (GPU_SANDBOX_CPU_CORE_HOUR, GPU_SANDBOX_MEMORY_GIB_HOUR)
+        if gpu
+        else (SANDBOX_CPU_CORE_HOUR, SANDBOX_MEMORY_GIB_HOUR)
+    )
     return (
-        cpu_cores * SANDBOX_CPU_CORE_HOUR
-        + memory_mib / MIB_IN_A_GIB * SANDBOX_MEMORY_GIB_HOUR
+        cpu_cores * core_hour
+        + memory_mib / MIB_IN_A_GIB * gib_hour
         + gpu_second(gpu) * SECONDS_IN_AN_HOUR
     )
+
+
+def sandbox_hour_every_core_busy(
+    cpu_cores: float, memory_mib: int, gpu: str | None = None
+) -> float:
+    """The same hour with every core busy that Modal lets a sandbox take."""
+    return sandbox_hour(cpu_cores + CORES_ABOVE_THE_REQUEST, memory_mib, gpu)
 
 
 def times_for_regions(regions: Sequence[str]) -> float:
