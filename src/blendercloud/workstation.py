@@ -49,7 +49,12 @@ NAME_HEX_BYTES = 4
 MAX_NAME_LENGTH = 63
 NAME = re.compile(rf"(?=.{{1,{MAX_NAME_LENGTH}}}\Z){SEGMENT}")
 SNAPSHOT_TOOLS = ("blender-asset-tracer",)
-VIEWER_PACKAGES = ("novnc", "websockify", "x11vnc", "xvfb")
+VIEWER_PACKAGES = (
+    "novnc",
+    "tigervnc-standalone-server",
+    "tigervnc-tools",
+    "websockify",
+)
 VIEWER_FILES = "/usr/share/novnc"
 GPU = JOB_GPU
 GPU_PACKAGES = ("libglu1-mesa", "libxtst6", "libxv1", "xprintidle")
@@ -63,7 +68,9 @@ UNUSED_CHECK_SECONDS = 15
 DRAWN_BY_THE_CPU = "CPU"
 OPTIX = "OPTIX"
 VIEWER_PAGE = "vnc.html"
-SCREEN = "1920x1080x24"
+SCREEN_SIZE = "1920x1080"
+SCREEN_DEPTH = 24
+PICTURES_A_SECOND = 30
 PASSWORD_LENGTH = 8
 CPU_CORES = 2.0
 MEMORY_MIB = 4096
@@ -145,7 +152,6 @@ def session_lines(
     memory: int,
     gpu: str | None,
 ) -> list[str]:
-    passwords = shlex.quote(machine.passwords_file)
     ends_at = f"$(( $(date +%s) + {int(lifetime.total_seconds())} ))"
     session = (
         '{"control": "%s", "watch": "%s", "ends_at": %d, "idle_seconds": %d, '
@@ -160,7 +166,6 @@ def session_lines(
         f"| head -c {PASSWORD_LENGTH}; }}",
         "control=$(password)",
         "watch=$(password)",
-        f'printf \'%s\\n__BEGIN_VIEWONLY__\\n%s\\n\' "$control" "$watch" > {passwords}',
         f'printf \'{session}\' "$control" "$watch" "{ends_at}" '
         f"{int(idle.total_seconds())} > {shlex.quote(machine.session_file)}",
     ]
@@ -170,10 +175,16 @@ def screen_lines(machine: Machine) -> list[str]:
     display = f":{machine.display}"
     passwords = shlex.quote(machine.passwords_file)
     return [
-        f"Xvfb {display} -screen 0 {SCREEN} -nolisten tcp &",
-        f"until [ -e /tmp/.X11-unix/X{machine.display} ]; do sleep 0.1; done",
-        f"x11vnc -display {display} -rfbport {machine.screen_port} -localhost "
-        f"-forever -shared -passwdfile {passwords} -quiet -bg",
+        f'printf \'%s\\n%s\\n\' "$control" "$watch" | tigervncpasswd -f > {passwords}',
+        f"Xtigervnc {display} -geometry {SCREEN_SIZE} -depth {SCREEN_DEPTH} "
+        f"-rfbport {machine.screen_port} -localhost -SecurityTypes VncAuth "
+        f"-PasswordFile {passwords} -AlwaysShared "
+        f"-FrameRate {PICTURES_A_SECOND} -nolisten tcp &",
+        "screen=$!",
+        f"until [ -e /tmp/.X11-unix/X{machine.display} ]; do",
+        '  if ! kill -0 "$screen" 2> /dev/null; then wait "$screen" || exit; exit 1; fi',
+        "  sleep 0.1",
+        "done",
         f"websockify --web {VIEWER_FILES} {machine.viewer_port} "
         f"localhost:{machine.screen_port} > /dev/null 2>&1 &",
         f"export DISPLAY={display} {PORT_VARIABLE}={machine.blender_port}",

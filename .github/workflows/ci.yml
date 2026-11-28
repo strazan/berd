@@ -52,6 +52,12 @@ jobs:
             libegl1 libgl1 libgl1-mesa-dri libice6 libsm6 libx11-6 libxext6 libxfixes3 libxi6 libxkbcommon0 libxrender1 \
             libnss-wrapper openssh-server \
             xvfb
+      - name: Install the screen of a workstation, which the tests of its start command run for real
+        run: |
+          sudo apt-get install --yes --no-install-recommends \
+            tigervnc-standalone-server tigervnc-tools xprintidle \
+            libglu1-mesa libxtst6 libxv1
+          uv run python -c "from blendercloud.workstation import fetch_virtualgl; print(fetch_virtualgl())" | sudo sh
       - name: Install Azurite, the storage emulator the Azure Blob storage tests start
         run: |
           node --version

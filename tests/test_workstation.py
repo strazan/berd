@@ -7,6 +7,7 @@ import shutil
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import threading
@@ -25,6 +26,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import modal
 import pytest
+from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
+from cryptography.hazmat.primitives.ciphers import Cipher, modes
 from modal.exception import (
     AlreadyExistsError,
     ConflictError,
@@ -102,6 +105,27 @@ cat "$0.milliseconds"
 STAYS = """#!/bin/sh
 printf '%s\\n' "$@" > "$0.arguments"
 exec sleep 60
+"""
+FAILS = """#!/bin/sh
+exit {status}
+"""
+SCREEN_PROGRAMS = {
+    "Xtigervnc": "tigervnc-standalone-server",
+    "tigervncpasswd": "tigervnc-tools",
+}
+ASKS_A_PASSWORD = 2
+LISTENS = "0A"
+THIS_MACHINE_ITSELF = {"0100007F", "00000000000000000000000001000000"}
+SHIFT_KEY = 0xFFE1
+LOADED_INTO_BLENDER = """
+import os
+
+with open("/proc/self/maps") as maps:
+    libraries = {line.split()[-1].rsplit("/", 1)[-1] for line in maps if ".so" in line}
+result = {
+    "virtualgl": sorted(name for name in libraries if "faker" in name),
+    "draws_on": os.environ.get("VGL_DISPLAY"),
+}
 """
 CHECK_SECONDS = 0.2
 GPU_IN_EVERY_BLENDER = (
@@ -193,6 +217,62 @@ def arguments_of(program: Path) -> list[str]:
     return Path(f"{program}.arguments").read_text().splitlines()
 
 
+class Viewer:
+    def __init__(self, port: int, password: str, alone: bool = False) -> None:
+        self.screen = socket.create_connection(("127.0.0.1", port), timeout=10)
+        self.read(12)
+        self.screen.sendall(b"RFB 003.008\n")
+        self.asked_for = list(self.read(self.read(1)[0]))
+        self.screen.sendall(bytes([ASKS_A_PASSWORD]))
+        key = bytes(
+            int(f"{byte:08b}"[::-1], 2) for byte in password.encode().ljust(8, b"\0")
+        )
+        encryptor = Cipher(TripleDES(key * 3), modes.ECB()).encryptor()
+        self.screen.sendall(encryptor.update(self.read(16)))
+        (refused,) = struct.unpack(">I", self.read(4))
+        self.let_in = not refused
+        if self.let_in:
+            self.screen.sendall(bytes([not alone]))
+            self.size = struct.unpack(">HH", self.read(4))
+            self.read(16)
+            self.read(struct.unpack(">I", self.read(4))[0])
+
+    def read(self, count: int) -> bytes:
+        data = b""
+        while len(data) < count:
+            more = self.screen.recv(count - len(data))
+            if not more:
+                raise ConnectionError("The screen closed the connection.")
+            data += more
+        return data
+
+    def moves_the_mouse(self) -> None:
+        for x in (200, 260, 320):
+            self.screen.sendall(struct.pack(">BBHH", 5, 0, x, 240))
+
+    def presses_a_key(self) -> None:
+        for pressed in (1, 0):
+            self.screen.sendall(struct.pack(">BBxxI", 4, pressed, SHIFT_KEY))
+
+    def is_shown_the_screen(self) -> bool:
+        try:
+            self.screen.sendall(struct.pack(">BBHHHH", 3, 0, 0, 0, 1, 1))
+            return self.read(1) == b"\0"
+        except OSError:
+            return False
+
+
+def listeners_on(port: int) -> set[str]:
+    addresses = set()
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        for line in Path(table).read_text().splitlines()[1:]:
+            _, local, _, state, *_ = line.split()
+            address, _, local_port = local.rpartition(":")
+            if state == LISTENS and int(local_port, 16) == port:
+                addresses.add(address)
+    return addresses
+
+
 def free_display() -> int:
     for number in sorted(DISPLAYS, key=lambda _: uuid.uuid4().int):
         taken = (Path(f"/tmp/.X11-unix/X{number}"), Path(f"/tmp/.X{number}-lock"))
@@ -224,6 +304,24 @@ class Started:
             return True
         return False
 
+    def wait_for_the_screen(self) -> None:
+        deadline = time.monotonic() + PROGRAM_SECONDS
+        while not listeners_on(self.machine.screen_port):
+            if time.monotonic() > deadline:
+                pytest.fail("The start command did not show a screen.")
+            time.sleep(0.05)
+
+    def viewer(self, password: str, alone: bool = False) -> Viewer:
+        self.wait_for_the_screen()
+        return Viewer(self.machine.screen_port, self.session[password], alone)
+
+    def display_idle_seconds(self) -> float:
+        display = {**os.environ, "DISPLAY": f":{self.machine.display}"}
+        idle = subprocess.run(
+            ["xprintidle"], env=display, check=True, capture_output=True, text=True
+        )
+        return int(idle.stdout) / 1000
+
     def wait_for_the_window(self) -> None:
         deadline = time.monotonic() + WINDOW_SECONDS
         marker = Path(self.machine.window_marker)
@@ -245,12 +343,25 @@ def free_port() -> int:
         return listener.getsockname()[1]
 
 
+def needed(programs: dict[str, str]) -> None:
+    missing = [
+        f"{program} (package {package})"
+        for program, package in programs.items()
+        if shutil.which(program) is None
+    ]
+    if missing:
+        pytest.fail(
+            f"The start command of a workstation needs {' and '.join(missing)}. "
+            'DEVELOPMENT.md says how to install it, under "The screen of a '
+            'workstation".'
+        )
+
+
 @pytest.fixture
 def start(tmp_path: Path) -> Iterator[Start]:
     if sys.platform != "linux":
         pytest.skip("The start command of a workstation runs on Linux.")
-    if shutil.which("Xvfb") is None:
-        pytest.fail("The start command of a workstation needs Xvfb. Install xvfb.")
+    needed(SCREEN_PROGRAMS)
     started: list[Started] = []
 
     def start_on_this_machine(
@@ -258,23 +369,34 @@ def start(tmp_path: Path) -> Iterator[Start]:
         screen_status: int = 0,
         volume: str | None = None,
         idle: timedelta = timedelta(minutes=7),
-        display_used: str = JUST_USED,
+        display_used: str | None = JUST_USED,
         display_status: int = 0,
         environment: dict[str, str] | None = None,
+        through_virtualgl: bool = False,
+        passwords_status: int = 0,
         **size: Any,
     ) -> Started:
         programs = tmp_path / "programs"
         programs.mkdir()
-        stand_in(programs, "x11vnc", RECORDS_ITS_ARGUMENTS, screen_status)
+        if screen_status:
+            stand_in(programs, "Xtigervnc", FAILS, screen_status)
+        if passwords_status:
+            stand_in(programs, "tigervncpasswd", FAILS, passwords_status)
         stand_in(programs, "websockify", RECORDS_ITS_ARGUMENTS)
-        stand_in(programs, "vglrun", RUNS_WHAT_FOLLOWS_ITS_OPTIONS)
-        stand_in(
-            programs,
-            "xprintidle",
-            SAYS_THE_IDLE_TIME_OF_THE_DISPLAY + "exit {status}\n",
-            display_status,
-        )
-        (programs / "xprintidle.milliseconds").write_text(display_used)
+        if through_virtualgl:
+            needed({"vglrun": "virtualgl, which is not in Debian or Ubuntu"})
+        else:
+            stand_in(programs, "vglrun", RUNS_WHAT_FOLLOWS_ITS_OPTIONS)
+        if display_used is None:
+            needed({"xprintidle": "xprintidle"})
+        else:
+            stand_in(
+                programs,
+                "xprintidle",
+                SAYS_THE_IDLE_TIME_OF_THE_DISPLAY + "exit {status}\n",
+                display_status,
+            )
+            (programs / "xprintidle.milliseconds").write_text(display_used)
         machine = Machine(
             blender=str(blender),
             package=str(PACKAGE),
@@ -382,7 +504,15 @@ def test_start_command_makes_one_password_to_control_and_another_to_watch(
         assert len(password) == 8
         assert password.isascii() and password.isalnum()
     passwords = Path(started.machine.passwords_file)
-    assert passwords.read_text() == f"{control}\n__BEGIN_VIEWONLY__\n{watch}\n"
+    of_both = subprocess.run(
+        ["tigervncpasswd", "-f"],
+        input=f"{control}\n{watch}\n".encode(),
+        check=True,
+        capture_output=True,
+    )
+    assert passwords.read_bytes() == of_both.stdout
+    assert len(of_both.stdout) == 16
+    assert control.encode() not in of_both.stdout
     for secret in (passwords, Path(started.machine.session_file)):
         assert stat.S_IMODE(secret.stat().st_mode) == 0o600
     assert stat.S_IMODE(Path(started.machine.session).stat().st_mode) == 0o700
@@ -442,19 +572,79 @@ def test_start_command_writes_the_size_the_workstation_is_made_with(
 def test_start_command_shows_the_screen_to_the_machine_itself_only_and_asks_a_password(
     start: Start, tmp_path: Path
 ) -> None:
-    started = start(stand_in(tmp_path, "blender", RECORDS_ITS_DISPLAY))
+    started = start(stand_in(tmp_path, "blender", STAYS))
 
-    assert started.process.wait(timeout=PROGRAM_SECONDS) == 0
-    screen = arguments_of(started.programs / "x11vnc")
-    display = f":{started.machine.display}"
-    assert screen[screen.index("-display") + 1] == display
-    assert screen[screen.index("-rfbport") + 1] == str(started.machine.screen_port)
-    assert screen[screen.index("-passwdfile") + 1] == started.machine.passwords_file
-    assert "-localhost" in screen
-    assert "-forever" in screen
-    assert "-shared" in screen
-    assert "-bg" in screen
-    assert not {"-nopw", "-listen", "-viewonly"} & set(screen)
+    viewer = started.viewer("control")
+
+    assert viewer.asked_for == [ASKS_A_PASSWORD]
+    listeners = listeners_on(started.machine.screen_port)
+    assert listeners
+    assert listeners <= THIS_MACHINE_ITSELF
+    assert viewer.size == (1920, 1080)
+
+
+def test_screen_takes_the_password_that_controls_and_the_one_that_watches_and_no_other(
+    start: Start, tmp_path: Path
+) -> None:
+    started = start(stand_in(tmp_path, "blender", STAYS))
+    started.wait_for_the_screen()
+    port = started.machine.screen_port
+
+    assert started.viewer("control").let_in
+    assert started.viewer("watch").let_in
+    assert not Viewer(port, "n0tAp4ss").let_in
+    assert not Viewer(port, "").let_in
+
+
+def test_screen_takes_no_new_viewer_after_five_wrong_passwords_and_keeps_who_is_there(
+    start: Start, tmp_path: Path
+) -> None:
+    started = start(stand_in(tmp_path, "blender", STAYS))
+    there = started.viewer("control")
+    port = started.machine.screen_port
+
+    for _ in range(5):
+        assert not Viewer(port, "n0tAp4ss").let_in
+
+    with pytest.raises(OSError):
+        started.viewer("control")
+    assert there.is_shown_the_screen()
+
+
+def test_screen_shows_two_viewers_at_once_also_when_the_second_asks_for_it_alone(
+    start: Start, tmp_path: Path
+) -> None:
+    started = start(stand_in(tmp_path, "blender", STAYS))
+    first = started.viewer("control")
+
+    second = started.viewer("watch", alone=True)
+
+    assert second.is_shown_the_screen()
+    assert first.is_shown_the_screen()
+
+
+def test_mouse_and_keys_are_use_of_the_display_with_the_password_that_controls_only(
+    start: Start, tmp_path: Path
+) -> None:
+    started = start(stand_in(tmp_path, "blender", STAYS), display_used=None)
+    controls, watches = started.viewer("control"), started.viewer("watch")
+    time.sleep(1.2)
+    assert started.display_idle_seconds() > 1
+
+    watches.moves_the_mouse()
+    watches.presses_a_key()
+    assert watches.is_shown_the_screen()
+    assert started.display_idle_seconds() > 1
+
+    controls.moves_the_mouse()
+    assert controls.is_shown_the_screen()
+    assert started.display_idle_seconds() < 0.5
+
+    time.sleep(1.2)
+    assert started.display_idle_seconds() > 1
+    controls.presses_a_key()
+    assert controls.is_shown_the_screen()
+    assert started.display_idle_seconds() < 0.5
 
 
 def test_start_command_serves_the_viewer_page_and_the_screen_on_the_viewer_port(
@@ -509,6 +699,18 @@ def test_start_command_fails_before_blender_when_the_screen_cannot_be_shown(
     assert started.process.wait(timeout=PROGRAM_SECONDS) == 3
     assert not Path(f"{blender}.arguments").exists()
     assert not (started.programs / "websockify.arguments").exists()
+
+
+def test_start_command_fails_when_the_passwords_of_the_screen_cannot_be_kept(
+    start: Start, tmp_path: Path
+) -> None:
+    blender = stand_in(tmp_path, "blender", RECORDS_ITS_DISPLAY)
+
+    started = start(blender, passwords_status=4)
+
+    assert started.process.wait(timeout=PROGRAM_SECONDS) == 4
+    assert not Path(f"{blender}.arguments").exists()
+    assert not listeners_on(started.machine.screen_port)
 
 
 @pytest.fixture
@@ -619,6 +821,46 @@ def test_workstation_with_a_gpu_runs_on_while_mouse_or_keys_are_used_in_its_view
 
 
 @pytest.mark.usefixtures("watched_often")
+def test_workstation_with_a_gpu_runs_on_while_who_controls_it_moves_the_mouse(
+    start: Start, tmp_path: Path
+) -> None:
+    started = start(
+        stand_in(tmp_path, "blender", STAYS),
+        gpu=GPU,
+        idle=timedelta(seconds=2),
+        display_used=None,
+    )
+    controls = started.viewer("control")
+
+    for _ in range(12):
+        controls.moves_the_mouse()
+        assert started.runs_for(0.5)
+
+    assert started.process.wait(timeout=PROGRAM_SECONDS) == ENDED_BY_THE_WATCH
+
+
+@pytest.mark.usefixtures("watched_often")
+def test_workstation_with_a_gpu_ends_though_who_only_watches_it_moves_the_mouse(
+    start: Start, tmp_path: Path
+) -> None:
+    idle = timedelta(seconds=2)
+    started = start(
+        stand_in(tmp_path, "blender", STAYS), gpu=GPU, idle=idle, display_used=None
+    )
+    watches = started.viewer("watch")
+    began = time.monotonic()
+
+    while started.runs_for(0.3) and time.monotonic() - began < 3 * idle.total_seconds():
+        watches.moves_the_mouse()
+        watches.presses_a_key()
+
+    assert started.process.poll() == ENDED_BY_THE_WATCH
+    assert started.output.read_text().splitlines()[-1] == (
+        "Nobody has used this workstation for 2 seconds: it ends."
+    )
+
+
+@pytest.mark.usefixtures("watched_often")
 def test_workstation_with_a_gpu_runs_on_while_calls_of_bcloud_mark_it_as_used(
     start: Start, tmp_path: Path
 ) -> None:
@@ -675,6 +917,20 @@ def test_workstation_with_a_gpu_ends_when_it_cannot_tell_whether_it_is_used(
     )
 
 
+def test_blender_of_a_workstation_with_a_gpu_opens_its_window_through_virtualgl(
+    start: Start, blender: Path
+) -> None:
+    started = start(blender, gpu=GPU, through_virtualgl=True)
+
+    started.wait_for_the_window()
+
+    loaded = LiveBlender(port=started.machine.blender_port).run(LOADED_INTO_BLENDER)
+    assert loaded["draws_on"] == "egl"
+    assert "libvglfaker.so" in loaded["virtualgl"]
+    assert json.loads(Path(started.machine.window_marker).read_text())["drawn_by"]
+    assert started.viewer("watch").is_shown_the_screen()
+
+
 def test_blender_of_a_workstation_with_a_gpu_takes_the_optix_devices_it_finds(
     start: Start, blender: Path
 ) -> None:
@@ -714,8 +970,13 @@ def test_start_command_in_the_sandbox_uses_the_blender_and_the_package_of_the_im
         "/run/blendercloud/window"
     )
     assert "export DISPLAY=:1 BLENDER_MCP_PORT=9876" in command.splitlines()
-    assert "-rfbport 5900 " in command
     assert "localhost:5900 " in command
+    assert (
+        "Xtigervnc :1 -geometry 1920x1080 -depth 24 -rfbport 5900 -localhost "
+        "-SecurityTypes VncAuth -PasswordFile /run/blendercloud/vnc_passwords "
+        "-AlwaysShared -FrameRate 30 -nolisten tcp &"
+    ) in command.splitlines()
+    assert workstation.PICTURES_A_SECOND == 30
     assert Machine() == Machine(
         blender=BLENDER,
         package="/root/blendercloud",
@@ -1725,7 +1986,12 @@ def test_workstation_image_is_the_blender_image_with_viewer_and_packer_then_the_
         ("pip_install", (packer,)),
         "the package",
     )
-    assert set(VIEWER_PACKAGES) == {"novnc", "websockify", "x11vnc", "xvfb"}
+    assert set(VIEWER_PACKAGES) == {
+        "novnc",
+        "tigervnc-standalone-server",
+        "tigervnc-tools",
+        "websockify",
+    }
     assert modal_app.blender_image is not None
 
 
