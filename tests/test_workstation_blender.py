@@ -1867,6 +1867,17 @@ def test_scene_is_opened_in_no_workstation_that_does_not_run(
     assert sandbox_for_scenes.filesystem.copied == []
 
 
+def up_that_answers(started: dict[str, Any]) -> Callable[..., dict[str, Any]]:
+    def up(
+        name: str,
+        volume: str | None,
+        before_the_answer: Callable[[dict[str, Any]], dict[str, Any]],
+    ) -> dict[str, Any]:
+        return before_the_answer(dict(started))
+
+    return up
+
+
 def test_up_command_with_a_scene_opens_it_in_the_workstation_it_started(
     sandbox_for_scenes: SandboxOnThisMachine,
     scene_with_a_monkey: Path,
@@ -1874,7 +1885,7 @@ def test_up_command_with_a_scene_opens_it_in_the_workstation_it_started(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     started = {"workstation": "bert", "state": "running"}
-    monkeypatch.setattr(workstation, "up", lambda name, volume: dict(started))
+    monkeypatch.setattr(workstation, "up", up_that_answers(started))
 
     status = main(["up", "--name", "bert", "--scene", str(scene_with_a_monkey)])
 
@@ -1893,7 +1904,7 @@ def test_up_command_with_a_scene_and_a_project_sends_the_files_of_the_project(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     started = {"workstation": "bert", "state": "running"}
-    monkeypatch.setattr(workstation, "up", lambda name, volume: dict(started))
+    monkeypatch.setattr(workstation, "up", up_that_answers(started))
     monkeypatch.chdir(film / "shots")
 
     status = main(

@@ -23,6 +23,7 @@ from blendercloud.operations import OperationError
 from blendercloud.workstation import (
     APP_NAME,
     WORKSTATION_VARIABLE,
+    StartEndedError,
     WorkstationError,
     default_name,
 )
@@ -50,6 +51,7 @@ class Modal:
     without_a_machine: list[float | None] = field(default_factory=list)
     told_of_the_wait: threading.Event = field(default_factory=threading.Event)
     waiting: set[str] = field(default_factory=set)
+    ends_when_told: bool = False
 
     def up(
         self,
@@ -57,6 +59,8 @@ class Modal:
         volume: str | None = None,
         gpu: str | None = None,
         without_a_machine: Callable[[float | None], object] | None = None,
+        ended: threading.Event | None = None,
+        before_the_answer: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         self.ups.append((name, volume))
         self.gpus.append(gpu)
@@ -67,13 +71,15 @@ class Modal:
         self.told_of_the_wait.set()
         assert self.may_start.wait(LONG)
         self.waiting.discard(name)
+        if self.ends_when_told and ended is not None and ended.is_set():
+            raise StartEndedError(f"The start of workstation {name} was stopped.")
         if self.refuses is not None:
             raise self.refuses
         if gpu and self.given.setdefault(name, gpu) != gpu:
             raise WorkstationError(f"Workstation {name} runs without a GPU.")
         self.given.setdefault(name, gpu)
         self.running.add(name)
-        return {
+        answer = {
             "workstation": name,
             "state": "running",
             "viewer": "https://viewer",
@@ -83,6 +89,7 @@ class Modal:
             "dollars_per_hour_every_core_busy": 3.91 if self.given[name] else 2.65,
             "stop": f"bcloud down --name {name}",
         }
+        return before_the_answer(answer) if before_the_answer else answer
 
     def down(self, name: str) -> dict[str, Any]:
         self.downs.append(name)
@@ -117,6 +124,7 @@ def modal_here(monkeypatch: pytest.MonkeyPatch) -> Iterator[Modal]:
     workstation_tools.UNDER_WAY.starts.clear()
     workstation_tools.UNDER_WAY.with_a_gpu.clear()
     workstation_tools.UNDER_WAY.without_a_machine.clear()
+    workstation_tools.UNDER_WAY.ended.clear()
 
 
 @pytest.fixture
@@ -584,19 +592,59 @@ def test_stop_during_a_start_that_ends_in_time_waits_for_it_and_stops_what_start
     assert modal_here.running == set()
 
 
-def test_stop_during_a_start_that_takes_long_stops_nothing_yet_and_says_to_call_again(
+def test_stop_during_a_start_that_does_not_end_in_time_says_that_it_may_still_run(
     modal_here: Modal,
 ) -> None:
     modal_here.may_start.clear()
     workstation_tools.start(wait=NO_WAIT)
+    name = default_name()
 
     answer = workstation_tools.stop(wait=NO_WAIT)
 
     assert answer["state"] == "starting"
-    assert (
-        answer["next"] == "Call stop_workstation again: the start is still under way."
+    assert answer["next"] == (
+        "Call stop_workstation again: the start was told to stop and has not ended "
+        "yet, so the workstation may still start or run."
     )
-    assert modal_here.downs == []
+    assert answer["stop"] == (
+        f"the tool stop_workstation, or `bcloud down --name {name}` in a shell"
+    )
+    assert modal_here.downs == [name]
+    assert workstation_tools.UNDER_WAY.ended[name].is_set()
+
+
+def test_stop_during_a_start_tells_the_start_to_end_and_says_stopped_once_it_has(
+    modal_here: Modal,
+) -> None:
+    modal_here.may_start.clear()
+    modal_here.ends_when_told = True
+    workstation_tools.start(wait=NO_WAIT)
+    threading.Timer(0.2, modal_here.may_start.set).start()
+    name = default_name()
+
+    stopped = workstation_tools.stop(wait=LONG)
+
+    assert stopped == {"workstation": name, "state": "stopped"}
+    assert modal_here.running == set()
+    assert modal_here.downs == [name]
+    assert workstation_tools.UNDER_WAY.starts == {}
+    assert workstation_tools.UNDER_WAY.ended == {}
+
+
+def test_start_hands_the_start_what_tells_it_to_end(modal_here: Modal) -> None:
+    modal_here.may_start.clear()
+    modal_here.ends_when_told = True
+    workstation_tools.start(wait=NO_WAIT)
+    workstation_tools.UNDER_WAY.ended[default_name()].set()
+    modal_here.may_start.set()
+
+    with pytest.raises(OperationError) as failure:
+        workstation_tools.start(wait=LONG)
+
+    assert str(failure.value) == (
+        f"The start of workstation {default_name()} was stopped."
+    )
+    assert modal_here.running == set()
 
 
 def test_stop_after_a_start_that_failed_still_looks_for_the_workstation(
