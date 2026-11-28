@@ -9,6 +9,7 @@ from blendercloud.core.job import (
     error_key,
     estimate_key,
     job_prefix,
+    left_by_the_estimate_too,
     rendered_on,
     spec_key,
     status_from_keys,
@@ -32,6 +33,7 @@ class RenderBackend(Protocol):
 
 
 def job_status(storage: Storage, job_id: str, now: datetime | None = None) -> JobStatus:
+    now = now or datetime.now(UTC)
     spec = JobSpec.from_json(storage.get(spec_key(job_id)))
     objects = storage.list(job_prefix(job_id))
     keys = [stored.key for stored in objects]
@@ -43,12 +45,15 @@ def job_status(storage: Storage, job_id: str, now: datetime | None = None) -> Jo
     status = replace(
         status, rendered_on=rendered_on(job_id, keys, storage.get), gpu=spec.gpu
     )
-    status = with_times(status, job_id, spec, written, now or datetime.now(UTC))
+    status = with_times(status, job_id, spec, written, now)
     if estimate_key(job_id) not in keys:
         return status
     estimate = Estimate.from_json(storage.get(estimate_key(job_id)))
     if estimate is None:
         return status
+    status = left_by_the_estimate_too(
+        status, estimate, written.get(estimate_key(job_id)), now
+    )
     return replace(
         status, estimated_seconds=estimate.seconds, estimated_cost=estimate.cost
     )

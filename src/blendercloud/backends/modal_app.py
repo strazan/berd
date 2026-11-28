@@ -5,6 +5,7 @@ import shlex
 import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import timedelta
 from functools import partial
 from importlib.metadata import version
@@ -742,6 +743,10 @@ def render_on_workers(
         again_id, held.call = call_of(chunk, in_regions=False)
         held.ended = lambda: ended(again_id, in_regions=False)
 
+    def with_what_is_left(estimate: Estimate) -> Estimate:
+        left = max(0.0, estimate.seconds - (clock() - began))
+        return replace(estimate, left=round(left, 1))
+
     def estimate() -> None:
         if looked and clock() - looked[-1] < FRAME_TIMES_LOOK_SECONDS:
             return
@@ -750,7 +755,9 @@ def render_on_workers(
             start = later_start(starts.later)
             if start is None:
                 return
-            estimates.append(first[0](later_start=start, write=write_seconds()))
+            estimates.append(
+                with_what_is_left(first[0](later_start=start, write=write_seconds()))
+            )
         else:
             stored_after = frame_times()
             if stored_after is None:
@@ -769,7 +776,7 @@ def render_on_workers(
                     seconds_outside=meter.seconds_outside,
                 )
             )
-            estimates.append(first[0](write=write_seconds()))
+            estimates.append(with_what_is_left(first[0](write=write_seconds())))
         keep(estimates[-1])
         if spec.max_cost is not None and estimates[-1].cost > spec.max_cost:
             raise above_the_limit(estimates[-1], spec.max_cost, gpu)
