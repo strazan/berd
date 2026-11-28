@@ -6,7 +6,9 @@ import re
 import secrets
 import shlex
 import sys
+import threading
 from collections.abc import Callable
+from concurrent.futures import Future
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -336,6 +338,19 @@ def start(
         )
     except AlreadyExistsError:
         return modal.Sandbox.from_name(app_name, name)
+
+
+def in_the_background[Result](work: Callable[[], Result]) -> Future[Result]:
+    outcome: Future[Result] = Future()
+
+    def run() -> None:
+        try:
+            outcome.set_result(work())
+        except BaseException as error:
+            outcome.set_exception(error)
+
+    threading.Thread(target=run, daemon=True).start()
+    return outcome
 
 
 def asked[Answer](
