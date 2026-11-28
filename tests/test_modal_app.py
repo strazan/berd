@@ -755,6 +755,7 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
         every: float,
         gpu_backend: object,
         clock: object,
+        beside_the_frames: object,
     ) -> None:
         given.append((storage, job_id, chunk))
 
@@ -2078,6 +2079,7 @@ def test_worker_that_is_asked_writes_when_it_stored_its_first_three_frames(
     def render(storage: Storage, job_id: str, chunk: Chunk, **settings: Any) -> list:
         for frame in chunk.frames:
             settings["on_frame"](frame, settings["clock"]())
+        storage.put_all(settings["beside_the_frames"]())
         return list(chunk.frames)
 
     chunk = Chunk(1, frames)
@@ -2100,6 +2102,44 @@ class ClockOfTheTest:
         return self.now
 
 
+class TellsHowItWasWritten(CountsListings):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.put_alone: list[str] = []
+        self.put_together: list[list[str]] = []
+
+    def put(self, key: str, data: bytes) -> None:
+        self.put_alone.append(key)
+        super().put(key, data)
+
+    def put_all(self, objects: Mapping[str, bytes]) -> None:
+        self.put_together.append(list(objects))
+        super().put_all(objects)
+
+
+def test_worker_stores_its_frame_times_once_and_in_a_write_of_several_objects(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    spec: JobSpec,
+    scene_file: Path,
+    blender: Path,
+) -> None:
+    storage = TellsHowItWasWritten(tmp_path / "storage")
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    job_id = open_job(storage, spec)
+    monkeypatch.setattr(modal_app, "BLENDER", str(blender))
+
+    rendered_chunk(storage, job_id, Chunk(1, 4), frame_times=True)
+
+    frame_times = frame_times_key(job_id, Chunk(1, 4))
+    assert frame_times not in storage.put_alone
+    assert [frame_times in write for write in storage.put_together].count(True) == 1
+    written_after = first_frame_times(storage, job_id)
+    assert len(written_after) == 3
+    assert written_after == sorted(written_after)
+    assert longest_write(storage, job_id) > 0
+
+
 def test_frame_times_a_worker_writes_are_when_blender_wrote_the_frames(
     storage: CountsListings,
 ) -> None:
@@ -2111,6 +2151,7 @@ def test_frame_times_a_worker_writes_are_when_blender_wrote_the_frames(
         clock.now = 110.0
         for frame, written_at in ((1, 104.0), (2, 104.5), (3, 105.0)):
             settings["on_frame"](frame, written_at)
+        storage.put_all(settings["beside_the_frames"]())
         return [1, 2, 3]
 
     rendered_chunk(
@@ -2336,6 +2377,7 @@ def test_worker_writes_a_line_to_the_log_at_each_step_of_a_chunk(
         every: float,
         gpu_backend: Any,
         clock: Any,
+        beside_the_frames: Any,
     ) -> list[int]:
         rendered_with.append(storage)
         tell("the job is read from storage")
