@@ -1,5 +1,5 @@
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -32,6 +32,8 @@ class StoredObject:
 
 class Storage(Protocol):
     def put(self, key: str, data: bytes) -> None: ...
+
+    def put_all(self, objects: Mapping[str, bytes]) -> None: ...
 
     def create(self, key: str, data: bytes) -> None: ...
 
