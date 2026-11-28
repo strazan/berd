@@ -1,5 +1,7 @@
+import threading
 import time
 from collections.abc import Callable, Mapping, Set
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 
 from modal._utils.async_utils import synchronizer
@@ -8,7 +10,10 @@ from modal_proto import api_pb2
 
 from blendercloud.backends.chunk_calls import ChunkCall
 
-LOOK_SECONDS = 2.0
+LOOK_SECONDS = 0.5
+LATER_LOOK_SECONDS = 2.0
+LIST_IS_BEHIND_SECONDS = 8.0
+STOPS_SECONDS = 30.0
 CALLS_LISTED = 20
 CALLS_LISTED_FOR_A_WORKER = 4
 
@@ -46,6 +51,29 @@ def calls_to_list(workers: int) -> int:
     return max(CALLS_LISTED, CALLS_LISTED_FOR_A_WORKER * workers)
 
 
+def at_once(work: Callable[[], object]) -> None:
+    work()
+
+
+class Beside:
+    """Does pieces of work one after the other, beside the thread that asks.
+
+    The job process asks Modal for the containers of its workers and stops
+    them here, so that neither its rounds nor the video wait for a request.
+    """
+
+    def __init__(self) -> None:
+        self.thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="stops")
+        self.asked: list[Future[None]] = []
+
+    def __call__(self, work: Callable[[], object]) -> None:
+        self.asked.append(self.thread.submit(at_once, work))
+
+    def wait(self, seconds: float = STOPS_SECONDS) -> None:
+        wait(self.asked, timeout=seconds)
+        self.thread.shutdown(wait=False, cancel_futures=True)
+
+
 @dataclass
 class TellsItsEnd:
     call: ChunkCall
@@ -80,53 +108,95 @@ class WorkersOfAJob:
     stop: Callable[[str], object]
     tell: Callable[[str], object] = lambda line: None
     clock: Callable[[], float] = time.monotonic
+    beside: Callable[[Callable[[], object]], object] = at_once
     out: set[str] = field(default_factory=set, init=False)
     done: set[str] = field(default_factory=set, init=False)
     stopped: set[str] = field(default_factory=set, init=False)
     looked: float | None = field(default=None, init=False)
+    looking: bool = field(default=False, init=False)
+    to_look_for: bool = field(default=True, init=False)
+    changed: float | None = field(default=None, init=False)
     not_listed: str | None = field(default=None, init=False)
+    lock: threading.Lock = field(default_factory=threading.Lock, init=False)
 
     def watched(self, call_id: str, call: ChunkCall) -> ChunkCall:
-        self.out.add(call_id)
-        return TellsItsEnd(call, lambda: self.done.add(call_id))
+        with self.lock:
+            self.out.add(call_id)
+        return TellsItsEnd(call, lambda: self.ended(call_id))
+
+    def ended(self, call_id: str) -> None:
+        with self.lock:
+            self.done.add(call_id)
+            self.to_look_for = True
+            self.changed = self.clock()
 
     def look(self) -> None:
-        if len(self.out) < self.chunks:
-            return
-        now = self.clock()
-        if self.looked is not None and now - self.looked < LOOK_SECONDS:
-            return
-        self.looked = now
-        containers = self.of_this_job()
-        rendering = self.out - self.done
-        if rendering - containers.keys():
-            return
-        self.stop_all_but(
-            containers, {c for call in rendering for c in containers[call]}
-        )
+        """Looks for free containers when one may have become free, and no more.
+
+        Modal's list names the container of a call 1 to 6 seconds after the
+        container began it. Until it has named one for every call that renders,
+        the job process cannot tell which containers are free, so it asks twice
+        a second for some seconds and less often after that. Once it can tell,
+        it asks again only when a call has ended.
+        """
+        with self.lock:
+            if len(self.out) < self.chunks or self.looking or not self.to_look_for:
+                return
+            now = self.clock()
+            if self.changed is None:
+                self.changed = now
+            behind_for_long = now - self.changed >= LIST_IS_BEHIND_SECONDS
+            every = LATER_LOOK_SECONDS if behind_for_long else LOOK_SECONDS
+            if self.looked is not None and now - self.looked < every:
+                return
+            self.looked = now
+            self.looking = True
+            self.to_look_for = False
+            rendering = self.out - self.done
+        self.beside(lambda: self.stop_the_free(rendering))
+
+    def stop_the_free(self, rendering: Set[str]) -> None:
+        try:
+            containers = self.listed_for_this_job()
+            if containers is None:
+                return
+            if rendering - containers.keys():
+                with self.lock:
+                    self.to_look_for = True
+                return
+            self.stop_all_but(
+                containers, {c for call in rendering for c in containers[call]}
+            )
+        finally:
+            with self.lock:
+                self.looking = False
 
     def stop_all(self) -> None:
-        self.stop_all_but(self.of_this_job(), set())
+        self.beside(lambda: self.stop_all_but(self.listed_for_this_job() or {}, set()))
 
-    def of_this_job(self) -> dict[str, Set[str]]:
+    def listed_for_this_job(self) -> dict[str, Set[str]] | None:
         try:
             listed = self.listed_by_modal()
         except Exception as error:
             if self.not_listed != str(error):
                 self.not_listed = str(error)
                 self.tell(f"Modal did not list the containers of the workers: {error}")
-            return {}
-        return {call: listed[call] for call in self.out & listed.keys()}
+            return None
+        with self.lock:
+            return {call: listed[call] for call in self.out & listed.keys()}
 
     def stop_all_but(self, containers: Containers, busy: Set[str]) -> None:
         free = {c for held in containers.values() for c in held} - busy - self.stopped
-        for container in sorted(free):
-            self.stopped.add(container)
-            try:
-                self.stop(container)
-            except Exception as error:
-                self.tell(f"the worker container {container} was not stopped: {error}")
-            else:
-                self.tell(
-                    f"the worker container {container} has no chunk left and is stopped"
-                )
+        if not free:
+            return
+        self.stopped |= free
+        with ThreadPoolExecutor(max_workers=len(free)) as all_together:
+            for told in all_together.map(self.stopped_or_not, sorted(free)):
+                self.tell(told)
+
+    def stopped_or_not(self, container: str) -> str:
+        try:
+            self.stop(container)
+        except Exception as error:
+            return f"the worker container {container} was not stopped: {error}"
+        return f"the worker container {container} has no chunk left and is stopped"

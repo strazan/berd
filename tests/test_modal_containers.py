@@ -1,10 +1,17 @@
+import threading
+import time
+from collections.abc import Callable
+
 import pytest
 from modal_proto import api_pb2
 
 from blendercloud.backends import modal_containers
 from blendercloud.backends.chunk_calls import ChunkCall
 from blendercloud.backends.modal_containers import (
+    LATER_LOOK_SECONDS,
+    LIST_IS_BEHIND_SECONDS,
     LOOK_SECONDS,
+    Beside,
     WorkersOfAJob,
     calls_to_list,
     containers_of_calls,
@@ -311,3 +318,211 @@ def test_containers_of_calls_are_what_modal_lists_for_the_last_calls_of_the_func
             tail=api_pb2.FunctionCallFetchRequest.Tail(count=20),
         )
     ]
+
+
+class AsksLater:
+    def __init__(self) -> None:
+        self.asked: list[Callable[[], object]] = []
+
+    def __call__(self, work: Callable[[], object]) -> None:
+        self.asked.append(work)
+
+    def does_it(self) -> None:
+        while self.asked:
+            self.asked.pop(0)()
+
+
+def test_look_asks_nothing_of_modal_on_the_thread_that_renders() -> None:
+    job = Job(chunks=1)
+    job.workers.beside = later = AsksLater()
+    asked_of_modal = []
+    job.workers.listed_by_modal = lambda: (
+        asked_of_modal.append("the list") or {FIRST: {"ta-1"}}
+    )
+    job.goes_out(FIRST)
+    job.ends(FIRST)
+
+    job.look_later()
+    job.workers.stop_all()
+
+    assert asked_of_modal == [] and job.stopped == []
+    later.does_it()
+    assert asked_of_modal == ["the list", "the list"]
+    assert job.stopped == ["ta-1"]
+
+
+def test_look_is_not_asked_for_again_while_the_one_before_is_under_way() -> None:
+    job = Job(chunks=1)
+    job.workers.beside = later = AsksLater()
+    job.goes_out(FIRST, to="ta-1")
+
+    job.look_later()
+    job.look_later()
+    assert len(later.asked) == 1
+
+    later.does_it()
+    job.ends(FIRST)
+    job.look_later()
+    assert len(later.asked) == 1
+
+
+def test_containers_with_no_chunk_left_are_stopped_at_the_same_time() -> None:
+    job = Job(chunks=3)
+    both_under_way = threading.Barrier(3, timeout=5)
+    stopped = []
+
+    def stop(container: str) -> None:
+        both_under_way.wait()
+        stopped.append(container)
+
+    job.workers.stop = stop
+    for call, container in ((FIRST, "ta-1"), (SECOND, "ta-2"), (THIRD, "ta-3")):
+        job.goes_out(call, to=container)
+
+    job.workers.stop_all()
+
+    assert sorted(stopped) == ["ta-1", "ta-2", "ta-3"]
+    assert job.told == [
+        f"the worker container {container} has no chunk left and is stopped"
+        for container in ("ta-1", "ta-2", "ta-3")
+    ]
+
+
+def test_work_beside_is_done_on_another_thread_one_piece_after_the_other() -> None:
+    beside = Beside()
+    done: list[tuple[str, bool]] = []
+    here = threading.current_thread()
+
+    def piece(name: str) -> None:
+        time.sleep(0.02 if name == "first" else 0)
+        done.append((name, threading.current_thread() is here))
+
+    beside(lambda: piece("first"))
+    beside(lambda: piece("second"))
+    beside.wait()
+
+    assert done == [("first", False), ("second", False)]
+
+
+def test_wait_for_work_beside_ends_after_its_seconds_although_the_work_goes_on() -> (
+    None
+):
+    beside = Beside()
+    let_go = threading.Event()
+    beside(let_go.wait)
+
+    began = time.monotonic()
+    beside.wait(0.05)
+
+    assert 0.05 <= time.monotonic() - began < 2
+    let_go.set()
+
+
+def test_work_beside_that_fails_does_not_stop_the_work_after_it() -> None:
+    beside = Beside()
+    done = []
+
+    def fails() -> None:
+        raise RuntimeError("Modal did not answer")
+
+    beside(fails)
+    beside(lambda: done.append("the next piece"))
+    beside.wait()
+
+    assert done == ["the next piece"]
+
+
+class CountsLists(Job):
+    def __init__(self, chunks: int) -> None:
+        super().__init__(chunks)
+        self.lists = 0
+        self.workers.listed_by_modal = self.listed
+
+    def listed(self) -> dict[str, set[str]]:
+        self.lists += 1
+        return dict(self.listed_by_modal)
+
+    def look_after(self, seconds: float) -> None:
+        self.now += seconds
+        self.workers.look()
+
+
+def test_modal_is_not_asked_again_until_a_call_has_ended_once_it_named_every_container() -> (
+    None
+):
+    job = CountsLists(chunks=2)
+    job.goes_out(FIRST, to="ta-1")
+    job.goes_out(SECOND, to="ta-2")
+
+    for _ in range(20):
+        job.look_later()
+    assert job.lists == 1
+
+    job.ends(FIRST)
+    for _ in range(20):
+        job.look_later()
+
+    assert job.lists == 2
+    assert job.stopped == ["ta-1"]
+
+
+def test_free_container_is_stopped_half_a_second_after_modal_names_the_busy_one() -> (
+    None
+):
+    job = CountsLists(chunks=2)
+    job.goes_out(FIRST, to="ta-1")
+    job.ends(FIRST)
+    job.goes_out(SECOND)
+
+    job.workers.look()
+    job.look_after(LOOK_SECONDS)
+    assert job.lists == 2 and job.stopped == []
+
+    job.listed_by_modal[SECOND] = {"ta-2"}
+    job.look_after(LOOK_SECONDS / 2)
+    assert job.stopped == []
+    job.look_after(LOOK_SECONDS / 2)
+
+    assert LOOK_SECONDS == 0.5
+    assert job.stopped == ["ta-1"]
+
+
+def test_modal_is_asked_less_often_when_its_list_stays_behind_for_long() -> None:
+    job = CountsLists(chunks=1)
+    job.goes_out(FIRST)
+
+    job.workers.look()
+    for _ in range(int(LIST_IS_BEHIND_SECONDS / LOOK_SECONDS)):
+        job.look_after(LOOK_SECONDS)
+    twice_a_second = job.lists
+    for _ in range(int(20 / LOOK_SECONDS)):
+        job.look_after(LOOK_SECONDS)
+
+    assert twice_a_second == 1 + LIST_IS_BEHIND_SECONDS / LOOK_SECONDS - 1
+    assert job.lists - twice_a_second == 20 / LATER_LOOK_SECONDS
+
+
+def test_list_that_modal_refuses_is_not_asked_for_again_until_a_call_has_ended() -> (
+    None
+):
+    job = CountsLists(chunks=2)
+    job.goes_out(FIRST, to="ta-1")
+    job.goes_out(SECOND, to="ta-2")
+    asked = []
+
+    def refused() -> dict[str, set[str]]:
+        asked.append("the list")
+        raise RuntimeError("Received :status = '401'")
+
+    job.workers.listed_by_modal = refused
+
+    for _ in range(20):
+        job.look_later()
+    assert asked == ["the list"]
+
+    job.ends(FIRST)
+    for _ in range(20):
+        job.look_later()
+
+    assert asked == ["the list"] * 2
+    assert job.stopped == []
