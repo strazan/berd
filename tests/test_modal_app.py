@@ -2275,7 +2275,34 @@ def looks_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(chunk_start, "LOOK_SECONDS", 0)
 
 
-def test_job_process_stops_each_worker_container_that_no_chunk_is_left_for(
+def test_worker_container_is_stopped_while_the_other_chunks_still_render(
+    storage: CountsListings, no_pause: None, looks_at_once: None
+) -> None:
+    spec = replace(WIDE_SPEC, frame_end=6, chunk_size=1, max_workers=2)
+    worker = WorkerInContainers(rounds=2, containers=["ta-1", "ta-2", "ta-3"])
+    stopped: list[str] = []
+    rendering_at_the_stop: list[int] = []
+
+    def stop(container: str) -> None:
+        stopped.append(container)
+        rendering_at_the_stop.append(len(worker.running))
+
+    render_on_workers(
+        storage,
+        "job-a",
+        None,
+        spec,
+        spec.chunks(),
+        tasks={"5.2.5": worker},
+        containers_listed=worker.listed,
+        stop_worker=stop,
+    )
+
+    assert sorted(stopped) == ["ta-1", "ta-2", "ta-3"]
+    assert rendering_at_the_stop[0] > 0
+
+
+def test_job_process_has_stopped_each_worker_container_when_it_returns(
     storage: CountsListings,
     spec: JobSpec,
     no_pause: None,
@@ -2286,27 +2313,57 @@ def test_job_process_stops_each_worker_container_that_no_chunk_is_left_for(
     job_id = open_job(storage, job)
     worker = WorkerInContainers(rounds=2, containers=["ta-1", "ta-2", "ta-3"])
     stopped: list[str] = []
-    rendering_at_the_stop: list[int] = []
 
-    def stop(container: str) -> None:
+    def takes_a_while(container: str) -> None:
+        time.sleep(0.05)
         stopped.append(container)
-        rendering_at_the_stop.append(len(worker.running))
 
     run_job_on_workers(
         storage,
         job_id,
         tasks={job.blender_version: worker},
         containers_listed=worker.listed,
-        stop_worker=stop,
+        stop_worker=takes_a_while,
     )
 
     assert sorted(stopped) == ["ta-1", "ta-2", "ta-3"]
-    assert rendering_at_the_stop[0] > 0
     told = lines_of(capsys.readouterr().out, job_id)
-    assert [line for line in told if "container" in line] == [
+    assert sorted(line for line in told if "container" in line) == [
         f"the worker container {container} has no chunk left and is stopped"
-        for container in stopped
+        for container in ("ta-1", "ta-2", "ta-3")
     ]
+
+
+def test_job_ends_while_the_stops_of_its_worker_containers_are_still_under_way(
+    storage: CountsListings, spec: JobSpec, no_pause: None, looks_at_once: None
+) -> None:
+    job = replace(spec, frame_end=4, chunk_size=1, max_workers=4)
+    job_id = open_job(storage, job)
+    worker = WorkerInContainers(rounds=1, containers=["ta-1", "ta-2", "ta-3", "ta-4"])
+    long_enough = 5.0
+    ended_during_the_stop: list[bool] = []
+
+    def waits_for_the_end_of_the_job(container: str) -> None:
+        patience = time.monotonic() + long_enough
+        while time.monotonic() < patience:
+            if job_process.content(storage, closed_key(job_id)) is not None:
+                break
+            time.sleep(0.01)
+        ended_during_the_stop.append(
+            job_process.content(storage, closed_key(job_id)) is not None
+        )
+
+    began = time.monotonic()
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={job.blender_version: worker},
+        containers_listed=worker.listed,
+        stop_worker=waits_for_the_end_of_the_job,
+    )
+
+    assert ended_during_the_stop == [True] * 4
+    assert time.monotonic() - began < long_enough
 
 
 def test_job_process_asks_modal_for_the_calls_of_the_worker_function_of_its_job(

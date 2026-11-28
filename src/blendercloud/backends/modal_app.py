@@ -51,8 +51,10 @@ from blendercloud.backends.modal_call import (
     has_ended,
 )
 from blendercloud.backends.modal_containers import (
+    Beside,
     Containers,
     WorkersOfAJob,
+    at_once,
     calls_to_list,
     containers_of_calls,
     stop_container,
@@ -555,6 +557,7 @@ def render_on_workers(
     later_start: Callable[[Collection[Chunk]], float | None] = lambda later: None,
     containers_listed: Callable[[str, int], Containers] | None = None,
     stop_worker: Callable[[str], object] = stop_container,
+    beside: Callable[[Callable[[], object]], object] = at_once,
 ) -> list[object]:
     if spec.blender_version not in tasks:
         raise no_worker_for(spec.blender_version, list(tasks))
@@ -584,6 +587,7 @@ def render_on_workers(
             stop_worker,
             partial(say, job_id),
             clock,
+            beside,
         )
         if containers_listed
         else None
@@ -668,6 +672,7 @@ def run_job_on_workers(
     stop_worker: Callable[[str], object] = stop_container,
 ) -> None:
     here = on_its_mount(storage)
+    stops = Beside()
     render_chunks = partial(
         render_on_workers,
         storage,
@@ -685,6 +690,7 @@ def run_job_on_workers(
         later_start=partial(start_of_a_later_chunk, here, job_id),
         containers_listed=containers_listed,
         stop_worker=stop_worker,
+        beside=stops,
     )
 
     def work() -> str:
@@ -703,7 +709,10 @@ def run_job_on_workers(
                 raise JobCancelledError from stopped
             raise JobFailedError(STOPPED_ON_MODAL) from stopped
 
-    job_process.run_job(here, job_id, work)
+    try:
+        job_process.run_job(here, job_id, work)
+    finally:
+        stops.wait()
     remove_what_workers_left_aside(storage, job_id)
     take_over_the_kernels_of_the_job(here, job_id, GPU_BACKEND)
 
