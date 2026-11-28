@@ -15,6 +15,7 @@ from blendercloud.core.job import (
     VIDEO_SECONDS_A_FRAME,
     Chunk,
     Device,
+    Estimate,
     JobError,
     JobSpec,
     JobState,
@@ -29,6 +30,7 @@ from blendercloud.core.job import (
     frame_name,
     frames_prefix,
     job_prefix,
+    left_by_the_estimate_too,
     new_job_id,
     rendered_frames,
     rendered_on,
@@ -784,3 +786,62 @@ def test_object_at_a_record_key_that_is_no_record_is_an_error_that_names_it(
 
     with pytest.raises(JobError, match=key):
         rendered_on_in(files)
+
+
+ESTIMATE = Estimate(seconds=400, cost=0.2, frames=3, seconds_per_frame=0.2, left=350.0)
+
+
+@pytest.mark.parametrize(
+    ("by_the_frames", "since_the_estimate", "seconds_left"),
+    [(207, 0, 350), (207, 100, 250), (207, 300, 207), (None, 100, 250), (0, 400, 0)],
+    ids=[
+        "the-estimate-is-longer",
+        "it-counts-down",
+        "the-frames-are-longer",
+        "no-time-of-a-frame-yet",
+        "both-are-over",
+    ],
+)
+def test_job_that_renders_has_the_longer_of_what_its_frames_and_its_estimate_leave(
+    by_the_frames: int | None, since_the_estimate: float, seconds_left: int
+) -> None:
+    rendering = JobStatus(JobState.RENDERING, 16, 2000, seconds_left=by_the_frames)
+
+    status = left_by_the_estimate_too(
+        rendering, ESTIMATE, after(50), after(50 + since_the_estimate)
+    )
+
+    assert status.seconds_left == seconds_left
+
+
+@pytest.mark.parametrize(
+    ("status", "estimate", "written"),
+    [
+        (JobStatus(JobState.STITCHING, 24, 24, seconds_left=3), ESTIMATE, after(50)),
+        (JobStatus(JobState.DONE, 24, 24), ESTIMATE, after(50)),
+        (JobStatus(JobState.RENDERING, 2, 24, seconds_left=40), ESTIMATE, None),
+        (
+            JobStatus(JobState.RENDERING, 2, 24, seconds_left=40),
+            replace(ESTIMATE, left=None),
+            after(50),
+        ),
+        (
+            JobStatus(JobState.RENDERING, 2, 24, seconds_left=40),
+            replace(ESTIMATE, left="soon"),
+            after(50),
+        ),
+    ],
+    ids=[
+        "stitching",
+        "done",
+        "no-time-of-the-estimate",
+        "no-left",
+        "left-not-a-number",
+    ],
+)
+def test_time_left_is_as_the_frames_say_where_the_estimate_does_not_apply(
+    status: JobStatus, estimate: Estimate, written: datetime | None
+) -> None:
+    told = left_by_the_estimate_too(status, estimate, written, after(60))
+
+    assert told.seconds_left == status.seconds_left

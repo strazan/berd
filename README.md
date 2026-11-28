@@ -320,7 +320,7 @@ A preview of a frame with transparency shows it over black.
 `bcloud status` tells the time as well, so that an agent without a clock can pass it on:
 
 - `seconds_running` counts from the submit of the job: until now while the job is at work, and until the last thing was written for it once it has ended.
-- `seconds_left` is an estimate for a job that is rendering or making its video. The time of a frame is the time between two frames of one chunk, so what comes before the first frame of a chunk, such as the start of a worker and of Blender, does not count as rendering. The frames that are left are then laid out over the workers of the job, `max_workers` of its `job.json`: a chunk that is at work needs its own frames, and a chunk that has not started waits for the first worker that gets free. After the last frame comes the video, for which it counts 5 seconds and 0.03 seconds for each frame; while the job is `stitching` it is what is left of those, and 0 when the video takes longer. It is `null` until one chunk has two frames that were stored at different times, and for a job that has ended. A job whose chunks have one frame each is estimated from the time between its frames as they came.
+- `seconds_left` is an estimate for a job that is rendering or making its video. Once a job on Modal has its `estimated_seconds`, it is what is left of those, unless the frames say that more is left. What the frames say: the time of a frame is the time between two frames of one chunk, so what comes before the first frame of a chunk, such as the start of a worker and of Blender, does not count as rendering. The frames that are left are then laid out over the workers of the job, `max_workers` of its `job.json`: a chunk that is at work needs its own frames, and a chunk that has not started waits for the first worker that gets free. After the last frame comes the video, for which it counts 5 seconds and 0.03 seconds for each frame; while the job is `stitching` it is what is left of those, and 0 when the video takes longer. It is `null` until one chunk has two frames that were stored at different times, and for a job that has ended. A job whose chunks have one frame each is estimated from the time between its frames as they came.
 
 Both are worked out from the times storage keeps for the objects of the job, so they need nothing from the backend that renders it. With a storage that keeps no times both are `null`.
 
@@ -447,7 +447,7 @@ The storage decides it, and nothing else does.
 - **Version.** The server tells a client the version of the `blendercloud` package it runs from, as the version of the server `blendercloud`. A client that shows the versions of its servers shows which `bcloud` answers. In a shell, [`bcloud --version`](#updating-and-which-bcloud-is-installed) prints it.
 - **Where the files are.** The tools run on the machine `bcloud mcp` runs on. With a storage folder, the link of `fetch_video` is a `file://` address on that machine. With a Modal Volume it is an `https://` address that opens anywhere.
 - **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job`, `run_python`, `start_workstation` and `stop_workstation` as destructive: a start with a `scene` replaces what is open in the workstation, and a stop loses it.
-- **Size.** The definitions of all ten tools together stay under 4,900 characters, so they cost a client little context. A test fails when they grow past that. They are at 4,898. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800, and 4,800 before `gpu`, which takes 100. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
+- **Size.** The definitions of all ten tools together stay under 5,000 characters, so they cost a client little context. A test fails when they grow past that. They are at 4,998. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800, 4,800 before `gpu` of `submit_render`, which takes 100, and 4,900 before `gpu` of `start_workstation`, which takes 100. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
 - **Order.** [The render-flow skill](agent/README.md#render-flow) teaches an agent which tool to call when, from the open scene to the video. [`bcloud skills`](agent/README.md#installing-the-rule-and-the-skills) installs it for Cursor, Claude Code and Claude Desktop.
 
 ### `run_python`
@@ -545,9 +545,11 @@ bcloud down
   "ends_at": "2026-11-27T20:25:06+00:00",
   "idle_minutes": 10,
   "storage": "modal://scenes",
+  "gpu": null,
   "dollars_per_hour": 0.38,
   "drawn_by": {"type": "CPU", "name": "llvmpipe (LLVM <version>, 256 bits)"},
   "renders_on": [{"type": "CPU", "name": "<name of the processor>"}],
+  "note": null,
   "stop": "bcloud down --name ws-3f9a1c0b"
 }
 ```
@@ -562,6 +564,7 @@ bcloud down
 | Option | Command | Default | Sets |
 | --- | --- | --- | --- |
 | `--name NAME` | both | `BLENDERCLOUD_WORKSTATION`, then the name of this machine's workstation | Which workstation. Each name is a workstation of its own. 1 to 63 letters, digits, dots, dashes and underscores, with no dot first or last |
+| `--gpu` | `bcloud up` | No GPU | Starts the workstation [with a GPU](#a-workstation-with-a-gpu) |
 
 - **Each machine has a workstation of its own.** Without a name, `bcloud up` and `bcloud down` take the name of this machine's workstation: `ws-` and 8 random hex digits, made the first time one of them needs it and kept in the file `workstation-name` in bcloud's data folder (`$XDG_DATA_HOME/blendercloud`, then `~/.local/share/blendercloud`). So two designers, or two agents on two machines with the same token, get two workstations without picking names, and `bcloud down` stops what `bcloud up` started on that machine.
   - Machines cannot be told apart by their host name: cloud machines made from one image all have the same.
@@ -569,14 +572,14 @@ bcloud down
   - The file holds one line. A name written into it by hand is taken as it is. With something else in it, or when it cannot be written, the commands say so on one line and start nothing.
   - **When the file is lost,** the next command makes a new name, and the workstation of the old name can no longer be stopped without `--name`. It still ends by itself when nothing has been connected to it for 10 minutes, as every workstation does. `bcloud up` prints the name, and the Modal dashboard lists the sandboxes of the app `blendercloud-workstations` by name.
 - **Starting twice leaves one.** `bcloud up` for a name that is running starts nothing: it prints the links of the running workstation again, with the same passwords and a new token. Modal takes each name once, so of two `bcloud up` at the same moment one starts the sandbox and the other finds it.
-- **It ends on its own.** A workstation ends when nothing has been connected to it for 10 minutes, 8 hours after its start at the latest (`ends_at`), when Blender quits, and with `bcloud down`. Connected means a browser tab that shows it, or a command that runs in it. A tab left open keeps it running until `ends_at`.
+- **It ends on its own.** A workstation ends when nothing has been connected to it for 10 minutes, 8 hours after its start at the latest (`ends_at`), when Blender quits, and with `bcloud down`. Connected means a browser tab that shows it, or a command that runs in it. A tab left open keeps it running until `ends_at`, unless the workstation has [a GPU](#a-workstation-with-a-gpu): that one also ends when nobody has used it for 10 minutes.
 - **It costs while it runs,** and nothing after it has ended. `dollars_per_hour` in what `bcloud up` prints says how much, and `stop` is the command that ends it. The app `blendercloud-workstations`, which holds the sandboxes, stays in the workspace and costs nothing.
-  - The figure is Modal's price for a sandbox of that size: $0.1419 for a core and $0.024 for a GiB of memory, each for an hour. A workstation has 2 cores and 4 GiB and no GPU, which makes 2 × 0.1419 + 4 × 0.024 = $0.38 an hour.
+  - The figure is Modal's price for a sandbox of that size: $0.1419 for a core and $0.024 for a GiB of memory, each for an hour. A workstation has 2 cores and 4 GiB, which makes 2 × 0.1419 + 4 × 0.024 = $0.38 an hour without a GPU. [With a GPU](#a-workstation-with-a-gpu) the card comes on top; that section also says what Modal billed for one, which was less than the figure.
   - The two rates are in `blendercloud.backends.modal_prices`, as `modal billing rates` gave them on 27 November 2026 (`cpu_hour_cost_sandbox` and `mem_gib_hour_cost_sandbox`). A sandbox costs three times what a function costs for the same core. When Modal changes its rates, the two numbers there are the ones to change.
   - The size is the one the workstation was made with: the start command writes it into the session file of the sandbox, and `bcloud up` works the figure out from there, also for a workstation that was started earlier. A workstation from before this, which does not say its size, gets `null`.
   - It leaves out what leaves the workstation over the network (the viewer's picture): Modal bills that per GiB.
 - **What draws it.** `drawn_by` is what Blender draws its window with in the workstation, and so what draws a `look` of the viewport and the picture in the browser tab. `renders_on` lists what Cycles renders on there, which is what a `look` in mode `render` takes.
-  - `drawn_by` has the `type` `CPU` and the name of the software when Blender draws in software, as it does in a workstation today: the display is a virtual one, drawn by Mesa's llvmpipe. With a card that draws, the `type` is `OPENGL` or `VULKAN` and the `name` is the card's.
+  - `drawn_by` has the `type` `CPU` and the name of the software when Blender draws in software, as it does in a workstation without a GPU: the display is a virtual one, drawn by Mesa's llvmpipe. With a card that draws, as in [a workstation with a GPU](#a-workstation-with-a-gpu), the `type` is `OPENGL` or `VULKAN` and the `name` is the card's.
   - Both are what Blender itself says: it asks its own `gpu.platform` and the Cycles preferences when its window has opened, the way [a job](#a-job-on-a-gpu) asks for its frames, and writes the answer into the file that marks the window as open.
   - Both are `null` for a workstation that was started before this, and when Blender cannot tell.
 - **Who can open a link.** Whoever has the whole link, and nobody else:
@@ -587,7 +590,64 @@ bcloud down
 - **Errors.** Without a token, or when Modal refuses, the commands print `bcloud up: <reason>` on one line and exit 1. When Blender does not open its window within 120 seconds, `bcloud up` stops the workstation and says where Modal keeps its output.
 - **Every request waits for Modal a bounded time.** The Modal client sets no limit on a request, so each one `bcloud up` and `bcloud down` make gets 60 seconds: the lookup of the workstation, the read of its session, the link, the stop. The start gets 15 minutes, because the first one in a workspace builds the image, and the wait for the window the 120 seconds of Blender and 60 more. The line says what did not answer and what runs: `bcloud up: Modal did not answer within 60 seconds when a link to the workstation was asked for. Workstation workstation runs and costs until it ends: run `bcloud up --name workstation` again for its links, or `bcloud down --name workstation` to stop it.` Before the start: `Nothing was started. Try again.` A `bcloud down` whose stop got no answer says that the workstation may still run and cost, and to run it again.
 - **What runs in it.** The pinned Blender of the [worker image](DEVELOPMENT.md#the-modal-app) on a virtual display of 1920x1080 (Xvfb), `x11vnc` showing that display to the machine itself, and `websockify` serving the noVNC page and the screen on port 6080. Blender draws with the CPU. It runs `python_socket.py` of the package, which takes Python on port 9876 of the machine itself and runs it in Blender, in the wire format of the Blender Lab add-on, so `LiveBlender` talks to it inside the workstation. `bcloud up` returns once the window is laid out and both ports answer. The package is in the image as on a worker, and `blender-asset-tracer` next to it, which packs a snapshot. The first `bcloud up` builds the image on Modal; with the worker image already built that took 34 s, and a start after that 9 s.
-- **Not there yet:** a GPU. A scene made in it ends with it, unless [a snapshot](#a-snapshot-of-the-scene-in-a-workstation) was saved.
+- **A scene made in it ends with it,** unless [a snapshot](#a-snapshot-of-the-scene-in-a-workstation) was saved.
+
+### A workstation with a GPU
+
+`bcloud up --gpu`, or `gpu` of the tool `start_workstation`, starts the workstation with a GPU: an NVIDIA RTX PRO 6000, the card [a job](#a-job-on-a-gpu) gets. Without it a workstation has no GPU: nothing else gives it one, no variable and no setting.
+
+```json
+{
+  "workstation": "ws-3f9a1c0b",
+  "state": "running",
+  "gpu": "RTX-PRO-6000",
+  "dollars_per_hour": 3.41,
+  "drawn_by": {"type": "OPENGL", "name": "NVIDIA RTX PRO 6000 Blackwell Server Edition/PCIe/SSE2"},
+  "renders_on": [{"type": "OPTIX", "name": "NVIDIA RTX PRO 6000 Blackwell Server Edition"}],
+  "note": null
+}
+```
+
+**Measured on Modal on 28 November 2026:** one workstation with a GPU, from `bcloud up --gpu` to its own end 31 minutes later, and before it one without a GPU, for scale. The scene is the one Blender starts with, its cube turning above a floor, at 1920 by 1080. The viewer was a headless Chrome on a cloud machine.
+
+| Measurement | With the GPU | Without a GPU |
+| --- | --- | --- |
+| `bcloud up` answers, with the image built before | 8.7 s | 10.8 s |
+| A `look` of the viewport, EEVEE: the first, then the second | 5.8 s, then 0.07 s | 15.4 s, then 1.1 s |
+| A `look` in mode `render` | 1.25 to 1.8 s | 1.7 to 1.8 s |
+| The live view as Blender draws it, EEVEE, frames a second | 24.0 of 24 asked, 120.0 of 120 | 8.6 |
+| The same with 2 million faces in the scene | 24.0 of 24, 119.6 of 120 | not run |
+| The live view as the browser tab shows it, pictures a second | 17 to 22 | 8.5 with EEVEE, 13.3 with Cycles |
+| An hour as Modal billed it | about $3.20 | not read |
+| The end by itself after the last use, with a viewer open | 616 to 617 s | no such rule |
+
+- **What the card does.**
+  - **Blender draws its window with it.** A `look` of the viewport and the picture in the browser tab are then drawn by the card, an EEVEE scene included, where a workstation without a GPU draws in software. The second look of the viewport took 0.07 s against 1.1 s, and the first, which compiles the shaders, 5.8 s against 15.4 s.
+  - **Cycles renders with OptiX.** A `look` in mode `render` takes the card once its kernels are loaded, and renders on the CPU until then, as [on any GPU](agent/README.md#the-first-render-on-a-gpu): the Blender that loads them beside the first such look took 8.1 s, and a look after that rendered on OptiX. Of a scene as small as this one such a look is as quick on the 2 cores as on the card. The Cycles preferences of that Blender have OptiX selected, so the viewport and F12 render on the card for a scene that is set to GPU compute.
+- **The live view.** An animation played in the 3D viewport, in rendered shading through the camera:
+  - **Blender drew every frame asked:** 24 of 24 and 120 of 120 a second, and 24.0 and 119.6 with 2 million faces in the scene. Without a GPU it drew 8.6 a second.
+  - **The browser tab showed 17 to 22 pictures a second,** whatever Blender drew, and 8.5 without a GPU. The way from the display to the browser sets that pace, not the card: at 120 frames a second the card was 18% busy with the cube and 36% with 2 million faces.
+  - **Cycles in the viewport, on GPU compute:** 18.9 of 24 frames a second drawn and 17.0 shown. Without a GPU 12.3 drawn and 13.3 shown.
+- **The answer says whether it does.** `gpu` is the GPU the workstation was started with, `null` without one. `drawn_by` and `renders_on` are [what Blender itself says](#workstation-on-modal).
+  - **A new workstation whose card is left idle is stopped at once.** When Blender draws in software or Cycles finds no OptiX device, `bcloud up --gpu` stops what it started and says so on one line: `bcloud up: The workstation has a GPU, RTX-PRO-6000, and Blender draws its window in software, with llvmpipe (LLVM <version>, 256 bits): it pays for a card that does not do that work. The workstation was stopped, so it costs no more. Its output is at <address of the sandbox on Modal>.`
+  - **For a workstation that already runs**, the first sentence of that line is the `note` of the answer, and nothing is stopped: there may be a scene open in it.
+- **What it costs: about $3.20 an hour as billed, where `dollars_per_hour` says 3.41.**
+  - **Billed:** $1.67 to $1.70 for the 31 minutes of that workstation, which is $3.19 to $3.24 an hour. The card was $3.03 an hour of it, at $0.000842 a second: Modal's price for an RTX PRO 6000, the one the figure counts and the one the cost limit of a job counts. The cores, the memory and the network were $0.16 to $0.21 an hour.
+  - **`dollars_per_hour` is the most it costs within 2 cores and 4 GiB:** the card and the $0.38 of a sandbox of that size. Modal bills the cores and the memory of a sandbox by what it uses, not by its size: over the two workstations of that day that was 1.2 cores and 1.5 GiB on average, about half of the $0.38.
+  - **It can use more than its size.** Blender took 5.5 to 6.3 cores while it played at 120 frames a second, where the workstation asks for 2. What an hour of such use is billed was not read.
+  - The pictures sent to the viewer were 0.17 GiB, about a cent an hour.
+- **It ends when nobody uses it.** It ends as every workstation does: 10 minutes after the last connection, 8 hours after its start, when Blender quits, with `bcloud down`. One rule is added, because a tab left open would keep a card running for 8 hours, about $26 at the price billed:
+  - **It ends when nobody has used it for 10 minutes, also while a viewer is open.** `idle_minutes` is that time. On Modal it ended by itself 616 to 617 seconds after the last input, with a viewer tab and a watch tab open, and wrote `Nobody has used this workstation for 600 seconds: it ends.`
+  - **Used means** the mouse or a key in the viewer, a `look`, `bcloud python` or a snapshot that reaches its Blender, or files of a scene that arrive. A tab that only shows it, and the `watch` link, send no input and do not count.
+  - **Each was seen to count, but for the files.** With a `look` every few minutes and no input for more than 625 seconds it ran on, and so it did with the mouse in the viewer and no call for 635 seconds. The mouse and a key in the tab of the `watch` link changed nothing. Files that arrive as the only use were not tried on Modal.
+  - It looks every 15 seconds, so the end comes up to 15 seconds after the 10 minutes. When it cannot tell whether it is used, it ends.
+  - **What is open in it is lost**, as with every end. A workstation that was forgotten costs those 10 minutes, about $0.55 at the price billed.
+- **A workstation that runs is not given a GPU.** `bcloud up --gpu` for one that runs without refuses and stops nothing: `bcloud up: Workstation ws-3f9a1c0b runs without a GPU, and a workstation that runs is not given one. Stop it with `bcloud down --name ws-3f9a1c0b` and start it again with a GPU. What is open in it is lost by that: save a snapshot first.` `bcloud up` without `--gpu` for a workstation that has one prints its links as always, with its `gpu` and its price.
+- **What runs in it.** The same display as without a GPU: a virtual one, which the card cannot drive. Blender is started through [VirtualGL](https://virtualgl.org) (`vglrun -d egl`), which gives its OpenGL to the card and puts the finished picture on that display. On Modal it took NVIDIA's device of the two the sandbox lists, without being told which. The image of a workstation with a GPU is the other image with VirtualGL 3.1.5 and `xprintidle` on top, so the first `bcloud up --gpu` in a workspace builds those two layers. Built ahead of the start, they and the package took 13.5 s.
+- **Not shown:**
+  - **Whether Modal ends a sandbox with a GPU on its own.** It did not in the 31 minutes, and longer was not tried. Nothing saves the scene if it does.
+  - A scene with more than 2 million faces, and a browser on a designer's own machine.
+  - A first `bcloud up --gpu` that builds the image itself, a workstation with a GPU that runs for hours, and a snapshot from one.
 
 ### A scene file in a workstation
 
@@ -654,10 +714,11 @@ A machine with no display has no Blender to open: a cloud machine an agent works
 
 | Tool | Does |
 | --- | --- |
-| `start_workstation` | What `bcloud up` does, for the workstation of this machine: starts it, or finds it when it runs. With `scene`, what `bcloud up --scene` does, and with `project` beside it, what `--project` does. From then on `look`, `run_python` and `save_snapshot` of this server use that workstation |
+| `start_workstation` | What `bcloud up` does, for the workstation of this machine: starts it, or finds it when it runs. With `scene`, what `bcloud up --scene` does, and with `project` beside it, what `--project` does. With `gpu`, what `bcloud up --gpu` does: [a workstation with a GPU](#a-workstation-with-a-gpu). From then on `look`, `run_python` and `save_snapshot` of this server use that workstation |
 | `stop_workstation` | What `bcloud down` does for it. The three tools then use the Blender on the machine again |
 
-- **Nothing else starts a workstation.** No tool starts one on the side, and a server that finds no Blender only says so. The definition of the tool says what an hour costs, and so does its answer.
+- **Nothing else starts a workstation.** No tool starts one on the side, and a server that finds no Blender only says so. The definition of the tool says what an hour costs, with and without a GPU, and so does its answer.
+- **A GPU only when the user asked for one.** The definition of the tool and [the render-flow skill](agent/README.md#render-flow) tell an agent to set `gpu` only when the user asked for a GPU or for a fast or live preview, and never by itself.
 - **The answer** is the one of `bcloud up`, with `dollars_per_hour`, and `stop` naming both ways to end it: the tool `stop_workstation`, or `bcloud down --name <name>` in a shell.
 - **A start that takes long answers anyway.** A client gives up on a tool call after about a minute, and the first start in a workspace builds an image, which can take longer. The start runs in the background of the server; a call waits 45 seconds for it and then answers `"state": "starting"`, with the cost and the way to stop. The next call joins the same start. A `stop_workstation` during a start waits for it in the same way and then stops what started, so a start cannot be lost track of.
 - **How the server knows its workstation.** In memory, from the call. No file of a client changes, and `bcloud setup` registers the same server for every machine. After a client has started the server again, the tools find the workstation of this machine by themselves while it runs and no Blender listens on the machine: see [Which Blender a tool or a command takes](#which-blender-a-tool-or-a-command-takes). `start_workstation` is needed again only when it has ended.

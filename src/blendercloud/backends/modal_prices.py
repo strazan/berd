@@ -25,6 +25,7 @@ SANDBOX_RATES_READ_WITH = "modal billing rates"
 SANDBOX_CPU_CORE_HOUR = 0.1419
 SANDBOX_MEMORY_GIB_HOUR = 0.024
 MIB_IN_A_GIB = 1024
+SECONDS_IN_AN_HOUR = 3600
 
 
 class NoPriceError(Exception):
@@ -42,10 +43,11 @@ def gpu_second(gpu: str | None) -> float:
     return GPU_SECOND[gpu]
 
 
-def sandbox_hour(cpu_cores: float, memory_mib: int) -> float:
+def sandbox_hour(cpu_cores: float, memory_mib: int, gpu: str | None = None) -> float:
     return (
         cpu_cores * SANDBOX_CPU_CORE_HOUR
         + memory_mib / MIB_IN_A_GIB * SANDBOX_MEMORY_GIB_HOUR
+        + gpu_second(gpu) * SECONDS_IN_AN_HOUR
     )
 
 
