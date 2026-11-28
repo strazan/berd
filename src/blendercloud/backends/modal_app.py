@@ -24,7 +24,11 @@ from blendercloud.backends.chunk_start import (
     mark_started,
     started_chunks,
 )
-from blendercloud.backends.cost_limit import CostMeter
+from blendercloud.backends.cost_limit import (
+    LEFT_ALONE_SECONDS,
+    STOPPED_SECONDS,
+    CostMeter,
+)
 from blendercloud.backends.frame_prefetch import frames_fetched_as_they_come
 from blendercloud.backends.job_estimate import (
     TEST_FRAMES,
@@ -591,7 +595,13 @@ def render_on_workers(
         raise no_worker_for(spec.blender_version, list(tasks))
     gpu = gpu or spec.gpu
     workers = min(spec.max_workers, MAX_WORKERS)
-    meter = CostMeter(spec.max_cost, JOB_SECOND, worker_second(gpu), clock)
+    meter = CostMeter(
+        spec.max_cost,
+        JOB_SECOND,
+        worker_second(gpu),
+        clock,
+        seconds_outside=STOPPED_SECONDS if containers_listed else LEFT_ALONE_SECONDS,
+    )
     meter.must_hold(min(workers, len(chunks)))
     task = worker_of_a_job(
         tasks[spec.blender_version],
@@ -667,6 +677,7 @@ def render_on_workers(
                     JOB_SECOND,
                     meter.spent,
                     meter.containers,
+                    seconds_outside=meter.seconds_outside,
                 )
             )
             estimates.append(first[0](write=write_seconds()))
@@ -686,6 +697,8 @@ def render_on_workers(
             estimate()
         if free:
             free.look()
+            if free.leaves_some:
+                meter.left_alone()
 
     try:
         return results_of(start, chunks, workers, each_round=each_round)

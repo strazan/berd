@@ -1,9 +1,8 @@
 import pytest
 
 from blendercloud.backends.cost_limit import (
-    SECONDS_OUTSIDE_CHUNKS,
-    START_SECONDS,
-    STAY_SECONDS,
+    LEFT_ALONE_SECONDS,
+    STOPPED_SECONDS,
     CostMeter,
     about,
     dollars,
@@ -115,19 +114,20 @@ def test_seconds_of_a_worker_that_were_not_counted_are_added_and_can_reach_the_l
         meter.count(0)
 
 
-def test_worker_container_is_counted_13_seconds_for_its_start_and_30_for_its_stay() -> (
+def test_worker_container_is_counted_15_seconds_when_it_is_stopped_and_30_when_not() -> (
     None
 ):
-    assert (START_SECONDS, STAY_SECONDS, SECONDS_OUTSIDE_CHUNKS) == (13, 30, 43)
-    assert outside_chunks(1, WORKER_SECOND) == pytest.approx(0.43)
-    assert outside_chunks(4, WORKER_SECOND) == pytest.approx(1.72)
+    assert (STOPPED_SECONDS, LEFT_ALONE_SECONDS) == (15, 30)
+    assert outside_chunks(1, WORKER_SECOND) == pytest.approx(0.30)
+    assert outside_chunks(4, WORKER_SECOND) == pytest.approx(1.20)
+    assert outside_chunks(4, WORKER_SECOND, STOPPED_SECONDS) == pytest.approx(0.60)
     assert outside_chunks(0, WORKER_SECOND) == 0
 
 
 def test_start_and_stay_of_a_worker_container_are_counted_once_when_it_is_told(
     clock: Clock,
 ) -> None:
-    meter = CostMeter(1.0, JOB_SECOND, WORKER_SECOND, clock)
+    meter = CostMeter(0.8, JOB_SECOND, WORKER_SECOND, clock)
     meter.count(0)
 
     meter.add_containers(2)
@@ -135,14 +135,49 @@ def test_start_and_stay_of_a_worker_container_are_counted_once_when_it_is_told(
     meter.count(2)
 
     assert meter.containers == 2
-    assert meter.spent == pytest.approx(2 * 43 * WORKER_SECOND)
+    assert meter.spent == pytest.approx(2 * 30 * WORKER_SECOND)
     meter.add_containers(1)
     with pytest.raises(JobFailedError, match="reached its cost limit"):
         meter.count(2)
     assert meter.containers == 3
 
 
-@pytest.mark.parametrize(("limit", "workers"), [(0.44, 1), (2.0, 4), (None, 10)])
+def test_meter_of_a_job_whose_containers_are_stopped_counts_15_seconds_for_each(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(
+        1.0, JOB_SECOND, WORKER_SECOND, clock, seconds_outside=STOPPED_SECONDS
+    )
+
+    meter.add_containers(2)
+
+    assert meter.spent == pytest.approx(2 * 15 * WORKER_SECOND)
+    assert meter.held_for(4) == pytest.approx(4 * 15 * WORKER_SECOND)
+    meter.must_hold(6)
+    with pytest.raises(JobFailedError, match=r"the job's 7 workers, \$1\.05, so"):
+        meter.must_hold(7)
+
+
+def test_containers_that_are_left_alone_after_all_are_counted_at_30_seconds_once(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(
+        1.0, JOB_SECOND, WORKER_SECOND, clock, seconds_outside=STOPPED_SECONDS
+    )
+    meter.add_containers(2)
+
+    meter.left_alone()
+    meter.left_alone()
+    meter.add_containers(1)
+
+    assert meter.spent == pytest.approx(3 * 30 * WORKER_SECOND)
+    assert meter.held_for(1) == pytest.approx(30 * WORKER_SECOND)
+    meter.add_containers(1)
+    with pytest.raises(JobFailedError, match="reached its cost limit"):
+        meter.count(0)
+
+
+@pytest.mark.parametrize(("limit", "workers"), [(0.31, 1), (2.0, 4), (None, 10)])
 def test_limit_above_what_is_held_for_the_start_and_stay_of_its_workers_is_let_through(
     clock: Clock, limit: float | None, workers: int
 ) -> None:
@@ -158,12 +193,12 @@ def test_limit_that_the_start_and_stay_of_the_workers_use_up_is_refused_with_the
 ) -> None:
     with pytest.raises(JobFailedError) as refused:
         CostMeter(0.5, JOB_SECOND, WORKER_SECOND, clock).must_hold(2)
-    with pytest.raises(JobFailedError, match=r"the job's 1 worker, \$0\.43, so"):
-        CostMeter(0.43, JOB_SECOND, WORKER_SECOND, clock).must_hold(1)
+    with pytest.raises(JobFailedError, match=r"the job's 1 worker, \$0\.30, so"):
+        CostMeter(0.3, JOB_SECOND, WORKER_SECOND, clock).must_hold(1)
 
     assert str(refused.value) == (
         "The cost limit of $0.50 is not above what is held of it for the start and "
-        "the stay of the job's 2 workers, $0.86, so no worker was started. Submit "
+        "the stay of the job's 2 workers, $0.60, so no worker was started. Submit "
         "the snapshot again with a higher limit or fewer workers: `bcloud submit "
         "--max-cost` and `--max-workers`, or BLENDERCLOUD_MAX_COST and "
         "BLENDERCLOUD_MAX_WORKERS."
