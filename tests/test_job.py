@@ -21,6 +21,8 @@ from blendercloud.core.job import (
     JobState,
     JobStatus,
     RenderedOn,
+    WaitingForAWorker,
+    called_key,
     cancel_key,
     device_record,
     device_record_key,
@@ -35,9 +37,11 @@ from blendercloud.core.job import (
     rendered_frames,
     rendered_on,
     spec_key,
+    started_key,
     status_from_keys,
     video_key,
     video_seconds,
+    waiting_for_a_worker,
     with_times,
 )
 
@@ -846,3 +850,41 @@ def test_time_left_is_as_the_frames_say_where_the_estimate_does_not_apply(
     told = left_by_the_estimate_too(status, estimate, written, after(60))
 
     assert told.seconds_left == status.seconds_left
+
+
+def test_chunks_that_were_called_and_not_started_wait_for_a_worker() -> None:
+    first, second, third = Chunk(1, 8), Chunk(9, 16), Chunk(17, 24)
+    written = {
+        spec_key(JOB_ID): SUBMITTED,
+        called_key(JOB_ID, first): after(2),
+        called_key(JOB_ID, second): after(3),
+        called_key(JOB_ID, third): after(40),
+        started_key(JOB_ID, second): after(20),
+    }
+
+    waiting = waiting_for_a_worker(JOB_ID, written, after(166))
+
+    assert waiting == WaitingForAWorker(chunks=2, seconds=164)
+
+
+@pytest.mark.parametrize("started", [(Chunk(1, 8), Chunk(9, 16)), ()])
+def test_no_chunk_waits_for_a_worker_when_every_called_one_started_or_none_was_called(
+    started: tuple[Chunk, ...],
+) -> None:
+    written = {spec_key(JOB_ID): SUBMITTED}
+    for chunk in started:
+        written[called_key(JOB_ID, chunk)] = after(2)
+        written[started_key(JOB_ID, chunk)] = after(9)
+
+    assert waiting_for_a_worker(JOB_ID, written, after(166)) is None
+
+
+def test_wait_for_a_worker_is_no_time_when_the_clock_is_behind_the_storage() -> None:
+    written = {called_key(JOB_ID, Chunk(1, 8)): after(2)}
+
+    assert waiting_for_a_worker(JOB_ID, written, after(-30)) == WaitingForAWorker(1, 0)
+
+
+def test_keys_of_the_chunks_that_were_called_lie_beside_those_that_started() -> None:
+    assert called_key(JOB_ID, Chunk(1, 8)) == f"jobs/{JOB_ID}/called/frames_0001_0008"
+    assert started_key(JOB_ID, Chunk(1, 8)) == f"jobs/{JOB_ID}/started/frames_0001_0008"

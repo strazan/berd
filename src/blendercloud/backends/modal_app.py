@@ -694,7 +694,6 @@ def render_on_workers(
     )
 
     to_tell_as_called: list[Chunk] = []
-    told_as_called: set[Chunk] = set()
 
     def call_of(chunk: Chunk, in_regions: bool) -> tuple[str, ChunkCall]:
         on = task if in_regions else anywhere()
@@ -709,8 +708,6 @@ def render_on_workers(
             gpu_backend=GPU_BACKEND if gpu else None,
         )
         say(job_id, of_chunk(chunk, f"{CALL_STARTED} {id_of(call)}"))
-        if chunk not in told_as_called:
-            to_tell_as_called.append(chunk)
         if starts:
             starts.went(chunk)
         return id_of(call), free.watched(id_of(call), call) if free else call
@@ -718,6 +715,7 @@ def render_on_workers(
     def start(chunk: Chunk) -> ChunkCall:
         in_regions = next_in_regions.pop(0) if next_in_regions else True
         call_id, call = call_of(chunk, in_regions)
+        to_tell_as_called.append(chunk)
         if not second:
             return call
         held = ChunkOut(call, lambda: ended(call_id, in_regions))
@@ -790,8 +788,7 @@ def render_on_workers(
 
     def each_round(running: int) -> None:
         if to_tell_as_called:
-            called(to_tell_as_called)
-            told_as_called.update(to_tell_as_called)
+            called(list(to_tell_as_called))
             to_tell_as_called.clear()
         if starts:
             starts.look()

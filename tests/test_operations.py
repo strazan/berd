@@ -31,6 +31,7 @@ from blendercloud.core.job import (
     JobSpec,
     JobState,
     JobStatus,
+    called_key,
     cancel_key,
     device_record,
     device_record_key,
@@ -38,6 +39,7 @@ from blendercloud.core.job import (
     estimate_key,
     frame_key,
     spec_key,
+    started_key,
     video_key,
     video_seconds,
 )
@@ -625,6 +627,39 @@ def test_status_tells_what_drew_the_frames_of_a_scene_that_does_not_render_with_
         }
     ]
     assert json.loads(json.dumps(found)) == found
+
+
+def test_status_of_a_job_that_renders_tells_the_chunks_that_wait_for_a_worker(
+    storage: Storage,
+) -> None:
+    store_job(storage)
+    before = operations.status(storage, JOB_ID)
+    storage.put_all({called_key(JOB_ID, chunk): b"" for chunk in SPEC.chunks()})
+    called = operations.status(storage, JOB_ID)
+    storage.put(started_key(JOB_ID, SPEC.chunks()[0]), b"a container")
+    started = operations.status(storage, JOB_ID)
+
+    assert len(SPEC.chunks()) == 1
+    assert before["waiting_for_a_worker"] is None
+    assert called["state"] == "rendering"
+    assert called["waiting_for_a_worker"]["chunks"] == 1
+    assert 0 <= called["waiting_for_a_worker"]["seconds"] <= WAIT_SECONDS
+    assert json.loads(json.dumps(called)) == called
+    assert started["waiting_for_a_worker"] is None
+
+
+@pytest.mark.parametrize("ended_with", ["error.txt", "cancelled"])
+def test_status_of_a_job_that_ended_tells_of_no_chunk_that_waits(
+    storage: Storage, ended_with: str
+) -> None:
+    store_job(storage)
+    storage.put_all({called_key(JOB_ID, chunk): b"" for chunk in SPEC.chunks()})
+    storage.put(f"jobs/{JOB_ID}/{ended_with}", b"The job ended")
+
+    found = operations.status(storage, JOB_ID)
+
+    assert found["state"] in ("failed", "cancelled")
+    assert found["waiting_for_a_worker"] is None
 
 
 def test_status_tells_the_gpu_of_a_job_from_its_job_json(storage: Storage) -> None:
