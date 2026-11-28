@@ -807,7 +807,7 @@ Modal does not always have a machine with a GPU at once. For a sandbox with a GP
 - **Ctrl-C 0.89 s into `bcloud up` without a GPU:** the one line alone, exit 1, nothing left.
 - **Ctrl-C after `create` had returned, twice, both without a GPU:** 0.75 s into `up` from Python and 4.0 s into `bcloud up`. Each left Python's traceback and the sandbox, which was stopped by hand.
 - **Not shown in that run:** a wait of more than 10 seconds with its lines, the end after 10 minutes, Ctrl-C in a long wait, and the tools during a wait. Modal had a card every time: the one `bcloud up --gpu` had its machine after 3 s, and a start with a GPU that was given 5 seconds for its machine had it after 0.79 s. A wait cannot be ordered from Modal.
-- **A wait came by itself an hour later,** in the run of [the change after this one](#a-start-that-ends-before-its-answer): no card for 3 minutes. The first line came 15.6 s into `bcloud up --gpu`, then `has waited 35 seconds` and one every 30 seconds, and Ctrl-C at 180 s ended it with its one line. The end after 10 minutes and the tools during a wait are still not shown.
+- **A wait came by itself an hour later,** in the run of [the change after this one](#a-start-that-ends-before-its-answer): no card for 3 minutes. The first line came 15.6 s into `bcloud up --gpu`, then `has waited 35 seconds` and one every 30 seconds, and Ctrl-C at 180 s ended it with its one line. In a second start, from 23:06 UTC, a card came after 5 min 53 s: the first line, 11 lines of the seconds waited, and then `Workstation … has a machine with an RTX-PRO-6000 now.`, seen on Modal for the first time. The end after 10 minutes and the tools during a wait are still not shown.
 - Also not shown: a build of a layer that Modal has not built, and a start without a GPU that Modal has no machine for.
 
 ### A start that ends before its answer
@@ -844,9 +844,9 @@ Modal does not always have a machine with a GPU at once. For a sandbox with a GP
   - **The start has not ended:** `starting`, with `next` saying that the workstation may still start or run.
 - **In the tests** the stand-in's sandbox gives up its name once it is stopped, as Modal's does, so a start after a stopped one makes a new sandbox.
 
-**On Modal, on 28 Nov 2026 from 22:43 to 23:03 UTC,** with `bcloud` from the head of the change: 13 starts of `bcloud up`, two of them with `--gpu`, five of the tool, and the six tests marked `modal` that start a workstation.
+**On Modal, on 28 Nov 2026 from 22:43 to 23:03 UTC,** with `bcloud` from the head of the change: 13 starts of `bcloud up`, two of them with `--gpu`, five of the tool, and the six tests marked `modal` that start a workstation. One more start with `--gpu` followed from 23:06 to 23:12 UTC, with the same `bcloud`, because the first run had no card within 3 minutes.
 
-- **Nothing was left after any of the 16 starts that were ended:** 9 by Ctrl-C, 5 by `stop_workstation`, 2 in the two new tests. Modal listed no sandbox and no container within a second of each end, and none in 135 looks over the 7 minutes after. Every "Nothing runs and nothing costs" was true.
+- **Nothing was left after any of the 17 starts that were ended:** 10 by Ctrl-C, 5 by `stop_workstation`, 2 in the two new tests. Modal listed no sandbox and no container within a second of each end. Of the first 16, none in 135 looks over the 7 minutes after. Of the last, none in 17 looks from 4 to 12 minutes after its end; between the first second and the fourth minute nobody looked. Every "Nothing runs and nothing costs" was true.
 - **Ctrl-C, by SIGINT to the process group of `bcloud up`:**
 
   | Ctrl-C after | The moment | stderr | The line came |
@@ -859,8 +859,10 @@ Modal does not always have a machine with a GPU at once. For a sandbox with a GP
   | 16.7 s, `--scene` | One of three files of 300 MB had arrived | The one line | 3.6 s later |
   | 1.2 s, `--gpu` | When Modal had the sandbox | The one line | 1.1 s later |
   | 180 s, `--gpu` | Still no card | Six lines of the wait, then the one line | 0.1 s later |
+  | 355.9 s, `--gpu` | 2.5 s after the card came: Xvnc up, Blender 0.6 s into its start | 13 lines of the wait, then the one line | 1.6 s later |
 
-- **With a GPU the one line stood alone,** both times: the 300 lines of Modal's client did not come. Neither start has a second of the card on the bill.
+- **With a GPU the one line stood alone,** all three times: the 300 lines of Modal's client did not come. None of the three starts has a second of the card on the bill.
+- **The workstation with a GPU that had its machine was stopped:** Modal says that its sandbox ended, with exit status 137, after about 4 seconds of life.
 - **A `bcloud up` of the same name right after an ended one** started anew and answered in 8.2 s. The other starts answered in 9.7 and 10.1 s, and one in 41.0 s, 33 s of them inside the workstation on one machine.
 - **The six tests passed,** the two new ones in 9.2 and 10.9 s.
 - **The tool, `stop_workstation` sent while `start_workstation` was under way,** five times: it answered `stopped` each time, truly, and a start after it started anew.
@@ -876,7 +878,7 @@ Modal does not always have a machine with a GPU at once. For a sandbox with a GP
   - **The stopped start named the wrong cause,** four times of five. Its sentence is the one `answer_of` writes when `wait_until_ready` fails and `poll()` says the sandbox has not ended: the start was already waiting for Blender's window when the stop came, and took the failed wait for a window that did not open.
   - **Ctrl-C in the first half second** leaves the traceback of the first row. Nothing was asked of Modal by then.
   - **Found after the run, by reading: `stop_workstation` can answer `stopped` for a start that says its workstation may still start.** `end_of` in `blendercloud.workstation_tools` takes every `StartEndedError` for a start that left nothing, also the one whose sentence ends with "may still start or run". It takes two things: the lookup of the stop finds nothing under the name, and the start gives up on its request after 6 seconds. With the tests' stand-in for Modal holding the request back, the stop answered `stopped`, the start had ended with "may still start or run", and the sandbox was made when the request was let go. Not seen on Modal, where the request took 0.05 to 0.11 s.
-- **Not shown on Modal:** the stop of a workstation with a GPU that has its machine. No card came in 3 minutes, so it rests on the tests; `bcloud down` has stopped such workstations with the same call in every earlier run. Also not shown: `stop_workstation` during the start of a workstation with a GPU, and a start that a limit or an error of Modal's ends, outside the two tests.
+- **Not shown on Modal:** `stop_workstation` during the start of a workstation with a GPU, and a start that a limit or an error of Modal's ends, outside the two tests.
 
 ## Storage
 
