@@ -1,4 +1,3 @@
-import contextlib
 import threading
 import time
 from collections.abc import Callable
@@ -24,6 +23,7 @@ from blendercloud.workstation import (
     GPU,
     IDLE,
     MEMORY_MIB,
+    StartEndedError,
     WorkstationError,
     default_name,
     in_the_background,
@@ -39,6 +39,9 @@ from blendercloud.workstation_blender import (
 
 WAIT_SECONDS = 45.0
 STARTING = "starting"
+STARTED = "started"
+STOPPED = "stopped"
+FAILED = "failed"
 START_TOOL = "start_workstation"
 STOP_TOOL = "stop_workstation"
 
@@ -49,6 +52,7 @@ class UnderWay:
     starts: dict[str, Future[dict[str, Any]]] = field(default_factory=dict)
     with_a_gpu: set[str] = field(default_factory=set)
     without_a_machine: dict[str, tuple[float, float]] = field(default_factory=dict)
+    ended: dict[str, threading.Event] = field(default_factory=dict)
 
 
 UNDER_WAY = UnderWay()
@@ -94,11 +98,15 @@ def seconds_without_a_machine(name: str) -> int | None:
 
 def still_starting(name: str, call_again: str, gpu: bool = False) -> dict[str, Any]:
     waited = seconds_without_a_machine(name)
-    under_way = (
-        "the start is still under way."
-        if waited is None
-        else waits_for_a_machine(name, GPU if gpu else None)
-    )
+    if call_again == STOP_TOOL:
+        under_way = (
+            "the start was told to stop and has not ended yet, so the workstation "
+            "may still start or run."
+        )
+    elif waited is None:
+        under_way = "the start is still under way."
+    else:
+        under_way = waits_for_a_machine(name, GPU if gpu else None)
     return {
         "workstation": name,
         "state": STARTING,
@@ -125,6 +133,7 @@ def outcome_of(
                     del UNDER_WAY.starts[name]
                     UNDER_WAY.with_a_gpu.discard(name)
                     UNDER_WAY.without_a_machine.pop(name, None)
+                    UNDER_WAY.ended.pop(name, None)
 
 
 def said_to_a_tool[**P, T](work: Callable[P, T]) -> Callable[P, T]:
@@ -149,9 +158,16 @@ def start(
     name = name_for_the_tools()
     with UNDER_WAY.lock:
         if name not in UNDER_WAY.starts:
+            ended = UNDER_WAY.ended[name] = threading.Event()
             UNDER_WAY.starts[name] = in_the_background(
                 lambda: workstation.started(
-                    name, scene, project, open_scene, gpu, partial(note_the_wait, name)
+                    name,
+                    scene,
+                    project,
+                    open_scene,
+                    gpu,
+                    partial(note_the_wait, name),
+                    ended,
                 )
             )
             if gpu:
@@ -168,24 +184,35 @@ def start(
     return started | {"stop": way_to_stop(name)}
 
 
+def end_of(name: str, start: Future[dict[str, Any]], wait: float) -> str:
+    try:
+        started = outcome_of(name, start, wait)
+    except StartEndedError:
+        return STOPPED
+    except Exception:
+        return FAILED
+    return STARTING if started is None else STARTED
+
+
 @said_to_a_tool
 def stop(wait: float = WAIT_SECONDS) -> dict[str, Any]:
     name = name_for_the_tools()
     with UNDER_WAY.lock:
         under_way = UNDER_WAY.starts.get(name)
         starts_with_a_gpu = name in UNDER_WAY.with_a_gpu
-    waits_for_its_machine = seconds_without_a_machine(name) is not None
-    if under_way is not None and not waits_for_its_machine:
-        try:
-            still_under_way = outcome_of(name, under_way, wait) is None
-        except Exception:
-            still_under_way = False
-        if still_under_way:
-            return still_starting(name, STOP_TOOL, starts_with_a_gpu)
+        ended = UNDER_WAY.ended.get(name)
+    if ended is not None:
+        ended.set()
     stopped = workstation.down(name)
-    if under_way is not None and waits_for_its_machine:
-        with contextlib.suppress(Exception):
-            outcome_of(name, under_way, wait)
+    if under_way is not None:
+        end = end_of(name, under_way, wait)
+        if stopped["state"] != STOPPED:
+            if end == STARTING:
+                return still_starting(name, STOP_TOOL, starts_with_a_gpu)
+            if end == STOPPED:
+                stopped = {"workstation": name, "state": STOPPED}
+            if end == STARTED:
+                stopped = workstation.down(name)
     let_go_of_the_workstation()
     return stopped
 

@@ -775,23 +775,17 @@ Modal does not always have a machine with a GPU at once. For a sandbox with a GP
   - **V1, with a GPU:** `create` asks for the sandbox and then waits until it has a container. What follows below rests on that.
   - **V2, without a GPU:** `create` is one request and returns with its answer, which took 0.05 and 0.11 s on Modal, before the start command ran. So `given_a_machine` has returned by its first look, tells nothing and gives nothing up.
   - **Where a start without a GPU would wait for a machine:** in `wait_until_ready`, by the client's code. It first waits for the container, without a limit, and then for the probe. `up` gives the two together 3 minutes and then says that Modal did not answer, as before. No such wait has been seen.
-  - **What the code would do if V2's one request took longer than 5 seconds** while Modal had the sandbox under its name: the tools' answer, and after 10 seconds the line on stderr, would say that Modal has no machine yet, which is then not known. No request has taken that long. The lines and the limit are meant for a start with a GPU only, and the code does not hold them to that yet.
+  - **So the code holds the wait to a start with a GPU:** `given_a_machine` looks for the sandbox under its name, tells of a wait and counts the 10 minutes only when a GPU was asked for. Without one the whole start has the 15 minutes it had.
 - **The image is built first.** `start` calls `built_image`, which is `workstation_image(...).build(app)`, and then tells its caller that the image is built. So what follows, `Sandbox.create`, is only the request and the wait for a machine. Building an image that is built took under a second on Modal; the first start in a workspace builds it there, as it did inside `Sandbox.create` before.
 - **`given_a_machine` runs `start` in the background and looks at it every 5 seconds** (`MACHINE_CHECK_SECONDS`).
   - **Before the image is built** the limit is `START_SECONDS`, 15 minutes, with the sentence it had: Modal did not answer when the workstation was to be started.
   - **From then on the limit is `MACHINE_MINUTES`, 10 minutes,** counted from the moment the image was built.
   - **It looks the workstation up by its name** (`looked_for`) until Modal has it. Modal has a sandbox under its name before the sandbox has a machine. A lookup that Modal does not answer within 5 seconds, or refuses, counts as not found, and the next look asks again.
   - **Once Modal has it and `Sandbox.create` has still not returned, the workstation waits for a machine.** `without_a_machine` is called with the seconds since the image was built, at every look, and with `None` when the machine is there.
-- **At the limit it stops the sandbox it found** (`start_given_up`: `terminate`, and waits until it has ended) and raises the sentence that says so. `Sandbox.create` in the background then ends with Modal's `Sandbox was cancelled by user`, so nothing can start later.
-  - When Modal does not answer the stop within a minute, the sentence says that the workstation may still be given a machine, and names `bcloud down`.
-  - When Modal never had the workstation under its name in those 10 minutes, the sentence is the one of a start Modal did not answer.
-- **Ctrl-C** stops the sandbox in the same way from the moment Modal has it under its name until `Sandbox.create` returns, which with a GPU is the moment it has a machine. The line that nothing runs and nothing costs is written only after the stop was waited for.
-  - **Before that** it passes on as it did: nothing was found to stop, and what was just asked for may still start.
-  - **After that,** in the wait for Blender's window and in everything up to the answer, it passes on too, and the workstation is left. `bcloud up` then shows Python's traceback.
-  - **Without a GPU** `create` returns in a tenth of a second, so a Ctrl-C nearly always comes after it.
+- **At the limit it raises `NoMachineError`,** and what follows is [the end of every start that does not reach its answer](#a-start-that-ends-before-its-answer): the sandbox it found is stopped, and the sentence says that the workstation never started.
 - **A workstation that ends while it waits,** as when `bcloud down` or `stop_workstation` stops it, makes `Sandbox.create` raise Modal's `ConflictError`; `up` says that the workstation ended before Modal had a machine for it, with Modal's words.
 - **What tells of the wait.** `up` takes `without_a_machine`. Left out, it is `ToldOfTheWait`, which writes to stderr: a first line when the wait is 10 seconds old (`FIRST_WORD_SECONDS`), one every 30 seconds (`NEXT_WORD_SECONDS`), one when the machine is there, and nothing for a wait under 10 seconds. The tools pass their own, `note_the_wait`, which keeps the seconds for the answer `starting`.
-- **The tools.** `still_starting` puts `waiting_for_a_machine` into the answer, and the sentence of the first line into `next`. Both are for a start with `gpu`: without one no wait is told, so the field stays null. `stop` during a wait calls `down` at once, where it otherwise waits for the start: while a start waits, Modal has the sandbox under its name, so `down` finds it.
+- **The tools.** `still_starting` puts `waiting_for_a_machine` into the answer, and the sentence of the first line into `next`. Both are for a start with `gpu`: without one no wait is told, so the field stays null.
 - **Why 10 minutes** is in [the README](README.md#workstation-on-modal), with the waits seen on 28 Nov 2026. It is the value of `DEFAULT_START_MINUTES`, which a chunk of a job gets for its worker, and a test holds the two equal. A job has an option and a variable for it; a workstation has neither, since no start has needed more.
 - **Why the wait is not read off `Sandbox.create` alone.** A start whose image builds would count as waiting for a machine. And a workstation of the same name that another call started in that time would be found under the name and stopped at the limit, though it runs. With the image built first, a sandbox found under the name while `Sandbox.create` has not returned is the one this call asked for: Modal refuses a second sandbox of a name at once.
 - **Not changed.** An `up` that finds a workstation another `up` started, while that one still waits for its machine: `wait_until_ready` of the client waits for the machine without a limit and then for the window, so that `up` cannot tell the two apart. It gives the workstation 3 minutes and then says that Modal did not answer.
@@ -808,12 +802,83 @@ Modal does not always have a machine with a GPU at once. For a sandbox with a GP
 | `up` from Python with a GPU | 7.5 s | 2.5 s | 0.28 s | 0.79 s |
 
 - **Every start answered as before:** the same day it was 11.1 to 12.3 s without a GPU and 6.9 s at best with one. stderr was empty each time. The image built first and the sandbox asked for in the background took 0.3 s together without a GPU and 1.1 s with one.
-- **The five tests passed,** the new one in 9.7 s. It holds the answer of `Sandbox.create` back and gives the start 3 seconds: the start found its sandbox under the name, stopped it, and Modal listed no sandbox and no container after.
+- **The five tests passed,** the new one in 9.7 s. It held the answer of `Sandbox.create` back and gave the start 3 seconds: the start found its sandbox under the name, stopped it, and Modal listed no sandbox and no container after. That test is gone since a start without a GPU has no limit for its machine.
 - **Ctrl-C while `create` waited, 1.05 s into `bcloud up --gpu`:** the one line, exit 1, nothing left then or in the six minutes after, and no second of the card on the bill. After the line came 300 lines of Modal's client: `unhandled exception during asyncio.run() shutdown`, twice.
 - **Ctrl-C 0.89 s into `bcloud up` without a GPU:** the one line alone, exit 1, nothing left.
 - **Ctrl-C after `create` had returned, twice, both without a GPU:** 0.75 s into `up` from Python and 4.0 s into `bcloud up`. Each left Python's traceback and the sandbox, which was stopped by hand.
-- **Not shown on Modal:** a wait of more than 10 seconds with its lines, the end after 10 minutes, Ctrl-C in a long wait, and the tools during a wait. Modal had a card every time: the one `bcloud up --gpu` had its machine after 3 s, and a start with a GPU that was given 5 seconds for its machine had it after 0.79 s. A wait cannot be ordered from Modal.
+- **Not shown in that run:** a wait of more than 10 seconds with its lines, the end after 10 minutes, Ctrl-C in a long wait, and the tools during a wait. Modal had a card every time: the one `bcloud up --gpu` had its machine after 3 s, and a start with a GPU that was given 5 seconds for its machine had it after 0.79 s. A wait cannot be ordered from Modal.
+- **A wait came by itself an hour later,** in the run of [the change after this one](#a-start-that-ends-before-its-answer): no card for 3 minutes. The first line came 15.6 s into `bcloud up --gpu`, then `has waited 35 seconds` and one every 30 seconds, and Ctrl-C at 180 s ended it with its one line. In a second start, from 23:06 UTC, a card came after 5 min 53 s: the first line, 11 lines of the seconds waited, and then `Workstation … has a machine with an RTX-PRO-6000 now.`, seen on Modal for the first time. The end after 10 minutes and the tools during a wait are still not shown.
 - Also not shown: a build of a layer that Modal has not built, and a start without a GPU that Modal has no machine for.
+
+### A start that ends before its answer
+
+`up` either returns its answer or leaves nothing at Modal of what it was starting. On 28 Nov 2026 a Ctrl-C after `Sandbox.create` had returned left the workstation running, twice of twice on Modal: the stop of a start was only in the wait for a machine.
+
+- **`started_now` is the whole of a start that makes a workstation,** from the request to the answer: `given_a_machine`, `answer_of`, and what `before_the_answer` still does, which for `--scene` is the opening of the scene. One `try` is around all of it.
+- **`Begun` is what the start has asked Modal for so far:** when the image was built and Modal was asked (`asked_modal_at`), the start that runs in the background, the sandbox once it is known, and `ended`, an event that says the start is to end.
+- **Whatever ends it goes through `ended_before_its_answer`:** Ctrl-C, an error, a limit of `asked`, `NoMachineError`, or `ended` set from outside. It calls `left_at_modal` and puts what is left into the sentence.
+- **`left_at_modal` ends the start and says what is left:**
+  - It sets `ended`. The start in the background looks at it right before `Sandbox.create` (`Begun.asks_modal`) and asks for nothing when it is set.
+  - **Nothing was asked yet:** `NOTHING_MADE`.
+  - **The sandbox is known:** it is stopped with `terminate`, waited for up to a minute. Then `STOPPED`.
+  - **Modal was asked and `create` has not returned** (`made_by`): it gives the request one second, then looks the sandbox up by its name for up to 5 seconds, and stops what it finds. A `create` that failed made nothing; one that failed because the name was taken leaves the other call's workstation alone.
+  - **Modal does not answer the stop, or the sandbox is not under its name in that time:** `MAY_RUN`.
+- **The sentences:**
+
+  | What ended it | Stopped, or nothing was made | May still run |
+  | --- | --- | --- |
+  | Ctrl-C | `The start of workstation <name> was stopped at Ctrl-C. Nothing runs and nothing costs.` | `… was stopped at Ctrl-C. The workstation may still start or run, and then it costs: stop it with `bcloud down --name <name>`.` |
+  | `ended` from outside | `The start of workstation <name> was stopped. Nothing runs and nothing costs.` | The same ending |
+  | No machine in 10 minutes | The sentence of [the wait](#a-start-that-waits-for-a-machine) | `Workstation <name> never started: Modal had no machine … within 10 minutes.` and the same ending |
+  | An error or a limit, once Modal was asked | The error, then `The workstation was stopped, so nothing runs and nothing costs.` | The error, then the same ending |
+  | A limit before Modal was asked | The error, then `Nothing was started. Try again.` | |
+  | An error before Modal was asked | The error as it is | |
+
+- **Errors that already say that nothing is left pass through as they are** (`NothingLeftError`): the workstation ended before its viewer was ready, Blender did not open its window and the workstation was stopped, the card was left idle and the workstation was stopped.
+- **A workstation that `up` found running is outside of this.** Its `asked` calls keep the sentence that the workstation runs and costs, and nothing is stopped. So is one that another call made at the same moment: `start` no longer catches `AlreadyExistsError`; `up` does, and takes that workstation as found.
+- **`in_the_background` and the lines of Modal's client.** A start that is ended while `Sandbox.create` still waits leaves that call behind. At the end of the process asyncio then logs `unhandled exception during asyncio.run() shutdown` with a traceback, 300 lines on Modal on 28 Nov. `left_at_modal` puts the filter of `core/time_limit.py` on that log, the one `within` puts there when it leaves work behind.
+- **The tools.** `start` gives each start its own `ended` event. `stop` sets it, calls `down`, and waits up to 45 seconds for the start to end (`end_of`):
+  - **`down` stopped something, or the start ended because it was told to:** `stopped`.
+  - **The start ended with a workstation all the same:** `down` once more.
+  - **The start failed by itself:** what `down` said.
+  - **The start has not ended:** `starting`, with `next` saying that the workstation may still start or run.
+- **In the tests** the stand-in's sandbox gives up its name once it is stopped, as Modal's does, so a start after a stopped one makes a new sandbox.
+
+**On Modal, on 28 Nov 2026 from 22:43 to 23:03 UTC,** with `bcloud` from the head of the change: 13 starts of `bcloud up`, two of them with `--gpu`, five of the tool, and the six tests marked `modal` that start a workstation. One more start with `--gpu` followed from 23:06 to 23:12 UTC, with the same `bcloud`, because the first run had no card within 3 minutes.
+
+- **Nothing was left after any of the 17 starts that were ended:** 10 by Ctrl-C, 5 by `stop_workstation`, 2 in the two new tests. Modal listed no sandbox and no container within a second of each end. Of the first 16, none in 135 looks over the 7 minutes after. Of the last, none in 17 looks from 4 to 12 minutes after its end; between the first second and the fourth minute nobody looked. Every "Nothing runs and nothing costs" was true.
+- **Ctrl-C, by SIGINT to the process group of `bcloud up`:**
+
+  | Ctrl-C after | The moment | stderr | The line came |
+  | --- | --- | --- | --- |
+  | 0.5 s | Before `bcloud up` had looked whether the workstation runs | Python's traceback and Modal's client, 357 lines | |
+  | 0.7 and 0.9 s | As the request goes out | The one line | At once, and 0.1 s later |
+  | 1.1 s | When Modal had the sandbox under the name | The one line | At once |
+  | 4.0 s | Blender starts | The one line | 2.3 s later |
+  | 8.0 s | Just before the answer | The one line | 7.7 s later |
+  | 16.7 s, `--scene` | One of three files of 300 MB had arrived | The one line | 3.6 s later |
+  | 1.2 s, `--gpu` | When Modal had the sandbox | The one line | 1.1 s later |
+  | 180 s, `--gpu` | Still no card | Six lines of the wait, then the one line | 0.1 s later |
+  | 355.9 s, `--gpu` | 2.5 s after the card came: Xvnc up, Blender 0.6 s into its start | 13 lines of the wait, then the one line | 1.6 s later |
+
+- **With a GPU the one line stood alone,** all three times: the 300 lines of Modal's client did not come. None of the three starts has a second of the card on the bill.
+- **The workstation with a GPU that had its machine was stopped:** Modal says that its sandbox ended, with exit status 137, after about 4 seconds of life.
+- **A `bcloud up` of the same name right after an ended one** started anew and answered in 8.2 s. The other starts answered in 9.7 and 10.1 s, and one in 41.0 s, 33 s of them inside the workstation on one machine.
+- **The six tests passed,** the two new ones in 9.2 and 10.9 s.
+- **The tool, `stop_workstation` sent while `start_workstation` was under way,** five times: it answered `stopped` each time, truly, and a start after it started anew.
+
+  | Stop sent after the start | `stop_workstation` answered after | The start that was stopped said |
+  | --- | --- | --- |
+  | 1.0 s | 0.1 s | The start was stopped; nothing runs and nothing costs |
+  | 4.0 s | 2.7 s | Blender did not open its window within 120 seconds |
+  | 0.5 s, and 1.0 s twice | 31 to 35 s | Blender did not open its window within 120 seconds |
+
+- **Known, and not changed by this change:**
+  - **A stop sent in the start's first second took 31 to 35 s,** three times of four. Modal listed the workstation as running from the first second until then, and billed it. Which call waited is not known. A Ctrl-C at the same moment took hold at once.
+  - **The stopped start named the wrong cause,** four times of five. Its sentence is the one `answer_of` writes when `wait_until_ready` fails and `poll()` says the sandbox has not ended: the start was already waiting for Blender's window when the stop came, and took the failed wait for a window that did not open.
+  - **Ctrl-C in the first half second** leaves the traceback of the first row. Nothing was asked of Modal by then.
+  - **Found after the run, by reading: `stop_workstation` can answer `stopped` for a start that says its workstation may still start.** `end_of` in `blendercloud.workstation_tools` takes every `StartEndedError` for a start that left nothing, also the one whose sentence ends with "may still start or run". It takes two things: the lookup of the stop finds nothing under the name, and the start gives up on its request after 6 seconds. With the tests' stand-in for Modal holding the request back, the stop answered `stopped`, the start had ended with "may still start or run", and the sandbox was made when the request was let go. Not seen on Modal, where the request took 0.05 to 0.11 s.
+- **Not shown on Modal:** `stop_workstation` during the start of a workstation with a GPU, and a start that a limit or an error of Modal's ends, outside the two tests.
 
 ## Storage
 
