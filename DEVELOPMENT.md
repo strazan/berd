@@ -524,6 +524,7 @@ The option wins over the variable. The tools of `bcloud mcp` have no argument fo
 
   The stop itself takes some seconds: 3 to 8 on these workers.
 - **Modal still ends a worker between two chunks and starts another.** In the run with the stop a worker that had been free for 3 seconds was ended by Modal while a chunk was called, and the container Modal started for that chunk was never given it: one container without a chunk, for 17 seconds.
+- **A longer wait of the workers was tried and dropped.** With `scaledown_window` at 15 seconds no worker was ended between two chunks and no chunk waited for a container. But Modal then holds the number of containers: when the job process stopped a free worker while others rendered, Modal started another, which no call ever reached and which stayed 41 seconds. And when the job process stopped the workers only once nothing rendered, three of them stood free for over 30 seconds beside one slow chunk. Seconds in which a worker container had no chunk, same job: 110 and 162, against 71 with the 2 seconds. On a GPU a chunk in a new container takes about 10 seconds longer than in one that has rendered, so this is worth another try if Modal ever lists the containers of a function that took no call.
 
 #### A chunk that no worker starts on
 
