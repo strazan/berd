@@ -324,7 +324,7 @@ A preview of a frame with transparency shows it over black.
 
 Both are worked out from the times storage keeps for the objects of the job, so they need nothing from the backend that renders it. With a storage that keeps no times both are `null`.
 
-`estimated_seconds` and `estimated_cost` are what a job on Modal works out for the whole job from the first three frames of one of its chunks: see [test render and estimate](DEVELOPMENT.md#test-render-and-estimate). They are `null` until then, and for a job on this machine.
+`estimated_seconds` and `estimated_cost` are what a job on Modal works out for the whole job from the first three frames of one of its chunks: see [test render and estimate](DEVELOPMENT.md#test-render-and-estimate). They are `null` until then, and for a job on this machine. In a job with more chunks than workers they can rise once, a chunk later, when the job has measured how a later chunk starts.
 
 `bcloud status` also tells which devices rendered the frames, in `rendered_on`. It has one entry for each range of frames that rendered on the same devices, so a job that rendered on one machine has one entry:
 
@@ -406,6 +406,7 @@ The storage decides it, and nothing else does.
 - **A machine with a Modal token and a Blender of its own renders on Modal.** `BLENDERCLOUD_BLENDER`, `BLENDERCLOUD_FFMPEG`, `--blender`, `--ffmpeg` and the Blender of `bcloud blender install` are for a job on this machine, and a job on Modal does not use them. The Blender that is open is still the one `bcloud snapshot` and `look` talk to.
 - **To render on this machine although it has a token, name a folder:** `BLENDERCLOUD_STORAGE=~/blendercloud`, or `--storage ~/blendercloud` on every command of the job.
 - **A job stays where it was submitted.** `status`, `preview`, `video` and `cancel` find it only with the storage it was submitted with. A machine that gets a token later no longer sees the jobs in `~/blendercloud` unless the folder is named.
+- **The process that runs a job on Modal runs in Modal's region `us-east`,** in Virginia, where Modal's own servers are: every step of it goes through them, and placed in Europe or Asia it took two to four times as long, so the video came 20 seconds later. Modal charges 1.75 times its price for a container that is asked for in one region, which is a tenth of a cent on a job of 100 seconds; the job's cost limit and `estimated_cost` count it. The workers render wherever Modal has a machine. More in [the Modal app](DEVELOPMENT.md#the-modal-app).
 - **Rendering on Modal is billed to the Modal workspace of the token.** The first `bcloud submit` puts [the app that renders](DEVELOPMENT.md#the-modal-backend) into that workspace by itself, and the first `bcloud snapshot` makes the Volume.
 
 ### As MCP tools
