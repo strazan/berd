@@ -68,6 +68,7 @@ UNUSED_CHECK_SECONDS = 15
 DRAWN_BY_THE_CPU = "CPU"
 OPTIX = "OPTIX"
 VIEWER_PAGE = "vnc.html"
+QUALITY_IN_MOTION = 3
 SCREEN_SIZE = "1920x1080"
 SCREEN_DEPTH = 24
 PICTURES_A_SECOND = 30
@@ -276,7 +277,11 @@ def ready_check(machine: Machine = SANDBOX) -> str:
 
 
 def viewer_link(url: str, token: str, password: str, watch_only: bool = False) -> str:
-    settings = {"autoconnect": "1", "resize": "scale"}
+    settings = {
+        "autoconnect": "1",
+        "resize": "scale",
+        "quality": str(QUALITY_IN_MOTION),
+    }
     if watch_only:
         settings["view_only"] = "1"
     settings[TOKEN_QUERY] = token

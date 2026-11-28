@@ -1067,6 +1067,7 @@ def test_viewer_link_carries_the_token_in_its_query_and_the_password_in_its_frag
     assert parse_qs(link.query) == {
         "autoconnect": ["1"],
         "resize": ["scale"],
+        "quality": ["3"],
         "_modal_connect_token": [TOKEN],
     }
     assert link.fragment == "password=c0ntRoL1"
@@ -1078,10 +1079,20 @@ def test_watch_link_tells_the_viewer_to_send_no_input() -> None:
     assert parse_qs(link.query) == {
         "autoconnect": ["1"],
         "resize": ["scale"],
+        "quality": ["3"],
         "view_only": ["1"],
         "_modal_connect_token": [TOKEN],
     }
     assert link.fragment == "password=wAtch0n2"
+
+
+@pytest.mark.parametrize("watch_only", [False, True])
+def test_link_asks_the_viewer_for_quality_3_while_the_picture_moves(
+    watch_only: bool,
+) -> None:
+    link = urlsplit(viewer_link(URL, TOKEN, "c0ntRoL1", watch_only=watch_only))
+
+    assert parse_qs(link.query)["quality"] == ["3"]
 
 
 PATIENCE = 0.3
