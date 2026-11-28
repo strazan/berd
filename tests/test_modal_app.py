@@ -1028,7 +1028,7 @@ def test_worker_that_has_not_started_on_its_chunk_is_not_counted_as_cost(
     started: Callable[[], dict[Chunk, float]] | None,
     reaches_the_limit: bool,
 ) -> None:
-    spec = replace(WIDE_SPEC, frame_end=3, chunk_size=1, max_cost=0.1)
+    spec = replace(WIDE_SPEC, frame_end=3, chunk_size=1, max_cost=0.15)
     clock = SetClock()
     worker = TakesTime(rounds=30, clock=clock, seconds_a_round=60)
 
@@ -1045,7 +1045,7 @@ def test_worker_that_has_not_started_on_its_chunk_is_not_counted_as_cost(
         )
 
     ten_minutes_of_two_workers = 600 * (JOB_SECOND + 2 * worker_second(None))
-    assert 4000 * JOB_SECOND < 0.1 < ten_minutes_of_two_workers
+    assert 4000 * JOB_SECOND < 0.15 < ten_minutes_of_two_workers
     if reaches_the_limit:
         with pytest.raises(JobFailedError, match="reached its cost limit"):
             render()
@@ -1059,7 +1059,7 @@ def test_chunks_that_end_before_the_job_process_sees_their_start_are_counted_as_
     storage: CountsListings, no_pause: None
 ) -> None:
     spec = replace(
-        WIDE_SPEC, frame_end=400, chunk_size=1, max_workers=1, max_cost=0.022
+        WIDE_SPEC, frame_end=400, chunk_size=1, max_workers=1, max_cost=0.026
     )
     clock = SetClock()
     a_second_each = TakesTime(rounds=1, clock=clock, seconds_a_round=1)
@@ -1073,7 +1073,7 @@ def test_chunks_that_end_before_the_job_process_sees_their_start_are_counted_as_
         }
 
     with pytest.raises(
-        JobFailedError, match=re.escape("reached its cost limit of $0.022")
+        JobFailedError, match=re.escape("reached its cost limit of $0.026")
     ):
         render_on_workers(
             storage,
@@ -1088,8 +1088,8 @@ def test_chunks_that_end_before_the_job_process_sees_their_start_are_counted_as_
         )
 
     assert chunk_start.LOOK_SECONDS > 1
-    for_the_chunks = 0.022 - outside_chunks(1, worker_second(None))
-    assert for_the_chunks == pytest.approx(0.01, abs=0.0001)
+    for_the_chunks = 0.026 - outside_chunks(1, worker_second(None))
+    assert for_the_chunks == pytest.approx(0.014, abs=0.0001)
     assert (
         400 * JOB_SECOND
         < for_the_chunks
@@ -1264,7 +1264,28 @@ def test_job_without_a_cost_limit_renders_however_long_it_takes(
 def test_worker_without_a_gpu_is_counted_at_the_most_cores_it_can_use() -> None:
     assert CHUNK_CPU_LIMIT == 20
     assert worker_second(None) == pytest.approx(0.00027976)
-    assert pytest.approx(0.00001754) == JOB_SECOND
+
+
+def test_job_process_is_counted_at_what_a_container_with_a_narrow_region_costs() -> (
+    None
+):
+    one_core_and_two_gib = 0.0000131 + 2 * 0.00000222
+    assert (modal_app.JOB_CPU_CORES, modal_app.JOB_MEMORY_MIB) == (1.0, 2048)
+    assert modal_app.JOB_REGION == "us-east"
+    assert pytest.approx(1.75 * one_core_and_two_gib) == JOB_SECOND
+    assert pytest.approx(0.0000307, abs=0.00000001) == JOB_SECOND
+
+
+def test_function_is_asked_for_in_a_region_also_when_it_mounts_no_volume(
+    storage: CountsListings,
+) -> None:
+    in_a_region, anywhere = WorkerStandIn(), WorkerStandIn()
+
+    with_its_volume(in_a_region, storage, region="us-east")
+
+    assert in_a_region.asked_for == [{"gpu": None, "volumes": {}, "region": "us-east"}]
+    assert with_its_volume(anywhere, storage) is anywhere
+    assert anywhere.asked_for == []
 
 
 def test_worker_with_a_gpu_is_counted_at_its_gpu_and_the_cores_it_asks_for() -> None:
@@ -1389,8 +1410,9 @@ def test_estimate_counts_the_slow_start_once_for_a_worker_and_then_what_a_later_
 
     frames_left, later_chunks, later_start = 48 - 2 * 3, 6 - 2, 2.0
     held = outside_chunks(2, worker_second(None))
+    job_process = at_first.seconds * JOB_SECOND
     assert at_first.cost == pytest.approx(
-        held + frames_left * 0.5 * worker_second(None), abs=0.0005
+        held + frames_left * 0.5 * worker_second(None) + job_process, abs=0.0005
     )
     assert with_the_later_start.cost == pytest.approx(
         at_first.cost + later_chunks * later_start * worker_second(None), abs=0.0001
@@ -1631,8 +1653,12 @@ def lines_of(written: str, job_id: str) -> list[str]:
 
 
 def test_job_process_writes_a_line_to_the_log_around_its_call_id_and_each_chunk_call(
-    storage: CountsListings, spec: JobSpec, capsys: pytest.CaptureFixture[str]
+    storage: CountsListings,
+    spec: JobSpec,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("MODAL_REGION", "us-east")
     job_id = open_job(storage, spec)
     worker = WorkerStandIn([[], [], []])
 
@@ -1646,8 +1672,9 @@ def test_job_process_writes_a_line_to_the_log_around_its_call_id_and_each_chunk_
     written = lines_of(capsys.readouterr().out, job_id)
     started = [call[2:4] for call in worker.calls]
     assert len(started) > 1
-    assert written[:2] == [
+    assert written[:3] == [
         "the job process runs, its call is fc-01KJOBPROCESS",
+        "the job process is in us-east",
         "the id of the call is written to storage",
     ]
     for start, end in started:
@@ -1684,6 +1711,7 @@ def test_worker_writes_a_line_to_the_log_at_each_step_of_a_chunk(
 ) -> None:
     storage = LocalFolderStorage(tmp_path / "storage")
     on_the_mount = LocalFolderStorage(tmp_path / "mount")
+    monkeypatch.setenv("MODAL_REGION", "eu-south")
     monkeypatch.setattr(
         modal_app,
         "on_its_mount_alone",
@@ -1717,6 +1745,7 @@ def test_worker_writes_a_line_to_the_log_at_each_step_of_a_chunk(
     assert rendered_with == [on_the_mount if mounted else storage]
     assert lines_of(capsys.readouterr().out, "job-a") == [
         "frames 9 to 10: the chunk is received",
+        "frames 9 to 10: the worker is in eu-south",
         f"frames 9 to 10: {about_the_volume}",
         "frames 9 to 10: the start of the chunk is written to storage",
         "frames 9 to 10: the job is read from storage",

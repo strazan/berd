@@ -25,6 +25,7 @@ from blendercloud.backends.modal_app import (
     APP_NAME,
     BLENDERS_TAG,
     JOB_PROCESS,
+    JOB_REGION,
     MAX_WORKERS,
     PACKAGE,
     SOURCE_TAG,
@@ -255,7 +256,7 @@ class ModalBackend:
         self._register()[job_id] = self.storage
         self._storages()[self.storage] = self.keep_days
         job_process = self.find_function(self.app, JOB_PROCESS)
-        return with_its_volume(job_process, self.storage).spawn(
+        return with_its_volume(job_process, self.storage, region=JOB_REGION).spawn(
             self.storage, job_id, self.gpu, self.start_minutes
         )
 

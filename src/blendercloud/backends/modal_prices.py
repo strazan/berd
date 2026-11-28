@@ -16,6 +16,8 @@ GPU_SECOND = {
     "H200": 0.001261,
     "B200": 0.001736,
 }
+REGION_PRICES_READ_FROM = "https://modal.com/docs/guide/region-selection"
+NARROW_REGION_TIMES = 1.75
 SANDBOX_RATES_READ_WITH = "modal billing rates"
 SANDBOX_CPU_CORE_HOUR = 0.1419
 SANDBOX_MEMORY_GIB_HOUR = 0.024
@@ -45,9 +47,12 @@ def sandbox_hour(cpu_cores: float, memory_mib: int) -> float:
 
 
 def container_second(
-    cpu_cores: float, memory_mib: int, gpu: str | None = None
+    cpu_cores: float,
+    memory_mib: int,
+    gpu: str | None = None,
+    region_times: float = 1.0,
 ) -> float:
-    return (
+    return region_times * (
         cpu_cores * CPU_CORE_SECOND
         + memory_mib / MIB_IN_A_GIB * MEMORY_GIB_SECOND
         + gpu_second(gpu)
