@@ -7,8 +7,10 @@ import secrets
 import shlex
 import sys
 import threading
+import time
 from collections.abc import Callable
 from concurrent.futures import Future
+from concurrent.futures import wait as wait_for
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -31,7 +33,10 @@ from blendercloud.backends.modal_prices import (
     sandbox_hour,
     sandbox_hour_every_core_busy,
 )
-from blendercloud.backends.modal_rate_limit import trying_again_when_made_too_fast
+from blendercloud.backends.modal_rate_limit import (
+    tell_on_stderr,
+    trying_again_when_made_too_fast,
+)
 from blendercloud.blender_executable import DATA_HOME_VARIABLE, data_folder
 from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
 from blendercloud.core.live_blender import PORT_VARIABLE
@@ -82,6 +87,10 @@ IDLE = timedelta(minutes=10)
 READY_SECONDS = 120
 ANSWER_SECONDS = 60.0
 START_SECONDS = 900.0
+MACHINE_MINUTES = 10.0
+MACHINE_CHECK_SECONDS = 5.0
+FIRST_WORD_SECONDS = 10.0
+NEXT_WORD_SECONDS = 30.0
 TOKEN_QUERY = "_modal_connect_token"
 
 
@@ -90,6 +99,7 @@ class WorkstationError(Exception):
 
 
 OpenScene = Callable[[str, Path, Path | None], dict[str, Any]]
+WithoutAMachine = Callable[[float | None], object]
 
 
 def fetch_virtualgl() -> str:
@@ -108,6 +118,10 @@ def workstation_image(blender: PinnedBlender, gpu: str | None = None) -> modal.I
     if gpu:
         image = image.apt_install(*GPU_PACKAGES).run_commands(fetch_virtualgl())
     return with_the_package(image)
+
+
+def built_image(blender: PinnedBlender, gpu: str | None, app: modal.App) -> modal.Image:
+    return workstation_image(blender, gpu).build(app)
 
 
 def staging_prefix(name: str) -> str:
@@ -306,6 +320,7 @@ def start(
     idle: timedelta,
     volume: str | None = None,
     gpu: str | None = None,
+    image_is_built: Callable[[], object] | None = None,
 ) -> modal.Sandbox:
     blender = pinned_blenders(WORKER_PLATFORM)[0]
     volumes = {}
@@ -320,6 +335,9 @@ def start(
     command = start_command(
         lifetime, idle, volume=volume, cpu=cpu, memory=memory, gpu=gpu
     )
+    image = built_image(blender, gpu, app)
+    if image_is_built is not None:
+        image_is_built()
     try:
         return modal.Sandbox.create(
             "bash",
@@ -327,7 +345,7 @@ def start(
             command,
             app=app,
             name=name,
-            image=workstation_image(blender, gpu),
+            image=image,
             cpu=cpu,
             memory=memory,
             timeout=int(lifetime.total_seconds()),
@@ -353,15 +371,143 @@ def in_the_background[Result](work: Callable[[], Result]) -> Future[Result]:
     return outcome
 
 
+def no_answer(seconds: float, what: str, then: str) -> WorkstationError:
+    return WorkstationError(
+        f"Modal did not answer within {seconds:g} seconds when {what}. {then}"
+    )
+
+
 def asked[Answer](
     seconds: float, what: str, then: str, work: Callable[[], Answer]
 ) -> Answer:
     try:
         return within(seconds, work)
     except TookTooLongError as error:
+        raise no_answer(seconds, what, then) from error
+
+
+def machine_with(gpu: str | None) -> str:
+    return f"machine with an {gpu}" if gpu else "machine"
+
+
+def waits_for_a_machine(name: str, gpu: str | None) -> str:
+    return (
+        f"Modal has no {machine_with(gpu)} for workstation {name} yet. The start "
+        "waits for one, which costs nothing, and gives up after "
+        f"{MACHINE_MINUTES:g} minutes."
+    )
+
+
+@dataclass
+class ToldOfTheWait:
+    name: str
+    gpu: str | None
+    tell: Callable[[str], object] = tell_on_stderr
+    next_word: float | None = None
+
+    def __call__(self, seconds: float | None) -> None:
+        if seconds is None:
+            if self.next_word is not None:
+                self.tell(
+                    f"Workstation {self.name} has a {machine_with(self.gpu)} now."
+                )
+        elif self.next_word is None:
+            if seconds >= FIRST_WORD_SECONDS:
+                self.tell(f"{waits_for_a_machine(self.name, self.gpu)} Ctrl-C ends it.")
+                self.next_word = NEXT_WORD_SECONDS
+        elif seconds >= self.next_word:
+            self.tell(
+                f"Workstation {self.name} has waited {seconds:.0f} seconds for a "
+                f"{machine_with(self.gpu)}."
+            )
+            self.next_word = (seconds // NEXT_WORD_SECONDS + 1) * NEXT_WORD_SECONDS
+
+
+def looked_for(app_name: str, name: str) -> modal.Sandbox | None:
+    with contextlib.suppress(TookTooLongError, modal.exception.Error):
+        return within(MACHINE_CHECK_SECONDS, partial(running, app_name, name))
+    return None
+
+
+def start_given_up(name: str, sandbox: modal.Sandbox) -> None:
+    asked(
+        ANSWER_SECONDS,
+        f"the start of workstation {name} was to be stopped",
+        "It may still be given a machine, and then it runs and costs: stop it with "
+        f"`bcloud down --name {name}`.",
+        partial(sandbox.terminate, wait=True),
+    )
+
+
+def given_a_machine(
+    app_name: str,
+    name: str,
+    gpu: str | None,
+    commands: str,
+    start: Callable[[Callable[[], object]], modal.Sandbox],
+    without_a_machine: WithoutAMachine,
+) -> modal.Sandbox:
+    began = time.monotonic()
+    asked_for_it: list[float] = []
+    under_way = in_the_background(
+        lambda: start(lambda: asked_for_it.append(time.monotonic()))
+    )
+    waiting: modal.Sandbox | None = None
+
+    def since_and_limit() -> tuple[float, float]:
+        if asked_for_it:
+            return asked_for_it[0], MACHINE_MINUTES * 60
+        return began, START_SECONDS
+
+    try:
+        while True:
+            since, limit = since_and_limit()
+            left = since + limit - time.monotonic()
+            wait_for([under_way], timeout=max(0.0, min(MACHINE_CHECK_SECONDS, left)))
+            if under_way.done():
+                try:
+                    sandbox = under_way.result()
+                except ConflictError as error:
+                    if waiting is None:
+                        raise
+                    raise WorkstationError(
+                        f"Workstation {name} ended before Modal had a "
+                        f"{machine_with(gpu)} for it: {one_line(error)}"
+                    ) from error
+                if waiting is not None:
+                    without_a_machine(None)
+                return sandbox
+            since, limit = since_and_limit()
+            if asked_for_it and waiting is None:
+                waiting = looked_for(app_name, name)
+            waited = time.monotonic() - since
+            if waited >= limit:
+                if waiting is None:
+                    raise no_answer(
+                        limit,
+                        f"workstation {name} was to be started",
+                        "A workstation that started all the same runs and costs: "
+                        f"{commands}",
+                    )
+                start_given_up(name, waiting)
+                raise WorkstationError(
+                    f"Workstation {name} never started: Modal had no "
+                    f"{machine_with(gpu)} for it within {MACHINE_MINUTES:g} minutes, "
+                    "so the start was stopped. Nothing runs and nothing costs. Try "
+                    f"again later{', or start it without a GPU' if gpu else ''}."
+                )
+            if waiting is not None:
+                without_a_machine(waited)
+    except KeyboardInterrupt:
+        if asked_for_it and waiting is None:
+            waiting = looked_for(app_name, name)
+        if waiting is None:
+            raise
+        start_given_up(name, waiting)
         raise WorkstationError(
-            f"Modal did not answer within {seconds:g} seconds when {what}. {then}"
-        ) from error
+            f"The start of workstation {name} was stopped at Ctrl-C. Nothing runs "
+            "and nothing costs."
+        ) from None
 
 
 def output_of(sandbox: modal.Sandbox, *command: str) -> str:
@@ -386,6 +532,7 @@ def up(
     ready_seconds: int = READY_SECONDS,
     volume: str | None = None,
     gpu: str | None = None,
+    without_a_machine: WithoutAMachine | None = None,
 ) -> dict[str, Any]:
     commands = (
         f"run `bcloud up --name {name}` again for its links, or "
@@ -398,11 +545,13 @@ def up(
         "Nothing was started. Try again.",
         partial(running, app_name, name),
     )
-    sandbox = found or asked(
-        START_SECONDS,
-        f"workstation {name} was to be started",
-        f"A workstation that started all the same runs and costs: {commands}",
+    sandbox = found or given_a_machine(
+        app_name,
+        name,
+        gpu,
+        commands,
         partial(start, app_name, name, cpu, memory, lifetime, idle, volume, gpu),
+        without_a_machine or ToldOfTheWait(name, gpu),
     )
     try:
         asked(
@@ -651,11 +800,18 @@ def started(
     project: Path | None,
     open_scene: OpenScene,
     gpu: bool = False,
+    without_a_machine: WithoutAMachine | None = None,
 ) -> dict[str, Any]:
     refusal = nothing_to_open(scene, project)
     if refusal:
         raise WorkstationError(f"{refusal} No workstation was started.")
-    result = up(name, volume=volume_of_the_storage(), **({"gpu": GPU} if gpu else {}))
+    told = {"without_a_machine": without_a_machine} if without_a_machine else {}
+    result = up(
+        name,
+        volume=volume_of_the_storage(),
+        **({"gpu": GPU} if gpu else {}),
+        **told,
+    )
     if scene is not None:
         result["scene"] = open_scene(name, scene, project)
     return result

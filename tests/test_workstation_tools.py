@@ -1,14 +1,14 @@
 import asyncio
 import json
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
-from modal.exception import AuthError, InvalidError
+from modal.exception import AuthError, ConflictError, InvalidError
 
 from blendercloud import (
     mcp_server,
@@ -47,13 +47,26 @@ class Modal:
     running: set[str] = field(default_factory=set)
     may_start: threading.Event = field(default_factory=threading.Event)
     refuses: Exception | None = None
+    without_a_machine: list[float | None] = field(default_factory=list)
+    told_of_the_wait: threading.Event = field(default_factory=threading.Event)
+    waiting: set[str] = field(default_factory=set)
 
     def up(
-        self, name: str, volume: str | None = None, gpu: str | None = None
+        self,
+        name: str,
+        volume: str | None = None,
+        gpu: str | None = None,
+        without_a_machine: Callable[[float | None], object] | None = None,
     ) -> dict[str, Any]:
         self.ups.append((name, volume))
         self.gpus.append(gpu)
+        for seconds in self.without_a_machine:
+            self.waiting.add(name)
+            assert without_a_machine is not None
+            without_a_machine(seconds)
+        self.told_of_the_wait.set()
         assert self.may_start.wait(LONG)
+        self.waiting.discard(name)
         if self.refuses is not None:
             raise self.refuses
         if gpu and self.given.setdefault(name, gpu) != gpu:
@@ -73,7 +86,10 @@ class Modal:
 
     def down(self, name: str) -> dict[str, Any]:
         self.downs.append(name)
-        state = "stopped" if name in self.running else "not running"
+        state = "stopped" if name in self.running | self.waiting else "not running"
+        if name in self.waiting:
+            self.refuses = ConflictError("Sandbox was cancelled by user")
+            self.may_start.set()
         self.running.discard(name)
         return {"workstation": name, "state": state}
 
@@ -100,6 +116,7 @@ def modal_here(monkeypatch: pytest.MonkeyPatch) -> Iterator[Modal]:
         under_way.exception(LONG)
     workstation_tools.UNDER_WAY.starts.clear()
     workstation_tools.UNDER_WAY.with_a_gpu.clear()
+    workstation_tools.UNDER_WAY.without_a_machine.clear()
 
 
 @pytest.fixture
@@ -330,10 +347,116 @@ def test_start_that_takes_long_answers_in_time_that_it_is_starting_and_what_it_c
         "gpu": None,
         "dollars_per_hour": 0.38,
         "dollars_per_hour_every_core_busy": 2.65,
+        "waiting_for_a_machine": None,
         "stop": f"the tool stop_workstation, or `bcloud down --name {name}` in a shell",
         "next": "Call start_workstation again: the start is still under way.",
     }
     assert chosen_blender() == LiveBlender(port=9001)
+
+
+def test_start_that_has_no_machine_yet_says_so_with_how_long_and_when_it_gives_up(
+    modal_here: Modal,
+) -> None:
+    modal_here.may_start.clear()
+    modal_here.without_a_machine = [5.0, 35.0]
+    workstation_tools.start(gpu=True, wait=NO_WAIT)
+    assert modal_here.told_of_the_wait.wait(LONG)
+
+    starting = workstation_tools.start(gpu=True, wait=NO_WAIT)
+
+    name = default_name()
+    assert starting["state"] == "starting"
+    assert starting["waiting_for_a_machine"] == {"seconds": 35}
+    assert starting["next"] == (
+        "Call start_workstation again: Modal has no machine with an RTX-PRO-6000 "
+        f"for workstation {name} yet. The start waits for one, which costs nothing, "
+        "and gives up after 10 minutes."
+    )
+    assert len(modal_here.ups) == 1
+
+
+def test_start_without_a_gpu_that_has_no_machine_yet_names_no_card(
+    modal_here: Modal,
+) -> None:
+    modal_here.may_start.clear()
+    modal_here.without_a_machine = [20.0]
+    workstation_tools.start(wait=NO_WAIT)
+    assert modal_here.told_of_the_wait.wait(LONG)
+
+    starting = workstation_tools.start(wait=NO_WAIT)
+
+    assert starting["waiting_for_a_machine"] == {"seconds": 20}
+    assert starting["next"] == (
+        f"Call start_workstation again: Modal has no machine for workstation "
+        f"{default_name()} yet. The start waits for one, which costs nothing, and "
+        "gives up after 10 minutes."
+    )
+
+
+def test_seconds_a_start_has_no_machine_go_on_between_two_words_of_it(
+    modal_here: Modal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [100.0]
+    monkeypatch.setattr(workstation_tools.time, "monotonic", lambda: clock[0])
+    workstation_tools.note_the_wait("bert", 35.0)
+    clock[0] += 4.5
+
+    assert workstation_tools.seconds_without_a_machine("bert") == 39
+    assert workstation_tools.seconds_without_a_machine("ernie") is None
+
+
+def test_start_that_has_its_machine_says_no_more_that_it_waits_for_one(
+    modal_here: Modal,
+) -> None:
+    modal_here.may_start.clear()
+    modal_here.without_a_machine = [35.0, None]
+    workstation_tools.start(wait=NO_WAIT)
+    assert modal_here.told_of_the_wait.wait(LONG)
+
+    starting = workstation_tools.start(wait=NO_WAIT)
+
+    assert starting["waiting_for_a_machine"] is None
+    assert starting["next"] == (
+        "Call start_workstation again: the start is still under way."
+    )
+
+
+def test_start_after_one_that_got_no_machine_waits_anew_and_not_from_the_old_wait(
+    modal_here: Modal,
+) -> None:
+    modal_here.without_a_machine = [600.0]
+    modal_here.refuses = WorkstationError("Workstation bert never started.")
+    with pytest.raises(OperationError, match="never started"):
+        workstation_tools.start()
+    modal_here.without_a_machine = []
+    modal_here.refuses = None
+    modal_here.may_start.clear()
+
+    starting = workstation_tools.start(wait=NO_WAIT)
+
+    assert starting["waiting_for_a_machine"] is None
+    assert len(modal_here.ups) == 2
+
+
+def test_stop_of_a_start_that_has_no_machine_stops_it_at_once_and_the_next_starts_anew(
+    modal_here: Modal,
+) -> None:
+    modal_here.may_start.clear()
+    modal_here.without_a_machine = [35.0]
+    workstation_tools.start(wait=NO_WAIT)
+    assert modal_here.told_of_the_wait.wait(LONG)
+    name = default_name()
+
+    stopped = workstation_tools.stop(wait=LONG)
+
+    assert stopped == {"workstation": name, "state": "stopped"}
+    assert modal_here.downs == [name]
+    assert workstation_tools.UNDER_WAY.starts == {}
+    assert workstation_tools.UNDER_WAY.without_a_machine == {}
+    modal_here.without_a_machine = []
+    modal_here.refuses = None
+    assert workstation_tools.start()["state"] == "running"
+    assert len(modal_here.ups) == 2
 
 
 def test_call_during_a_start_joins_it_and_the_call_after_it_gets_the_workstation(

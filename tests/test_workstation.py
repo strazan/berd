@@ -38,6 +38,7 @@ from modal.exception import (
 
 from blendercloud import workstation
 from blendercloud.backends import modal_app, modal_rate_limit
+from blendercloud.backends.chunk_start import DEFAULT_START_MINUTES
 from blendercloud.backends.modal_app import BLENDER, WORKER_PLATFORM
 from blendercloud.backends.modal_prices import (
     CORES_ABOVE_THE_REQUEST,
@@ -64,6 +65,7 @@ from blendercloud.workstation import (
     VIEWER_PACKAGES,
     WORKSTATION_VARIABLE,
     Machine,
+    ToldOfTheWait,
     WorkstationError,
     down,
     ready_check,
@@ -1097,9 +1099,11 @@ def test_link_asks_the_viewer_for_quality_3_while_the_picture_moves(
 
 PATIENCE = 0.3
 START_PATIENCE = 0.6
+CHECK_FOR_A_MACHINE = 0.02
 HANG_SECONDS = 20
 LOOKUP_OF_THE_WORKSTATION = "lookup of the workstation"
 LOOKUP_OF_THE_APP = "lookup of the app"
+BUILD_OF_THE_IMAGE = "build of the image"
 START = "start"
 WAIT_UNTIL_READY = "wait until ready"
 COMMAND_IN_THE_SANDBOX = "command in the sandbox"
@@ -1197,6 +1201,10 @@ class WorkspaceStandIn:
         self.started_meanwhile: SandboxStandIn | None = None
         self.refusals: list[str] = []
         self.silence = Silence()
+        self.build_seconds = 0.0
+        self.asked_modal: list[str] = []
+        self.has_a_machine = threading.Event()
+        self.has_a_machine.set()
 
     def from_name(self, app_name: str, name: str) -> SandboxStandIn:
         self.silence.answer(LOOKUP_OF_THE_WORKSTATION)
@@ -1212,7 +1220,14 @@ class WorkspaceStandIn:
             raise ResourceExhaustedError(self.refusals.pop(0))
         return f"app of {name}"
 
+    def built_image(self, blender: Any, gpu: str | None, app: str) -> Any:
+        self.asked_modal.append(BUILD_OF_THE_IMAGE)
+        self.silence.answer(BUILD_OF_THE_IMAGE)
+        time.sleep(self.build_seconds)
+        return (blender, gpu) if gpu else blender
+
     def create(self, *command: str, **options: Any) -> SandboxStandIn:
+        self.asked_modal.append(START)
         self.silence.answer(START)
         key = (options["app"].removeprefix("app of "), options["name"])
         if self.started_meanwhile is not None:
@@ -1220,9 +1235,15 @@ class WorkspaceStandIn:
         if key in self.running:
             raise AlreadyExistsError(f'sandbox name "{key[1]}" is already in use')
         self.created.append((command, options))
-        self.running[key] = self.new_sandbox()
-        self.running[key].silence = self.silence
-        return self.running[key]
+        sandbox = self.running[key] = self.new_sandbox()
+        sandbox.silence = self.silence
+        hangs_at = time.monotonic() + HANG_SECONDS
+        while not (sandbox.terminated or self.has_a_machine.wait(0.01)):
+            assert time.monotonic() < hangs_at
+        if sandbox.terminated:
+            del self.running[key]
+            raise ConflictError("Sandbox was cancelled by user")
+        return sandbox
 
 
 @pytest.fixture
@@ -1231,15 +1252,14 @@ def workspace(monkeypatch: pytest.MonkeyPatch) -> Iterator[WorkspaceStandIn]:
     monkeypatch.setattr(modal.Sandbox, "from_name", stand_in_workspace.from_name)
     monkeypatch.setattr(modal.Sandbox, "create", stand_in_workspace.create)
     monkeypatch.setattr(modal.App, "lookup", stand_in_workspace.lookup)
-    monkeypatch.setattr(
-        workstation,
-        "workstation_image",
-        lambda blender, gpu=None: (blender, gpu) if gpu else blender,
-    )
+    monkeypatch.setattr(workstation, "built_image", stand_in_workspace.built_image)
     monkeypatch.setattr(workstation, "ANSWER_SECONDS", PATIENCE)
     monkeypatch.setattr(workstation, "START_SECONDS", START_PATIENCE)
+    monkeypatch.setattr(workstation, "MACHINE_MINUTES", START_PATIENCE / 60)
+    monkeypatch.setattr(workstation, "MACHINE_CHECK_SECONDS", CHECK_FOR_A_MACHINE)
     yield stand_in_workspace
     stand_in_workspace.silence.over.set()
+    stand_in_workspace.has_a_machine.set()
 
 
 def test_up_starts_a_sandbox_under_the_name_that_runs_the_start_command(
@@ -1799,6 +1819,12 @@ def test_up_fails_with_what_the_workstation_said_when_its_session_cannot_be_read
             f"{COMMANDS_FOR_BERT}",
         ),
         (
+            BUILD_OF_THE_IMAGE,
+            "Modal did not answer within 0.6 seconds when workstation bert was to be "
+            "started. A workstation that started all the same runs and costs: "
+            f"{COMMANDS_FOR_BERT}",
+        ),
+        (
             START,
             "Modal did not answer within 0.6 seconds when workstation bert was to be "
             "started. A workstation that started all the same runs and costs: "
@@ -1902,6 +1928,328 @@ def test_down_whose_request_modal_never_answers_fails_in_time_and_says_what_may_
 
     assert time.monotonic() - began < HANG_SECONDS / 2
     assert str(failure.value) == line
+
+
+NO_MACHINE_YET = (
+    "Modal has no machine with an RTX-PRO-6000 for workstation bert yet. The start "
+    "waits for one, which costs nothing, and gives up after 10 minutes."
+)
+
+
+def listed_within(listed: Callable[[], bool], seconds: float = HANG_SECONDS) -> bool:
+    gives_up_at = time.monotonic() + seconds
+    while listed() and time.monotonic() < gives_up_at:
+        time.sleep(0.01)
+    return listed()
+
+
+def no_machine_for(workspace: WorkspaceStandIn) -> SandboxStandIn:
+    sandbox = SandboxStandIn()
+    workspace.new_sandbox = lambda: sandbox
+    workspace.has_a_machine.clear()
+    return sandbox
+
+
+def test_up_builds_the_image_in_the_app_before_it_asks_modal_for_the_sandbox(
+    workspace: WorkspaceStandIn,
+) -> None:
+    up("bert")
+
+    ((_, options),) = workspace.created
+    assert workspace.asked_modal == [BUILD_OF_THE_IMAGE, START]
+    assert options["image"] == pinned_blenders(WORKER_PLATFORM)[0]
+
+
+def test_image_of_a_workstation_is_built_in_the_app_of_the_workstations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[tuple[Any, str | None]] = []
+    blender = pinned_blenders(WORKER_PLATFORM)[0]
+
+    def image_of(blender: Any, gpu: str | None = None) -> SimpleNamespace:
+        asked.append((blender, gpu))
+        return SimpleNamespace(build=lambda app: f"built in {app}")
+
+    monkeypatch.setattr(workstation, "workstation_image", image_of)
+
+    built = workstation.built_image(blender, GPU, "the app")
+
+    assert built == "built in the app"
+    assert asked == [(blender, GPU)]
+
+
+def test_up_tells_how_long_the_workstation_has_no_machine_and_then_that_it_has_one(
+    workspace: WorkspaceStandIn,
+) -> None:
+    no_machine_for(workspace)
+    told: list[float | None] = []
+
+    def tell(seconds: float | None) -> None:
+        told.append(seconds)
+        if len(told) == 3:
+            workspace.has_a_machine.set()
+
+    started = up("bert", without_a_machine=tell)
+
+    *seconds, at_last = told
+    assert started["state"] == "running"
+    assert at_last is None
+    assert len(seconds) >= 3
+    assert seconds == sorted(seconds)
+    assert 0 < seconds[0] < seconds[2]
+
+
+def test_up_tells_of_no_wait_when_modal_has_a_machine_at_once(
+    workspace: WorkspaceStandIn,
+) -> None:
+    told: list[float | None] = []
+
+    up("bert", without_a_machine=told.append)
+
+    assert told == []
+
+
+@pytest.mark.parametrize(
+    ("gpu", "line"),
+    [
+        (
+            None,
+            "Workstation bert never started: Modal had no machine for it within "
+            "0.005 minutes, so the start was stopped. Nothing runs and nothing "
+            "costs. Try again later.",
+        ),
+        (
+            GPU,
+            "Workstation bert never started: Modal had no machine with an "
+            "RTX-PRO-6000 for it within 0.005 minutes, so the start was stopped. "
+            "Nothing runs and nothing costs. Try again later, or start it without "
+            "a GPU.",
+        ),
+    ],
+)
+def test_up_gives_up_a_start_that_gets_no_machine_in_time_and_leaves_nothing_to_start(
+    workspace: WorkspaceStandIn,
+    monkeypatch: pytest.MonkeyPatch,
+    gpu: str | None,
+    line: str,
+) -> None:
+    monkeypatch.setattr(workstation, "MACHINE_MINUTES", PATIENCE / 60)
+    sandbox = no_machine_for(workspace)
+    told: list[float | None] = []
+    began = time.monotonic()
+
+    with pytest.raises(WorkstationError) as failure:
+        up("bert", gpu=gpu, without_a_machine=told.append)
+
+    took = time.monotonic() - began
+    assert str(failure.value) == line
+    assert PATIENCE <= took < HANG_SECONDS / 2
+    assert sandbox.terminated == [True]
+    assert sandbox.waited_for == []
+    assert told and None not in told
+    workspace.has_a_machine.set()
+    assert not listed_within(lambda: (APP_NAME, "bert") in workspace.running)
+
+
+def test_up_gives_a_machine_ten_minutes_which_is_what_a_chunk_of_a_job_gets() -> None:
+    assert workstation.MACHINE_MINUTES == DEFAULT_START_MINUTES == 10
+
+
+def test_up_counts_the_wait_for_a_machine_from_when_modal_has_the_workstation(
+    workspace: WorkspaceStandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(workstation, "MACHINE_MINUTES", PATIENCE / 3 / 60)
+    workspace.build_seconds = PATIENCE
+    told: list[float | None] = []
+
+    started = up("bert", without_a_machine=told.append)
+
+    assert started["state"] == "running"
+    assert told == []
+
+
+def test_up_that_modal_never_answers_when_it_gives_a_start_up_says_what_may_still_run(
+    workspace: WorkspaceStandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(workstation, "MACHINE_MINUTES", PATIENCE / 60)
+    no_machine_for(workspace)
+    workspace.silence.never_answered = {TERMINATE}
+
+    with pytest.raises(WorkstationError) as failure:
+        up("bert")
+
+    assert str(failure.value) == (
+        "Modal did not answer within 0.3 seconds when the start of workstation bert "
+        "was to be stopped. It may still be given a machine, and then it runs and "
+        "costs: stop it with `bcloud down --name bert`."
+    )
+
+
+def test_up_of_a_workstation_that_is_stopped_while_it_has_no_machine_says_so(
+    workspace: WorkspaceStandIn,
+) -> None:
+    sandbox = no_machine_for(workspace)
+
+    with pytest.raises(WorkstationError) as failure:
+        up("bert", without_a_machine=lambda seconds: sandbox.terminate(wait=True))
+
+    assert str(failure.value) == (
+        "Workstation bert ended before Modal had a machine for it: Sandbox was "
+        "cancelled by user"
+    )
+
+
+def test_up_that_is_stopped_at_ctrl_c_while_it_has_no_machine_ends_the_start(
+    workspace: WorkspaceStandIn,
+) -> None:
+    sandbox = no_machine_for(workspace)
+
+    def ctrl_c(seconds: float | None) -> None:
+        raise KeyboardInterrupt
+
+    with pytest.raises(WorkstationError) as failure:
+        up("bert", without_a_machine=ctrl_c)
+
+    assert str(failure.value) == (
+        "The start of workstation bert was stopped at Ctrl-C. Nothing runs and "
+        "nothing costs."
+    )
+    assert sandbox.terminated == [True]
+
+
+def test_up_that_is_stopped_at_ctrl_c_before_modal_has_the_workstation_stops_nothing(
+    workspace: WorkspaceStandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace.silence.never_answered = {START}
+    looks: list[tuple[str, str]] = []
+
+    def look(app_name: str, name: str) -> None:
+        looks.append((app_name, name))
+        if len(looks) == 1:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(workstation, "looked_for", look)
+
+    with pytest.raises(KeyboardInterrupt):
+        up("bert", "studio")
+
+    assert looks == [("studio", "bert")] * 2
+    assert workspace.running == {}
+
+
+def test_look_for_a_workstation_that_modal_does_not_answer_finds_none_in_time(
+    workspace: WorkspaceStandIn,
+) -> None:
+    workspace.running[APP_NAME, "bert"] = SandboxStandIn()
+    workspace.silence.never_answered = {LOOKUP_OF_THE_WORKSTATION}
+    began = time.monotonic()
+
+    found = workstation.looked_for(APP_NAME, "bert")
+
+    assert found is None
+    assert time.monotonic() - began < HANG_SECONDS / 2
+
+
+def test_look_for_a_workstation_that_modal_refuses_finds_none(
+    workspace: WorkspaceStandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refused(app_name: str, name: str) -> None:
+        raise modal.exception.InternalError("Modal is having a bad time")
+
+    monkeypatch.setattr(modal.Sandbox, "from_name", refused)
+
+    assert workstation.looked_for(APP_NAME, "bert") is None
+
+
+def test_wait_for_a_machine_is_told_after_10_seconds_then_every_30_and_when_it_ends() -> (
+    None
+):
+    lines: list[str] = []
+    told = ToldOfTheWait("bert", GPU, lines.append)
+
+    for seconds in (5.0, 9.9, 10.0, 15.0, 29.9, 30.0, 35.0, 55.0, 61.3, 65.0, None):
+        told(seconds)
+
+    assert lines == [
+        f"{NO_MACHINE_YET} Ctrl-C ends it.",
+        "Workstation bert has waited 30 seconds for a machine with an RTX-PRO-6000.",
+        "Workstation bert has waited 61 seconds for a machine with an RTX-PRO-6000.",
+        "Workstation bert has a machine with an RTX-PRO-6000 now.",
+    ]
+
+
+def test_wait_for_a_machine_without_a_gpu_is_told_without_a_card() -> None:
+    lines: list[str] = []
+    told = ToldOfTheWait("bert", None, lines.append)
+
+    for seconds in (10.0, 30.0, None):
+        told(seconds)
+
+    assert lines == [
+        "Modal has no machine for workstation bert yet. The start waits for one, "
+        "which costs nothing, and gives up after 10 minutes. Ctrl-C ends it.",
+        "Workstation bert has waited 30 seconds for a machine.",
+        "Workstation bert has a machine now.",
+    ]
+
+
+def test_wait_for_a_machine_that_ends_within_10_seconds_is_not_told() -> None:
+    lines: list[str] = []
+    told = ToldOfTheWait("bert", GPU, lines.append)
+
+    for seconds in (5.0, 9.9, None):
+        told(seconds)
+
+    assert lines == []
+
+
+def test_up_command_tells_the_wait_for_a_machine_on_stderr_and_the_json_stays_alone(
+    workspace: WorkspaceStandIn,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.delenv(STORAGE_VARIABLE, raising=False)
+    monkeypatch.setattr(workstation, "MACHINE_MINUTES", 10.0)
+    monkeypatch.setattr(workstation, "FIRST_WORD_SECONDS", CHECK_FOR_A_MACHINE)
+    workspace.new_sandbox = lambda: SandboxStandIn(
+        session=json.dumps(SESSION | {"gpu": GPU})
+    )
+    workspace.has_a_machine.clear()
+    threading.Timer(PATIENCE, workspace.has_a_machine.set).start()
+
+    status = main(["up", "--name", "bert", "--gpu"])
+
+    captured = capsys.readouterr()
+    assert status == 0
+    assert json.loads(captured.out)["workstation"] == "bert"
+    assert captured.err.splitlines() == [
+        f"{NO_MACHINE_YET} Ctrl-C ends it.",
+        "Workstation bert has a machine with an RTX-PRO-6000 now.",
+    ]
+
+
+def test_up_command_that_gets_no_machine_exits_1_with_the_reason_as_its_last_line(
+    workspace: WorkspaceStandIn,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.delenv(STORAGE_VARIABLE, raising=False)
+    monkeypatch.setattr(workstation, "MACHINE_MINUTES", PATIENCE / 60)
+    monkeypatch.setattr(workstation, "FIRST_WORD_SECONDS", CHECK_FOR_A_MACHINE)
+    no_machine_for(workspace)
+
+    status = main(["up", "--name", "bert"])
+
+    captured = capsys.readouterr()
+    assert status == 1
+    assert captured.out == ""
+    assert captured.err.splitlines() == [
+        "Modal has no machine for workstation bert yet. The start waits for one, "
+        "which costs nothing, and gives up after 0.005 minutes. Ctrl-C ends it.",
+        "bcloud up: Workstation bert never started: Modal had no machine for it "
+        "within 0.005 minutes, so the start was stopped. Nothing runs and nothing "
+        "costs. Try again later.",
+    ]
 
 
 @pytest.mark.parametrize("command", ["up", "down"])
