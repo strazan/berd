@@ -1,7 +1,13 @@
 import json
-from collections.abc import Sequence
+import re
+from collections.abc import Collection, Sequence
 
-from blendercloud.backends.cost_limit import RAISE_THE_LIMIT, about, dollars
+from blendercloud.backends.cost_limit import (
+    RAISE_THE_LIMIT,
+    about,
+    dollars,
+    outside_chunks,
+)
 from blendercloud.backends.job_process import JobFailedError
 from blendercloud.core.job import (
     Chunk,
@@ -13,6 +19,7 @@ from blendercloud.core.job import (
 from blendercloud.core.storage import ObjectNotFoundError, Storage
 
 TEST_FRAMES = 3
+OF_A_CHUNK = re.compile(r"frames_(\d+)_(\d+)\.json")
 VIDEO_SECONDS = 5.0
 VIDEO_SECONDS_A_FRAME = 0.03
 
@@ -24,18 +31,48 @@ def keep_frame_times(
     storage.put(frame_times_key(job_id, chunk), times.encode())
 
 
+def frame_times_in(storage: Storage, key: str) -> list[float] | None:
+    try:
+        times = json.loads(storage.get(key))
+    except (ValueError, ObjectNotFoundError):
+        return None
+    if (
+        isinstance(times, list)
+        and len(times) >= 2
+        and all(type(seconds) in (int, float) for seconds in times)
+    ):
+        return times
+    return None
+
+
 def first_frame_times(storage: Storage, job_id: str) -> list[float] | None:
     for stored in storage.list(frame_times_prefix(job_id)):
-        try:
-            times = json.loads(storage.get(stored.key))
-        except (ValueError, ObjectNotFoundError):
-            continue
-        if (
-            isinstance(times, list)
-            and len(times) >= 2
-            and all(type(seconds) in (int, float) for seconds in times)
-        ):
+        times = frame_times_in(storage, stored.key)
+        if times:
             return times
+    return None
+
+
+def seconds_a_frame(stored_after: Sequence[float]) -> float:
+    return (stored_after[-1] - stored_after[0]) / (len(stored_after) - 1)
+
+
+def start_of_a_chunk(stored_after: Sequence[float]) -> float:
+    """What a chunk took before its first frame beyond the time of a frame."""
+    return max(0.0, stored_after[0] - seconds_a_frame(stored_after))
+
+
+def start_of_a_later_chunk(
+    storage: Storage, job_id: str, later: Collection[Chunk]
+) -> float | None:
+    """The start of one of these chunks, once one of them has written its frame times."""
+    prefix = frame_times_prefix(job_id)
+    for stored in storage.list(prefix):
+        frames = OF_A_CHUNK.fullmatch(stored.key.removeprefix(prefix))
+        if frames and Chunk(int(frames[1]), int(frames[2])) in later:
+            times = frame_times_in(storage, stored.key)
+            if times:
+                return start_of_a_chunk(times)
     return None
 
 
@@ -52,17 +89,20 @@ def estimate_from(
     worker_second: float,
     job_second: float,
     spent: float = 0.0,
+    containers: int = 0,
+    later_start: float = 0.0,
 ) -> Estimate:
-    per_frame = (stored_after[-1] - stored_after[0]) / (len(stored_after) - 1)
-    start_of_a_chunk = max(0.0, stored_after[0] - per_frame)
+    per_frame = seconds_a_frame(stored_after)
     chunks = len(spec.chunks())
     at_once = min(workers, chunks)
     frames_left = max(0, len(spec.frames) - at_once * len(stored_after))
-    rendering = frames_left * per_frame + (chunks - at_once) * start_of_a_chunk
+    rendering = frames_left * per_frame + (chunks - at_once) * later_start
     left = rendering / at_once + video_seconds(len(spec.frames))
+    to_start = outside_chunks(max(0, at_once - containers), worker_second)
+    cost = spent + to_start + rendering * worker_second + left * job_second
     return Estimate(
         seconds=round(elapsed + left),
-        cost=round(spent + rendering * worker_second + left * job_second, 4),
+        cost=round(cost, 4),
         frames=len(stored_after),
         seconds_per_frame=round(per_frame, 3),
     )

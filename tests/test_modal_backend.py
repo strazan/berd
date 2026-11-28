@@ -1002,8 +1002,16 @@ def test_job_process_of_a_job_in_a_modal_volume_is_started_with_the_volume_mount
 
     job_id = backend.submit(job())
 
-    assert on_modal.options == [{"gpu": None, "volumes": volumes}]
+    assert on_modal.options == [{"gpu": None, "volumes": volumes, "region": "us-east"}]
     assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None, 10.0)]
+
+
+def test_job_process_is_asked_for_in_the_region_of_modals_servers_whatever_the_storage(
+    storage: LocalFolderStorage, on_modal: ModalStandIn, backend: ModalBackend
+) -> None:
+    backend.submit(job())
+
+    assert [asked["region"] for asked in on_modal.options] == ["us-east"]
 
 
 def test_gpu_of_the_backend_goes_to_the_job_process_and_into_the_job(
@@ -1011,7 +1019,7 @@ def test_gpu_of_the_backend_goes_to_the_job_process_and_into_the_job(
 ) -> None:
     job_id = on_modal.backend(storage, gpu=GPU).submit(job())
 
-    assert on_modal.options == []
+    assert on_modal.options == [{"gpu": None, "volumes": {}, "region": "us-east"}]
     assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, GPU, 10.0)]
     assert JobSpec.from_json(storage.get(spec_key(job_id))).gpu == GPU
 
@@ -1560,7 +1568,7 @@ def test_job_on_modal_with_one_worker_is_stopped_when_it_has_cost_what_it_may(
 ) -> None:
     modal_volume_storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
     backend = ModalBackend(
-        modal_volume_storage, app=deployed_app, max_workers=1, max_cost=0.006
+        modal_volume_storage, app=deployed_app, max_workers=1, max_cost=0.018
     )
     too_short_for_an_estimate = 2
     job_id = backend.submit(
@@ -1573,7 +1581,7 @@ def test_job_on_modal_with_one_worker_is_stopped_when_it_has_cost_what_it_may(
 
     assert stopped.state is JobState.FAILED
     assert stopped.last_error.startswith(
-        "The job reached its cost limit of $0.006, and its workers were stopped."
+        "The job reached its cost limit of $0.018, and its workers were stopped."
     )
     assert stopped.estimated_cost is None
     time.sleep(LAST_FRAME_SECONDS)

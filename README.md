@@ -119,7 +119,8 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
 
 6. **What it costs.**
    - A workstation costs about $0.38 an hour while it runs. It ends by itself when nothing has used it for 10 minutes, and 8 hours after its start at the latest.
-   - A job is stopped when it has cost $1, unless [its limit](DEVELOPMENT.md#limits-of-a-job) is set to another amount. A worker with a GPU counts at about four times a worker without one for each second, $0.0011 against $0.0003, and renders a frame of Cycles or EEVEE far faster.
+   - A job is stopped when it has cost $1, unless [its limit](DEVELOPMENT.md#limits-of-a-job) is set to another amount. A worker with a GPU counts at about three times a worker without one for each second, $0.0009 against $0.0003, and renders a frame of Cycles or EEVEE far faster.
+   - The limit is a ceiling, so it counts what it cannot see as the most that was measured: each worker holds 43 seconds of it for the time its container takes to start and stays after its last chunk. That is $0.012 for a worker and $0.039 for one with a GPU, so the four workers of a job hold $0.05 of the limit, or $0.16 with the GPU. A limit below that is refused before a worker starts.
    - The deployed app costs about a cent a day when nothing renders.
    - **Measured on Modal, on 27 November 2026,** from a shell on a new machine, with a small scene file that renders with Cycles: the commands of step 5 took 63 seconds from `bcloud up` to the link of the video. The job was the short one, 24 frames at 160 by 90, on CPU workers. It was done 28 seconds after its submit, and its `estimated_cost` was $0.01.
    - **Measured the same day with a GPU:** 48 frames at 1920 by 1080 with Cycles, 256 samples, on four GPU workers. 100 seconds from the submit to the link of the video; `estimated_cost` $0.21, and Modal billed $0.21. That job was started before `--gpu` existed, through the setting the option now sets.
@@ -292,7 +293,7 @@ Every command prints one JSON object and exits 0. When it cannot do its work it 
 | `--blender PATH` | `submit` | `BLENDERCLOUD_BLENDER`, then the Blender that [`bcloud blender install`](#installing-blender) installed, then `blender` on `PATH` | Blender that renders a job on this machine. Not used for a job on Modal |
 | `--ffmpeg PATH` | `submit` | `BLENDERCLOUD_FFMPEG`, then `ffmpeg` on `PATH` | ffmpeg that encodes the video of a job on this machine. Not used for a job on Modal |
 | `--max-workers N` | `submit` | `BLENDERCLOUD_MAX_WORKERS`, then 4 | Most workers that render a job on Modal at once, 10 at most. See [limits of a job](DEVELOPMENT.md#limits-of-a-job) |
-| `--max-cost DOLLARS` | `submit` | `BLENDERCLOUD_MAX_COST`, then 1 | Most a job on Modal may cost, in US dollars, before it is stopped |
+| `--max-cost DOLLARS` | `submit` | `BLENDERCLOUD_MAX_COST`, then 1 | Most a job on Modal may cost, in US dollars, before it is stopped. Each worker holds $0.012 of it for its start and its stay, $0.039 with a GPU. See [limits of a job](DEVELOPMENT.md#limits-of-a-job) |
 | `--gpu` | `submit` | off | Renders a job on Modal on workers with a GPU, for a scene that renders with Cycles or EEVEE. See [a job on a GPU](#a-job-on-a-gpu) |
 | `--keep-days DAYS` | `submit` | `BLENDERCLOUD_KEEP_DAYS`, then 30 | Days after which Modal [removes the old jobs](DEVELOPMENT.md#expiry-of-old-jobs) of this storage |
 | `--start-minutes MINUTES` | `submit` | `BLENDERCLOUD_START_MINUTES`, then 10 | Minutes a chunk of a job on Modal may wait for a worker to start on it before [the job is stopped](DEVELOPMENT.md#a-chunk-that-no-worker-starts-on) |
@@ -323,7 +324,7 @@ A preview of a frame with transparency shows it over black.
 
 Both are worked out from the times storage keeps for the objects of the job, so they need nothing from the backend that renders it. With a storage that keeps no times both are `null`.
 
-`estimated_seconds` and `estimated_cost` are what a job on Modal works out for the whole job from the first three frames of one of its chunks: see [test render and estimate](DEVELOPMENT.md#test-render-and-estimate). They are `null` until then, and for a job on this machine.
+`estimated_seconds` and `estimated_cost` are what a job on Modal works out for the whole job from the first three frames of one of its chunks: see [test render and estimate](DEVELOPMENT.md#test-render-and-estimate). They are `null` until then, and for a job on this machine. In a job with more chunks than workers they can rise once, a chunk later, when the job has measured how a later chunk starts.
 
 `bcloud status` also tells which devices rendered the frames, in `rendered_on`. It has one entry for each range of frames that rendered on the same devices, so a job that rendered on one machine has one entry:
 
@@ -387,7 +388,7 @@ $ bcloud submit 81576b65a29b --gpu
 - **Not for a job on this machine.** There the submit refuses it: `bcloud submit: A job is given a GPU where it renders on Modal, and this job would render on this machine, because its storage is a folder. Submit it without a GPU: on this machine a scene that is set to GPU compute renders on the GPU of the machine by itself. Or name a Modal Volume as the storage.` Nothing is written or started by either refusal.
 - **The scene need not be set to GPU compute.** A job with a GPU renders a Cycles scene with OptiX on the GPU whatever the scene says, and denoises there. EEVEE has no such setting: it draws on the GPU of the worker. A scene that was set to the CPU gets a `note` in `rendered_on` that says so.
 - **The status says it.** `gpu` in the answer of the submit and in `bcloud status` is the GPU the workers of the job have, `"RTX-PRO-6000"`, and `null` for a job without one and for a job on this machine. `rendered_on` then names the device of each range of frames: `OPTIX` with the name of the card for Cycles, and `OPENGL` with the name of the card for EEVEE. `gpu` is what the workers had, and `rendered_on` is what rendered: EEVEE frames that say `CPU` there were drawn in software, also in a job with a GPU.
-- **What it costs.** The cost limit of the job and its `estimated_cost` count a GPU worker at $0.0011 a second, the most Modal bills for one, against $0.0003 for a worker without a GPU. So a job with a GPU reaches its limit about four times sooner in seconds, and far later in frames, by the frame times above. A job that is stopped at its estimate says in `last_error` that its frames rendered on workers with the GPU.
+- **What it costs.** The cost limit of the job and its `estimated_cost` count a GPU worker at $0.0009 a second, which is what Modal bills for one, against $0.0003 for a worker without a GPU. So a job with a GPU reaches its limit about three times sooner in seconds, and far later in frames, by the frame times above. Each worker with a GPU also holds $0.039 of the limit for [its start and its stay](DEVELOPMENT.md#limits-of-a-job), $0.16 for the four workers of a job. A job that is stopped at its estimate says in `last_error` that its frames rendered on workers with the GPU.
 
 ### Where a job renders
 
@@ -405,6 +406,7 @@ The storage decides it, and nothing else does.
 - **A machine with a Modal token and a Blender of its own renders on Modal.** `BLENDERCLOUD_BLENDER`, `BLENDERCLOUD_FFMPEG`, `--blender`, `--ffmpeg` and the Blender of `bcloud blender install` are for a job on this machine, and a job on Modal does not use them. The Blender that is open is still the one `bcloud snapshot` and `look` talk to.
 - **To render on this machine although it has a token, name a folder:** `BLENDERCLOUD_STORAGE=~/blendercloud`, or `--storage ~/blendercloud` on every command of the job.
 - **A job stays where it was submitted.** `status`, `preview`, `video` and `cancel` find it only with the storage it was submitted with. A machine that gets a token later no longer sees the jobs in `~/blendercloud` unless the folder is named.
+- **The process that runs a job on Modal runs in Modal's region `us-east`,** in Virginia, where Modal's own servers are: every step of it goes through them, and placed in Europe or Asia it took two to four times as long, so the video came 20 seconds later. Modal charges 1.75 times its price for a container that is asked for in one region, which is a tenth of a cent on a job of 100 seconds; the job's cost limit and `estimated_cost` count it. The workers render wherever Modal has a machine. More in [the Modal app](DEVELOPMENT.md#the-modal-app).
 - **Rendering on Modal is billed to the Modal workspace of the token.** The first `bcloud submit` puts [the app that renders](DEVELOPMENT.md#the-modal-backend) into that workspace by itself, and the first `bcloud snapshot` makes the Volume.
 
 ### As MCP tools

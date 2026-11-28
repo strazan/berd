@@ -1,15 +1,17 @@
 import re
 import time
+import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from blendercloud.backends.job_process import JobFailedError
 from blendercloud.core.job import Chunk, started_key, started_prefix
-from blendercloud.core.storage import Storage
+from blendercloud.core.storage import ObjectNotFoundError, Storage
 
 DEFAULT_START_MINUTES = 10.0
 LOOK_SECONDS = 2.0
+THIS_CONTAINER = uuid.uuid4().hex
 OF_A_CHUNK = re.compile(r"frames_(\d+)_(\d+)")
 WAIT_LONGER = (
     "Submit the snapshot again. If other jobs filled the workers, let a chunk wait "
@@ -17,8 +19,18 @@ WAIT_LONGER = (
 )
 
 
-def mark_started(storage: Storage, job_id: str, chunk: Chunk) -> None:
-    storage.put(started_key(job_id, chunk), b"")
+def mark_started(
+    storage: Storage, job_id: str, chunk: Chunk, container: str = THIS_CONTAINER
+) -> None:
+    storage.put(started_key(job_id, chunk), container.encode())
+
+
+def container_of(storage: Storage, job_id: str, chunk: Chunk) -> str | None:
+    """The container that started on a chunk, or None when its mark does not say."""
+    try:
+        return storage.get(started_key(job_id, chunk)).decode() or None
+    except (ObjectNotFoundError, UnicodeDecodeError):
+        return None
 
 
 def started_chunks(
@@ -49,10 +61,14 @@ class StartWatch:
     minutes: float | None
     started: Callable[[], Mapping[Chunk, float]]
     clock: Callable[[], float] = time.monotonic
+    container: Callable[[Chunk], str | None] = lambda chunk: None
     went_out: dict[Chunk, float] = field(default_factory=dict, init=False)
     seen: set[Chunk] = field(default_factory=set, init=False)
     looked: float | None = field(default=None, init=False)
     not_counted: float = field(default=0.0, init=False)
+    containers: set[str] = field(default_factory=set, init=False)
+    new_containers: int = field(default=0, init=False)
+    later: set[Chunk] = field(default_factory=set, init=False)
 
     def went(self, chunk: Chunk) -> None:
         self.went_out[chunk] = self.clock()
@@ -65,6 +81,18 @@ class StartWatch:
         seconds, self.not_counted = self.not_counted, 0.0
         return seconds
 
+    def containers_not_counted(self) -> int:
+        new, self.new_containers = self.new_containers, 0
+        return new
+
+    def started_in(self, chunk: Chunk, container: str | None) -> None:
+        if container is None or container not in self.containers:
+            self.new_containers += 1
+        else:
+            self.later.add(chunk)
+        if container:
+            self.containers.add(container)
+
     def look(self) -> None:
         if not self.waiting:
             return
@@ -74,6 +102,7 @@ class StartWatch:
         self.looked = now
         for chunk, seconds_ago in self.started().items():
             if chunk in self.went_out and chunk not in self.seen:
+                self.started_in(chunk, self.container(chunk))
                 self.seen.add(chunk)
                 self.not_counted += min(seconds_ago, now - self.went_out[chunk])
         if self.minutes is None:

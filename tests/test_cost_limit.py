@@ -1,11 +1,20 @@
 import pytest
 
-from blendercloud.backends.cost_limit import CostMeter, about, dollars
+from blendercloud.backends.cost_limit import (
+    SECONDS_OUTSIDE_CHUNKS,
+    START_SECONDS,
+    STAY_SECONDS,
+    CostMeter,
+    about,
+    dollars,
+    outside_chunks,
+)
 from blendercloud.backends.job_process import JobFailedError
 from blendercloud.backends.modal_prices import (
     CPU_CORE_SECOND,
     GPU_SECOND,
     MEMORY_GIB_SECOND,
+    NARROW_REGION_TIMES,
     NoPriceError,
     container_second,
 )
@@ -104,6 +113,61 @@ def test_seconds_of_a_worker_that_were_not_counted_are_added_and_can_reach_the_l
         meter.count(0)
 
 
+def test_worker_container_is_counted_13_seconds_for_its_start_and_30_for_its_stay() -> (
+    None
+):
+    assert (START_SECONDS, STAY_SECONDS, SECONDS_OUTSIDE_CHUNKS) == (13, 30, 43)
+    assert outside_chunks(1, WORKER_SECOND) == pytest.approx(0.43)
+    assert outside_chunks(4, WORKER_SECOND) == pytest.approx(1.72)
+    assert outside_chunks(0, WORKER_SECOND) == 0
+
+
+def test_start_and_stay_of_a_worker_container_are_counted_once_when_it_is_told(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(1.0, JOB_SECOND, WORKER_SECOND, clock)
+    meter.count(0)
+
+    meter.add_containers(2)
+    meter.add_containers(0)
+    meter.count(2)
+
+    assert meter.containers == 2
+    assert meter.spent == pytest.approx(2 * 43 * WORKER_SECOND)
+    meter.add_containers(1)
+    with pytest.raises(JobFailedError, match="reached its cost limit"):
+        meter.count(2)
+    assert meter.containers == 3
+
+
+@pytest.mark.parametrize(("limit", "workers"), [(0.44, 1), (2.0, 4), (None, 10)])
+def test_limit_above_what_is_held_for_the_start_and_stay_of_its_workers_is_let_through(
+    clock: Clock, limit: float | None, workers: int
+) -> None:
+    meter = CostMeter(limit, JOB_SECOND, WORKER_SECOND, clock)
+
+    meter.must_hold(workers)
+
+    assert meter.spent == 0
+
+
+def test_limit_that_the_start_and_stay_of_the_workers_use_up_is_refused_with_the_sum(
+    clock: Clock,
+) -> None:
+    with pytest.raises(JobFailedError) as refused:
+        CostMeter(0.5, JOB_SECOND, WORKER_SECOND, clock).must_hold(2)
+    with pytest.raises(JobFailedError, match=r"the job's 1 worker, \$0\.43, so"):
+        CostMeter(0.43, JOB_SECOND, WORKER_SECOND, clock).must_hold(1)
+
+    assert str(refused.value) == (
+        "The cost limit of $0.50 is not above what is held of it for the start and "
+        "the stay of the job's 2 workers, $0.86, so no worker was started. Submit "
+        "the snapshot again with a higher limit or fewer workers: `bcloud submit "
+        "--max-cost` and `--max-workers`, or BLENDERCLOUD_MAX_COST and "
+        "BLENDERCLOUD_MAX_WORKERS."
+    )
+
+
 def test_meter_without_a_limit_only_counts(clock: Clock) -> None:
     meter = CostMeter(None, JOB_SECOND, WORKER_SECOND, clock)
     meter.count(10)
@@ -122,6 +186,18 @@ def test_container_costs_its_cores_its_memory_and_its_gpu_for_each_second() -> N
         container_second(20, 8192) + GPU_SECOND["RTX-PRO-6000"]
     )
     assert container_second(1, 2048, None) == pytest.approx(0.00001754)
+
+
+def test_container_with_a_narrow_region_costs_one_and_three_quarters_of_its_price() -> (
+    None
+):
+    assert NARROW_REGION_TIMES == 1.75
+    assert container_second(1, 2048, region_times=NARROW_REGION_TIMES) == pytest.approx(
+        1.75 * 0.00001754
+    )
+    assert container_second(
+        4, 8192, "RTX-PRO-6000", region_times=NARROW_REGION_TIMES
+    ) == pytest.approx(1.75 * container_second(4, 8192, "RTX-PRO-6000"))
 
 
 def test_gpu_without_a_price_is_refused_with_the_ones_that_have_one() -> None:

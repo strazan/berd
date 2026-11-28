@@ -6,7 +6,9 @@ import pytest
 from blendercloud.backends.chunk_start import (
     DEFAULT_START_MINUTES,
     LOOK_SECONDS,
+    THIS_CONTAINER,
     StartWatch,
+    container_of,
     mark_started,
     never_started,
     started_chunks,
@@ -217,3 +219,80 @@ def test_watch_without_a_limit_fails_no_job() -> None:
     watch.look()
 
     assert watch.waiting == 1
+
+
+def test_start_of_a_chunk_names_the_container_that_wrote_it(
+    storage: LocalFolderStorage,
+) -> None:
+    mark_started(storage, "job-a", FIRST)
+    mark_started(storage, "job-a", SECOND, "another-container")
+    storage.put(started_key("job-a", Chunk(17, 24)), b"")
+    storage.put(started_key("job-a", Chunk(25, 32)), b"\xff\xfe")
+
+    assert len(THIS_CONTAINER) == 32
+    assert int(THIS_CONTAINER, 16) >= 0
+    assert container_of(storage, "job-a", FIRST) == THIS_CONTAINER
+    assert container_of(storage, "job-a", SECOND) == "another-container"
+    assert container_of(storage, "job-a", Chunk(17, 24)) is None
+    assert container_of(storage, "job-a", Chunk(25, 32)) is None
+    assert container_of(storage, "job-a", Chunk(33, 40)) is None
+    assert set(started_chunks(storage, "job-a")) == {
+        FIRST,
+        SECOND,
+        Chunk(17, 24),
+        Chunk(25, 32),
+    }
+
+
+def watch_of(containers: dict[Chunk, str | None]) -> tuple[StartWatch, Clock]:
+    clock = Clock()
+    watch = StartWatch(10, Looks(), clock, containers.get)
+    return watch, clock
+
+
+def start(watch: StartWatch, clock: Clock, *chunks: Chunk) -> int:
+    for chunk in chunks:
+        watch.went(chunk)
+        watch.started.started[chunk] = 0.0
+    clock.now += LOOK_SECONDS
+    watch.look()
+    return watch.containers_not_counted()
+
+
+def test_container_that_starts_on_one_chunk_after_another_is_told_once() -> None:
+    third, fourth = Chunk(17, 24), Chunk(25, 32)
+    watch, clock = watch_of({FIRST: "a", SECOND: "b", third: "a", fourth: "c"})
+
+    assert start(watch, clock, FIRST, SECOND) == 2
+    assert watch.containers_not_counted() == 0
+    assert watch.later == set()
+    assert start(watch, clock, third) == 0
+    assert start(watch, clock, fourth) == 1
+    assert watch.containers == {"a", "b", "c"}
+    assert watch.later == {third}
+
+
+def test_chunk_whose_start_names_no_container_is_taken_for_a_container_of_its_own() -> (
+    None
+):
+    third = Chunk(17, 24)
+    watch, clock = watch_of({FIRST: None, SECOND: "a", third: None})
+
+    assert start(watch, clock, FIRST) == 1
+    assert start(watch, clock, SECOND) == 1
+    assert start(watch, clock, third) == 1
+    assert watch.later == set()
+    assert StartWatch(10, Looks(), clock).container(FIRST) is None
+
+
+def test_container_of_a_chunk_no_worker_started_on_is_not_told() -> None:
+    watch, clock = watch_of({FIRST: "a", SECOND: "b"})
+    watch.went(FIRST)
+    watch.went(SECOND)
+    watch.started.started[FIRST] = 0.0
+    clock.now += LOOK_SECONDS
+
+    watch.look()
+
+    assert watch.containers_not_counted() == 1
+    assert watch.containers == {"a"}

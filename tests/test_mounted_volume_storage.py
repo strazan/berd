@@ -683,6 +683,86 @@ def test_object_without_bytes_is_committed_once(
         assert mount.seen_outside("jobs/a/closed") == b""
 
 
+def three_together(job: str) -> dict[str, bytes]:
+    return {
+        f"jobs/{job}/devices/frames_0001_0002.json": b"{}",
+        f"jobs/{job}/frames/frame_0001.png": NEW,
+        f"jobs/{job}/frames/frame_0002.png": OLD,
+    }
+
+
+def test_objects_put_together_take_two_commits_for_all_of_them(
+    containers: tuple[Container, Container],
+    cut_off_containers: tuple[MountOnlyStorage, MountOnlyStorage],
+) -> None:
+    for writer, mount, job in (
+        (containers[0], containers[0], "a"),
+        (cut_off_containers[0], cut_off_containers[0].volume, "b"),
+    ):
+        together = three_together(job)
+        mount.watched.extend(together)
+
+        writer.put_all(together)
+
+        assert mount.did == [COMMIT, COMMIT]
+        assert mount.outside_at_each_commit == [None] * 3 + list(together.values())
+        assert set(together) <= files_in(mount.volume)
+
+
+def test_objects_put_together_replace_the_old_ones_only_once_they_are_whole(
+    containers: tuple[Container, Container],
+    cut_off_containers: tuple[MountOnlyStorage, MountOnlyStorage],
+) -> None:
+    for writer, mount in (
+        (containers[0], containers[0]),
+        (cut_off_containers[0], cut_off_containers[0].volume),
+    ):
+        writer.put(KEY, OLD)
+        mount.outside_at_each_commit.clear()
+        mount.watched.append(KEY)
+
+        writer.put_all({KEY: NEW, "jobs/a/frames/frame_0002.png": NEW})
+
+        assert mount.outside_at_each_commit == [OLD, NEW]
+
+
+def test_objects_without_bytes_put_together_are_committed_once(
+    containers: tuple[Container, Container],
+    cut_off_containers: tuple[MountOnlyStorage, MountOnlyStorage],
+) -> None:
+    for writer, mount in (
+        (containers[0], containers[0]),
+        (cut_off_containers[0], cut_off_containers[0].volume),
+    ):
+        writer.put_all({"jobs/a/started/frames_0001_0008": b"", "jobs/a/open": b""})
+
+        assert mount.did == [COMMIT]
+        assert files_in(mount.volume) == {
+            "jobs/a/started/frames_0001_0008",
+            "jobs/a/open",
+        }
+
+
+def test_objects_put_together_beside_a_key_that_cannot_be_written_are_not_stored(
+    containers: tuple[Container, Container],
+    cut_off_containers: tuple[MountOnlyStorage, MountOnlyStorage],
+) -> None:
+    for writer, mount in (
+        (containers[0], containers[0]),
+        (cut_off_containers[0], cut_off_containers[0].volume),
+    ):
+        writer.put("jobs/a/job.json", b"{}")
+        mount.did.clear()
+
+        with pytest.raises(ModalStorageError, match="it lies below one of them"):
+            writer.put_all(
+                {"jobs/a/frames/frame_0001.png": NEW, "jobs/a/job.json/below": NEW}
+            )
+
+        assert mount.did == []
+        assert files_in(mount.volume) == {"jobs/a/job.json"}
+
+
 def test_frame_renamed_to_its_key_is_whole_outside_before_the_rename_is_committed(
     cut_off_containers: tuple[MountOnlyStorage, MountOnlyStorage],
 ) -> None:
@@ -714,6 +794,7 @@ def test_container_that_may_write_below_one_folder_writes_nothing_outside_it(
         lambda: storage.put("jobs/ab/job.json", b"{}"),
         lambda: storage.put("jobs/a", b"{}"),
         lambda: storage.put_file("snapshots/s/scene.blend", source),
+        lambda: storage.put_all({"jobs/a/frame.png": b"a", "jobs/b/frame.png": b"b"}),
         lambda: storage.rename("jobs/a/job.json", "jobs/b/job.json"),
         lambda: storage.rename("jobs/b/job.json", "jobs/a/taken.json"),
         lambda: storage.delete("snapshots/s/scene.blend"),
