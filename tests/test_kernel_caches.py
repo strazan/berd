@@ -156,7 +156,7 @@ def test_kernel_caches_live_beside_the_jobs_and_a_job_keeps_its_own_below_itself
     None
 ):
     assert kernels_key("OPTIX") == "kernels/OPTIX.tar"
-    assert kept_key(JOB_ID, "OPTIX") == "jobs/3f9a1c0b77e2/kernels-kept/OPTIX.tar"
+    assert kept_key(JOB_ID, "OPTIX") == "jobs/3f9a1c0b77e2/kernels-kept-OPTIX.tar"
 
 
 def test_what_one_container_compiled_is_what_the_next_container_of_the_job_starts_with(

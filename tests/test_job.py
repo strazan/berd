@@ -11,6 +11,8 @@ from blendercloud.core.job import (
     MAX_FRAME,
     NO_GPU,
     SET_TO_THE_GPU,
+    VIDEO_SECONDS,
+    VIDEO_SECONDS_A_FRAME,
     Chunk,
     Device,
     JobError,
@@ -33,6 +35,7 @@ from blendercloud.core.job import (
     spec_key,
     status_from_keys,
     video_key,
+    video_seconds,
     with_times,
 )
 
@@ -387,14 +390,16 @@ def test_job_that_is_at_work_has_run_from_its_submit_until_now() -> None:
 def left(
     frames: dict[int, float], now: float, spec: JobSpec = SPEC, **limits: Any
 ) -> int | None:
+    """The seconds the frames that are left take: `seconds_left` without the video."""
     written = {
         spec_key(JOB_ID): SUBMITTED,
         **{frame_key(JOB_ID, frame): after(time) for frame, time in frames.items()},
     }
     status = JobStatus(JobState.RENDERING, len(frames), len(spec.frames))
-    return with_times(
+    seconds = with_times(
         status, JOB_ID, replace(spec, **limits), written, after(now)
     ).seconds_left
+    return None if seconds is None else seconds - round(video_seconds(len(spec.frames)))
 
 
 def test_rest_of_a_job_on_one_worker_is_its_frames_left_at_the_time_between_frames() -> (
@@ -460,6 +465,64 @@ def test_frames_written_in_the_same_second_tell_no_time_for_a_frame() -> None:
     assert left({1: 40, 2: 40, 3: 40}, now=41) is None
 
 
+def test_chunk_whose_frames_were_all_stored_at_one_time_tells_no_time_for_a_frame() -> (
+    None
+):
+    ten_seconds_a_frame = {1: 10, 2: 20, 3: 30}
+    stored_in_one_write = {9: 25, 10: 25, 11: 25}
+
+    seconds = left(ten_seconds_a_frame | stored_in_one_write, now=30, max_workers=3)
+
+    last_chunk_on_the_worker_that_is_free = 8 * 10
+    assert seconds == last_chunk_on_the_worker_that_is_free
+    assert left(stored_in_one_write, now=30, max_workers=3) is None
+
+
+def test_rest_of_a_job_that_renders_counts_the_video_after_its_last_frame() -> None:
+    written = {
+        spec_key(JOB_ID): SUBMITTED,
+        frame_key(JOB_ID, 1): after(30),
+        frame_key(JOB_ID, 2): after(60),
+    }
+    two_hundred_frames = replace(SPEC, frame_end=200)
+
+    short = with_times(
+        JobStatus(JobState.RENDERING, 2, 24), JOB_ID, SPEC, written, after(60)
+    )
+    long = with_times(
+        JobStatus(JobState.RENDERING, 2, 200),
+        JOB_ID,
+        two_hundred_frames,
+        written,
+        after(60),
+    )
+
+    assert (VIDEO_SECONDS, VIDEO_SECONDS_A_FRAME) == (5.0, 0.03)
+    assert video_seconds(24) == pytest.approx(5.72)
+    assert short.seconds_left == round(30 * 22 + 5.72) == 666
+    assert long.seconds_left == round(30 * 198 + 5 + 200 * 0.03) == 5951
+
+
+@pytest.mark.parametrize(
+    ("since_the_last_frame", "seconds_left"), [(0, 6), (2, 4), (5.72, 0), (300, 0)]
+)
+def test_job_that_is_stitching_has_what_is_left_of_the_time_of_its_video(
+    since_the_last_frame: float, seconds_left: int
+) -> None:
+    written = {
+        spec_key(JOB_ID): SUBMITTED,
+        **{frame_key(JOB_ID, frame): after(10 * frame) for frame in SPEC.frames},
+    }
+    stitching = JobStatus(JobState.STITCHING, 24, 24)
+    last_frame = 10 * 24
+
+    status = with_times(
+        stitching, JOB_ID, SPEC, written, after(last_frame + since_the_last_frame)
+    )
+
+    assert status.seconds_left == seconds_left
+
+
 def test_estimate_counts_only_the_frames_of_the_job() -> None:
     written = {
         spec_key(JOB_ID): SUBMITTED,
@@ -474,7 +537,7 @@ def test_estimate_counts_only_the_frames_of_the_job() -> None:
         JobStatus(JobState.RENDERING, 2, 24), JOB_ID, SPEC, written, after(60)
     )
 
-    assert status.seconds_left == 30 * 22
+    assert status.seconds_left == 30 * 22 + 6
 
 
 @pytest.mark.parametrize(
@@ -482,11 +545,11 @@ def test_estimate_counts_only_the_frames_of_the_job() -> None:
     [
         (JobStatus(JobState.RENDERING, 0, 24), range(0)),
         (JobStatus(JobState.RENDERING, 1, 24), range(1, 2)),
-        (JobStatus(JobState.STITCHING, 24, 24), SPEC.frames),
+        (JobStatus(JobState.STITCHING, 24, 24), range(0)),
     ],
-    ids=["no-frame-yet", "one-frame", "stitching"],
+    ids=["no-frame-yet", "one-frame", "stitching-with-no-time-of-a-frame"],
 )
-def test_rest_is_not_estimated_before_the_second_frame_or_while_stitching(
+def test_rest_is_not_estimated_before_the_second_frame_or_without_a_time_of_a_frame(
     status: JobStatus, frames: range
 ) -> None:
     written = {
@@ -548,7 +611,7 @@ def test_times_count_from_the_submit_whatever_carries_an_older_time() -> None:
         JobStatus(JobState.RENDERING, 2, 24), JOB_ID, SPEC, written, after(100)
     )
 
-    assert (status.seconds_running, status.seconds_left) == (100, 40 * 22 - 20)
+    assert (status.seconds_running, status.seconds_left) == (100, 40 * 22 - 20 + 6)
 
 
 def test_job_has_run_for_no_time_when_the_clock_is_behind_the_storage() -> None:
