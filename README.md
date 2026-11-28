@@ -529,6 +529,8 @@ bcloud down
   "idle_minutes": 10,
   "storage": "modal://scenes",
   "dollars_per_hour": 0.38,
+  "drawn_by": {"type": "CPU", "name": "llvmpipe (LLVM <version>, 256 bits)"},
+  "renders_on": [{"type": "CPU", "name": "<name of the processor>"}],
   "stop": "bcloud down --name ws-3f9a1c0b"
 }
 ```
@@ -556,6 +558,10 @@ bcloud down
   - The two rates are in `blendercloud.backends.modal_prices`, as `modal billing rates` gave them on 27 November 2026 (`cpu_hour_cost_sandbox` and `mem_gib_hour_cost_sandbox`). A sandbox costs three times what a function costs for the same core. When Modal changes its rates, the two numbers there are the ones to change.
   - The size is the one the workstation was made with: the start command writes it into the session file of the sandbox, and `bcloud up` works the figure out from there, also for a workstation that was started earlier. A workstation from before this, which does not say its size, gets `null`.
   - It leaves out what leaves the workstation over the network (the viewer's picture): Modal bills that per GiB.
+- **What draws it.** `drawn_by` is what Blender draws its window with in the workstation, and so what draws a `look` of the viewport and the picture in the browser tab. `renders_on` lists what Cycles renders on there, which is what a `look` in mode `render` takes.
+  - `drawn_by` has the `type` `CPU` and the name of the software when Blender draws in software, as it does in a workstation today: the display is a virtual one, drawn by Mesa's llvmpipe. With a card that draws, the `type` is `OPENGL` or `VULKAN` and the `name` is the card's.
+  - Both are what Blender itself says: it asks its own `gpu.platform` and the Cycles preferences when its window has opened, the way [a job](#a-job-on-a-gpu) asks for its frames, and writes the answer into the file that marks the window as open.
+  - Both are `null` for a workstation that was started before this, and when Blender cannot tell.
 - **Who can open a link.** Whoever has the whole link, and nobody else:
   - The address answers only to a request that carries the token: Modal turns every other request away with 401 before it reaches the workstation. The token is made by Modal for this one sandbox and this one port, and is valid for 24 hours or until the workstation ends, whichever comes first. The workstation has no other address: no port of it is open to the internet.
   - The screen then asks for the password after the `#`. It has two, made of 8 random letters and digits when the workstation starts: one that may control, one that may only watch. A browser keeps the part after `#` to itself; it is sent neither to Modal nor to the workstation's web server.
