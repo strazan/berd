@@ -752,6 +752,7 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
         every: float,
         gpu_backend: object,
         clock: object,
+        beside_the_frames: object,
     ) -> None:
         given.append((storage, job_id, chunk))
 
@@ -2064,6 +2065,7 @@ def test_worker_that_is_asked_writes_when_it_stored_its_first_three_frames(
     def render(storage: Storage, job_id: str, chunk: Chunk, **settings: Any) -> list:
         for frame in chunk.frames:
             settings["on_frame"](frame, settings["clock"]())
+        storage.put_all(settings["beside_the_frames"]())
         return list(chunk.frames)
 
     chunk = Chunk(1, frames)
@@ -2097,6 +2099,7 @@ def test_frame_times_a_worker_writes_are_when_blender_wrote_the_frames(
         clock.now = 110.0
         for frame, written_at in ((1, 104.0), (2, 104.5), (3, 105.0)):
             settings["on_frame"](frame, written_at)
+        storage.put_all(settings["beside_the_frames"]())
         return [1, 2, 3]
 
     rendered_chunk(
@@ -2322,6 +2325,7 @@ def test_worker_writes_a_line_to_the_log_at_each_step_of_a_chunk(
         every: float,
         gpu_backend: Any,
         clock: Any,
+        beside_the_frames: Any,
     ) -> list[int]:
         rendered_with.append(storage)
         tell("the job is read from storage")

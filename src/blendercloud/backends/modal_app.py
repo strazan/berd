@@ -35,7 +35,7 @@ from blendercloud.backends.job_estimate import (
     above_the_limit,
     estimate_from,
     first_frame_times,
-    keep_frame_times,
+    frame_times_to_keep,
     longest_write,
     start_of_a_later_chunk,
 )
@@ -336,13 +336,21 @@ def rendered_chunk(
         looks: list[float] = []
 
         waited: list[float] = []
+        to_store: dict[str, bytes] = {}
 
         def on_frame(frame: int, rendered_at: float) -> None:
             stored.append(frame)
             stored_after.append(rendered_at - began)
             waited.append(clock() - rendered_at)
             if frame_times and len(stored_after) == TEST_FRAMES:
-                keep_frame_times(here, job_id, chunk, stored_after, max(waited))
+                to_store.update(
+                    frame_times_to_keep(job_id, chunk, stored_after, max(waited))
+                )
+
+        def beside_the_frames() -> dict[str, bytes]:
+            taken = dict(to_store)
+            to_store.clear()
+            return taken
 
         def look_for_the_end() -> None:
             looking = clock()
@@ -370,6 +378,7 @@ def rendered_chunk(
             every=every,
             gpu_backend=gpu_backend,
             clock=clock,
+            beside_the_frames=beside_the_frames,
         )
         if kernels:
             kernels.keep()

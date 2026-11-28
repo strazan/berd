@@ -35,11 +35,21 @@ def keep_frame_times(
     stored_within: float = 0.0,
 ) -> None:
     """Keeps when a chunk's first frames were written, and the longest one waited to be stored."""
+    storage.put_all(frame_times_to_keep(job_id, chunk, written_after, stored_within))
+
+
+def frame_times_to_keep(
+    job_id: str,
+    chunk: Chunk,
+    written_after: Sequence[float],
+    stored_within: float = 0.0,
+) -> dict[str, bytes]:
+    """What `keep_frame_times` stores, as the object it is, for a write that takes it along."""
     told = {
         WRITTEN_AFTER: [round(seconds, 3) for seconds in written_after],
         STORED_WITHIN: round(stored_within, 3),
     }
-    storage.put(frame_times_key(job_id, chunk), json.dumps(told).encode())
+    return {frame_times_key(job_id, chunk): json.dumps(told).encode()}
 
 
 def told_in(storage: Storage, key: str) -> tuple[list[float], float] | None:
