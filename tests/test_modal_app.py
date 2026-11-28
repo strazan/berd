@@ -103,6 +103,7 @@ from blendercloud.backends.modal_app import (
 from blendercloud.backends.modal_call import WATCH_SECONDS, EndWatch, call_key
 from blendercloud.backends.modal_containers import calls_to_list
 from blendercloud.backends.modal_jobs import NotEnded
+from blendercloud.backends.modal_regions import regions_of_workers
 from blendercloud.backends.modal_registers import APP_TAG
 from blendercloud.backends.modal_sweep import STOPPED_ON_MODAL
 from blendercloud.backends.modal_sweep import sweep as sweep_jobs
@@ -250,6 +251,8 @@ class WorkerStandIn:
 
     def with_options(self, **options: Any) -> "WorkerStandIn":
         self.asked_for.append(options)
+        if not options.get("gpu") and not options.get("volumes"):
+            return self
         self.with_those_options = WorkerStandIn(self.results, options)
         return self.with_those_options
 
@@ -536,7 +539,7 @@ def test_chunks_go_to_the_worker_of_the_blender_version_without_a_gpu(
         (storage, "job-a", 1, 2, None),
         (storage, "job-a", 3, 4, None),
     ]
-    assert worker.asked_for == []
+    assert worker.asked_for == [{"gpu": None, "volumes": {}, "region": ["us", "eu"]}]
     assert other.calls == []
 
 
@@ -783,7 +786,7 @@ def test_job_process_asks_for_no_gpu_unless_it_is_given_one(
 
     run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
 
-    assert worker.asked_for == []
+    assert [asked["gpu"] for asked in worker.asked_for] == [None]
     assert len(worker.calls) == 2
 
 
@@ -1375,7 +1378,7 @@ def test_chunks_that_end_before_the_job_process_sees_their_start_are_counted_as_
     storage: CountsListings, no_pause: None
 ) -> None:
     spec = replace(
-        WIDE_SPEC, frame_end=400, chunk_size=1, max_workers=1, max_cost=0.026
+        WIDE_SPEC, frame_end=400, chunk_size=1, max_workers=1, max_cost=0.028
     )
     clock = SetClock()
     a_second_each = TakesTime(rounds=1, clock=clock, seconds_a_round=1)
@@ -1389,7 +1392,7 @@ def test_chunks_that_end_before_the_job_process_sees_their_start_are_counted_as_
         }
 
     with pytest.raises(
-        JobFailedError, match=re.escape("reached its cost limit of $0.026")
+        JobFailedError, match=re.escape("reached its cost limit of $0.028")
     ):
         render_on_workers(
             storage,
@@ -1404,8 +1407,8 @@ def test_chunks_that_end_before_the_job_process_sees_their_start_are_counted_as_
         )
 
     assert chunk_start.LOOK_SECONDS > 1
-    for_the_chunks = 0.026 - outside_chunks(1, worker_second(None))
-    assert for_the_chunks == pytest.approx(0.014, abs=0.0001)
+    for_the_chunks = 0.028 - outside_chunks(1, worker_second(None))
+    assert for_the_chunks == pytest.approx(0.0142, abs=0.0001)
     assert (
         400 * JOB_SECOND
         < for_the_chunks
@@ -1469,7 +1472,7 @@ def test_job_whose_limit_the_start_and_stay_of_its_workers_use_up_starts_no_work
     assert status.state is JobState.FAILED
     assert status.last_error.startswith(
         "The cost limit of $0.024 is not above what is held of it for the start "
-        "and the stay of the job's 2 workers, $0.0241, so no worker was started."
+        "and the stay of the job's 2 workers, $0.0277, so no worker was started."
     )
     assert worker.calls == []
     assert status.estimated_cost is None
@@ -1478,7 +1481,7 @@ def test_job_whose_limit_the_start_and_stay_of_its_workers_use_up_starts_no_work
 def test_job_of_one_chunk_holds_the_start_and_stay_of_one_worker_only(
     storage: CountsListings, no_pause: None
 ) -> None:
-    one_chunk = replace(WIDE_SPEC, chunk_size=4, max_workers=10, max_cost=0.013)
+    one_chunk = replace(WIDE_SPEC, chunk_size=4, max_workers=10, max_cost=0.015)
     worker = SlowWorker(rounds=3)
 
     results = render_on_workers(
@@ -1492,8 +1495,8 @@ def test_job_of_one_chunk_holds_the_start_and_stay_of_one_worker_only(
     )
 
     assert results == [[]]
-    assert outside_chunks(1, worker_second(None)) < 0.013
-    assert outside_chunks(2, worker_second(None)) > 0.013
+    assert outside_chunks(1, worker_second(None)) < 0.015
+    assert outside_chunks(2, worker_second(None)) > 0.015
 
 
 def test_job_process_fails_a_job_whose_chunks_no_worker_marks_as_started(
@@ -1577,9 +1580,21 @@ def test_job_without_a_cost_limit_renders_however_long_it_takes(
     assert worker.stopped == []
 
 
-def test_worker_without_a_gpu_is_counted_at_the_most_cores_it_can_use() -> None:
+def test_worker_without_a_gpu_is_counted_at_the_most_cores_it_can_use_in_its_regions() -> (
+    None
+):
+    twenty_cores_and_eight_gib = 20 * 0.0000131 + 8 * 0.00000222
     assert CHUNK_CPU_LIMIT == 20
-    assert worker_second(None) == pytest.approx(0.00027976)
+    assert regions_of_workers(None) == ("us", "eu")
+    assert worker_second(None) == pytest.approx(1.15 * twenty_cores_and_eight_gib)
+    assert worker_second(None) == pytest.approx(0.00032172, abs=0.00000001)
+
+
+def test_worker_with_a_gpu_is_asked_for_in_no_region_and_counted_at_modals_price() -> (
+    None
+):
+    assert regions_of_workers(GPU) == ()
+    assert worker_second(GPU) == pytest.approx(0.00091216)
 
 
 def test_job_process_is_counted_at_what_a_container_with_a_narrow_region_costs() -> (
@@ -1730,9 +1745,8 @@ def test_estimate_counts_the_slow_start_once_for_a_worker_and_then_what_a_later_
     assert at_first.cost == pytest.approx(
         held + frames_left * 0.5 * worker_second(None) + job_process, abs=0.0005
     )
-    assert with_the_later_start.cost == pytest.approx(
-        at_first.cost + later_chunks * later_start * worker_second(None), abs=0.0001
-    )
+    later = later_chunks * later_start * worker_second(None) + 4 * JOB_SECOND
+    assert with_the_later_start.cost == pytest.approx(at_first.cost + later, abs=0.0001)
     assert with_the_later_start.seconds == at_first.seconds + 4
     assert worker.asked_for_frame_times == [True, True, True, True, False, False]
 
@@ -1842,7 +1856,7 @@ def test_job_with_a_gpu_is_estimated_at_the_price_of_its_gpu_and_its_stop_names_
         "The first 3 frames took 0.5 seconds each. At that rate"
     )
     dearer = estimated[GPU].estimated_cost / estimated[None].estimated_cost
-    assert 3.0 < dearer < worker_second(GPU) / worker_second(None) < 3.3
+    assert 2.6 < dearer < worker_second(GPU) / worker_second(None) < 2.9
     assert (estimated[GPU].gpu, estimated[None].gpu) == (GPU, None)
 
 
