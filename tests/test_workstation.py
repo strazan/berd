@@ -2078,9 +2078,9 @@ def test_up_counts_the_wait_for_a_machine_from_when_the_image_is_built(
 def test_up_gives_a_machine_its_own_time_and_not_the_time_a_build_may_take(
     workspace: WorkspaceStandIn, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(workstation, "START_SECONDS", PATIENCE / 3)
+    monkeypatch.setattr(workstation, "MACHINE_MINUTES", HANG_SECONDS / 60)
     no_machine_for(workspace)
-    threading.Timer(PATIENCE, workspace.has_a_machine.set).start()
+    threading.Timer(2 * START_PATIENCE, workspace.has_a_machine.set).start()
 
     started = up("bert", without_a_machine=lambda seconds: None)
 
