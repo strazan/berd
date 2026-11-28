@@ -76,7 +76,12 @@ from blendercloud.backends.modal_app import (
     JOB_PROCESS,
     JOB_SECOND,
     KERNEL_CACHE,
+    KERNELS_COPIED,
+    KERNELS_NOT_COPIED,
+    KERNELS_NOT_TAKEN_OVER,
+    KERNELS_TAKEN_OVER,
     MAX_WORKERS,
+    NO_KERNELS_TO_COPY,
     PYTHON_VERSION,
     REQUIREMENTS,
     SWEEP,
@@ -84,6 +89,7 @@ from blendercloud.backends.modal_app import (
     ChunkTimedOutError,
     ScheduleLimitError,
     chunk_task_name,
+    copy_the_kernels_into_the_job,
     fetch_blender,
     no_checkout_for_git,
     render_and_stitch,
@@ -135,6 +141,12 @@ from blendercloud.core.modal_storage import (
     volume_to_hand_on,
 )
 from blendercloud.core.storage import Storage, StoredObject
+from blendercloud.worker.kernel_caches import (
+    NONE_IN_STORAGE,
+    NOT_CHANGED,
+    kept_key,
+    kernels_key,
+)
 from blendercloud.worker.render_chunk import RenderError, render_chunk, scene_key
 
 from .test_stitch import png
@@ -814,6 +826,310 @@ def test_chunks_of_a_job_with_a_gpu_are_told_to_render_with_optix_and_others_not
 
     assert with_a_gpu.with_those_options.told_gpu_backends == ["OPTIX", "OPTIX"]
     assert without.told_gpu_backends == [None, None]
+
+
+def kernel_folders_of(container: Path) -> dict[str, Path]:
+    return {"optix": container / "optix", "compute": container / "compute"}
+
+
+def test_worker_of_a_job_with_a_gpu_keeps_what_its_driver_compiled_for_the_next_worker(
+    storage: CountsListings, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = kernel_folders_of(tmp_path / "first-container")
+    second = kernel_folders_of(tmp_path / "second-container")
+    found_at_the_render = []
+
+    def render(storage: Storage, job_id: str, chunk: Chunk, **settings: Any) -> list:
+        folders = first if chunk == Chunk(1, 2) else second
+        found_at_the_render.append(folders["optix"].is_dir())
+        folders["optix"].mkdir(parents=True, exist_ok=True)
+        (folders["optix"] / "optix7cache.db").write_bytes(b"compiled")
+        return list(chunk.frames)
+
+    for chunk, folders in ((Chunk(1, 2), first), (Chunk(3, 4), second)):
+        rendered_chunk(
+            storage,
+            "job-a",
+            chunk,
+            render,
+            gpu_backend="OPTIX",
+            kernel_folders=folders,
+        )
+
+    assert found_at_the_render == [False, True]
+    assert [stored.key for stored in storage.list("jobs/job-a/kernels-kept/")] == [
+        kept_key("job-a", "OPTIX")
+    ]
+    told = lines_of(capsys.readouterr().out, "job-a")
+    assert f"frames 1 to 2: {NONE_IN_STORAGE}" in told
+    assert any(
+        line.startswith("frames 1 to 2: the kernel caches are kept in storage: ")
+        for line in told
+    )
+    assert any(
+        line.startswith("frames 3 to 4: the kernel caches are fetched from storage: ")
+        for line in told
+    )
+    assert f"frames 3 to 4: {NOT_CHANGED}" in told
+
+
+def test_worker_of_a_job_without_a_gpu_fetches_and_keeps_no_kernel_caches(
+    storage: CountsListings, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folders = kernel_folders_of(tmp_path / "container")
+
+    def render(storage: Storage, job_id: str, chunk: Chunk, **settings: Any) -> list:
+        folders["optix"].mkdir(parents=True)
+        (folders["optix"] / "optix7cache.db").write_bytes(b"compiled")
+        return list(chunk.frames)
+
+    rendered_chunk(storage, "job-a", Chunk(1, 2), render, kernel_folders=folders)
+
+    assert list(storage.list("jobs/job-a/kernels-kept/")) == []
+    told = lines_of(capsys.readouterr().out, "job-a")
+    assert not any("kernel" in line for line in told)
+
+
+def test_worker_reads_the_kernel_caches_and_the_snapshot_from_the_folder_of_its_job(
+    storage: CountsListings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = []
+
+    def on_its_mount_alone(
+        given: Storage, volume: object, writes_below: str, found_there: list[str]
+    ) -> Storage:
+        asked.append((writes_below, found_there))
+        return given
+
+    monkeypatch.setattr(modal_app, "on_its_mount_alone", on_its_mount_alone)
+
+    rendered_chunk(storage, "job-a", Chunk(1, 2), lambda *a, **b: [1, 2])
+
+    assert asked == [("jobs/job-a", ["snapshots", "kernels"])]
+
+
+def test_driver_keeps_its_caches_where_the_image_tells_it_and_in_its_home() -> None:
+    assert modal_app.folders_of_the_driver() == {
+        "optix": Path("/var/cache/blendercloud/kernels/optix"),
+        "compute": Path.home() / ".nv" / "ComputeCache",
+    }
+    assert modal_app.OPTIX_CACHE == "/var/cache/blendercloud/kernels/optix"
+
+
+class KeepsKernels(WorkerStandIn):
+    def spawn(self, storage: Storage, job_id: str, *more: Any, **settings: Any):
+        storage.put(kept_key(job_id, "OPTIX"), b"what a worker kept")
+        return super().spawn(storage, job_id, *more, **settings)
+
+
+def test_kernel_caches_a_worker_kept_are_in_storage_for_the_next_job_with_a_gpu(
+    storage: CountsListings, spec: JobSpec, capsys: pytest.CaptureFixture[str]
+) -> None:
+    job_id = open_job(storage, spec)
+    worker = KeepsKernels([[], []])
+    worker.with_options = lambda **options: worker
+
+    run_job_on_workers(storage, job_id, GPU, tasks={spec.blender_version: worker})
+
+    assert storage.get(kernels_key("OPTIX")) == b"what a worker kept"
+    assert list(storage.list(f"{job_prefix(job_id)}kernels-kept/")) == []
+    assert KERNELS_TAKEN_OVER in lines_of(capsys.readouterr().out, job_id)
+
+
+def test_job_whose_workers_kept_no_kernel_caches_says_nothing_of_them(
+    storage: CountsListings, spec: JobSpec, capsys: pytest.CaptureFixture[str]
+) -> None:
+    job_id = open_job(storage, spec)
+    worker = WorkerStandIn([[], []])
+
+    run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+
+    assert list(storage.list("kernels/")) == []
+    assert not any(
+        "kernel" in line for line in lines_of(capsys.readouterr().out, job_id)
+    )
+
+
+class TakesOverOnItsMount(CountsListings):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.took_over: list[tuple[str, str, list[str]]] = []
+
+    def rename(self, source: str, destination: str) -> None:
+        if destination.startswith("kernels/"):
+            job = [stored.key for stored in super().list("jobs/")]
+            self.took_over.append((source, destination, job))
+        super().rename(source, destination)
+
+
+class TakesNothingOver(CountsListings):
+    def rename(self, source: str, destination: str) -> None:
+        if destination.startswith("kernels/"):
+            raise AssertionError("The kernel caches go through the SDK")
+        super().rename(source, destination)
+
+    def get_file(self, key: str, destination: Path) -> None:
+        if "kernels" in key:
+            raise AssertionError("The kernel caches go through the SDK")
+        super().get_file(key, destination)
+
+
+def test_kernel_caches_are_taken_over_on_the_mount_and_after_the_video(
+    tmp_path: Path,
+    spec: JobSpec,
+    scene_file: Path,
+    blender: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    through_the_sdk = TakesNothingOver(tmp_path / "storage")
+    on_the_mount = TakesOverOnItsMount(tmp_path / "storage")
+    monkeypatch.setattr(modal_app, "on_its_mount", lambda storage: on_the_mount)
+    through_the_sdk.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    job_id = open_job(through_the_sdk, spec)
+    through_the_sdk.put(kept_key(job_id, "OPTIX"), b"what a worker kept")
+    worker = RendersHere(blender)
+    worker.with_options = lambda **options: worker
+    renders_without_the_backend = worker.spawn
+    worker.spawn = lambda *chunk, **settings: renders_without_the_backend(*chunk)
+
+    run_job_on_workers(
+        through_the_sdk, job_id, GPU, tasks={spec.blender_version: worker}
+    )
+
+    ((kept, taken_as, job_then),) = on_the_mount.took_over
+    assert (kept, taken_as) == (kept_key(job_id, "OPTIX"), "kernels/OPTIX.tar")
+    assert {video_key(job_id), closed_key(job_id)} <= set(job_then)
+    assert through_the_sdk.get(kernels_key("OPTIX")) == b"what a worker kept"
+
+
+def test_job_with_a_gpu_whose_workers_kept_no_kernel_caches_leaves_storage_as_it_is(
+    storage: CountsListings, spec: JobSpec, capsys: pytest.CaptureFixture[str]
+) -> None:
+    job_id = open_job(storage, spec)
+    storage.put(kernels_key("OPTIX"), b"of an earlier job")
+    worker = WorkerStandIn([[], []])
+
+    run_job_on_workers(storage, job_id, GPU, tasks={spec.blender_version: worker})
+
+    assert storage.get(kernels_key("OPTIX")) == b"of an earlier job"
+    assert not any(
+        "kernel" in line for line in lines_of(capsys.readouterr().out, job_id)
+    )
+
+
+class CannotStoreKernels(CountsListings):
+    def rename(self, source: str, destination: str) -> None:
+        if destination.startswith("kernels/"):
+            raise OSError("The connection was lost")
+        super().rename(source, destination)
+
+
+def test_job_ends_with_its_video_although_its_kernel_caches_could_not_be_taken_over(
+    tmp_path: Path,
+    spec: JobSpec,
+    scene_file: Path,
+    blender: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    storage = CannotStoreKernels(tmp_path / "storage")
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    job_id = open_job(storage, spec)
+    storage.put(kept_key(job_id, "OPTIX"), b"what a worker kept")
+    worker = RendersHere(blender)
+    worker.with_options = lambda **options: worker
+    renders_without_the_backend = worker.spawn
+    worker.spawn = lambda *chunk, **settings: renders_without_the_backend(*chunk)
+
+    run_job_on_workers(storage, job_id, GPU, tasks={spec.blender_version: worker})
+
+    assert job_status(storage, job_id).state is JobState.DONE
+    assert list(storage.list("kernels/")) == []
+    assert storage.get(kept_key(job_id, "OPTIX")) == b"what a worker kept"
+    assert (
+        lines_of(capsys.readouterr().out, job_id).count(
+            f"{KERNELS_NOT_TAKEN_OVER} OSError('The connection was lost')"
+        )
+        == 1
+    )
+
+
+@pytest.fixture
+def modal_volume(monkeypatch: pytest.MonkeyPatch) -> tuple[ModalVolumeStorage, list]:
+    copies = []
+    holds = {kernels_key("OPTIX"): 31_000_000}
+
+    def listed(self: ModalVolumeStorage, prefix: str = "") -> list[StoredObject]:
+        return [
+            StoredObject(key, size)
+            for key, size in holds.items()
+            if key.startswith(prefix)
+        ]
+
+    def copy(self: ModalVolumeStorage, source: str, destination: str) -> None:
+        copies.append((source, destination))
+
+    monkeypatch.setattr(ModalVolumeStorage, "list", listed)
+    monkeypatch.setattr(ModalVolumeStorage, "copy", copy)
+    return ModalVolumeStorage("renders"), copies
+
+
+def test_kernel_caches_of_a_volume_are_copied_into_the_folder_of_a_job_inside_modal(
+    modal_volume: tuple[ModalVolumeStorage, list], capsys: pytest.CaptureFixture[str]
+) -> None:
+    storage, copies = modal_volume
+
+    copy_the_kernels_into_the_job(storage, "job-a", "OPTIX")
+    copy_the_kernels_into_the_job(storage, "job-a", "CUDA")
+
+    assert copies == [("kernels/OPTIX.tar", "jobs/job-a/kernels/OPTIX.tar")]
+    assert lines_of(capsys.readouterr().out, "job-a") == [
+        KERNELS_COPIED,
+        NO_KERNELS_TO_COPY,
+    ]
+
+
+@pytest.mark.parametrize(("gpu", "copied"), [(GPU, 1), (None, 0)])
+def test_job_process_copies_the_kernel_caches_for_the_workers_of_a_job_with_a_gpu_only(
+    modal_volume: tuple[ModalVolumeStorage, list], gpu: str | None, copied: int
+) -> None:
+    storage, copies = modal_volume
+    worker = WorkerStandIn()
+
+    worker_of_a_job(worker, storage, gpu, "job-a", SNAPSHOT_ID)
+
+    in_the_job = [("kernels/OPTIX.tar", "jobs/job-a/kernels/OPTIX.tar")]
+    assert copies == in_the_job * copied
+    assert [options["gpu"] for options in worker.asked_for] == [gpu]
+
+
+def test_kernel_caches_that_modal_does_not_copy_do_not_fail_the_job(
+    modal_volume: tuple[ModalVolumeStorage, list],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    storage, _ = modal_volume
+
+    def refuse(self: ModalVolumeStorage, source: str, destination: str) -> None:
+        raise ModalStorageError("Modal did not answer")
+
+    monkeypatch.setattr(ModalVolumeStorage, "copy", refuse)
+
+    copy_the_kernels_into_the_job(storage, "job-a", "OPTIX")
+
+    assert lines_of(capsys.readouterr().out, "job-a") == [
+        f"{KERNELS_NOT_COPIED} ModalStorageError('Modal did not answer')"
+    ]
+
+
+def test_folder_storage_gets_no_copy_of_its_kernel_caches_into_the_job(
+    storage: CountsListings, capsys: pytest.CaptureFixture[str]
+) -> None:
+    storage.put(kernels_key("OPTIX"), b"of an earlier job")
+
+    copy_the_kernels_into_the_job(storage, "job-a", "OPTIX")
+
+    assert list(storage.list("jobs/")) == []
+    assert lines_of(capsys.readouterr().out, "job-a") == []
 
 
 @pytest.mark.parametrize("gpu_backend", ["OPTIX", None])
@@ -2070,7 +2386,34 @@ def looks_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(chunk_start, "LOOK_SECONDS", 0)
 
 
-def test_job_process_stops_each_worker_container_that_no_chunk_is_left_for(
+def test_worker_container_is_stopped_while_the_other_chunks_still_render(
+    storage: CountsListings, no_pause: None, looks_at_once: None
+) -> None:
+    spec = replace(WIDE_SPEC, frame_end=6, chunk_size=1, max_workers=2)
+    worker = WorkerInContainers(rounds=2, containers=["ta-1", "ta-2", "ta-3"])
+    stopped: list[str] = []
+    rendering_at_the_stop: list[int] = []
+
+    def stop(container: str) -> None:
+        stopped.append(container)
+        rendering_at_the_stop.append(len(worker.running))
+
+    render_on_workers(
+        storage,
+        "job-a",
+        None,
+        spec,
+        spec.chunks(),
+        tasks={"5.2.5": worker},
+        containers_listed=worker.listed,
+        stop_worker=stop,
+    )
+
+    assert sorted(stopped) == ["ta-1", "ta-2", "ta-3"]
+    assert rendering_at_the_stop[0] > 0
+
+
+def test_job_process_has_stopped_each_worker_container_when_it_returns(
     storage: CountsListings,
     spec: JobSpec,
     no_pause: None,
@@ -2081,27 +2424,57 @@ def test_job_process_stops_each_worker_container_that_no_chunk_is_left_for(
     job_id = open_job(storage, job)
     worker = WorkerInContainers(rounds=2, containers=["ta-1", "ta-2", "ta-3"])
     stopped: list[str] = []
-    rendering_at_the_stop: list[int] = []
 
-    def stop(container: str) -> None:
+    def takes_a_while(container: str) -> None:
+        time.sleep(0.05)
         stopped.append(container)
-        rendering_at_the_stop.append(len(worker.running))
 
     run_job_on_workers(
         storage,
         job_id,
         tasks={job.blender_version: worker},
         containers_listed=worker.listed,
-        stop_worker=stop,
+        stop_worker=takes_a_while,
     )
 
     assert sorted(stopped) == ["ta-1", "ta-2", "ta-3"]
-    assert rendering_at_the_stop[0] > 0
     told = lines_of(capsys.readouterr().out, job_id)
-    assert [line for line in told if "container" in line] == [
+    assert sorted(line for line in told if "container" in line) == [
         f"the worker container {container} has no chunk left and is stopped"
-        for container in stopped
+        for container in ("ta-1", "ta-2", "ta-3")
     ]
+
+
+def test_job_ends_while_the_stops_of_its_worker_containers_are_still_under_way(
+    storage: CountsListings, spec: JobSpec, no_pause: None, looks_at_once: None
+) -> None:
+    job = replace(spec, frame_end=4, chunk_size=1, max_workers=4)
+    job_id = open_job(storage, job)
+    worker = WorkerInContainers(rounds=1, containers=["ta-1", "ta-2", "ta-3", "ta-4"])
+    long_enough = 5.0
+    ended_during_the_stop: list[bool] = []
+
+    def waits_for_the_end_of_the_job(container: str) -> None:
+        patience = time.monotonic() + long_enough
+        while time.monotonic() < patience:
+            if job_process.content(storage, closed_key(job_id)) is not None:
+                break
+            time.sleep(0.01)
+        ended_during_the_stop.append(
+            job_process.content(storage, closed_key(job_id)) is not None
+        )
+
+    began = time.monotonic()
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={job.blender_version: worker},
+        containers_listed=worker.listed,
+        stop_worker=waits_for_the_end_of_the_job,
+    )
+
+    assert ended_during_the_stop == [True] * 4
+    assert time.monotonic() - began < long_enough
 
 
 def test_job_process_asks_modal_for_the_calls_of_the_worker_function_of_its_job(
@@ -3232,15 +3605,22 @@ def test_worker_on_modal_without_a_gpu_fails_a_chunk_that_is_to_render_with_opti
     storage = modal_volume_storage
     storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
     job_id = open_job(storage, spec)
-    worker = with_its_volume(
+    storage.put(kernels_key("OPTIX"), b"not an archive of kernel caches")
+    copy_the_kernels_into_the_job(storage, job_id, "OPTIX")
+    worker = worker_of_a_job(
         modal.Function.from_name(deployed_app, chunk_task_name(spec.blender_version)),
         storage,
+        None,
+        job_id,
+        spec.snapshot_id,
     )
     volume = volume_to_hand_on(storage)
 
     with pytest.raises(RenderError, match="Blender finds no OPTIX device on this"):
         worker.remote(storage, job_id, 1, 2, volume, gpu_backend="OPTIX")
 
+    in_the_job = f"{job_prefix(job_id)}{kernels_key('OPTIX')}"
+    assert storage.get(in_the_job) == b"not an archive of kernel caches"
     assert list(storage.list(frames_prefix(job_id))) == []
     assert list(storage.list(devices_prefix(job_id))) == []
 
