@@ -697,6 +697,15 @@ A worker that cannot start cannot say so: Modal refuses a cut-off container the 
 
 Not shown: whether Modal ends a sandbox with a GPU on its own. It did not in those 31 minutes, and longer was not tried.
 
+**With Xvnc, on a second workstation with a GPU later that day,** in 5 minutes:
+
+- **VirtualGL on NVIDIA's EGL under Xvnc works:** `drawn_by` said `OPENGL` with the card's name, and `renders_on` `OPTIX`. The image is Debian 13.7 with TigerVNC 1.15.0.
+- **The browser tab showed every frame at 24 asked and 30 of 120,** also with 100 ms of round trip more. noVNC said in every tab that the server sends without being asked.
+- **Xvnc took 0.40 to 0.47 of a core** while Blender played at 120, where x11vnc and Xvfb together took 0.5 to 0.7. Blender took 4.6 to 5.0.
+- **It sent 46 to 56 updates a second, more than the 30 it is held to,** and 3.0 to 6.8 MB a second. Each viewer's bytes are in its lines of the sandbox's output: `EncodeManager: Framebuffer updates:` and the line under `Total:`. Modal's egress row agreed with their sum.
+- **The four tests marked `modal` of the workstation passed** on the new image.
+- Not shown: the end after 10 minutes without input, which the tests with a real Xvnc hold, and a second start. The one `bcloud up --gpu` took 36.5 s, 32 s of it before the start command ran.
+
 ## Storage
 
 Snapshots, frames and videos are objects in a storage, each under a key such as `jobs/<job id>/frames/frame_0001.png`. `Storage` in `blendercloud.core.storage` is the interface; snapshots, workers and backends reach their files through it only.
