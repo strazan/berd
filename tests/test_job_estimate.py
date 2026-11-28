@@ -7,8 +7,6 @@ import pytest
 from blendercloud.backends.base import job_status
 from blendercloud.backends.job_estimate import (
     TEST_FRAMES,
-    VIDEO_SECONDS,
-    VIDEO_SECONDS_A_FRAME,
     above_the_limit,
     estimate_from,
     first_frame_times,
@@ -17,15 +15,17 @@ from blendercloud.backends.job_estimate import (
     seconds_a_frame,
     start_of_a_chunk,
     start_of_a_later_chunk,
-    video_seconds,
 )
 from blendercloud.backends.job_process import open_job
 from blendercloud.core.job import (
+    VIDEO_SECONDS,
+    VIDEO_SECONDS_A_FRAME,
     Chunk,
     Estimate,
     JobSpec,
     estimate_key,
     frame_times_key,
+    video_seconds,
 )
 from blendercloud.core.local_storage import LocalFolderStorage
 
@@ -62,12 +62,12 @@ def test_whole_job_is_estimated_from_when_one_chunk_stored_its_first_three_frame
     rendering = frames_left * ten_seconds_a_frame
     video = 5 + 240 * 0.03
     left = rendering / 4 + video
-    start_and_stay_of_four_workers = 4 * 43 * 0.001
+    start_and_stay_of_four_workers = 4 * 30 * 0.001
     cost = 0.07 + start_and_stay_of_four_workers + rendering * 0.001 + left * 0.0001
     assert estimate == Estimate(
         seconds=round(65 + left), cost=round(cost, 4), frames=3, seconds_per_frame=10.0
     )
-    assert (estimate.seconds, estimate.cost) == (647, 2.5802)
+    assert (estimate.seconds, estimate.cost) == (647, 2.5282)
 
 
 def test_job_with_fewer_chunks_than_workers_is_estimated_on_as_many_as_it_has_chunks() -> (
@@ -130,9 +130,23 @@ def test_estimate_holds_the_start_and_stay_of_each_worker_the_count_has_not_seen
     estimate = estimate_from(six_chunks, *frames, 4, 0.001, 0.0001, 0.05, counted)
 
     assert estimate.cost == pytest.approx(
-        all_counted.cost + still_to_count * 43 * 0.001
+        all_counted.cost + still_to_count * 30 * 0.001
     )
     assert estimate.seconds == all_counted.seconds
+
+
+def test_estimate_of_a_job_whose_containers_are_stopped_holds_15_seconds_for_each() -> (
+    None
+):
+    six_chunks = replace(SPEC, frame_start=1, frame_end=48)
+    frames = ([12.0, 14.0, 16.0], 20.0)
+
+    all_counted = estimate_from(six_chunks, *frames, 4, 0.001, 0.0001, 0.05, 4)
+    estimate = estimate_from(
+        six_chunks, *frames, 4, 0.001, 0.0001, 0.05, 1, seconds_outside=15
+    )
+
+    assert estimate.cost == pytest.approx(all_counted.cost + 3 * 15 * 0.001)
 
 
 def test_estimate_of_a_job_with_fewer_chunks_than_workers_holds_one_for_each_chunk() -> (
@@ -144,7 +158,7 @@ def test_estimate_of_a_job_with_fewer_chunks_than_workers_holds_one_for_each_chu
     none_counted = estimate_from(two_chunks, *frames, 10, 0.001, 0.0001)
     both_counted = estimate_from(two_chunks, *frames, 10, 0.001, 0.0001, 0.0, 2)
 
-    assert none_counted.cost == pytest.approx(both_counted.cost + 2 * 43 * 0.001)
+    assert none_counted.cost == pytest.approx(both_counted.cost + 2 * 30 * 0.001)
 
 
 def test_start_of_a_chunk_is_what_came_before_its_first_frame_beyond_one_frame() -> (

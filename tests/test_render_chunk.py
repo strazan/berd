@@ -40,9 +40,9 @@ from blendercloud.worker.render_chunk import (
     SCENE_FETCHED,
     TICK,
     JobEndedError,
+    LinesAndTicks,
     Rendered,
     RenderError,
-    lines_and_ticks,
     render_chunk,
     run_blender,
     scene_key,
@@ -626,7 +626,7 @@ def test_lines_come_in_their_order_with_a_tick_each_time_the_clock_has_run() -> 
         yield "third\n"
 
     began = time.monotonic()
-    came = list(lines_and_ticks(output(), every=0.1))
+    came = list(LinesAndTicks(output(), every=0.1))
 
     lines = [line for line in came if isinstance(line, tuple)]
     assert [line for _, line in lines] == ["first\n", "second\n", "third\n"]
@@ -639,7 +639,7 @@ def test_lines_come_in_their_order_with_a_tick_each_time_the_clock_has_run() -> 
 
 
 def test_line_has_the_time_it_came_at_also_when_it_is_taken_up_later() -> None:
-    lines = lines_and_ticks(iter(["first\n", "second\n"]), every=None)
+    lines = LinesAndTicks(iter(["first\n", "second\n"]), every=None)
     first_at, _ = next(lines)
 
     time.sleep(0.2)
@@ -656,7 +656,7 @@ def test_nothing_waits_is_told_once_for_the_lines_that_were_passed_on() -> None:
         time.sleep(0.3)
         yield "second\n"
 
-    came = list(lines_and_ticks(output(), every=None))
+    came = list(LinesAndTicks(output(), every=None))
 
     assert len(came) == 4
     assert [came[0][1], came[1], came[2][1], came[3]] == [
@@ -672,7 +672,7 @@ def test_output_that_cannot_be_read_fails_the_one_who_reads_its_lines() -> None:
         yield "first\n"
         raise OSError("The pipe broke")
 
-    lines = lines_and_ticks(output(), every=60)
+    lines = LinesAndTicks(output(), every=60)
 
     assert next(lines)[1] == "first\n"
     with pytest.raises(OSError, match="The pipe broke"):
@@ -771,6 +771,118 @@ def test_four_frames_on_a_mounted_volume_take_four_commits_when_three_of_them_wa
     assert rendered == [1, 2, 3, 4]
     assert volume.commits == 4
     assert keys(storage.list(frames_prefix(JOB_ID))) == [
+        frame_key(JOB_ID, frame) for frame in (1, 2, 3, 4)
+    ]
+
+
+BESIDE = f"{job_prefix(JOB_ID)}frame-times/frames_0001_0004.json"
+
+
+class HandsOverOnce:
+    """Objects of a caller that are there once a frame was stored, and are taken once."""
+
+    def __init__(self, after_frame: int) -> None:
+        self.after_frame = after_frame
+        self.to_store: dict[str, bytes] = {}
+
+    def on_frame(self, frame: int, rendered_at: float) -> None:
+        if frame == self.after_frame:
+            self.to_store[BESIDE] = b"[4.0, 4.5, 5.0]"
+
+    def beside_the_frames(self) -> dict[str, bytes]:
+        taken, self.to_store = self.to_store, {}
+        return taken
+
+
+def test_objects_of_the_caller_go_to_storage_with_the_frames_that_wait(
+    storage: Storage,
+    storage_root: Path,
+    tmp_path: Path,
+    writes_its_other_frames_after_a_sign: Callable[[Path], Path],
+) -> None:
+    sign = tmp_path / "the-first-write-began"
+    slow = SlowAtItsFirstWrite(storage_root, sign, tmp_path / "all-written")
+    caller = HandsOverOnce(after_frame=1)
+
+    render_chunk(
+        slow,
+        JOB_ID,
+        Chunk(1, 4),
+        blender=writes_its_other_frames_after_a_sign(sign),
+        on_frame=caller.on_frame,
+        beside_the_frames=caller.beside_the_frames,
+    )
+
+    assert slow.written == [
+        [frame_key(JOB_ID, 1)],
+        [*(frame_key(JOB_ID, frame) for frame in (2, 3, 4)), BESIDE],
+    ]
+    assert storage.get(BESIDE) == b"[4.0, 4.5, 5.0]"
+
+
+def test_objects_of_the_caller_get_a_write_of_their_own_as_soon_as_no_frame_waits(
+    storage: Storage,
+    storage_root: Path,
+    writes_its_other_frames_after_a_sign: Callable[[Path], Path],
+) -> None:
+    telling = TellsWhatItWrites(storage_root)
+    caller = HandsOverOnce(after_frame=1)
+    once_they_are_stored = writes_its_other_frames_after_a_sign(storage_root / BESIDE)
+
+    rendered = render_chunk(
+        telling,
+        JOB_ID,
+        Chunk(1, 4),
+        blender=once_they_are_stored,
+        on_frame=caller.on_frame,
+        beside_the_frames=caller.beside_the_frames,
+    )
+
+    assert rendered == [1, 2, 3, 4]
+    assert telling.written[:2] == [[frame_key(JOB_ID, 1)], [BESIDE]]
+    assert [key for write in telling.written for key in write].count(BESIDE) == 1
+
+
+def test_objects_of_the_caller_that_came_with_the_last_frame_are_stored_at_the_end(
+    storage: Storage,
+    storage_root: Path,
+    stand_in_that_prints: Callable[..., Path],
+) -> None:
+    telling = TellsWhatItWrites(storage_root)
+    caller = HandsOverOnce(after_frame=4)
+
+    render_chunk(
+        telling,
+        JOB_ID,
+        Chunk(1, 4),
+        blender=stand_in_that_prints("Fra:1 Mem:9.63M | Rendering\n", None),
+        on_frame=caller.on_frame,
+        beside_the_frames=caller.beside_the_frames,
+    )
+
+    assert telling.written[-1] == [BESIDE]
+    assert [key for write in telling.written for key in write] == [
+        *(frame_key(JOB_ID, frame) for frame in (1, 2, 3, 4)),
+        BESIDE,
+    ]
+
+
+def test_caller_with_nothing_beside_its_frames_gets_no_write_for_it(
+    storage: Storage,
+    storage_root: Path,
+    stand_in_that_prints: Callable[..., Path],
+) -> None:
+    telling = TellsWhatItWrites(storage_root)
+
+    render_chunk(
+        telling,
+        JOB_ID,
+        Chunk(1, 4),
+        blender=stand_in_that_prints("Fra:1 Mem:9.63M | Rendering\n", None),
+    )
+
+    assert all(telling.written)
+    assert [key for write in telling.written for key in write] == [
         frame_key(JOB_ID, frame) for frame in (1, 2, 3, 4)
     ]
 

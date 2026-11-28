@@ -4,9 +4,8 @@ from dataclasses import dataclass, field
 
 from blendercloud.backends.job_process import JobFailedError
 
-START_SECONDS = 13.0
-STAY_SECONDS = 30.0
-SECONDS_OUTSIDE_CHUNKS = START_SECONDS + STAY_SECONDS
+STOPPED_SECONDS = 15.0
+LEFT_ALONE_SECONDS = 30.0
 RAISE_THE_LIMIT = (
     "To render the whole job, submit the snapshot again with a higher limit: "
     "`bcloud submit --max-cost`, or BLENDERCLOUD_MAX_COST."
@@ -22,9 +21,15 @@ def about(amount: float) -> str:
     return f"${amount:.2f}" if amount >= 0.1 else dollars(amount)
 
 
-def outside_chunks(containers: int, worker_second: float) -> float:
-    """What the start and the stay of that many worker containers are counted at."""
-    return containers * SECONDS_OUTSIDE_CHUNKS * worker_second
+def outside_chunks(
+    containers: int, worker_second: float, seconds: float = LEFT_ALONE_SECONDS
+) -> float:
+    """What that many worker containers are counted at for the time they hold no chunk.
+
+    A container the job process stops after its last chunk counts `STOPPED_SECONDS`,
+    one that stays as long as Modal keeps it `LEFT_ALONE_SECONDS`.
+    """
+    return containers * seconds * worker_second
 
 
 def too_low_for(limit: float, workers: int, held: float) -> JobFailedError:
@@ -52,18 +57,29 @@ class CostMeter:
     worker_second: float
     clock: Callable[[], float] = time.monotonic
     spent: float = 0.0
+    seconds_outside: float = LEFT_ALONE_SECONDS
     counted_until: float | None = field(default=None, init=False)
     containers: int = field(default=0, init=False)
 
     def add(self, worker_seconds: float) -> None:
         self.spent += worker_seconds * self.worker_second
 
+    def held_for(self, containers: int) -> float:
+        return outside_chunks(containers, self.worker_second, self.seconds_outside)
+
     def add_containers(self, new: int) -> None:
         self.containers += new
-        self.spent += outside_chunks(new, self.worker_second)
+        self.spent += self.held_for(new)
+
+    def left_alone(self) -> None:
+        """Counts every container, also those counted so far, as one that nobody stops."""
+        more = LEFT_ALONE_SECONDS - self.seconds_outside
+        if more > 0:
+            self.spent += self.containers * more * self.worker_second
+            self.seconds_outside = LEFT_ALONE_SECONDS
 
     def must_hold(self, workers: int) -> None:
-        held = outside_chunks(workers, self.worker_second)
+        held = self.held_for(workers)
         if self.limit is not None and self.limit <= held:
             raise too_low_for(self.limit, workers, held)
 

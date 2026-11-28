@@ -16,7 +16,7 @@ import modal
 from modal.exception import InputCancellation, InvalidError, RemoteError
 
 from blendercloud.backends import job_process
-from blendercloud.backends.chunk_calls import ChunkCall, results_of
+from blendercloud.backends.chunk_calls import ChunkCall, results_of, stop
 from blendercloud.backends.chunk_start import (
     DEFAULT_START_MINUTES,
     StartWatch,
@@ -24,14 +24,18 @@ from blendercloud.backends.chunk_start import (
     mark_started,
     started_chunks,
 )
-from blendercloud.backends.cost_limit import CostMeter
+from blendercloud.backends.cost_limit import (
+    LEFT_ALONE_SECONDS,
+    STOPPED_SECONDS,
+    CostMeter,
+)
 from blendercloud.backends.frame_prefetch import frames_fetched_as_they_come
 from blendercloud.backends.job_estimate import (
     TEST_FRAMES,
     above_the_limit,
     estimate_from,
     first_frame_times,
-    keep_frame_times,
+    frame_times_to_keep,
     longest_write,
     start_of_a_later_chunk,
 )
@@ -70,7 +74,11 @@ from blendercloud.backends.modal_links import WsgiApplication, serve_links
 from blendercloud.backends.modal_log import of_chunk, region_of_this_container, say
 from blendercloud.backends.modal_prices import container_second, times_for_regions
 from blendercloud.backends.modal_rate_limit import trying_again_when_made_too_fast
-from blendercloud.backends.modal_regions import JOB_REGION
+from blendercloud.backends.modal_regions import (
+    JOB_REGION,
+    SECOND_TRY_SECONDS,
+    regions_of_workers,
+)
 from blendercloud.backends.modal_registers import (
     APP_TAG,
     named_by,
@@ -83,6 +91,7 @@ from blendercloud.backends.modal_sweep import (
     register_named,
 )
 from blendercloud.backends.modal_sweep import sweep as sweep_jobs
+from blendercloud.backends.second_try import ChunkOut, SecondTry
 from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
 from blendercloud.core.job import (
     Chunk,
@@ -101,7 +110,7 @@ from blendercloud.core.modal_storage import (
     volume_to_hand_on,
     volumes_to_mount,
 )
-from blendercloud.core.snapshot import SNAPSHOTS_FOLDER, snapshot_prefix
+from blendercloud.core.snapshot import SNAPSHOTS_FOLDER, read_manifest, snapshot_prefix
 from blendercloud.core.storage import Storage
 from blendercloud.core.storage_setting import on_its_mount, on_its_mount_alone
 from blendercloud.worker.kernel_caches import (
@@ -205,8 +214,13 @@ NO_KERNELS_TO_COPY = "storage has no kernel caches to copy into the folder of th
 KERNELS_NOT_COPIED = "the kernel caches were not copied into the folder of the job:"
 KERNELS_TAKEN_OVER = "the kernel caches a worker kept are in storage for the next job"
 KERNELS_NOT_TAKEN_OVER = "the kernel caches of the job were not taken over:"
+ENGINE_WITH_KERNELS = "CYCLES"
+ENGINE_NOT_READ = (
+    "the render engine of the scene was not read, so the job goes on as for Cycles:"
+)
 CALL_STARTS = "the job process starts the call of the chunk"
 CALL_STARTED = "the call of the chunk is started,"
+NO_WORKER_TOOK_IT = "no worker took the chunk within"
 JOB_PROCESS_RUNS = "the job process runs, its call is"
 JOB_PROCESS_IN = "the job process is in"
 CALL_ID_WRITTEN = "the id of the call is written to storage"
@@ -328,13 +342,21 @@ def rendered_chunk(
         looks: list[float] = []
 
         waited: list[float] = []
+        to_store: dict[str, bytes] = {}
 
         def on_frame(frame: int, rendered_at: float) -> None:
             stored.append(frame)
             stored_after.append(rendered_at - began)
             waited.append(clock() - rendered_at)
             if frame_times and len(stored_after) == TEST_FRAMES:
-                keep_frame_times(here, job_id, chunk, stored_after, max(waited))
+                to_store.update(
+                    frame_times_to_keep(job_id, chunk, stored_after, max(waited))
+                )
+
+        def beside_the_frames() -> dict[str, bytes]:
+            taken = dict(to_store)
+            to_store.clear()
+            return taken
 
         def look_for_the_end() -> None:
             looking = clock()
@@ -346,7 +368,7 @@ def rendered_chunk(
                 raise job_has_ended(job_id)
 
         kernels = None
-        if gpu_backend:
+        if gpu_backend and renders_with_kernels(here, job_id, tell):
             folders = kernel_folders or folders_of_the_driver()
             kernels = KernelCaches(here, job_id, gpu_backend, folders, tell)
             kernels.fetch()
@@ -362,6 +384,7 @@ def rendered_chunk(
             every=every,
             gpu_backend=gpu_backend,
             clock=clock,
+            beside_the_frames=beside_the_frames,
         )
         if kernels:
             kernels.keep()
@@ -395,7 +418,8 @@ CHUNK_TASKS: dict[str, modal.Function] = {
 
 def worker_second(gpu: str | None) -> float:
     cores = CHUNK_CPU_CORES if gpu else CHUNK_CPU_LIMIT
-    return container_second(cores, CHUNK_MEMORY_MIB, gpu)
+    in_regions = times_for_regions(regions_of_workers(gpu))
+    return container_second(cores, CHUNK_MEMORY_MIB, gpu, in_regions)
 
 
 def reason_of(error: BaseException) -> str:
@@ -478,12 +502,16 @@ def with_the_folder_of_its_job(
     gpu: str | None,
     job_id: str,
     workers: int | None = None,
+    regions: Sequence[str] = (),
 ) -> modal.Function:
     volumes = folder_to_mount(storage, folder_of(job_prefix(job_id)))
+    options: dict[str, Any] = {"gpu": gpu, "volumes": volumes}
     if volumes:
-        return function.with_options(gpu=gpu, volumes=volumes, max_containers=workers)
-    if gpu:
-        return function.with_options(gpu=gpu, volumes=volumes)
+        options["max_containers"] = workers
+    if regions:
+        options["region"] = list(regions)
+    if volumes or gpu or regions:
+        return function.with_options(**options)
     return function
 
 
@@ -531,6 +559,22 @@ def take_over_the_kernels_of_the_job(
     say(job_id, KERNELS_TAKEN_OVER)
 
 
+def renders_with_kernels(
+    storage: Storage, job_id: str, tell: Callable[[str], object]
+) -> bool:
+    """Whether the scene of a job renders with the engine the kernel caches are for.
+
+    Only Cycles compiles kernels. A scene Blender draws, with EEVEE or
+    Workbench, leaves the caches of the driver as they are.
+    """
+    try:
+        spec = JobSpec.from_json(storage.get(spec_key(job_id)))
+        return read_manifest(storage, spec.snapshot_id).engine == ENGINE_WITH_KERNELS
+    except Exception as error:
+        tell(f"{ENGINE_NOT_READ} {error!r}")
+        return True
+
+
 def worker_of_a_job(
     function: modal.Function,
     storage: Storage,
@@ -538,11 +582,17 @@ def worker_of_a_job(
     job_id: str,
     snapshot_id: str,
     workers: int | None = None,
+    kernels: bool = True,
+    regions: Sequence[str] = (),
 ) -> modal.Function:
     copy_the_snapshot_into_the_job(storage, job_id, snapshot_id)
-    if gpu:
+    if gpu and kernels:
         copy_the_kernels_into_the_job(storage, job_id, GPU_BACKEND)
-    return with_the_folder_of_its_job(function, storage, gpu, job_id, workers)
+    return with_the_folder_of_its_job(function, storage, gpu, job_id, workers, regions)
+
+
+def in_words(regions: Sequence[str]) -> str:
+    return " or ".join(regions)
 
 
 def render_on_workers(
@@ -564,16 +614,36 @@ def render_on_workers(
     containers_listed: Callable[[str, int], Containers] | None = None,
     stop_worker: Callable[[str], object] = stop_container,
     beside: Callable[[Callable[[], object]], object] = at_once,
+    kernels_of_use: Callable[[], bool] = lambda: True,
+    second_try_seconds: float = SECOND_TRY_SECONDS,
 ) -> list[object]:
     if spec.blender_version not in tasks:
         raise no_worker_for(spec.blender_version, list(tasks))
     gpu = gpu or spec.gpu
     workers = min(spec.max_workers, MAX_WORKERS)
-    meter = CostMeter(spec.max_cost, JOB_SECOND, worker_second(gpu), clock)
-    meter.must_hold(min(workers, len(chunks)))
-    task = worker_of_a_job(
-        tasks[spec.blender_version], storage, gpu, job_id, spec.snapshot_id, workers
+    meter = CostMeter(
+        spec.max_cost,
+        JOB_SECOND,
+        worker_second(gpu),
+        clock,
+        seconds_outside=STOPPED_SECONDS if containers_listed else LEFT_ALONE_SECONDS,
     )
+    meter.must_hold(min(workers, len(chunks)))
+    regions = regions_of_workers(gpu)
+    function = tasks[spec.blender_version]
+    task = worker_of_a_job(
+        function,
+        storage,
+        gpu,
+        job_id,
+        spec.snapshot_id,
+        workers,
+        kernels=bool(gpu) and kernels_of_use(),
+        regions=regions,
+    )
+    called_anywhere: list[modal.Function] = []
+    next_in_regions: list[bool] = []
+    out: dict[str, tuple[Chunk, ChunkOut]] = {}
     volume = volume_to_hand_on(storage)
 
     began = clock()
@@ -586,10 +656,26 @@ def render_on_workers(
     def settled() -> bool:
         return len(estimates) > (1 if later_chunks else 0)
 
+    def listed(on: modal.Function) -> Containers:
+        return containers_listed(id_of(on), calls_to_list(workers))
+
+    def listed_for_the_job() -> Containers:
+        both: dict[str, Any] = {}
+        for on in [task, *called_anywhere]:
+            both.update(listed(on))
+        return both
+
+    def anywhere() -> modal.Function:
+        if not called_anywhere:
+            called_anywhere.append(
+                with_the_folder_of_its_job(function, storage, gpu, job_id, workers)
+            )
+        return called_anywhere[0]
+
     free = (
         WorkersOfAJob(
             len(chunks),
-            lambda: containers_listed(id_of(task), calls_to_list(workers)),
+            listed_for_the_job,
             stop_worker,
             partial(say, job_id),
             clock,
@@ -598,10 +684,16 @@ def render_on_workers(
         if containers_listed
         else None
     )
+    second = (
+        SecondTry(second_try_seconds, lambda: listed(task), clock, beside)
+        if containers_listed and regions
+        else None
+    )
 
-    def start(chunk: Chunk) -> ChunkCall:
+    def call_of(chunk: Chunk, in_regions: bool) -> tuple[str, ChunkCall]:
+        on = task if in_regions else anywhere()
         say(job_id, of_chunk(chunk, CALL_STARTS))
-        call = task.spawn(
+        call = on.spawn(
             storage,
             job_id,
             chunk.start,
@@ -613,7 +705,42 @@ def render_on_workers(
         say(job_id, of_chunk(chunk, f"{CALL_STARTED} {id_of(call)}"))
         if starts:
             starts.went(chunk)
-        return free.watched(id_of(call), call) if free else call
+        return id_of(call), free.watched(id_of(call), call) if free else call
+
+    def start(chunk: Chunk) -> ChunkCall:
+        in_regions = next_in_regions.pop(0) if next_in_regions else True
+        call_id, call = call_of(chunk, in_regions)
+        if not second:
+            return call
+        held = ChunkOut(call, lambda: ended(call_id, in_regions))
+        if in_regions:
+            out[call_id] = (chunk, held)
+            second.went(call_id)
+        return held
+
+    def ended(call_id: str, in_regions: bool) -> None:
+        next_in_regions.append(in_regions)
+        if second:
+            second.ended(call_id)
+        out.pop(call_id, None)
+
+    def call_again_with_no_region(call_id: str) -> None:
+        if call_id not in out:
+            return
+        chunk, held = out.pop(call_id)
+        say(
+            job_id,
+            of_chunk(
+                chunk,
+                f"{NO_WORKER_TOOK_IT} {second_try_seconds:g} seconds in "
+                f"{in_words(regions)}, so it is called again with no region",
+            ),
+        )
+        stop([held.call])
+        if free:
+            free.withdrawn(call_id)
+        again_id, held.call = call_of(chunk, in_regions=False)
+        held.ended = lambda: ended(again_id, in_regions=False)
 
     def estimate() -> None:
         if looked and clock() - looked[-1] < FRAME_TIMES_LOOK_SECONDS:
@@ -639,6 +766,7 @@ def render_on_workers(
                     JOB_SECOND,
                     meter.spent,
                     meter.containers,
+                    seconds_outside=meter.seconds_outside,
                 )
             )
             estimates.append(first[0](write=write_seconds()))
@@ -658,6 +786,11 @@ def render_on_workers(
             estimate()
         if free:
             free.look()
+            if free.leaves_some:
+                meter.left_alone()
+        if second:
+            for call_id in second.to_call_again():
+                call_again_with_no_region(call_id)
 
     try:
         return results_of(start, chunks, workers, each_round=each_round)
@@ -676,6 +809,7 @@ def run_job_on_workers(
     start_minutes: float | None = DEFAULT_START_MINUTES,
     containers_listed: Callable[[str, int], Containers] | None = None,
     stop_worker: Callable[[str], object] = stop_container,
+    second_try_seconds: float = SECOND_TRY_SECONDS,
 ) -> None:
     here = on_its_mount(storage)
     stops = Beside()
@@ -698,6 +832,10 @@ def run_job_on_workers(
         containers_listed=containers_listed,
         stop_worker=stop_worker,
         beside=stops,
+        kernels_of_use=partial(
+            renders_with_kernels, here, job_id, partial(say, job_id)
+        ),
+        second_try_seconds=second_try_seconds,
     )
 
     def work() -> str:
@@ -737,6 +875,7 @@ def run_job(
     job_id: str,
     gpu: str | None = None,
     start_minutes: float | None = DEFAULT_START_MINUTES,
+    second_try_seconds: float = SECOND_TRY_SECONDS,
 ) -> None:
     run_job_on_workers(
         storage,
@@ -744,6 +883,7 @@ def run_job(
         gpu,
         start_minutes=start_minutes,
         containers_listed=containers_of_calls,
+        second_try_seconds=second_try_seconds,
     )
 
 

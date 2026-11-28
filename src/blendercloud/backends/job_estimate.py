@@ -3,6 +3,7 @@ import re
 from collections.abc import Collection, Sequence
 
 from blendercloud.backends.cost_limit import (
+    LEFT_ALONE_SECONDS,
     RAISE_THE_LIMIT,
     about,
     dollars,
@@ -15,6 +16,7 @@ from blendercloud.core.job import (
     JobSpec,
     frame_times_key,
     frame_times_prefix,
+    video_seconds,
 )
 from blendercloud.core.storage import ObjectNotFoundError, Storage
 
@@ -22,8 +24,6 @@ TEST_FRAMES = 3
 OF_A_CHUNK = re.compile(r"frames_(\d+)_(\d+)\.json")
 WRITTEN_AFTER = "written_after"
 STORED_WITHIN = "stored_within"
-VIDEO_SECONDS = 5.0
-VIDEO_SECONDS_A_FRAME = 0.03
 
 
 def keep_frame_times(
@@ -34,11 +34,21 @@ def keep_frame_times(
     stored_within: float = 0.0,
 ) -> None:
     """Keeps when a chunk's first frames were written, and the longest one waited to be stored."""
+    storage.put_all(frame_times_to_keep(job_id, chunk, written_after, stored_within))
+
+
+def frame_times_to_keep(
+    job_id: str,
+    chunk: Chunk,
+    written_after: Sequence[float],
+    stored_within: float = 0.0,
+) -> dict[str, bytes]:
+    """What `keep_frame_times` stores, as the object it is, for a write that takes it along."""
     told = {
         WRITTEN_AFTER: [round(seconds, 3) for seconds in written_after],
         STORED_WITHIN: round(stored_within, 3),
     }
-    storage.put(frame_times_key(job_id, chunk), json.dumps(told).encode())
+    return {frame_times_key(job_id, chunk): json.dumps(told).encode()}
 
 
 def told_in(storage: Storage, key: str) -> tuple[list[float], float] | None:
@@ -104,11 +114,6 @@ def start_of_a_later_chunk(
     return None
 
 
-def video_seconds(frames: int) -> float:
-    """From the last frame of a job on Modal to its end: the video, and closing the job."""
-    return VIDEO_SECONDS + frames * VIDEO_SECONDS_A_FRAME
-
-
 def estimate_from(
     spec: JobSpec,
     stored_after: Sequence[float],
@@ -120,6 +125,7 @@ def estimate_from(
     containers: int = 0,
     later_start: float = 0.0,
     write: float = 0.0,
+    seconds_outside: float = LEFT_ALONE_SECONDS,
 ) -> Estimate:
     per_frame = seconds_a_frame(stored_after)
     chunks = len(spec.chunks())
@@ -129,7 +135,9 @@ def estimate_from(
         frames_left * per_frame + (chunks - at_once) * later_start + chunks * write
     )
     left = rendering / at_once + video_seconds(len(spec.frames))
-    to_start = outside_chunks(max(0, at_once - containers), worker_second)
+    to_start = outside_chunks(
+        max(0, at_once - containers), worker_second, seconds_outside
+    )
     cost = spent + to_start + rendering * worker_second + left * job_second
     return Estimate(
         seconds=round(elapsed + left),

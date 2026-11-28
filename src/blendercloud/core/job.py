@@ -26,6 +26,8 @@ SET_TO_THE_GPU = (
     "so it rendered on the GPU."
 )
 NO_TIME = timedelta()
+VIDEO_SECONDS = 5.0
+VIDEO_SECONDS_A_FRAME = 0.03
 
 
 class JobError(ValueError):
@@ -344,8 +346,14 @@ def with_times(
         return status
     ended = now if status.state in RUNNING else max(written.values())
     left = None
+    stored = frame_times(job_id, spec, written)
+    video = timedelta(seconds=video_seconds(len(spec.frames)))
     if status.state is JobState.RENDERING:
-        left = time_left(spec, frame_times(job_id, spec, written), now)
+        frames = time_left(spec, stored, now)
+        left = None if frames is None else frames + video
+    elif status.state is JobState.STITCHING and any(stored):
+        last_frame = max(frames[-1] for frames in stored if frames)
+        left = max(NO_TIME, video - (now - last_frame))
     return replace(
         status,
         seconds_running=whole_seconds(ended - submitted),
@@ -366,8 +374,18 @@ def frame_times(
     ]
 
 
+def video_seconds(frames: int) -> float:
+    """From the last frame of a job to its end: the video, and closing the job."""
+    return VIDEO_SECONDS + frames * VIDEO_SECONDS_A_FRAME
+
+
 def time_between_frames(runs: Iterable[list[datetime]]) -> timedelta | None:
-    spans = [(frames[-1] - frames[0], len(frames) - 1) for frames in runs if frames]
+    """The time of a frame, from the chunks whose frames were not all stored at one time."""
+    spans = [
+        (frames[-1] - frames[0], len(frames) - 1)
+        for frames in runs
+        if frames and frames[-1] > frames[0]
+    ]
     time = sum((span for span, _ in spans), NO_TIME)
     steps = sum(steps for _, steps in spans)
     return time / steps if time and steps else None

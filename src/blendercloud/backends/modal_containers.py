@@ -117,7 +117,13 @@ class WorkersOfAJob:
     to_look_for: bool = field(default=True, init=False)
     changed: float | None = field(default=None, init=False)
     not_listed: str | None = field(default=None, init=False)
+    not_stopped: set[str] = field(default_factory=set, init=False)
     lock: threading.Lock = field(default_factory=threading.Lock, init=False)
+
+    @property
+    def leaves_some(self) -> bool:
+        """Whether Modal gave no list once or refused a stop, so that containers stay."""
+        return self.not_listed is not None or bool(self.not_stopped)
 
     def watched(self, call_id: str, call: ChunkCall) -> ChunkCall:
         with self.lock:
@@ -129,6 +135,12 @@ class WorkersOfAJob:
             self.done.add(call_id)
             self.to_look_for = True
             self.changed = self.clock()
+
+    def withdrawn(self, call_id: str) -> None:
+        """A call that was cancelled before a container took it is no chunk that is out."""
+        with self.lock:
+            self.out.discard(call_id)
+            self.done.discard(call_id)
 
     def look(self) -> None:
         """Looks for free containers when one may have become free, and no more.
@@ -198,5 +210,7 @@ class WorkersOfAJob:
         try:
             self.stop(container)
         except Exception as error:
+            with self.lock:
+                self.not_stopped.add(container)
             return f"the worker container {container} was not stopped: {error}"
         return f"the worker container {container} has no chunk left and is stopped"
