@@ -145,6 +145,17 @@ class RenderedOn:
 
 
 @dataclass(frozen=True)
+class WaitingForAWorker:
+    """Chunks that were handed out and that no worker has started on.
+
+    `seconds` is how long the one that waits longest has waited.
+    """
+
+    chunks: int
+    seconds: int
+
+
+@dataclass(frozen=True)
 class JobStatus:
     state: JobState
     frames_done: int
@@ -156,6 +167,7 @@ class JobStatus:
     estimated_seconds: int | None = field(default=None, compare=False)
     estimated_cost: float | None = field(default=None, compare=False)
     gpu: str | None = field(default=None, compare=False)
+    waiting_for_a_worker: WaitingForAWorker | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -250,6 +262,14 @@ def frame_times_prefix(job_id: str) -> str:
 
 def frame_times_key(job_id: str, chunk: Chunk) -> str:
     return f"{frame_times_prefix(job_id)}frames_{chunk.start:04d}_{chunk.end:04d}.json"
+
+
+def called_prefix(job_id: str) -> str:
+    return job_prefix(job_id) + "called/"
+
+
+def called_key(job_id: str, chunk: Chunk) -> str:
+    return f"{called_prefix(job_id)}frames_{chunk.start:04d}_{chunk.end:04d}"
 
 
 def started_prefix(job_id: str) -> str:
@@ -353,6 +373,22 @@ def status_from_keys(
     if frames_done == frames_total:
         return JobStatus(JobState.STITCHING, frames_done, frames_total)
     return JobStatus(JobState.RENDERING, frames_done, frames_total)
+
+
+def waiting_for_a_worker(
+    job_id: str, written: Mapping[str, datetime], now: datetime
+) -> WaitingForAWorker | None:
+    """The chunks of a job that were called and have no mark of a worker's start."""
+    called, started = called_prefix(job_id), started_prefix(job_id)
+    since = [
+        at
+        for key, at in written.items()
+        if key.startswith(called) and started + key.removeprefix(called) not in written
+    ]
+    if not since:
+        return None
+    longest = (now - min(since)).total_seconds()
+    return WaitingForAWorker(len(since), max(0, round(longest)))
 
 
 def with_times(

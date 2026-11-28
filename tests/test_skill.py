@@ -5,7 +5,7 @@ import json
 import re
 import shlex
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, get_args
 
@@ -31,6 +31,7 @@ from blendercloud.core.job import (
     Estimate,
     JobSpec,
     JobState,
+    WaitingForAWorker,
     frame_key,
     spec_key,
     video_key,
@@ -470,6 +471,7 @@ def test_skill_names_nothing_that_bcloud_does_not_have(
         PORT_VARIABLE,
         *MODAL_TOKEN_VARIABLES,
         *(state.value for state in JobState),
+        *(of_a_wait.name for of_a_wait in fields(WaitingForAWorker)),
     }
     for tool in asyncio.run(mcp_server.server.list_tools()):
         known |= {tool.name, *tool.inputSchema["properties"]}

@@ -278,7 +278,7 @@ bcloud video <job id>
 | --- | --- | --- |
 | `bcloud snapshot` | Saves a packed copy of the open scene to storage, unsaved changes included. See [Snapshot](DEVELOPMENT.md#snapshot) | The manifest without its list of files: `snapshot_id`, `size`, `sha256`, frame range, `frame_rate`, `engine`, `resolution`, `findings` |
 | `bcloud submit <snapshot id>` | Starts a job that renders every frame of the snapshot and encodes the video. Returns at once; the job keeps running in the background | `job_id`, `snapshot_id`, `frame_start`, `frame_end`, `frame_rate`, the [limits of the job](DEVELOPMENT.md#limits-of-a-job), `max_workers` and `max_cost`, and `gpu`: the GPU of [a job on a GPU](#a-job-on-a-gpu), else `null` |
-| `bcloud status <job id>` | Shows how far the job is | `state` (`rendering`, `stitching`, `done`, `failed` or `cancelled`), `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left`, `rendered_on`, `estimated_seconds`, `estimated_cost`, `gpu` |
+| `bcloud status <job id>` | Shows how far the job is | `state` (`rendering`, `stitching`, `done`, `failed` or `cancelled`), `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left`, `rendered_on`, `estimated_seconds`, `estimated_cost`, `gpu`, `waiting_for_a_worker` |
 | `bcloud preview <job id>` | Writes one rendered frame as a JPEG, scaled down to at most 1024 pixels on its longer side | `frame`, `image` (the path of the JPEG), `width`, `height` |
 | `bcloud video <job id>` | Gives a link to the video of a job that is `done` | `link`, `size` in bytes, `duration` in seconds, `expires_at` |
 | `bcloud cancel <job id>` | Stops a job. A job that has ended stays as it is | The same as `status` |
@@ -323,6 +323,21 @@ A preview of a frame with transparency shows it over black.
 - `seconds_left` is an estimate for a job that is rendering or making its video. Once a job on Modal has its `estimated_seconds`, it is what is left of those, unless the frames say that more is left. What the frames say: the time of a frame is the time between two frames of one chunk, so what comes before the first frame of a chunk, such as the start of a worker and of Blender, does not count as rendering. The frames that are left are then laid out over the workers of the job, `max_workers` of its `job.json`: a chunk that is at work needs its own frames, and a chunk that has not started waits for the first worker that gets free. After the last frame comes the video, for which it counts 5 seconds and 0.03 seconds for each frame; while the job is `stitching` it is what is left of those, and 0 when the video takes longer. It is `null` until one chunk has two frames that were stored at different times, and for a job that has ended. A job whose chunks have one frame each is estimated from the time between its frames as they came.
 
 Both are worked out from the times storage keeps for the objects of the job, so they need nothing from the backend that renders it. With a storage that keeps no times both are `null`.
+
+`waiting_for_a_worker` says that a job on Modal is not stuck when no frame comes. The job process hands out chunks, and Modal starts a worker container for each; sometimes it has none to give for a while, above all one with a GPU. Then the status has:
+
+```json
+"waiting_for_a_worker": {
+  "chunks": 2,
+  "seconds": 164
+}
+```
+
+- `chunks` is how many chunks were handed out and have no worker that started on them.
+- `seconds` is how long the one of them that waits longest has waited.
+- It is `null` when no chunk waits, for a job that is not `rendering`, and for a job on this machine.
+- Nothing has to be done. The job goes on when Modal has a worker, and a chunk that no worker starts on within [10 minutes](DEVELOPMENT.md#a-chunk-that-no-worker-starts-on) fails the job with a sentence that says so. Do not submit again: a second job waits for the same workers.
+- On 28 November 2026 both chunks of a job with a GPU waited 164 seconds for their containers; four minutes later the wait was 15 and 23 seconds.
 
 `estimated_seconds` and `estimated_cost` are what a job on Modal works out for the whole job from the first three frames of one of its chunks: see [test render and estimate](DEVELOPMENT.md#test-render-and-estimate). They are `null` until then, and for a job on this machine. In a job with more chunks than workers they can rise once, a chunk later, when the job has measured how a later chunk starts.
 
@@ -388,7 +403,7 @@ $ bcloud submit 81576b65a29b --gpu
 - **How many workers an EEVEE job on a GPU wants: few.** Each worker is a GPU container of its own, and the figures are of 28 November 2026, for the scene Blender starts with at 1920 by 1080, in chunks of 8 frames.
   - **A worker that has rendered** has a chunk done in about 4 seconds: two frames a second.
   - **A new worker** takes 14 to 16 seconds for its first chunk, about 11 seconds more than for a later one. Those seconds are billed at the GPU's price, about $0.01.
-  - **Modal does not always have a GPU container at once.** The chunks of one job waited 15 and 23 seconds for theirs, and those of another 164 seconds. While they wait, the status of the job reads `rendering` with no frame done.
+  - **Modal does not always have a GPU container at once.** The chunks of one job waited 15 and 23 seconds for theirs, and those of another 164 seconds. While they wait, the status of the job says so in [`waiting_for_a_worker`](#rendering-a-scene).
   - **So a further worker pays when it saves more seconds than the 11 or more it takes to start.** Worked out from these figures: the second worker from about 50 frames, the third from about 150, the fourth from about 300.
 
     | Frames | 1 worker | 2 workers | 4 workers, the default |
@@ -447,7 +462,7 @@ The storage decides it, and nothing else does.
 - **Version.** The server tells a client the version of the `blendercloud` package it runs from, as the version of the server `blendercloud`. A client that shows the versions of its servers shows which `bcloud` answers. In a shell, [`bcloud --version`](#updating-and-which-bcloud-is-installed) prints it.
 - **Where the files are.** The tools run on the machine `bcloud mcp` runs on. With a storage folder, the link of `fetch_video` is a `file://` address on that machine. With a Modal Volume it is an `https://` address that opens anywhere.
 - **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job`, `run_python`, `start_workstation` and `stop_workstation` as destructive: a start with a `scene` replaces what is open in the workstation, and a stop loses it.
-- **Size.** The definitions of all ten tools together stay under 5,000 characters, so they cost a client little context. A test fails when they grow past that. They are at 4,998. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800, 4,800 before `gpu` of `submit_render`, which takes 100, and 4,900 before `gpu` of `start_workstation`, which takes 100. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
+- **Size.** The definitions of all ten tools together stay under 5,100 characters, so they cost a client little context. A test fails when they grow past that. They are at 5,070. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800, 4,800 before `gpu` of `submit_render`, which takes 100, 4,900 before `gpu` of `start_workstation`, which takes 100, and 5,000 before `waiting_for_a_worker` of `job_status`, which takes 73. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
 - **Order.** [The render-flow skill](agent/README.md#render-flow) teaches an agent which tool to call when, from the open scene to the video. [`bcloud skills`](agent/README.md#installing-the-rule-and-the-skills) installs it for Cursor, Claude Code and Claude Desktop.
 
 ### `run_python`

@@ -45,6 +45,7 @@ from blendercloud.backends import (
 from blendercloud.backends.base import job_status
 from blendercloud.backends.chunk_start import (
     container_of,
+    mark_called,
     mark_started,
     started_chunks,
 )
@@ -125,6 +126,8 @@ from blendercloud.core.job import (
     JobSpec,
     JobState,
     JobStatus,
+    called_key,
+    called_prefix,
     cancel_key,
     devices_prefix,
     estimate_key,
@@ -2045,6 +2048,75 @@ def test_job_whose_chunks_write_no_frame_times_renders_without_an_estimate(
     ]
     assert estimate_key(job_id) not in [stored.key for stored in storage.list()]
     assert job_status(storage, job_id).estimated_cost is None
+
+
+def test_job_process_tells_each_chunk_it_called_once_and_those_of_a_round_together(
+    storage: CountsListings, no_pause: None
+) -> None:
+    spec = replace(WIDE_SPEC, frame_end=32, chunk_size=8, max_workers=2)
+    first, second, third, fourth = spec.chunks()
+    told: list[list[Chunk]] = []
+
+    render_on_workers(
+        storage,
+        "job-a",
+        None,
+        spec,
+        spec.chunks(),
+        tasks={"5.2.5": SlowWorker(rounds=3)},
+        called=told.append,
+    )
+
+    assert told[0] == [first, second]
+    assert [chunk for round_of in told for chunk in round_of] == [
+        first,
+        second,
+        third,
+        fourth,
+    ]
+
+
+def test_job_process_marks_the_chunks_it_called_in_storage_without_bytes(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    job_id = open_job(storage, spec)
+    worker = WorkerStandIn([[], []])
+
+    run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+
+    called = {stored.key: stored.size for stored in storage.list(called_prefix(job_id))}
+    assert called == {called_key(job_id, chunk): 0 for chunk in spec.chunks()}
+
+
+def test_job_process_marks_the_chunks_it_called_on_its_mount(
+    tmp_path: Path, spec: JobSpec, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    through_the_sdk = TellsHowItWasWritten(tmp_path / "storage")
+    on_the_mount = TellsHowItWasWritten(tmp_path / "storage")
+    monkeypatch.setattr(modal_app, "on_its_mount", lambda storage: on_the_mount)
+    job_id = open_job(through_the_sdk, spec)
+    worker = WorkerStandIn([[], []])
+
+    run_job_on_workers(through_the_sdk, job_id, tasks={spec.blender_version: worker})
+
+    marks = [called_key(job_id, chunk) for chunk in spec.chunks()]
+    assert [key for write in on_the_mount.put_together for key in write] == marks
+    assert through_the_sdk.put_together == []
+
+
+def test_chunks_called_together_are_marked_in_one_write(
+    storage: CountsListings,
+) -> None:
+    writes: list[list[str]] = []
+    put_all = storage.put_all
+    storage.put_all = lambda objects: (writes.append(list(objects)), put_all(objects))
+
+    mark_called(storage, "job-a", [Chunk(1, 8), Chunk(9, 16)])
+
+    assert writes == [
+        [called_key("job-a", Chunk(1, 8)), called_key("job-a", Chunk(9, 16))]
+    ]
+    assert storage.get(called_key("job-a", Chunk(9, 16))) == b""
 
 
 def test_frame_times_are_looked_for_every_two_seconds_until_they_are_there(
