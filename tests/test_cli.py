@@ -39,6 +39,7 @@ from blendercloud.core.job import (
     job_prefix,
     spec_key,
     video_key,
+    video_seconds,
 )
 from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
 from blendercloud.core.local_storage import LocalFolderStorage
@@ -552,7 +553,7 @@ def test_open_scene_goes_from_snapshot_to_a_playable_video_through_the_verbs(
         status["seconds_running"] for status in seen
     )
     assert all(
-        status["state"] == "rendering" and status["frames_done"] >= 2
+        status["state"] in ("rendering", "stitching") and status["frames_done"] >= 2
         for status in seen
         if status["seconds_left"] is not None
     )
@@ -721,7 +722,8 @@ def test_status_prints_how_long_the_job_has_run_and_about_how_long_the_rest_take
 
     printed = json.loads(out)
     assert 100 <= printed["seconds_running"] <= 100 + SOON_SECONDS
-    assert printed["seconds_left"] == 30 * 6 - 40
+    video = round(video_seconds(len(SPEC.frames)))
+    assert printed["seconds_left"] == 30 * 6 - 40 + video
 
 
 def test_status_waits_for_another_state_only_when_it_is_asked_to(

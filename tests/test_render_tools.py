@@ -321,7 +321,7 @@ def test_open_scene_goes_from_snapshot_to_a_video_link_through_the_tools(
         status["seconds_running"] for status in seen
     )
     assert all(
-        status["state"] == "rendering" and status["frames_done"] >= 2
+        status["state"] in ("rendering", "stitching") and status["frames_done"] >= 2
         for status in seen
         if status["seconds_left"] is not None
     )

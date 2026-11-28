@@ -16,6 +16,7 @@ from blendercloud.core.job import (
     JobSpec,
     frame_times_key,
     frame_times_prefix,
+    video_seconds,
 )
 from blendercloud.core.storage import ObjectNotFoundError, Storage
 
@@ -23,8 +24,6 @@ TEST_FRAMES = 3
 OF_A_CHUNK = re.compile(r"frames_(\d+)_(\d+)\.json")
 WRITTEN_AFTER = "written_after"
 STORED_WITHIN = "stored_within"
-VIDEO_SECONDS = 5.0
-VIDEO_SECONDS_A_FRAME = 0.03
 
 
 def keep_frame_times(
@@ -103,11 +102,6 @@ def start_of_a_later_chunk(
             if times:
                 return start_of_a_chunk(times)
     return None
-
-
-def video_seconds(frames: int) -> float:
-    """From the last frame of a job on Modal to its end: the video, and closing the job."""
-    return VIDEO_SECONDS + frames * VIDEO_SECONDS_A_FRAME
 
 
 def estimate_from(
