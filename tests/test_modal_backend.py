@@ -1560,7 +1560,7 @@ def test_job_on_modal_with_one_worker_is_stopped_when_it_has_cost_what_it_may(
 ) -> None:
     modal_volume_storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
     backend = ModalBackend(
-        modal_volume_storage, app=deployed_app, max_workers=1, max_cost=0.006
+        modal_volume_storage, app=deployed_app, max_workers=1, max_cost=0.018
     )
     too_short_for_an_estimate = 2
     job_id = backend.submit(
@@ -1573,7 +1573,7 @@ def test_job_on_modal_with_one_worker_is_stopped_when_it_has_cost_what_it_may(
 
     assert stopped.state is JobState.FAILED
     assert stopped.last_error.startswith(
-        "The job reached its cost limit of $0.006, and its workers were stopped."
+        "The job reached its cost limit of $0.018, and its workers were stopped."
     )
     assert stopped.estimated_cost is None
     time.sleep(LAST_FRAME_SECONDS)

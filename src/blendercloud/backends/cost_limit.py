@@ -4,6 +4,9 @@ from dataclasses import dataclass, field
 
 from blendercloud.backends.job_process import JobFailedError
 
+START_SECONDS = 13.0
+STAY_SECONDS = 30.0
+SECONDS_OUTSIDE_CHUNKS = START_SECONDS + STAY_SECONDS
 RAISE_THE_LIMIT = (
     "To render the whole job, submit the snapshot again with a higher limit: "
     "`bcloud submit --max-cost`, or BLENDERCLOUD_MAX_COST."
@@ -17,6 +20,22 @@ def dollars(amount: float) -> str:
 
 def about(amount: float) -> str:
     return f"${amount:.2f}" if amount >= 0.1 else dollars(amount)
+
+
+def outside_chunks(containers: int, worker_second: float) -> float:
+    """What the start and the stay of that many worker containers are counted at."""
+    return containers * SECONDS_OUTSIDE_CHUNKS * worker_second
+
+
+def too_low_for(limit: float, workers: int, held: float) -> JobFailedError:
+    return JobFailedError(
+        f"The cost limit of {dollars(limit)} is not above what is held of it for "
+        f"the start and the stay of the job's {workers} "
+        f"{'worker' if workers == 1 else 'workers'}, {dollars(held)}, so no worker "
+        "was started. Submit the snapshot again with a higher limit or fewer "
+        "workers: `bcloud submit --max-cost` and `--max-workers`, or "
+        "BLENDERCLOUD_MAX_COST and BLENDERCLOUD_MAX_WORKERS."
+    )
 
 
 def reached(limit: float) -> JobFailedError:
@@ -34,9 +53,19 @@ class CostMeter:
     clock: Callable[[], float] = time.monotonic
     spent: float = 0.0
     counted_until: float | None = field(default=None, init=False)
+    containers: int = field(default=0, init=False)
 
     def add(self, worker_seconds: float) -> None:
         self.spent += worker_seconds * self.worker_second
+
+    def add_containers(self, new: int) -> None:
+        self.containers += new
+        self.spent += outside_chunks(new, self.worker_second)
+
+    def must_hold(self, workers: int) -> None:
+        held = outside_chunks(workers, self.worker_second)
+        if self.limit is not None and self.limit <= held:
+            raise too_low_for(self.limit, workers, held)
 
     def count(self, workers: int) -> None:
         now = self.clock()
