@@ -23,6 +23,7 @@ from blendercloud.workstation import (
     MEMORY_MIB,
     WorkstationError,
     default_name,
+    in_the_background,
     one_line,
 )
 from blendercloud.workstation_blender import (
@@ -46,19 +47,6 @@ class UnderWay:
 
 
 UNDER_WAY = UnderWay()
-
-
-def in_the_background(work: Callable[[], dict[str, Any]]) -> Future[dict[str, Any]]:
-    outcome: Future[dict[str, Any]] = Future()
-
-    def run() -> None:
-        try:
-            outcome.set_result(work())
-        except BaseException as error:
-            outcome.set_exception(error)
-
-    threading.Thread(target=run, daemon=True).start()
-    return outcome
 
 
 def name_for_the_tools() -> str:
