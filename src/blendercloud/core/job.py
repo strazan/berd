@@ -5,7 +5,7 @@ import math
 import re
 import secrets
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
 from operator import attrgetter
@@ -160,20 +160,41 @@ class JobStatus:
 
 @dataclass(frozen=True)
 class Estimate:
+    """What a job on Modal worked out for the whole job.
+
+    `seconds` count from the start of the job process, which a status cannot
+    see. `left` is how many of them were left when the estimate was written,
+    so that a status can count on from the time the estimate carries in storage.
+    """
+
     seconds: int
     cost: float
     frames: int
     seconds_per_frame: float
+    left: float | None = field(default=None, compare=False)
 
     def to_json(self) -> str:
-        return json.dumps(asdict(self), indent=2) + "\n"
+        told = {
+            name: value for name, value in asdict(self).items() if value is not None
+        }
+        return json.dumps(told, indent=2) + "\n"
 
     @classmethod
     def from_json(cls, text: str | bytes) -> Self | None:
         try:
-            return cls(**json.loads(text))
+            told = json.loads(text)
+            return cls(**{name: told[name] for name in told if name in KNOWN})
         except (ValueError, TypeError):
             return None
+
+    def left_at(self, written: datetime, now: datetime) -> timedelta | None:
+        """What is left of the job by the estimate, None for one that does not say."""
+        if type(self.left) not in (int, float):
+            return None
+        return timedelta(seconds=self.left) - (now - written)
+
+
+KNOWN = {named.name for named in fields(Estimate)}
 
 
 def new_job_id() -> str:
@@ -418,6 +439,23 @@ def time_left(
             free = heapq.heappop(workers)
             heapq.heappush(workers, free + per_frame * len(chunk.frames))
     return max(workers)
+
+
+def left_by_the_estimate_too(
+    status: JobStatus, estimate: Estimate, written: datetime | None, now: datetime
+) -> JobStatus:
+    """The longer of what the frames say is left of a job that renders and what its estimate says.
+
+    The frames tell the time between two frames, and leave out what a chunk
+    takes before its first frame and after its last. The estimate counts both.
+    """
+    if status.state is not JobState.RENDERING or written is None:
+        return status
+    by_the_estimate = estimate.left_at(written, now)
+    if by_the_estimate is None:
+        return status
+    seconds = max(whole_seconds(by_the_estimate), status.seconds_left or 0)
+    return replace(status, seconds_left=seconds)
 
 
 def whole_seconds(time: timedelta) -> int:
