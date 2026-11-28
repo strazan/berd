@@ -210,6 +210,18 @@ def test_stop_that_modal_refuses_is_told_and_the_other_containers_are_stopped() 
         "the worker container ta-1 was not stopped: Container not found",
         "the worker container ta-2 has no chunk left and is stopped",
     ]
+    assert job.workers.leaves_some
+
+
+def test_job_whose_containers_modal_lists_and_stops_leaves_none() -> None:
+    job = Job(chunks=1)
+    job.goes_out(FIRST, to="ta-1")
+
+    job.look_later()
+    job.workers.stop_all()
+
+    assert job.stopped == ["ta-1"]
+    assert not job.workers.leaves_some
 
 
 def test_list_that_modal_does_not_give_stops_nothing_and_is_told_once() -> None:
@@ -229,6 +241,7 @@ def test_list_that_modal_does_not_give_stops_nothing_and_is_told_once() -> None:
     assert job.told == [
         "Modal did not list the containers of the workers: Received :status = '401'"
     ]
+    assert job.workers.leaves_some
 
 
 def test_watched_call_gives_the_result_and_the_cancel_of_its_call() -> None:

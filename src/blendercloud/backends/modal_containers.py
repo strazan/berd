@@ -85,6 +85,12 @@ class WorkersOfAJob:
     stopped: set[str] = field(default_factory=set, init=False)
     looked: float | None = field(default=None, init=False)
     not_listed: str | None = field(default=None, init=False)
+    not_stopped: set[str] = field(default_factory=set, init=False)
+
+    @property
+    def leaves_some(self) -> bool:
+        """Whether Modal gave no list once or refused a stop, so that containers stay."""
+        return self.not_listed is not None or bool(self.not_stopped)
 
     def watched(self, call_id: str, call: ChunkCall) -> ChunkCall:
         self.out.add(call_id)
@@ -125,6 +131,7 @@ class WorkersOfAJob:
             try:
                 self.stop(container)
             except Exception as error:
+                self.not_stopped.add(container)
                 self.tell(f"the worker container {container} was not stopped: {error}")
             else:
                 self.tell(
