@@ -517,7 +517,10 @@ The option wins over the variable. The tools of `bcloud mcp` have no argument fo
   | | Before | With the cap | With the cap and the stop |
   | --- | --- | --- | --- |
   | Seconds of worker containers | 315 | 300 | 198 |
+  | Of those, seconds in which the container had no chunk | 149 | 92 | 71 |
   | A worker stayed after its last chunk | 0 to 28 s | 8 to 30 s | 5 to 9 s |
+
+  The chunks themselves took 127 to 208 seconds in the three runs, on workers of different speed, so the second row says more than the first.
 
   The stop itself takes some seconds: 3 to 8 on these workers.
 - **Modal still ends a worker between two chunks and starts another.** In the run with the stop a worker that had been free for 3 seconds was ended by Modal while a chunk was called, and the container Modal started for that chunk was never given it: one container without a chunk, for 17 seconds.
