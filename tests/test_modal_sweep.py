@@ -57,7 +57,6 @@ from blendercloud.core.snapshot import scene_key
 from blendercloud.core.storage import Storage
 
 CALL_ID = "fc-01KSWEEPTEST"
-FRAMES = 400
 FIRST_FRAME_SECONDS = 90
 EXPIRY_SECONDS = 60
 WORKER_STOPS_SECONDS = 30
@@ -406,12 +405,14 @@ def test_sweep_on_modal_ends_a_job_whose_call_was_cancelled_there_and_forgets_th
     deployed_app: str,
     modal_volume_storage: ModalVolumeStorage,
     blender_version: str,
-    scene_file: Path,
+    slow_scene_file: Path,
+    slow_scene_frames: int,
     leave_aside: Callable[[ModalVolumeStorage, str], str],
     left_aside: Callable[[ModalVolumeStorage, str], list[str]],
 ) -> None:
     storage = modal_volume_storage
-    storage.put_file(scene_key(SPEC.snapshot_id), scene_file)
+    storage.put_file(scene_key(SPEC.snapshot_id), slow_scene_file)
+    frames = slow_scene_frames
     register, storages = f"{deployed_app}-jobs", f"{deployed_app}-storages"
     backend = ModalBackend(
         storage,
@@ -421,7 +422,7 @@ def test_sweep_on_modal_ends_a_job_whose_call_was_cancelled_there_and_forgets_th
         open_register=partial(register_named, register),
     )
     one_long_chunk = replace(
-        SPEC, blender_version=blender_version, frame_end=FRAMES, chunk_size=FRAMES
+        SPEC, blender_version=blender_version, frame_end=frames, chunk_size=frames
     )
 
     def rendered(job_id: str) -> int:
@@ -442,7 +443,7 @@ def test_sweep_on_modal_ends_a_job_whose_call_was_cancelled_there_and_forgets_th
             one_long_chunk.snapshot_id,
         )
         chunk = worker.spawn(
-            storage, process_is_gone, 1, FRAMES, volume_to_hand_on(storage)
+            storage, process_is_gone, 1, frames, volume_to_hand_on(storage)
         )
         deadline = time.monotonic() + FIRST_FRAME_SECONDS
         while not rendered(process_is_gone):
@@ -462,10 +463,10 @@ def test_sweep_on_modal_ends_a_job_whose_call_was_cancelled_there_and_forgets_th
     stored = chunk.get(timeout=WORKER_STOPS_SECONDS)
     time.sleep(LAST_FRAME_SECONDS)
     assert stored == list(range(1, len(stored) + 1))
-    assert 0 < len(stored) < FRAMES
+    assert 0 < len(stored) < frames
     assert job_status(storage, process_is_gone) == JobStatus(
-        JobState.FAILED, len(stored), FRAMES, STOPPED_ON_MODAL
+        JobState.FAILED, len(stored), frames, STOPPED_ON_MODAL
     )
-    assert job_status(storage, cancelled) == JobStatus(JobState.CANCELLED, 0, FRAMES)
+    assert job_status(storage, cancelled) == JobStatus(JobState.CANCELLED, 0, frames)
     for job_id in (process_is_gone, cancelled):
         assert closed_key(job_id) in keys_of(storage, job_id)

@@ -94,7 +94,6 @@ GPU = "RTX-PRO-6000"
 CALL_ID = "fc-01KBACKENDTEST"
 JOB_SECONDS = 120
 FRAMES = 20
-SLOW_FRAMES = 60
 CALL_ENDS_SECONDS = 60
 LAST_FRAME_SECONDS = 10
 LEFT_ASIDE_SECONDS = 30
@@ -1507,12 +1506,14 @@ def test_job_cancelled_on_modal_while_it_renders_stops_rendering(
     modal_volume_storage: ModalVolumeStorage,
     blender_version: str,
     slow_scene_file: Path,
+    slow_scene_frames: int,
 ) -> None:
     modal_volume_storage.put_file(scene_key(SNAPSHOT_ID), slow_scene_file)
     backend = ModalBackend(modal_volume_storage, app=deployed_app)
-    job_id = backend.submit(
-        replace(job(blender_version), frame_end=SLOW_FRAMES, chunk_size=SLOW_FRAMES)
+    one_long_chunk = replace(
+        job(blender_version), frame_end=slow_scene_frames, chunk_size=slow_scene_frames
     )
+    job_id = backend.submit(one_long_chunk)
     wait_until(lambda status: status.frames_done > 0, backend, job_id)
 
     cancelled = operations.cancel(backend, job_id)
@@ -1526,7 +1527,7 @@ def test_job_cancelled_on_modal_while_it_renders_stops_rendering(
     assert (
         backend.status(job_id).frames_done
         == after_the_last_frame.frames_done
-        < SLOW_FRAMES
+        < slow_scene_frames
     )
     assert after_the_last_frame.state is JobState.CANCELLED
 

@@ -3836,11 +3836,14 @@ def test_job_on_modal_whose_submitter_kept_no_call_stops_on_a_cancel_in_storage(
     deployed_app: str,
     modal_volume_storage: ModalVolumeStorage,
     spec: JobSpec,
-    scene_file: Path,
+    slow_scene_file: Path,
+    slow_scene_frames: int,
 ) -> None:
     storage = modal_volume_storage
-    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
-    ends_by_itself = replace(spec, frame_end=400, chunk_size=400, max_cost=0.02)
+    storage.put_file(scene_key(SNAPSHOT_ID), slow_scene_file)
+    ends_by_itself = replace(
+        spec, frame_end=slow_scene_frames, chunk_size=slow_scene_frames, max_cost=0.02
+    )
     run_job = job_process_of(deployed_app)
 
     def rendered(job_id: str) -> int:
@@ -3866,8 +3869,8 @@ def test_job_on_modal_whose_submitter_kept_no_call_stops_on_a_cancel_in_storage(
         assert closed_key(job_id) in keys_of(job_id)
     frames = rendered(while_it_renders)
     time.sleep(8)
-    assert rendered(while_it_renders) == frames < 400
-    assert rendered(before_a_frame) < 400
+    assert rendered(while_it_renders) == frames < slow_scene_frames
+    assert rendered(before_a_frame) < slow_scene_frames
 
 
 @pytest.mark.modal
