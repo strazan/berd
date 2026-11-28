@@ -187,6 +187,8 @@ for frame, log in enumerate({[DRAWN_BY_THE_CARD, DRAWN_IN_SOFTWARE]!r}, start=1)
 
 SIGN_VARIABLE = "SIGN_TO_GO_ON"
 ALL_WRITTEN_VARIABLE = "TOUCHED_WHEN_ALL_IS_WRITTEN"
+NO_IMAGE_VARIABLE = "FRAME_WITHOUT_AN_IMAGE"
+RENDERS_ON_SECONDS = 0.2
 WRITES_ITS_OTHER_FRAMES_AFTER_A_SIGN = f"""#!{sys.executable}
 import json
 import os
@@ -202,24 +204,14 @@ for index, frame in enumerate(frames):
     deadline = time.monotonic() + {STAND_IN_PATIENCE_SECONDS}
     while index == 1 and not sign.exists() and time.monotonic() < deadline:
         time.sleep(0.01)
+    if index == 1:
+        time.sleep({RENDERS_ON_SECONDS})
     image = Path(output) / f"{{frame}}.png"
-    image.write_bytes(bytes.fromhex("{ONE_PIXEL_PNG.hex()}"))
+    if frame != os.environ.get("{NO_IMAGE_VARIABLE}"):
+        image.write_bytes(bytes.fromhex("{ONE_PIXEL_PNG.hex()}"))
     rendered = {{"frame": int(frame), "path": str(image), "scene_device": None}}
     print("blendercloud-frame " + json.dumps(rendered), flush=True)
 Path(os.environ["{ALL_WRITTEN_VARIABLE}"]).touch()
-"""
-WRITES_ONE_IMAGE_OF_TWO = f"""#!{sys.executable}
-import json
-import sys
-from pathlib import Path
-
-arguments = sys.argv[sys.argv.index("--") + 1 :]
-output = Path(arguments[2])
-output.mkdir()
-(output / "1.png").write_bytes(bytes.fromhex("{ONE_PIXEL_PNG.hex()}"))
-for frame in (1, 2):
-    rendered = {{"frame": frame, "path": str(output / f"{{frame}}.png")}}
-    print("blendercloud-frame " + json.dumps({{**rendered, "scene_device": None}}))
 """
 HOLDS_WHAT_WAITED_SECONDS = 0.3
 
@@ -719,6 +711,11 @@ def test_frames_blender_wrote_while_one_was_stored_go_to_storage_together(
     slow = SlowAtItsFirstWrite(storage_root, sign, tmp_path / "all-written")
     written_at: dict[int, float] = {}
     told: list[str] = []
+    told_at: list[float] = []
+
+    def tell(what: str) -> None:
+        told.append(what)
+        told_at.append(time.monotonic())
 
     rendered = render_chunk(
         slow,
@@ -726,7 +723,7 @@ def test_frames_blender_wrote_while_one_was_stored_go_to_storage_together(
         Chunk(1, 4),
         blender=writes_its_other_frames_after_a_sign(sign),
         on_frame=written_at.__setitem__,
-        tell=told.append,
+        tell=tell,
     )
 
     assert rendered == [1, 2, 3, 4]
@@ -744,6 +741,12 @@ def test_frames_blender_wrote_while_one_was_stored_go_to_storage_together(
     )
     waited = float(told[-1].rpartition("the last one ")[2].split()[0])
     assert waited >= HOLDS_WHAT_WAITED_SECONDS / 2
+    blender_took = float(told[-1].partition(" frames in ")[2].split()[0])
+    blender_started_at = told_at[told.index(BLENDER_STARTS)]
+    assert written_at[4] - written_at[1] >= RENDERS_ON_SECONDS
+    assert blender_took == pytest.approx(
+        written_at[4] - blender_started_at, abs=RENDERS_ON_SECONDS / 4
+    )
 
 
 def test_four_frames_on_a_mounted_volume_take_four_commits_when_three_of_them_waited(
@@ -771,14 +774,24 @@ def test_four_frames_on_a_mounted_volume_take_four_commits_when_three_of_them_wa
 
 
 def test_frames_before_an_image_that_is_not_whole_are_stored_and_no_later_one(
-    storage: Storage, tmp_path: Path
+    storage: Storage,
+    storage_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    writes_its_other_frames_after_a_sign: Callable[[Path], Path],
 ) -> None:
-    one_of_two = stand_in(tmp_path, WRITES_ONE_IMAGE_OF_TWO.partition("\n")[2])
+    sign = tmp_path / "the-first-write-began"
+    slow = SlowAtItsFirstWrite(storage_root, sign, tmp_path / "all-written")
+    without_its_third_image = writes_its_other_frames_after_a_sign(sign)
+    monkeypatch.setenv(NO_IMAGE_VARIABLE, "3")
 
-    with pytest.raises(RenderError, match="Blender wrote no image for frame 2"):
-        render_chunk(storage, JOB_ID, Chunk(1, 2), blender=one_of_two)
+    with pytest.raises(RenderError, match="Blender wrote no image for frame 3"):
+        render_chunk(slow, JOB_ID, Chunk(1, 4), blender=without_its_third_image)
 
-    assert keys(storage.list(frames_prefix(JOB_ID))) == [frame_key(JOB_ID, 1)]
+    assert slow.written == [[frame_key(JOB_ID, 1)], [frame_key(JOB_ID, 2)]]
+    assert keys(storage.list(frames_prefix(JOB_ID))) == [
+        frame_key(JOB_ID, frame) for frame in (1, 2)
+    ]
 
 
 @pytest.mark.parametrize("image", [None, b"", ONE_PIXEL_PNG[:-1]])
