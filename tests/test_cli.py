@@ -147,7 +147,14 @@ def store_job(storage: Storage, frames: tuple[int, ...] = ()) -> None:
 
 
 def progress(status: dict[str, Any]) -> dict[str, Any]:
-    beside = (*TIMES, "rendered_on", "estimated_seconds", "estimated_cost", "gpu")
+    beside = (
+        *TIMES,
+        "rendered_on",
+        "estimated_seconds",
+        "estimated_cost",
+        "gpu",
+        "waiting_for_a_worker",
+    )
     return {name: value for name, value in status.items() if name not in beside}
 
 
