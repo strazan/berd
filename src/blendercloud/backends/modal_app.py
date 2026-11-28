@@ -68,8 +68,8 @@ from blendercloud.backends.modal_left_aside import remove_what_workers_left_asid
 from blendercloud.backends.modal_links import WsgiApplication, serve_links
 from blendercloud.backends.modal_log import of_chunk, region_of_this_container, say
 from blendercloud.backends.modal_prices import container_second, times_for_regions
-from blendercloud.backends.modal_regions import JOB_REGION
 from blendercloud.backends.modal_rate_limit import trying_again_when_made_too_fast
+from blendercloud.backends.modal_regions import JOB_REGION
 from blendercloud.backends.modal_registers import (
     APP_TAG,
     named_by,

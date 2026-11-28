@@ -11,10 +11,10 @@ from blendercloud.backends.cost_limit import (
 )
 from blendercloud.backends.job_process import JobFailedError
 from blendercloud.backends.modal_prices import (
+    BROAD_REGION_TIMES,
     CPU_CORE_SECOND,
     GPU_SECOND,
     MEMORY_GIB_SECOND,
-    BROAD_REGION_TIMES,
     NARROW_REGION_TIMES,
     NoPriceError,
     container_second,
