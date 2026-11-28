@@ -557,6 +557,17 @@ def up(
         partial(start, app_name, name, cpu, memory, lifetime, idle, volume, gpu),
         without_a_machine or ToldOfTheWait(name, gpu),
     )
+    return answer_of(name, sandbox, gpu, ready_seconds, runs, started_now=found is None)
+
+
+def answer_of(
+    name: str,
+    sandbox: modal.Sandbox,
+    gpu: str | None,
+    ready_seconds: int,
+    runs: str,
+    started_now: bool,
+) -> dict[str, Any]:
     try:
         asked(
             ready_seconds + ANSWER_SECONDS,
@@ -607,7 +618,7 @@ def up(
             "snapshot first."
         )
     idle_card = card_left_idle(given, window)
-    if idle_card and found is None:
+    if idle_card and started_now:
         output = asked(
             ANSWER_SECONDS,
             "the workstation was to be stopped, because Blender does not use its GPU",
