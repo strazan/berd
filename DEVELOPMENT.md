@@ -572,6 +572,7 @@ Snapshots, frames and videos are objects in a storage, each under a key such as 
 | Operation | Does |
 | --- | --- |
 | `put(key, data)`, `put_file(key, file)` | Writes an object and replaces the one that is there |
+| `put_all(objects)` | Writes several objects, each as `put` does. When one of the keys is not a key, none is written. On a mounted Modal Volume all of them take two commits together; elsewhere it is one `put` after the other |
 | `create(key, data)` | Writes an object only where there is none, and raises `ObjectExistsError` otherwise. Of several calls for one key at the same time, one succeeds |
 | `get(key)`, `get_file(key, file)` | Reads an object |
 | `rename(source, destination)` | Moves an object and replaces the one at the destination |
@@ -643,6 +644,7 @@ A job whose storage is a Modal Volume renders on Modal as well: see [the Modal b
 - **A container works on its own view of the Volume.** What it writes reaches the others when it commits, and what the others wrote reaches it when it reloads. A reload took 0.2 s.
 - **Every write commits before it returns.** So an object is there for every other reader, also one outside Modal, as soon as the write has returned.
 - **An object appears whole or not at all.** Modal shows the name and the size of a file that a container wrote to readers outside by itself, one to three seconds after the write, and the bytes only once a commit has taken them. In between, a reader outside gets zeros of the full length. That is how `bcloud status` once read the device record of a job as 146 zero bytes and failed, when a worker's commit was slow. So `put`, `put_file` and `create` write the bytes aside in `.staging`, commit, move the file to its key, and commit again: the object is not under its key before Modal has its bytes, and a file whose bytes Modal has is whole outside from the moment it is moved. An object without bytes is committed once. The second commit took about 0.1 s when it was tried. A frame, which a worker puts aside and then renames, takes three commits where it took two.
+- **`put_all` shares the two commits among its objects.** It writes all of them aside, commits, moves each to its key, and commits again. So every object of it is whole outside or not there, as with `put`, and ten objects cost what one costs in commits. Objects without bytes take one commit together. Nothing calls it yet.
 - **`list` reloads first.** So does a `get`, a `get_file` or a `rename` of an object the container does not have, and every `create`.
 - **An object the container has is read as it was at its last reload.** One that another container replaced or renamed away since then reads as the old one until the next `list`. A worker and the process of a job list the frames before they read them, and nothing replaces the snapshot or the job.
 - **`create` is decided by the same Dict**, so one caller wins, on a mount or outside Modal. An object that only the Dict holds yet is read from there, as by `ModalVolumeStorage`.
