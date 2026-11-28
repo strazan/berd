@@ -438,6 +438,15 @@ def test_skill_knows_a_workstation_that_waits_for_a_machine_by_what_the_tool_say
     assert f"After {workstation.MACHINE_MINUTES:g} minutes without a machine" in body
 
 
+def test_skill_knows_a_stop_that_cannot_say_stopped_by_what_the_tool_says() -> None:
+    body = skill()[1]
+    told = workstation_tools.may_still_start("bert")["next"]
+
+    for words in ("may still start", "again in a minute"):
+        assert words in told
+        assert words in body
+
+
 def test_readme_gives_the_short_job_as_the_skill_does() -> None:
     body, readme = skill()[1], README.read_text()
     said, read = " ".join(body.split()), " ".join(readme.split())
