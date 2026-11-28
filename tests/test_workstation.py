@@ -89,6 +89,10 @@ RECORDS_ITS_DISPLAY = """#!/bin/sh
 printf '%s\\n' "$DISPLAY" "$BLENDER_MCP_PORT" "$@" > "$0.arguments"
 exit {status}
 """
+WITHOUT_CYCLES = """#!/bin/sh
+exec {blender} --python-expr \
+  'import bpy; bpy.ops.preferences.addon_disable(module="cycles")' "$@"
+"""
 SPLASH = """
 import sys
 from pathlib import Path
@@ -133,6 +137,15 @@ count = screen.recv(1)[0]
 print(",".join(str(kind) for kind in screen.recv(count)))
 """
 VNC_PASSWORD = "2"
+DRAWN_IN_SOFTWARE = {"type": "CPU", "name": "llvmpipe (LLVM 19.1.7, 256 bits)"}
+DRAWN_BY_THE_CARD = {
+    "type": "OPENGL",
+    "name": "NVIDIA RTX PRO 6000 Blackwell Server Edition/PCIe/SSE2",
+}
+RENDERS_ON_THE_CPU = [{"type": "CPU", "name": "AMD EPYC 9R14"}]
+RENDERS_ON_THE_CARD = [
+    {"type": "OPTIX", "name": "NVIDIA RTX PRO 6000 Blackwell Server Edition"}
+]
 
 
 def stand_in(folder: Path, name: str, script: str, status: int = 0) -> Path:
@@ -254,6 +267,37 @@ def test_blender_of_the_start_command_runs_python_it_is_sent_on_its_port(
     answer = LiveBlender(port=started.machine.blender_port).run(OBJECTS_AND_WINDOWS)
 
     assert answer == {"objects": ["Camera", "Cube", "Light"], "windows": 1}
+
+
+def test_blender_of_the_start_command_marks_its_window_with_what_draws_and_renders(
+    start: Start, blender: Path
+) -> None:
+    started = start(blender)
+    started.wait_for_the_window()
+
+    marker = Path(started.machine.window_marker)
+    window = json.loads(marker.read_text())
+
+    assert list(window) == ["drawn_by", "renders_on"]
+    assert window["drawn_by"]["type"] == "CPU"
+    assert window["drawn_by"]["name"]
+    (cpu,) = window["renders_on"]
+    assert cpu["type"] == "CPU"
+    assert cpu["name"]
+    assert list(marker.parent.glob(".*.part")) == []
+
+
+def test_window_is_marked_also_when_blender_cannot_say_what_renders(
+    start: Start, blender: Path, tmp_path: Path
+) -> None:
+    without_cycles = tmp_path / "blender-without-cycles"
+    without_cycles.write_text(WITHOUT_CYCLES.format(blender=blender))
+    without_cycles.chmod(0o755)
+    started = start(without_cycles)
+
+    started.wait_for_the_window()
+
+    assert json.loads(Path(started.machine.window_marker).read_text()) == {}
 
 
 def test_start_command_makes_one_password_to_control_and_another_to_watch(
@@ -556,6 +600,7 @@ class ProcessStandIn:
 @dataclass
 class SandboxStandIn:
     session: str = field(default_factory=lambda: json.dumps(SESSION))
+    window: str = ""
     not_ready: Exception | None = None
     exit_status: int | None = None
     cannot_read: bool = False
@@ -576,7 +621,7 @@ class SandboxStandIn:
         self.commands.append(command)
         if self.cannot_read:
             return ProcessStandIn("", "cat: no such file\n", status=1)
-        return ProcessStandIn(self.session)
+        return ProcessStandIn(f"{self.session}\n{self.window}")
 
     def create_connect_token(self, *, port: int) -> SimpleNamespace:
         self.silence.answer(CONNECT_TOKEN)
@@ -803,7 +848,9 @@ def test_up_tells_the_links_to_control_and_to_watch_and_when_the_workstation_end
     started = up("bert")
 
     sandbox = workspace.running[APP_NAME, "bert"]
-    assert sandbox.commands == [("cat", "/run/blendercloud/session.json")]
+    assert sandbox.commands == [
+        ("cat", "/run/blendercloud/session.json", "/run/blendercloud/window")
+    ]
     assert sandbox.token_ports == [6080]
     assert started == {
         "workstation": "bert",
@@ -814,8 +861,32 @@ def test_up_tells_the_links_to_control_and_to_watch_and_when_the_workstation_end
         "idle_minutes": 10,
         "storage": None,
         "dollars_per_hour": 0.38,
+        "drawn_by": None,
+        "renders_on": None,
         "stop": "bcloud down --name bert",
     }
+
+
+@pytest.mark.parametrize(
+    ("drawn_by", "renders_on"),
+    [
+        (DRAWN_IN_SOFTWARE, RENDERS_ON_THE_CPU),
+        (DRAWN_BY_THE_CARD, RENDERS_ON_THE_CARD),
+        (None, None),
+    ],
+)
+def test_up_tells_what_blender_in_the_workstation_draws_and_renders_with(
+    workspace: WorkspaceStandIn,
+    drawn_by: dict[str, str] | None,
+    renders_on: list[dict[str, str]] | None,
+) -> None:
+    window = json.dumps({"drawn_by": drawn_by, "renders_on": renders_on})
+    workspace.running[APP_NAME, "bert"] = SandboxStandIn(window=window)
+
+    started = up("bert")
+
+    assert started["drawn_by"] == drawn_by
+    assert started["renders_on"] == renders_on
 
 
 def test_up_of_a_running_workstation_starts_no_second_one_and_tells_its_links_again(
@@ -999,7 +1070,8 @@ def test_up_fails_with_what_the_workstation_said_when_its_session_cannot_be_read
         up()
 
     assert str(failure.value) == (
-        "cat /run/blendercloud/session.json failed in the workstation: "
+        "cat /run/blendercloud/session.json /run/blendercloud/window failed in the "
+        "workstation: "
         "cat: no such file"
     )
 
@@ -1675,6 +1747,8 @@ def test_workstation_on_modal_shows_its_viewer_to_who_has_the_link_until_it_is_s
     again = up("bert", test_app, idle=timedelta(minutes=2))
 
     assert started["dollars_per_hour"] == again["dollars_per_hour"] == 0.09
+    assert started["drawn_by"]["type"] == again["drawn_by"]["type"] == "CPU"
+    assert [device["type"] for device in started["renders_on"]] == ["CPU"]
     assert started["stop"] == "bcloud down --name bert"
     app = modal.App.lookup(test_app)
     assert [found.object_id for found in modal.Sandbox.list(app_id=app.app_id)] == [
