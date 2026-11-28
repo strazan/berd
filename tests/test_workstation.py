@@ -2346,6 +2346,31 @@ def test_up_that_is_stopped_at_ctrl_c_while_modal_is_asked_says_that_it_may_stil
     assert len(looks) > 1
 
 
+def test_up_that_is_ended_as_modal_answers_stops_the_workstation_modal_just_made(
+    workspace: WorkspaceStandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = SandboxStandIn()
+    workspace.new_sandbox = lambda: sandbox
+    wait_for = workstation.wait_for
+    waits: list[float | None] = []
+
+    def ctrl_c_once_modal_answered(starts: Any, timeout: float | None = None) -> Any:
+        waits.append(timeout)
+        done = wait_for(starts, timeout=HANG_SECONDS)
+        if len(waits) == 1:
+            raise KeyboardInterrupt
+        return done
+
+    monkeypatch.setattr(workstation, "wait_for", ctrl_c_once_modal_answered)
+
+    with pytest.raises(WorkstationError) as failure:
+        up("bert")
+
+    assert str(failure.value) == f"{STOPPED_AT_CTRL_C} {NOTHING_RUNS}"
+    assert sandbox.terminated == [True]
+    assert sandbox.waited_for == []
+
+
 def test_up_that_is_ended_as_another_call_takes_the_name_leaves_that_workstation(
     workspace: WorkspaceStandIn, monkeypatch: pytest.MonkeyPatch
 ) -> None:

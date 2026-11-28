@@ -613,6 +613,20 @@ def test_stop_during_a_start_that_does_not_end_in_time_says_that_it_may_still_ru
     assert workstation_tools.UNDER_WAY.ended[name].is_set()
 
 
+def test_stop_that_stopped_the_workstation_says_so_though_the_start_has_not_ended(
+    modal_here: Modal,
+) -> None:
+    modal_here.may_start.clear()
+    workstation_tools.start(wait=NO_WAIT)
+    name = default_name()
+    modal_here.running.add(name)
+
+    stopped = workstation_tools.stop(wait=NO_WAIT)
+
+    assert stopped == {"workstation": name, "state": "stopped"}
+    assert modal_here.downs == [name]
+
+
 def test_stop_during_a_start_tells_the_start_to_end_and_says_stopped_once_it_has(
     modal_here: Modal,
 ) -> None:
