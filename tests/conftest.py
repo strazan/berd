@@ -59,6 +59,8 @@ HELLO_REQUEST = OFFICIAL.request(HELLO)
 HELLO_ANSWER = b'{"status": "ok", "result": {}}\0'
 SCENE_SIZE = (96, 54)
 SLOW_SCENE_SIZE = (1920, 1080)
+SLOW_SCENE_THREADS = 1
+SLOW_SCENE_FRAMES = 40
 STARTUP_SCENE_SIZE = (640, 360)
 SET_STARTUP_SCENE_SIZE = f"""
 import bpy
@@ -71,9 +73,12 @@ import sys
 
 import bpy
 
-path, width, height = sys.argv[sys.argv.index("--") + 1 :]
+path, width, height, threads = sys.argv[sys.argv.index("--") + 1 :]
 scene = bpy.context.scene
 scene.render.engine = "CYCLES"
+if int(threads):
+    scene.render.threads_mode = "FIXED"
+    scene.render.threads = int(threads)
 scene.cycles.samples = 4
 scene.cycles.use_denoising = False
 scene.render.resolution_x = int(width)
@@ -334,7 +339,9 @@ def preview_size(startup_scene_size: tuple[int, int]) -> list[int]:
     return [width // 2, height // 2]
 
 
-def build_scene(blender: Path, path: Path, size: tuple[int, int]) -> Path:
+def build_scene(
+    blender: Path, path: Path, size: tuple[int, int], threads: int = 0
+) -> Path:
     subprocess.run(
         [
             blender,
@@ -347,6 +354,7 @@ def build_scene(blender: Path, path: Path, size: tuple[int, int]) -> Path:
             "--",
             path,
             *map(str, size),
+            str(threads),
         ],
         check=True,
         capture_output=True,
@@ -389,9 +397,28 @@ def project_template(
 
 @pytest.fixture(scope="session")
 def slow_scene_file(blender: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A scene whose frames take seconds each and little to render.
+
+    Blender renders it on one thread, so a frame takes about as long on any
+    machine, and a worker on Modal is billed for the cores it asks for and no more.
+    """
     return build_scene(
-        blender, tmp_path_factory.mktemp("slow-scene") / "scene.blend", SLOW_SCENE_SIZE
+        blender,
+        tmp_path_factory.mktemp("slow-scene") / "scene.blend",
+        SLOW_SCENE_SIZE,
+        SLOW_SCENE_THREADS,
     )
+
+
+@pytest.fixture(scope="session")
+def slow_scene_frames() -> int:
+    """So many frames of the slow scene that one chunk of them lasts over a minute.
+
+    A test that stops a job while it renders gives it this chunk: the stop
+    takes some seconds, up to half a minute through the sweep, and the test
+    means to see the job stopped and not ended.
+    """
+    return SLOW_SCENE_FRAMES
 
 
 @pytest.fixture(scope="session")
