@@ -4,7 +4,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from itertools import pairwise
@@ -35,15 +35,17 @@ from blendercloud.worker.render_chunk import (
     BLENDER_STARTS,
     FIRST_FRAME_STORED,
     JOB_READ,
+    NOTHING_WAITS,
     SCENE_FETCHED,
     TICK,
     JobEndedError,
+    Rendered,
     RenderError,
     lines_and_ticks,
     render_chunk,
     run_blender,
     scene_key,
-    store_frame,
+    whole_image,
 )
 
 JOB_ID = "3f9a1c0b77e2"
@@ -182,6 +184,45 @@ for frame, log in enumerate({[DRAWN_BY_THE_CARD, DRAWN_IN_SOFTWARE]!r}, start=1)
 """
 
 
+SIGN_VARIABLE = "SIGN_TO_GO_ON"
+ALL_WRITTEN_VARIABLE = "TOUCHED_WHEN_ALL_IS_WRITTEN"
+WRITES_ITS_OTHER_FRAMES_AFTER_A_SIGN = f"""#!{sys.executable}
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+arguments = sys.argv[sys.argv.index("--") + 1 :]
+output, *frames = arguments[2:]
+sign = Path(os.environ["{SIGN_VARIABLE}"])
+Path(output).mkdir()
+for index, frame in enumerate(frames):
+    deadline = time.monotonic() + {STAND_IN_PATIENCE_SECONDS}
+    while index == 1 and not sign.exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    image = Path(output) / f"{{frame}}.png"
+    image.write_bytes(bytes.fromhex("{ONE_PIXEL_PNG.hex()}"))
+    rendered = {{"frame": int(frame), "path": str(image), "scene_device": None}}
+    print("blendercloud-frame " + json.dumps(rendered), flush=True)
+Path(os.environ["{ALL_WRITTEN_VARIABLE}"]).touch()
+"""
+WRITES_ONE_IMAGE_OF_TWO = f"""#!{sys.executable}
+import json
+import sys
+from pathlib import Path
+
+arguments = sys.argv[sys.argv.index("--") + 1 :]
+output = Path(arguments[2])
+output.mkdir()
+(output / "1.png").write_bytes(bytes.fromhex("{ONE_PIXEL_PNG.hex()}"))
+for frame in (1, 2):
+    rendered = {{"frame": frame, "path": str(output / f"{{frame}}.png")}}
+    print("blendercloud-frame " + json.dumps({{**rendered, "scene_device": None}}))
+"""
+HOLDS_WHAT_WAITED_SECONDS = 0.3
+
+
 class StorageDownError(Exception):
     pass
 
@@ -197,35 +238,53 @@ class ListsTogether(LocalFolderStorage):
         self._all_listed.wait(timeout=BLENDER_TIMEOUT_SECONDS)
         return listing
 
-    def put(self, key: str, data: bytes) -> None:
-        self.put_keys.append(key)
-        super().put(key, data)
+    def put_all(self, objects: Mapping[str, bytes]) -> None:
+        self.put_keys.extend(objects)
+        super().put_all(objects)
 
 
 class TellsWhatItWrites(LocalFolderStorage):
     def __init__(self, root: Path) -> None:
         super().__init__(root)
-        self.written: list[str] = []
+        self.written: list[list[str]] = []
 
-    def put(self, key: str, data: bytes) -> None:
-        super().put(key, data)
-        self.written.append(key)
+    def put_all(self, objects: Mapping[str, bytes]) -> None:
+        super().put_all(objects)
+        self.written.append(list(objects))
 
-    def rename(self, source: str, destination: str) -> None:
-        super().rename(source, destination)
-        self.written.append(destination)
+
+class SlowAtItsFirstWrite(LocalFolderStorage):
+    """Its first write lasts until Blender has written its other frames."""
+
+    def __init__(self, root: Path, sign: Path, all_written: Path) -> None:
+        super().__init__(root)
+        self.sign = sign
+        self.all_written = all_written
+        self.written: list[list[str]] = []
+        self.wrote_first_at: float | None = None
+
+    def put_all(self, objects: Mapping[str, bytes]) -> None:
+        if not self.written:
+            self.sign.touch()
+            deadline = time.monotonic() + STAND_IN_PATIENCE_SECONDS
+            while not self.all_written.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            time.sleep(HOLDS_WHAT_WAITED_SECONDS)
+            self.wrote_first_at = time.monotonic()
+        super().put_all(objects)
+        self.written.append(list(objects))
 
 
 class GoesDown(LocalFolderStorage):
-    def __init__(self, root: Path, renames_before_down: int) -> None:
+    def __init__(self, root: Path, writes_before_down: int) -> None:
         super().__init__(root)
-        self._renames_left = renames_before_down
+        self._writes_left = writes_before_down
 
-    def rename(self, source: str, destination: str) -> None:
-        if self._renames_left == 0:
+    def put_all(self, objects: Mapping[str, bytes]) -> None:
+        if self._writes_left == 0:
             raise StorageDownError
-        self._renames_left -= 1
-        super().rename(source, destination)
+        self._writes_left -= 1
+        super().put_all(objects)
 
 
 @pytest.fixture
@@ -253,6 +312,21 @@ def storage(storage_root: Path, scene_file: Path, spec: JobSpec) -> Storage:
 
 
 @pytest.fixture
+def writes_its_other_frames_after_a_sign(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[Path], Path]:
+    def stand_in_waiting_for(sign: Path) -> Path:
+        path = tmp_path / "blender-that-waits-for-a-sign"
+        path.write_text(WRITES_ITS_OTHER_FRAMES_AFTER_A_SIGN)
+        path.chmod(0o755)
+        monkeypatch.setenv(SIGN_VARIABLE, str(sign))
+        monkeypatch.setenv(ALL_WRITTEN_VARIABLE, str(tmp_path / "all-written"))
+        return path
+
+    return stand_in_waiting_for
+
+
+@pytest.fixture
 def renders_until_its_frame_is_stored(
     storage_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Path:
@@ -277,6 +351,10 @@ def stand_in_that_prints(tmp_path: Path) -> Callable[..., Path]:
     return stand_in
 
 
+def without_its_time(frame: Rendered) -> tuple[object, ...]:
+    return frame.frame, frame.image, frame.scene_device, frame.devices
+
+
 def keys(objects: Sequence[StoredObject]) -> list[str]:
     return [stored.key for stored in objects]
 
@@ -293,13 +371,19 @@ def test_chunk_tells_when_it_has_the_job_the_scene_blender_and_its_first_frame(
 
     render_chunk(storage, JOB_ID, Chunk(2, 3), blender=blender, tell=told.append)
 
-    assert told == [JOB_READ, SCENE_FETCHED, BLENDER_STARTS, FIRST_FRAME_STORED]
-    assert told == [
+    *steps, how_the_frames_went = told
+    assert steps == [JOB_READ, SCENE_FETCHED, BLENDER_STARTS, FIRST_FRAME_STORED]
+    assert steps == [
         "the job is read from storage",
         "the scene is fetched",
         "Blender starts",
         "the first frame is stored",
     ]
+    assert re.fullmatch(
+        r"Blender wrote the 2 frames in \d+\.\d\d seconds, and they went to "
+        r"storage in [12] writes, the last one \d+\.\d\d seconds after it was written",
+        how_the_frames_went,
+    )
 
 
 def test_chunk_with_nothing_left_to_render_tells_only_that_it_read_the_job(
@@ -382,14 +466,18 @@ def test_caller_is_told_of_each_frame_once_it_is_stored(
     storage: Storage, blender: Path
 ) -> None:
     stored_when_told: list[tuple[int, bool]] = []
+    written_at: list[float] = []
+    started = time.monotonic()
 
-    def on_frame(frame: int) -> None:
+    def on_frame(frame: int, rendered_at: float) -> None:
         keys = [found.key for found in storage.list(frames_prefix(JOB_ID))]
         stored_when_told.append((frame, frame_key(JOB_ID, frame) in keys))
+        written_at.append(rendered_at)
 
     render_chunk(storage, JOB_ID, Chunk(2, 3), blender=blender, on_frame=on_frame)
 
     assert stored_when_told == [(2, True), (3, True)]
+    assert started < written_at[0] < written_at[1] < time.monotonic()
 
 
 def test_two_attempts_at_one_chunk_at_the_same_time_both_succeed(
@@ -406,9 +494,9 @@ def test_two_attempts_at_one_chunk_at_the_same_time_both_succeed(
 
     assert rendered == [[1, 2], [1, 2]]
     (record,) = keys(storage.list(devices_prefix(JOB_ID)))
-    assert shared.put_keys.count(record) == 2
-    assert len(set(shared.put_keys)) == 5
-    assert not any(key.startswith(frames_prefix(JOB_ID)) for key in shared.put_keys)
+    assert sorted(shared.put_keys) == sorted(
+        [record, frame_key(JOB_ID, 1), frame_key(JOB_ID, 2)] * 2
+    )
     assert keys(storage.list(job_prefix(JOB_ID))) == [
         record,
         frame_key(JOB_ID, 1),
@@ -435,7 +523,7 @@ def test_blender_is_stopped_when_its_frame_cannot_be_stored(
 
     with pytest.raises(StorageDownError):
         render_chunk(
-            GoesDown(storage_root, renames_before_down=0),
+            GoesDown(storage_root, writes_before_down=0),
             JOB_ID,
             Chunk(1, 1),
             blender=renders_until_its_frame_is_stored,
@@ -523,15 +611,46 @@ def test_lines_come_in_their_order_with_a_tick_each_time_the_clock_has_run() -> 
         yield "second\n"
         yield "third\n"
 
+    began = time.monotonic()
     came = list(lines_and_ticks(output(), every=0.1))
 
-    assert [line for line in came if line is not TICK] == [
+    lines = [line for line in came if isinstance(line, tuple)]
+    assert [line for _, line in lines] == ["first\n", "second\n", "third\n"]
+    assert came[0] == lines[0]
+    assert came[1] is NOTHING_WAITS
+    assert came[2:4] == [TICK, TICK]
+    assert came[-1] is NOTHING_WAITS
+    read_at = [at for at, _ in lines]
+    assert began <= read_at[0] < read_at[0] + 0.25 <= read_at[1] <= read_at[2]
+
+
+def test_line_has_the_time_it_came_at_also_when_it_is_taken_up_later() -> None:
+    lines = lines_and_ticks(iter(["first\n", "second\n"]), every=None)
+    first_at, _ = next(lines)
+
+    time.sleep(0.2)
+    second_at, second = next(lines)
+
+    assert second == "second\n"
+    assert second_at - first_at < 0.1
+    assert list(lines) == [NOTHING_WAITS]
+
+
+def test_nothing_waits_is_told_once_for_the_lines_that_were_passed_on() -> None:
+    def output() -> Iterator[str]:
+        yield "first\n"
+        time.sleep(0.3)
+        yield "second\n"
+
+    came = list(lines_and_ticks(output(), every=None))
+
+    assert len(came) == 4
+    assert [came[0][1], came[1], came[2][1], came[3]] == [
         "first\n",
+        NOTHING_WAITS,
         "second\n",
-        "third\n",
+        NOTHING_WAITS,
     ]
-    assert came[0] == "first\n"
-    assert came.index("second\n") - came.index("first\n") - 1 == 2
 
 
 def test_output_that_cannot_be_read_fails_the_one_who_reads_its_lines() -> None:
@@ -541,24 +660,79 @@ def test_output_that_cannot_be_read_fails_the_one_who_reads_its_lines() -> None:
 
     lines = lines_and_ticks(output(), every=60)
 
-    assert next(lines) == "first\n"
+    assert next(lines)[1] == "first\n"
     with pytest.raises(OSError, match="The pipe broke"):
-        next(lines)
+        list(lines)
 
 
 def test_chunk_that_stops_midway_keeps_the_frames_it_finished(
-    storage: Storage, storage_root: Path, blender: Path
+    storage: Storage,
+    storage_root: Path,
+    blender: Path,
+    writes_its_other_frames_after_a_sign: Callable[[Path], Path],
 ) -> None:
+    once_its_first_frame_is_stored = writes_its_other_frames_after_a_sign(
+        storage_root / frame_key(JOB_ID, 1)
+    )
+
     with pytest.raises(StorageDownError):
         render_chunk(
-            GoesDown(storage_root, renames_before_down=1),
+            GoesDown(storage_root, writes_before_down=1),
             JOB_ID,
             Chunk(1, 4),
-            blender=blender,
+            blender=once_its_first_frame_is_stored,
         )
 
     assert keys(storage.list(frames_prefix(JOB_ID))) == [frame_key(JOB_ID, 1)]
     assert render_chunk(storage, JOB_ID, Chunk(1, 4), blender=blender) == [2, 3, 4]
+
+
+def test_frames_blender_wrote_while_one_was_stored_go_to_storage_together(
+    storage: Storage,
+    storage_root: Path,
+    tmp_path: Path,
+    writes_its_other_frames_after_a_sign: Callable[[Path], Path],
+) -> None:
+    sign = tmp_path / "the-first-write-began"
+    slow = SlowAtItsFirstWrite(storage_root, sign, tmp_path / "all-written")
+    written_at: dict[int, float] = {}
+    told: list[str] = []
+
+    rendered = render_chunk(
+        slow,
+        JOB_ID,
+        Chunk(1, 4),
+        blender=writes_its_other_frames_after_a_sign(sign),
+        on_frame=written_at.__setitem__,
+        tell=told.append,
+    )
+
+    assert rendered == [1, 2, 3, 4]
+    assert slow.written == [
+        [frame_key(JOB_ID, 1)],
+        [frame_key(JOB_ID, frame) for frame in (2, 3, 4)],
+    ]
+    assert list(written_at) == [1, 2, 3, 4]
+    assert written_at[1] < written_at[2] <= written_at[3] <= written_at[4]
+    assert written_at[4] < slow.wrote_first_at - HOLDS_WHAT_WAITED_SECONDS / 2
+    assert re.fullmatch(
+        r"Blender wrote the 4 frames in \d+\.\d\d seconds, and they went to "
+        r"storage in 2 writes, the last one \d+\.\d\d seconds after it was written",
+        told[-1],
+    )
+    waited = float(told[-1].rpartition("the last one ")[2].split()[0])
+    assert waited >= HOLDS_WHAT_WAITED_SECONDS / 2
+
+
+def test_frames_before_an_image_that_is_not_whole_are_stored_and_no_later_one(
+    storage: Storage, tmp_path: Path
+) -> None:
+    one_of_two = stand_in(tmp_path, WRITES_ONE_IMAGE_OF_TWO.partition("\n")[2])
+
+    with pytest.raises(RenderError, match="Blender wrote no image for frame 2"):
+        render_chunk(storage, JOB_ID, Chunk(1, 2), blender=one_of_two)
+
+    assert keys(storage.list(frames_prefix(JOB_ID))) == [frame_key(JOB_ID, 1)]
 
 
 @pytest.mark.parametrize("image", [None, b"", ONE_PIXEL_PNG[:-1]])
@@ -570,9 +744,7 @@ def test_image_blender_did_not_finish_writing_is_not_stored(
         path.write_bytes(image)
 
     with pytest.raises(RenderError, match="frame 1"):
-        store_frame(storage, JOB_ID, 1, path, f"{job_prefix(JOB_ID)}incoming/attempt/")
-
-    assert keys(storage.list(job_prefix(JOB_ID))) == [spec_key(JOB_ID)]
+        whole_image(1, path)
 
 
 @pytest.mark.parametrize(("start", "end"), [(0, 2), (3, 5), (3, 2), (5, 6)])
@@ -755,7 +927,7 @@ def test_record_is_stored_once_and_before_the_first_frame(
     )
 
     (record,) = keys(storage.list(devices_prefix(JOB_ID)))
-    stored = [key for key in telling.written if "/incoming/" not in key]
+    stored = [key for together in telling.written for key in together]
     assert stored == [record, *(frame_key(JOB_ID, frame) for frame in (1, 2, 3))]
 
 
@@ -796,9 +968,9 @@ def test_each_drawn_frame_is_reported_with_what_drew_it(tmp_path: Path) -> None:
     stand_in.chmod(0o755)
     reported = []
 
-    run_blender([str(stand_in)], lambda *frame: reported.append(frame))
+    run_blender([str(stand_in)], reported.extend)
 
-    assert reported == [
+    assert [without_its_time(frame) for frame in reported] == [
         (1, Path("1.png"), None, [CARD_THAT_DRAWS]),
         (2, Path("2.png"), None, [SOFTWARE_THAT_DRAWS]),
     ]
@@ -812,9 +984,9 @@ def test_each_frame_is_reported_with_the_devices_of_its_own_render(
     stand_in.chmod(0o755)
     reported = []
 
-    run_blender([str(stand_in)], lambda *frame: reported.append(frame))
+    run_blender([str(stand_in)], reported.extend)
 
-    assert reported == [
+    assert [without_its_time(frame) for frame in reported] == [
         (1, Path("1.png"), "GPU", [METAL_GPU]),
         (2, Path("2.png"), "GPU", [Device("CPU", "Apple M5 Max")]),
     ]

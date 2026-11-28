@@ -4,9 +4,9 @@ import subprocess
 import tempfile
 import threading
 import time
-import uuid
 from collections import deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from blendercloud import blender_scripts
@@ -19,7 +19,6 @@ from blendercloud.core.job import (
     device_record,
     device_record_key,
     frame_key,
-    frame_name,
     job_prefix,
     rendered_frames,
     spec_key,
@@ -41,7 +40,17 @@ SCENE_FETCHED = "the scene is fetched"
 BLENDER_STARTS = "Blender starts"
 FIRST_FRAME_STORED = "the first frame is stored"
 
-OnFrame = Callable[[int, Path, str | None, Sequence[Device]], None]
+
+@dataclass(frozen=True)
+class Rendered:
+    frame: int
+    image: Path
+    scene_device: str | None
+    devices: Sequence[Device]
+    at: float
+
+
+OnFrames = Callable[[Sequence[Rendered]], None]
 
 
 def tell_nobody(what: str) -> None:
@@ -68,13 +77,20 @@ def render_chunk(
     chunk: Chunk,
     *,
     blender: Path | str = "blender",
-    on_frame: Callable[[int], object] = lambda frame: None,
+    on_frame: Callable[[int, float], object] = lambda frame, rendered_at: None,
     tell: Callable[[str], object] = tell_nobody,
     ended_by: Collection[str] = (),
     on_clock: Callable[[], object] | None = None,
     every: float = CLOCK_SECONDS,
     gpu_backend: str | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> list[int]:
+    """Renders the frames of a chunk that storage lacks, and stores them.
+
+    Blender renders on while a frame is stored, so the frames that came in the
+    meantime are stored together. `on_frame` gets each stored frame with the
+    time of `clock` at which Blender had written it.
+    """
     spec = JobSpec.from_json(storage.get(spec_key(job_id)))
     if not (
         chunk.start <= chunk.end
@@ -97,27 +113,44 @@ def render_chunk(
     frames = [frame for frame in chunk.frames if frame not in done]
     if not frames:
         return []
-    incoming = f"{job_prefix(job_id)}incoming/{uuid.uuid4().hex}/"
-    stored = []
+    stored: list[int] = []
+    written_at: list[float] = []
+    stored_at: list[float] = []
 
-    def store(
-        frame: int, image: Path, scene_device: str | None, devices: Sequence[Device]
-    ) -> None:
-        if gpu_backend and scene_device:
-            require_backend(gpu_backend, frame, devices)
-        if not stored and devices:
-            record = device_record(scene_device, devices)
-            storage.put(device_record_key(job_id, chunk, record), record)
-        store_frame(storage, job_id, frame, image, incoming)
-        stored.append(frame)
-        on_frame(frame)
-        if len(stored) == 1:
+    def store(rendered: Sequence[Rendered]) -> None:
+        together: dict[str, bytes] = {}
+        whole: list[Rendered] = []
+        refused = None
+        for came in rendered:
+            try:
+                if gpu_backend and came.scene_device:
+                    require_backend(gpu_backend, came.frame, came.devices)
+                image = whole_image(came.frame, came.image)
+            except RenderError as error:
+                refused = error
+                break
+            if not stored and not whole and came.devices:
+                record = device_record(came.scene_device, came.devices)
+                together[device_record_key(job_id, chunk, record)] = record
+            together[frame_key(job_id, came.frame)] = image
+            whole.append(came)
+        if whole:
+            storage.put_all(together)
+            stored_at.append(clock())
+        for came in whole:
+            stored.append(came.frame)
+            written_at.append(came.at)
+            on_frame(came.frame, came.at)
+        if whole and len(stored) == len(whole):
             tell(FIRST_FRAME_STORED)
+        if refused:
+            raise refused
 
     with tempfile.TemporaryDirectory() as directory:
         scene = fetch_snapshot(storage, spec.snapshot_id, Path(directory) / "snapshot")
         tell(SCENE_FETCHED)
         tell(BLENDER_STARTS)
+        started = clock()
         run_blender(
             [
                 str(blender),
@@ -140,11 +173,18 @@ def render_chunk(
             store,
             on_clock,
             every,
+            clock,
         )
     if stored != frames:
         raise RenderError(
             f"Blender finished after frames {stored}, it was asked for {frames}"
         )
+    tell(
+        f"Blender wrote the {len(stored)} frames in "
+        f"{written_at[-1] - started:.2f} seconds, and they went to storage in "
+        f"{len(stored_at)} writes, the last one "
+        f"{stored_at[-1] - written_at[-1]:.2f} seconds after it was written"
+    )
     return stored
 
 
@@ -162,23 +202,34 @@ class Tick:
     pass
 
 
+class NothingWaits:
+    pass
+
+
 TICK = Tick()
+NOTHING_WAITS = NothingWaits()
 END_OF_OUTPUT = object()
+Line = tuple[float, str]
 
 
 def lines_and_ticks(
-    output: Iterable[str], every: float, clock: Callable[[], float] = time.monotonic
-) -> Iterator[str | Tick]:
-    """The lines of an output as they come, and a tick each time `every` seconds passed.
+    output: Iterable[str],
+    every: float | None,
+    clock: Callable[[], float] = time.monotonic,
+) -> Iterator[Line | Tick | NothingWaits]:
+    """The lines of an output as they come, each with the time it was read.
 
-    Another thread reads the output, so a tick comes also while no line does.
+    Another thread reads the output. So a tick comes each time `every` seconds
+    passed, also while no line does, and a line has the time it came at, also
+    when it is taken up later. `NOTHING_WAITS` comes when every line read so
+    far was passed on.
     """
     lines: queue.SimpleQueue = queue.SimpleQueue()
 
     def read() -> None:
         try:
             for line in output:
-                lines.put(line)
+                lines.put((clock(), line))
         except BaseException as error:
             lines.put(error)
         else:
@@ -186,30 +237,41 @@ def lines_and_ticks(
 
     threading.Thread(target=read, daemon=True).start()
     ticked = clock()
+    passed_on_all = True
     while True:
+        if lines.empty() and not passed_on_all:
+            passed_on_all = True
+            yield NOTHING_WAITS
         try:
-            line = lines.get(timeout=max(0.0, ticked + every - clock()))
+            patience = None if every is None else max(0.0, ticked + every - clock())
+            came = lines.get(timeout=patience)
         except queue.Empty:
-            line = None
-        if clock() - ticked >= every:
+            came = None
+        if every is not None and clock() - ticked >= every:
             yield TICK
             ticked = clock()
-        if line is END_OF_OUTPUT:
+        if came is END_OF_OUTPUT:
+            if not passed_on_all:
+                yield NOTHING_WAITS
             return
-        if isinstance(line, BaseException):
-            raise line
-        if line is not None:
-            yield line
+        if isinstance(came, BaseException):
+            raise came
+        if came is not None:
+            passed_on_all = False
+            yield came
 
 
 def run_blender(
     command: list[str],
-    on_frame: OnFrame,
+    on_frames: OnFrames,
     on_clock: Callable[[], object] | None = None,
     every: float = CLOCK_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
 ) -> None:
+    """Runs Blender and hands on the frames it reports, those that wait together."""
     log = deque(maxlen=LOG_TAIL_LINES)
     devices: list[Device] = []
+    waiting: list[Rendered] = []
     with subprocess.Popen(
         command,
         stdin=subprocess.DEVNULL,
@@ -218,22 +280,29 @@ def run_blender(
         encoding="utf-8",
         errors="replace",
     ) as blender:
-        output = blender.stdout
-        if on_clock is not None:
-            output = lines_and_ticks(blender.stdout, every)
+        output = lines_and_ticks(blender.stdout, every if on_clock else None, clock)
         try:
-            for line in output:
-                if isinstance(line, Tick):
+            for came in output:
+                if isinstance(came, Tick):
                     on_clock()
                     continue
+                if isinstance(came, NothingWaits):
+                    if waiting:
+                        on_frames(waiting)
+                        waiting = []
+                    continue
+                at, line = came
                 _, marker, report = line.partition(FRAME_MARKER)
                 if marker:
                     rendered = json.loads(report)
-                    on_frame(
-                        rendered["frame"],
-                        Path(rendered["path"]),
-                        rendered["scene_device"],
-                        devices,
+                    waiting.append(
+                        Rendered(
+                            rendered["frame"],
+                            Path(rendered["path"]),
+                            rendered["scene_device"],
+                            devices,
+                            at,
+                        )
                     )
                     devices = []
                 else:
@@ -256,9 +325,7 @@ def reported_device(line: str) -> Device | None:
     return path_tracing_device(line)
 
 
-def store_frame(
-    storage: Storage, job_id: str, frame: int, image: Path, incoming: str
-) -> None:
+def whole_image(frame: int, image: Path) -> bytes:
     if not image.is_file():
         raise RenderError(f"Blender wrote no image for frame {frame}")
     data = image.read_bytes()
@@ -268,6 +335,4 @@ def store_frame(
         raise RenderError(
             f"The image Blender wrote for frame {frame} {error}"
         ) from error
-    temporary = incoming + frame_name(frame)
-    storage.put(temporary, data)
-    storage.rename(temporary, frame_key(job_id, frame))
+    return data
