@@ -3,6 +3,7 @@ import re
 from collections.abc import Collection, Sequence
 
 from blendercloud.backends.cost_limit import (
+    LEFT_ALONE_SECONDS,
     RAISE_THE_LIMIT,
     about,
     dollars,
@@ -120,6 +121,7 @@ def estimate_from(
     containers: int = 0,
     later_start: float = 0.0,
     write: float = 0.0,
+    seconds_outside: float = LEFT_ALONE_SECONDS,
 ) -> Estimate:
     per_frame = seconds_a_frame(stored_after)
     chunks = len(spec.chunks())
@@ -129,7 +131,9 @@ def estimate_from(
         frames_left * per_frame + (chunks - at_once) * later_start + chunks * write
     )
     left = rendering / at_once + video_seconds(len(spec.frames))
-    to_start = outside_chunks(max(0, at_once - containers), worker_second)
+    to_start = outside_chunks(
+        max(0, at_once - containers), worker_second, seconds_outside
+    )
     cost = spent + to_start + rendering * worker_second + left * job_second
     return Estimate(
         seconds=round(elapsed + left),

@@ -48,7 +48,12 @@ from blendercloud.backends.chunk_start import (
     mark_started,
     started_chunks,
 )
-from blendercloud.backends.cost_limit import about, outside_chunks
+from blendercloud.backends.cost_limit import (
+    LEFT_ALONE_SECONDS,
+    STOPPED_SECONDS,
+    about,
+    outside_chunks,
+)
 from blendercloud.backends.job_estimate import (
     first_frame_times,
     keep_frame_times,
@@ -1377,7 +1382,7 @@ def test_chunks_that_end_before_the_job_process_sees_their_start_are_counted_as_
     storage: CountsListings, no_pause: None
 ) -> None:
     spec = replace(
-        WIDE_SPEC, frame_end=400, chunk_size=1, max_workers=1, max_cost=0.026
+        WIDE_SPEC, frame_end=400, chunk_size=1, max_workers=1, max_cost=0.0224
     )
     clock = SetClock()
     a_second_each = TakesTime(rounds=1, clock=clock, seconds_a_round=1)
@@ -1391,7 +1396,7 @@ def test_chunks_that_end_before_the_job_process_sees_their_start_are_counted_as_
         }
 
     with pytest.raises(
-        JobFailedError, match=re.escape("reached its cost limit of $0.026")
+        JobFailedError, match=re.escape("reached its cost limit of $0.0224")
     ):
         render_on_workers(
             storage,
@@ -1406,7 +1411,7 @@ def test_chunks_that_end_before_the_job_process_sees_their_start_are_counted_as_
         )
 
     assert chunk_start.LOOK_SECONDS > 1
-    for_the_chunks = 0.026 - outside_chunks(1, worker_second(None))
+    for_the_chunks = 0.0224 - outside_chunks(1, worker_second(None))
     assert for_the_chunks == pytest.approx(0.014, abs=0.0001)
     assert (
         400 * JOB_SECOND
@@ -1432,7 +1437,7 @@ def test_start_and_stay_are_counted_once_for_each_container_a_chunk_started_in(
     ends: str,
 ) -> None:
     monkeypatch.setattr(chunk_start, "LOOK_SECONDS", 0)
-    spec = replace(WIDE_SPEC, frame_end=6, chunk_size=1, max_workers=2, max_cost=0.03)
+    spec = replace(WIDE_SPEC, frame_end=6, chunk_size=1, max_workers=2, max_cost=0.02)
     worker = SlowWorker(rounds=3)
     six_chunks = spec.chunks()
 
@@ -1449,12 +1454,12 @@ def test_start_and_stay_are_counted_once_for_each_container_a_chunk_started_in(
             container=container,
         )
 
-    assert outside_chunks(2, worker_second(None)) < 0.03
-    assert outside_chunks(3, worker_second(None)) > 0.03
+    assert outside_chunks(2, worker_second(None)) < 0.02
+    assert outside_chunks(3, worker_second(None)) > 0.02
     if ends == "rendered":
         assert render() == [[]] * 6
     else:
-        with pytest.raises(JobFailedError, match=r"reached its cost limit of \$0\.03"):
+        with pytest.raises(JobFailedError, match=r"reached its cost limit of \$0\.02"):
             render()
         assert len(worker.calls) < 6
 
@@ -1463,15 +1468,15 @@ def test_job_whose_limit_the_start_and_stay_of_its_workers_use_up_starts_no_work
     storage: CountsListings, spec: JobSpec, no_pause: None
 ) -> None:
     worker = SlowWorker(rounds=3)
-    job_id = open_job(storage, replace(spec, max_workers=2, max_cost=0.024))
+    job_id = open_job(storage, replace(spec, max_workers=2, max_cost=0.016))
 
     run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
 
     status = job_status(storage, job_id)
     assert status.state is JobState.FAILED
     assert status.last_error.startswith(
-        "The cost limit of $0.024 is not above what is held of it for the start "
-        "and the stay of the job's 2 workers, $0.0241, so no worker was started."
+        "The cost limit of $0.016 is not above what is held of it for the start "
+        "and the stay of the job's 2 workers, $0.0168, so no worker was started."
     )
     assert worker.calls == []
     assert status.estimated_cost is None
@@ -2583,6 +2588,60 @@ def test_job_process_stops_the_worker_containers_of_a_job_that_fails(
 
     assert worker.stopped == worker.calls
     assert stopped == ["ta-1", "ta-2"]
+
+
+@pytest.mark.parametrize(
+    ("list_of_modal", "ends"),
+    [
+        ("given", "rendered"),
+        ("refused", "reached its limit"),
+        ("not asked for", "started no worker"),
+    ],
+)
+def test_job_holds_15_seconds_for_a_container_it_can_stop_and_30_for_one_it_cannot(
+    storage: CountsListings,
+    no_pause: None,
+    looks_at_once: None,
+    list_of_modal: str,
+    ends: str,
+) -> None:
+    two_chunks = replace(WIDE_SPEC, frame_end=2, chunk_size=1, max_cost=0.012)
+    chunks = two_chunks.chunks()
+    worker = WorkerInContainers(rounds=3, containers=["ta-1", "ta-2"])
+
+    def refused(function_id: str, calls: int) -> dict[str, set[str]]:
+        raise RuntimeError("Received :status = '401'")
+
+    lists = {"given": worker.listed, "refused": refused, "not asked for": None}
+
+    def render() -> list[object]:
+        return render_on_workers(
+            storage,
+            "job-a",
+            None,
+            two_chunks,
+            chunks,
+            tasks={"5.2.5": worker},
+            clock=SetClock(),
+            started=lambda: dict.fromkeys(chunks, 0.0),
+            container=lambda chunk: f"worker {chunk.start}",
+            containers_listed=lists[list_of_modal],
+            stop_worker=lambda container: None,
+        )
+
+    stopped = outside_chunks(2, worker_second(None), STOPPED_SECONDS)
+    left_alone = outside_chunks(2, worker_second(None), LEFT_ALONE_SECONDS)
+    assert stopped < 0.012 < left_alone
+    if ends == "rendered":
+        assert render() == [[], []]
+    elif ends == "reached its limit":
+        with pytest.raises(JobFailedError, match=r"reached its cost limit of \$0\.012"):
+            render()
+        assert len(worker.calls) == 2
+    else:
+        with pytest.raises(JobFailedError, match="so no worker was started"):
+            render()
+        assert worker.calls == []
 
 
 def test_job_process_that_is_given_no_list_of_modal_stops_no_container(
