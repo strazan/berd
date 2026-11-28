@@ -1,8 +1,11 @@
+import contextlib
 import threading
+import time
 from collections.abc import Callable
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as NotDoneYet
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +28,7 @@ from blendercloud.workstation import (
     default_name,
     in_the_background,
     one_line,
+    waits_for_a_machine,
 )
 from blendercloud.workstation_blender import (
     let_go_of_the_workstation,
@@ -44,6 +48,7 @@ class UnderWay:
     lock: threading.Lock = field(default_factory=threading.Lock)
     starts: dict[str, Future[dict[str, Any]]] = field(default_factory=dict)
     with_a_gpu: set[str] = field(default_factory=set)
+    without_a_machine: dict[str, tuple[float, float]] = field(default_factory=dict)
 
 
 UNDER_WAY = UnderWay()
@@ -70,15 +75,39 @@ def way_to_stop(name: str) -> str:
     return f"the tool {STOP_TOOL}, or `bcloud down --name {name}` in a shell"
 
 
+def note_the_wait(name: str, seconds: float | None) -> None:
+    with UNDER_WAY.lock:
+        if seconds is None:
+            UNDER_WAY.without_a_machine.pop(name, None)
+        else:
+            UNDER_WAY.without_a_machine[name] = (seconds, time.monotonic())
+
+
+def seconds_without_a_machine(name: str) -> int | None:
+    with UNDER_WAY.lock:
+        noted = UNDER_WAY.without_a_machine.get(name)
+    if noted is None:
+        return None
+    seconds, at = noted
+    return int(seconds + time.monotonic() - at)
+
+
 def still_starting(name: str, call_again: str, gpu: bool = False) -> dict[str, Any]:
+    waited = seconds_without_a_machine(name)
+    under_way = (
+        "the start is still under way."
+        if waited is None
+        else waits_for_a_machine(name, GPU if gpu else None)
+    )
     return {
         "workstation": name,
         "state": STARTING,
         "gpu": GPU if gpu else None,
         "dollars_per_hour": dollars_an_hour(gpu),
         "dollars_per_hour_every_core_busy": dollars_an_hour_every_core_busy(gpu),
+        "waiting_for_a_machine": None if waited is None else {"seconds": waited},
         "stop": way_to_stop(name),
-        "next": f"Call {call_again} again: the start is still under way.",
+        "next": f"Call {call_again} again: {under_way}",
     }
 
 
@@ -95,6 +124,7 @@ def outcome_of(
                 if UNDER_WAY.starts.get(name) is start:
                     del UNDER_WAY.starts[name]
                     UNDER_WAY.with_a_gpu.discard(name)
+                    UNDER_WAY.without_a_machine.pop(name, None)
 
 
 def said_to_a_tool[**P, T](work: Callable[P, T]) -> Callable[P, T]:
@@ -120,7 +150,9 @@ def start(
     with UNDER_WAY.lock:
         if name not in UNDER_WAY.starts:
             UNDER_WAY.starts[name] = in_the_background(
-                lambda: workstation.started(name, scene, project, open_scene, gpu)
+                lambda: workstation.started(
+                    name, scene, project, open_scene, gpu, partial(note_the_wait, name)
+                )
             )
             if gpu:
                 UNDER_WAY.with_a_gpu.add(name)
@@ -142,7 +174,8 @@ def stop(wait: float = WAIT_SECONDS) -> dict[str, Any]:
     with UNDER_WAY.lock:
         under_way = UNDER_WAY.starts.get(name)
         starts_with_a_gpu = name in UNDER_WAY.with_a_gpu
-    if under_way is not None:
+    waits_for_its_machine = seconds_without_a_machine(name) is not None
+    if under_way is not None and not waits_for_its_machine:
         try:
             still_under_way = outcome_of(name, under_way, wait) is None
         except Exception:
@@ -150,6 +183,9 @@ def stop(wait: float = WAIT_SECONDS) -> dict[str, Any]:
         if still_under_way:
             return still_starting(name, STOP_TOOL, starts_with_a_gpu)
     stopped = workstation.down(name)
+    if under_way is not None and waits_for_its_machine:
+        with contextlib.suppress(Exception):
+            outcome_of(name, under_way, wait)
     let_go_of_the_workstation()
     return stopped
 

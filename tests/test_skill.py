@@ -14,7 +14,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import TextContent
 from PIL import Image
 
-from blendercloud import cli, mcp_server, operations, workstation
+from blendercloud import cli, mcp_server, operations, workstation, workstation_tools
 from blendercloud.backends.job_estimate import above_the_limit
 from blendercloud.backends.local import (
     BLENDER_VARIABLE,
@@ -47,6 +47,8 @@ from blendercloud.workstation import WorkstationError
 
 AGENT_DIR = Path(__file__).resolve().parent.parent / "src" / "blendercloud" / "agent"
 SKILL = AGENT_DIR / "render-flow" / "SKILL.md"
+WAITING_FOR_A_MACHINE = "waiting_for_a_machine"
+NEVER_STARTED = "| The workstation never started |"
 SKILLS = sorted(AGENT_DIR.glob("*/SKILL.md"))
 README = AGENT_DIR.parent.parent.parent / "README.md"
 CODE_OF_THE_SHORT_JOB = " " * 11
@@ -420,6 +422,22 @@ def test_skill_knows_a_job_that_was_stopped_at_its_estimate_by_what_it_says() ->
         assert words in told
 
 
+def test_skill_knows_a_workstation_that_waits_for_a_machine_by_what_the_tool_says() -> (
+    None
+):
+    body = skill()[1]
+    starting = workstation_tools.still_starting("bert", workstation_tools.START_TOOL)
+    never_started = str(workstation.never_started("bert", workstation.GPU))
+    [told] = [line for line in body.splitlines() if line.startswith(NEVER_STARTED)]
+
+    assert WAITING_FOR_A_MACHINE in starting
+    assert f"`{WAITING_FOR_A_MACHINE}` is not null" in body
+    for words in ("never started", f"{workstation.MACHINE_MINUTES:g} minutes"):
+        assert words in never_started
+        assert words in told
+    assert f"After {workstation.MACHINE_MINUTES:g} minutes without a machine" in body
+
+
 def test_readme_gives_the_short_job_as_the_skill_does() -> None:
     body, readme = skill()[1], README.read_text()
     said, read = " ".join(body.split()), " ".join(readme.split())
@@ -472,6 +490,7 @@ def test_skill_names_nothing_that_bcloud_does_not_have(
         *MODAL_TOKEN_VARIABLES,
         *(state.value for state in JobState),
         *(of_a_wait.name for of_a_wait in fields(WaitingForAWorker)),
+        *workstation_tools.still_starting("bert", workstation_tools.START_TOOL),
     }
     for tool in asyncio.run(mcp_server.server.list_tools()):
         known |= {tool.name, *tool.inputSchema["properties"]}
