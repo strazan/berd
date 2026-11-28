@@ -75,6 +75,7 @@ from blendercloud.backends.job_process import (
 from blendercloud.backends.modal_app import (
     APP_NAME,
     ATTEMPTS,
+    CALLS_NOT_MARKED,
     CHUNK_CPU_LIMIT,
     CHUNK_TASKS,
     ENGINE_NOT_READ,
@@ -2074,6 +2075,40 @@ def test_job_process_tells_each_chunk_it_called_once_and_those_of_a_round_togeth
         third,
         fourth,
     ]
+
+
+def test_job_goes_on_when_the_chunks_it_called_cannot_be_marked_and_says_so(
+    storage: CountsListings,
+    no_pause: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    spec = replace(WIDE_SPEC, frame_end=32, chunk_size=8, max_workers=2)
+    asked: list[list[Chunk]] = []
+
+    def storage_is_down(chunks: list[Chunk]) -> None:
+        asked.append(chunks)
+        raise OSError("The connection was lost")
+
+    results = render_on_workers(
+        storage,
+        "job-a",
+        None,
+        spec,
+        spec.chunks(),
+        tasks={"5.2.5": SlowWorker(rounds=3)},
+        called=storage_is_down,
+    )
+
+    assert len(results) == 4
+    assert not any(isinstance(result, Exception) for result in results)
+    assert [chunk for round_of in asked for chunk in round_of] == spec.chunks()
+    told = lines_of(capsys.readouterr().out, "job-a")
+    assert told.count(f"{CALLS_NOT_MARKED} OSError('The connection was lost')") == len(
+        asked
+    )
+    assert CALLS_NOT_MARKED == (
+        "the chunks that were handed out were not marked for the status of the job:"
+    )
 
 
 def test_job_process_marks_the_chunks_it_called_in_storage_without_bytes(
@@ -4104,6 +4139,7 @@ def test_job_whose_cut_off_worker_on_modal_cannot_start_fails_at_the_start_limit
             tasks={one_chunk.blender_version: never_starts},
             started=partial(started_chunks, storage, job_id),
             start_minutes=HALF_A_MINUTE,
+            called=partial(mark_called, storage, job_id),
         )
 
     assert str(failed.value).startswith(
@@ -4112,6 +4148,9 @@ def test_job_whose_cut_off_worker_on_modal_cannot_start_fails_at_the_start_limit
     )
     assert 30 <= time.monotonic() - began < 60
     assert started_chunks(storage, job_id) == {}
+    waiting = job_status(storage, job_id).waiting_for_a_worker
+    assert waiting.chunks == 1
+    assert 30 <= waiting.seconds < 90
 
 
 @pytest.mark.modal
