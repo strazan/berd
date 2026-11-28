@@ -4,6 +4,7 @@ from pathlib import Path
 
 import _cycles
 import bpy
+from gpu import platform
 
 MACHINE = json.loads(os.environ["BLENDERCLOUD_TEST_MACHINE"])
 EVERY_BACKEND = (True, True, True, True, True, True)
@@ -51,7 +52,15 @@ def tell_what_cycles_is_given(scene: bpy.types.Scene, *_: object) -> None:
         seen.write(json.dumps(given) + "\n")
 
 
+def draw_as_the_test_says(kind: str, backend: str, renderer: str) -> None:
+    platform.device_type_get = lambda: kind
+    platform.backend_type_get = lambda: backend
+    platform.renderer_get = lambda: renderer
+
+
 def register() -> None:
+    if "draws_with" in MACHINE:
+        draw_as_the_test_says(*MACHINE["draws_with"])
     _cycles.available_devices = available_devices
     _cycles.get_device_types = lambda: EVERY_BACKEND
     bpy.app.handlers.load_post.append(start_from_the_preferences_of_the_test)

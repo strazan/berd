@@ -325,7 +325,7 @@ Both are worked out from the times storage keeps for the objects of the job, so 
 
 `estimated_seconds` and `estimated_cost` are what a job on Modal works out for the whole job from the first three frames of one of its chunks: see [test render and estimate](DEVELOPMENT.md#test-render-and-estimate). They are `null` until then, and for a job on this machine.
 
-`bcloud status` also tells which devices Cycles rendered on, in `rendered_on`. It has one entry for each range of frames that rendered on the same devices, so a job that rendered on one machine has one entry:
+`bcloud status` also tells which devices rendered the frames, in `rendered_on`. It has one entry for each range of frames that rendered on the same devices, so a job that rendered on one machine has one entry:
 
 ```json
 "rendered_on": [
@@ -339,10 +339,25 @@ Both are worked out from the times storage keeps for the objects of the job, so 
 ]
 ```
 
-- `scene_device` is what the render settings of the scene are set to: `CPU` or `GPU`, which Blender shows as GPU Compute.
-- `devices` are the devices Cycles says it path traced on. They are read from the report Cycles logs after a frame, not from a setting. `type` is `CPU`, `METAL`, `OPTIX`, `CUDA`, `HIP`, `HIPRT` or `ONEAPI`, and `name` is the name Cycles gives the device.
-- `note` is a sentence when the frames rendered on another kind of device than the scene is set to. Otherwise it is `null`. There are two: the one above, when the scene is set to GPU compute and only the CPU rendered, and "The scene is set to the CPU, and the job was given a GPU, so it rendered on the GPU."
-- A range appears once the first frame of its chunk is rendered. Frames that render with another engine than Cycles have no entry.
+- `scene_device` is what the render settings of the scene are set to: `CPU` or `GPU`, which Blender shows as GPU Compute. Only a scene that renders with Cycles has that setting, so for EEVEE and Workbench it is `null`.
+- `devices` of a Cycles scene are the devices Cycles says it path traced on. They are read from the report Cycles logs after a frame, not from a setting. `type` is `CPU`, `METAL`, `OPTIX`, `CUDA`, `HIP`, `HIPRT` or `ONEAPI`, and `name` is the name Cycles gives the device.
+- `devices` of a scene that renders with EEVEE or Workbench is what Blender drew the frames with, which Blender is asked after it drew one. With a GPU, `type` is the way Blender draws, `OPENGL`, `VULKAN` or `METAL`, and `name` is the card as its driver names it. Where Blender draws in software, `type` is `CPU` and `name` is that software. On Linux without a GPU, as on a CPU worker on Modal, it is Mesa's llvmpipe:
+
+  ```json
+  "rendered_on": [
+    {
+      "frame_start": 1,
+      "frame_end": 8,
+      "scene_device": null,
+      "devices": [{"type": "CPU", "name": "llvmpipe (LLVM 20.1.2, 256 bits)"}],
+      "note": null
+    }
+  ]
+  ```
+
+  On a GPU worker on Modal the device is `{"type": "OPENGL", "name": "NVIDIA RTX PRO 6000 Blackwell Server Edition/PCIe/SSE2"}`. Those are the two values Blender gave there when EEVEE was measured on 27 November 2026; a job with them in its status has not run yet.
+- `note` is a sentence when the frames rendered on another kind of device than the scene is set to. Otherwise it is `null`. There are two: the one above, when the scene is set to GPU compute and only the CPU rendered, and "The scene is set to the CPU, and the job was given a GPU, so it rendered on the GPU." Both are about Cycles.
+- A range appears once the first frame of its chunk is rendered. Frames that Cycles did not render and Blender did not draw, as with the engine of an add-on, have no entry.
 
 The same operations are plain functions in `blendercloud.operations`: `snapshot`, `submit`, `status`, `cancel`, `fetch_preview` and `fetch_video`. `bcloud` only parses the command line, calls them and prints what they return.
 
@@ -371,7 +386,7 @@ $ bcloud submit 81576b65a29b --gpu
 - **Not for Workbench.** It is not measured on a GPU worker, so the submit refuses it a GPU: `bcloud submit: The snapshot renders with Workbench, and a job is given a GPU on Modal for Cycles and EEVEE only: those two were measured there on a GPU, and no other engine was run on one yet. Submit the snapshot without a GPU, and it renders on CPU workers.` `engine` in the answer of `bcloud snapshot` says which engine a scene renders with.
 - **Not for a job on this machine.** There the submit refuses it: `bcloud submit: A job is given a GPU where it renders on Modal, and this job would render on this machine, because its storage is a folder. Submit it without a GPU: on this machine a scene that is set to GPU compute renders on the GPU of the machine by itself. Or name a Modal Volume as the storage.` Nothing is written or started by either refusal.
 - **The scene need not be set to GPU compute.** A job with a GPU renders a Cycles scene with OptiX on the GPU whatever the scene says, and denoises there. EEVEE has no such setting: it draws on the GPU of the worker. A scene that was set to the CPU gets a `note` in `rendered_on` that says so.
-- **The status says it.** `gpu` in the answer of the submit and in `bcloud status` is the GPU the workers of the job have, `"RTX-PRO-6000"`, and `null` for a job without one and for a job on this machine. `rendered_on` then names the device Cycles used for each range of frames, `OPTIX` with the name of the card. It has entries for Cycles frames only: for a scene that renders with EEVEE it is empty, and `gpu` alone says what the workers had.
+- **The status says it.** `gpu` in the answer of the submit and in `bcloud status` is the GPU the workers of the job have, `"RTX-PRO-6000"`, and `null` for a job without one and for a job on this machine. `rendered_on` then names the device of each range of frames: `OPTIX` with the name of the card for Cycles, and `OPENGL` with the name of the card for EEVEE. `gpu` is what the workers had, and `rendered_on` is what rendered: EEVEE frames that say `CPU` there were drawn in software, also in a job with a GPU.
 - **What it costs.** The cost limit of the job and its `estimated_cost` count a GPU worker at $0.0011 a second, the most Modal bills for one, against $0.0003 for a worker without a GPU. So a job with a GPU reaches its limit about four times sooner in seconds, and far later in frames, by the frame times above. A job that is stopped at its estimate says in `last_error` that its frames rendered on workers with the GPU.
 
 ### Where a job renders

@@ -32,6 +32,7 @@ from blendercloud.worker.png import PngError, png_size
 
 RENDER_SCRIPT = Path(blender_scripts.__file__).with_name("render_frames.py")
 FRAME_MARKER = "blendercloud-frame "
+DEVICE_MARKER = "blendercloud-device "
 LOG_TAIL_LINES = 20
 CLOCK_SECONDS = 5.0
 
@@ -237,7 +238,7 @@ def run_blender(
                     devices = []
                 else:
                     log.append(line)
-                    if device := path_tracing_device(line):
+                    if device := reported_device(line):
                         devices.append(device)
         except BaseException:
             blender.kill()
@@ -246,6 +247,13 @@ def run_blender(
         raise RenderError(
             f"Blender exited with status {blender.returncode}:\n" + "".join(log).strip()
         )
+
+
+def reported_device(line: str) -> Device | None:
+    _, marker, report = line.partition(DEVICE_MARKER)
+    if marker:
+        return Device(**json.loads(report))
+    return path_tracing_device(line)
 
 
 def store_frame(
