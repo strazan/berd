@@ -131,6 +131,7 @@ STARTED = {
     "storage": "modal://scenes",
     "gpu": None,
     "dollars_per_hour": 0.38,
+    "dollars_per_hour_every_core_busy": 2.65,
     "drawn_by": {"type": "CPU", "name": "llvmpipe (LLVM 19.1.7, 256 bits)"},
     "renders_on": [{"type": "CPU", "name": "AMD EPYC 9R14"}],
     "note": None,

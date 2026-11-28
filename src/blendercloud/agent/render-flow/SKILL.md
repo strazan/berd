@@ -23,7 +23,7 @@ The tools are on the MCP server `blendercloud`. Each one is also a `bcloud` comm
 | Look at a frame | `fetch_preview_frame` | `job_id`, `frame` (optional), `size` (optional) | `bcloud preview <job id>` | `frame`, `width`, `height` and the image |
 | Fetch the video | `fetch_video` | `job_id`, `expires_in_minutes` (optional) | `bcloud video <job id>` | `link`, `size`, `duration`, `expires_at` |
 | Cancel the job | `cancel_job` | `job_id` | `bcloud cancel <job id>` | `state`, `frames_done`, `frames_total`, `last_error` |
-| Start a workstation | `start_workstation` | `scene` (optional), `project` (optional), `gpu` (optional) | `bcloud up` | `workstation`, `state`, `dollars_per_hour`, `gpu`, `drawn_by`, `renders_on`, `note`, `stop`, `watch` |
+| Start a workstation | `start_workstation` | `scene` (optional), `project` (optional), `gpu` (optional) | `bcloud up` | `workstation`, `state`, `dollars_per_hour`, `dollars_per_hour_every_core_busy`, `gpu`, `drawn_by`, `renders_on`, `note`, `stop`, `watch` |
 | Stop the workstation | `stop_workstation` | none | `bcloud down` | `workstation`, `state` |
 
 The last column names the fields the steps below use. A result holds more.
@@ -41,9 +41,9 @@ The last column names the fields the steps below use. A result holds more.
 `look`, `run_python` and `save_snapshot` need a Blender that is open. On a machine with no display, such as a cloud machine you work on by yourself, nobody can open one. `start_workstation` starts a workstation instead: a Blender with a window that runs on Modal. From then on those three tools use it, and the steps below are the same.
 
 - **When to start one.** Only when the work needs to see or change a scene, a tool says that no Blender is listening, and the machine is one where nobody can open Blender. On a machine where the user can open Blender, ask the user to do that. Nothing starts a workstation but this tool and its command.
-- **It costs money while it runs.** `dollars_per_hour` in the answer says how much, and `stop` how to end it. Tell the user that you started a workstation and what it costs an hour. Stop it as soon as your work in Blender is done.
-- **A GPU only when the user asked for one.** Set `gpu` to true only when the user asked for a GPU, or for a fast or live preview of the scene. Never set it by yourself, and not to make your own looks quicker: a workstation with a GPU costs about nine times as much an hour.
-  - **Tell the user the price first.** `dollars_per_hour` of the answer is the price with the GPU. Say it before the work goes on.
+- **It costs money while it runs.** `dollars_per_hour` in the answer is what an hour costs while it rests. `dollars_per_hour_every_core_busy` is what an hour costs while Blender keeps every core busy, as a render on the CPU does. An hour of work costs something between the two. `stop` says how to end it. Tell the user that you started a workstation and both figures. Stop it as soon as your work in Blender is done.
+- **A GPU only when the user asked for one.** Set `gpu` to true only when the user asked for a GPU, or for a fast or live preview of the scene. Never set it by yourself, and not to make your own looks quicker: at rest a workstation with a GPU costs about eight times as much an hour.
+  - **Tell the user the price first.** The two figures of the answer are then the prices with the GPU. Say both before the work goes on.
   - **What it gives.** Blender draws its window with the card, so a `look` of the viewport and the window behind `watch` show an EEVEE scene drawn by the card, and Cycles renders with OptiX. Without `gpu`, both are done by the CPU.
   - **Check that the card works.** `gpu` in the answer names the GPU, `drawn_by` what draws the window and `renders_on` what Cycles renders on. When `note` is not null, the workstation pays for a card that does not do that work: pass the note on to the user and stop the workstation.
   - **A workstation that runs is not given a GPU.** The call then fails and says so. Save a snapshot, call `stop_workstation`, and start again with `gpu`: what was open is gone, so open the scene file again.

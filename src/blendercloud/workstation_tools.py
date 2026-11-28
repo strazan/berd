@@ -10,7 +10,10 @@ import modal
 from modal.exception import AuthError
 
 from blendercloud import workstation
-from blendercloud.backends.modal_prices import sandbox_hour
+from blendercloud.backends.modal_prices import (
+    sandbox_hour,
+    sandbox_hour_every_core_busy,
+)
 from blendercloud.core.modal_sign_in import not_signed_in
 from blendercloud.operations import OperationError
 from blendercloud.workstation import (
@@ -66,6 +69,15 @@ def dollars_an_hour(gpu: bool = False) -> float:
     return round(sandbox_hour(CPU_CORES, MEMORY_MIB, GPU if gpu else None), 2)
 
 
+def dollars_an_hour_every_core_busy(gpu: bool = False) -> float:
+    busy = sandbox_hour_every_core_busy(CPU_CORES, MEMORY_MIB, GPU if gpu else None)
+    return round(busy, 2)
+
+
+def dollars_an_hour_from_rest_to_every_core_busy(gpu: bool = False) -> str:
+    return f"${dollars_an_hour(gpu):.2f} to ${dollars_an_hour_every_core_busy(gpu):.2f}"
+
+
 def way_to_stop(name: str) -> str:
     return f"the tool {STOP_TOOL}, or `bcloud down --name {name}` in a shell"
 
@@ -76,6 +88,7 @@ def still_starting(name: str, call_again: str, gpu: bool = False) -> dict[str, A
         "state": STARTING,
         "gpu": GPU if gpu else None,
         "dollars_per_hour": dollars_an_hour(gpu),
+        "dollars_per_hour_every_core_busy": dollars_an_hour_every_core_busy(gpu),
         "stop": way_to_stop(name),
         "next": f"Call {call_again} again: the start is still under way.",
     }
