@@ -22,6 +22,7 @@ from blendercloud.backends.chunk_start import (
     DEFAULT_START_MINUTES,
     StartWatch,
     container_of,
+    mark_called,
     mark_started,
     started_chunks,
 )
@@ -616,6 +617,7 @@ def render_on_workers(
     stop_worker: Callable[[str], object] = stop_container,
     beside: Callable[[Callable[[], object]], object] = at_once,
     kernels_of_use: Callable[[], bool] = lambda: True,
+    called: Callable[[Collection[Chunk]], object] = lambda chunks: None,
     second_try_seconds: float = SECOND_TRY_SECONDS,
 ) -> list[object]:
     if spec.blender_version not in tasks:
@@ -691,6 +693,9 @@ def render_on_workers(
         else None
     )
 
+    to_tell_as_called: list[Chunk] = []
+    told_as_called: set[Chunk] = set()
+
     def call_of(chunk: Chunk, in_regions: bool) -> tuple[str, ChunkCall]:
         on = task if in_regions else anywhere()
         say(job_id, of_chunk(chunk, CALL_STARTS))
@@ -704,6 +709,8 @@ def render_on_workers(
             gpu_backend=GPU_BACKEND if gpu else None,
         )
         say(job_id, of_chunk(chunk, f"{CALL_STARTED} {id_of(call)}"))
+        if chunk not in told_as_called:
+            to_tell_as_called.append(chunk)
         if starts:
             starts.went(chunk)
         return id_of(call), free.watched(id_of(call), call) if free else call
@@ -782,6 +789,10 @@ def render_on_workers(
             raise above_the_limit(estimates[-1], spec.max_cost, gpu)
 
     def each_round(running: int) -> None:
+        if to_tell_as_called:
+            called(to_tell_as_called)
+            told_as_called.update(to_tell_as_called)
+            to_tell_as_called.clear()
         if starts:
             starts.look()
             meter.add(starts.seconds_not_counted())
@@ -842,6 +853,7 @@ def run_job_on_workers(
         kernels_of_use=partial(
             renders_with_kernels, here, job_id, partial(say, job_id)
         ),
+        called=partial(mark_called, here, job_id),
         second_try_seconds=second_try_seconds,
     )
 

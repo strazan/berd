@@ -5,6 +5,7 @@ from typing import Protocol
 from blendercloud.core.job import (
     Estimate,
     JobSpec,
+    JobState,
     JobStatus,
     error_key,
     estimate_key,
@@ -13,6 +14,7 @@ from blendercloud.core.job import (
     rendered_on,
     spec_key,
     status_from_keys,
+    waiting_for_a_worker,
     with_times,
 )
 from blendercloud.core.storage import Storage
@@ -46,6 +48,9 @@ def job_status(storage: Storage, job_id: str, now: datetime | None = None) -> Jo
         status, rendered_on=rendered_on(job_id, keys, storage.get), gpu=spec.gpu
     )
     status = with_times(status, job_id, spec, written, now)
+    if status.state is JobState.RENDERING:
+        waiting = waiting_for_a_worker(job_id, written, now)
+        status = replace(status, waiting_for_a_worker=waiting)
     if estimate_key(job_id) not in keys:
         return status
     estimate = Estimate.from_json(storage.get(estimate_key(job_id)))
