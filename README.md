@@ -85,7 +85,7 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
 
    - **A scene that renders with Cycles or EEVEE gets a GPU.** `engine` in the answer of the snapshot says which engine renders the scene. For `CYCLES` and `BLENDER_EEVEE`, submit with `gpu`, `bcloud submit <snapshot id> --gpu`: the job then renders on workers with an RTX PRO 6000. Measured on Modal on 27 November 2026, a frame at 1920 by 1080:
      - **Cycles,** 256 samples: 2.7 seconds on a GPU worker, 124 seconds on a CPU worker of 8 cores. A job of 48 such frames on four GPU workers took 100 seconds from the submit to the link of the video and cost $0.21.
-     - **EEVEE,** the scene Blender starts with, 64 samples: 0.2 to 0.3 seconds on a GPU worker, 6.3 seconds on a CPU worker. That is the frames of one GPU worker: a whole EEVEE job on GPU workers is not measured yet, and neither is a scene with more in it.
+     - **EEVEE,** the scene Blender starts with, 64 samples: 0.2 to 0.3 seconds on a GPU worker, 6.3 seconds on a CPU worker. A job of 48 such frames on two GPU workers had them all stored 28 seconds after its first worker began. A scene with more in it is not measured. Such a job wants few workers: see [how many](#a-job-on-a-gpu).
      - **Workbench** is submitted without it and renders on CPU workers: it is not measured on a GPU, and the submit refuses it one.
 
      See [a job on a GPU](#a-job-on-a-gpu).
@@ -292,7 +292,7 @@ Every command prints one JSON object and exits 0. When it cannot do its work it 
 | `--force` | `snapshot` | off | Saves the snapshot although the pre-flight check found an error |
 | `--blender PATH` | `submit` | `BLENDERCLOUD_BLENDER`, then the Blender that [`bcloud blender install`](#installing-blender) installed, then `blender` on `PATH` | Blender that renders a job on this machine. Not used for a job on Modal |
 | `--ffmpeg PATH` | `submit` | `BLENDERCLOUD_FFMPEG`, then `ffmpeg` on `PATH` | ffmpeg that encodes the video of a job on this machine. Not used for a job on Modal |
-| `--max-workers N` | `submit` | `BLENDERCLOUD_MAX_WORKERS`, then 4 | Most workers that render a job on Modal at once, 10 at most. See [limits of a job](DEVELOPMENT.md#limits-of-a-job) |
+| `--max-workers N` | `submit` | `BLENDERCLOUD_MAX_WORKERS`, then 4 | Most workers that render a job on Modal at once, 10 at most. See [limits of a job](DEVELOPMENT.md#limits-of-a-job), and [how many an EEVEE job on a GPU wants](#a-job-on-a-gpu) |
 | `--max-cost DOLLARS` | `submit` | `BLENDERCLOUD_MAX_COST`, then 1 | Most a job on Modal may cost, in US dollars, before it is stopped. Each worker holds $0.005 of it for the time its container is billed outside its chunks, $0.014 with a GPU. See [limits of a job](DEVELOPMENT.md#limits-of-a-job) |
 | `--gpu` | `submit` | off | Renders a job on Modal on workers with a GPU, for a scene that renders with Cycles or EEVEE. See [a job on a GPU](#a-job-on-a-gpu) |
 | `--keep-days DAYS` | `submit` | `BLENDERCLOUD_KEEP_DAYS`, then 30 | Days after which Modal [removes the old jobs](DEVELOPMENT.md#expiry-of-old-jobs) of this storage |
@@ -383,7 +383,22 @@ $ bcloud submit 81576b65a29b --gpu
 - **When to use it: for a scene that renders with Cycles or EEVEE.** Measured on Modal on 27 November 2026, a frame at 1920 by 1080:
   - **Cycles,** 256 samples, denoised: 2.7 seconds on a GPU worker, 124 seconds on a CPU worker of 8 cores. A job of 48 such frames on four GPU workers took 100 seconds from the submit to the link of the video, and Modal billed $0.21 for it.
   - **EEVEE,** the scene Blender starts with, 64 samples: 0.20 to 0.31 seconds on a GPU worker, 6.3 seconds on a CPU worker. Blender draws there with the OpenGL of the card, not in software. The first frame of a new worker was there 8.8 seconds after Blender started.
-  - **Not measured for EEVEE:** a whole job on GPU workers, and a scene with more in it than the one Blender starts with. Storing a frame took up to 0.7 seconds in the Cycles job, more than such a frame takes to draw, so in an EEVEE job the storing may set the pace.
+  - **An EEVEE job,** measured on 28 November 2026: 48 such frames on two GPU workers were all stored 28 seconds after the first worker began. A worker stores the frames that came while it stored the last ones together, so the card sets the pace: a frame every 0.20 to 0.25 seconds.
+  - **Not measured for EEVEE:** a scene with more in it than the one Blender starts with.
+- **How many workers an EEVEE job on a GPU wants: few.** Each worker is a GPU container of its own, and the figures are of 28 November 2026, for the scene Blender starts with at 1920 by 1080, in chunks of 8 frames.
+  - **A worker that has rendered** has a chunk done in about 4 seconds: two frames a second.
+  - **A new worker** takes 14 to 16 seconds for its first chunk, about 11 seconds more than for a later one. Those seconds are billed at the GPU's price, about $0.01.
+  - **Modal does not always have a GPU container at once.** The chunks of one job waited 15 and 23 seconds for theirs, and those of another 164 seconds. While they wait, the status of the job reads `rendering` with no frame done.
+  - **So a further worker pays when it saves more seconds than the 11 or more it takes to start.** Worked out from these figures: the second worker from about 50 frames, the third from about 150, the fourth from about 300.
+
+    | Frames | 1 worker | 2 workers | 4 workers, the default |
+    | --- | --- | --- | --- |
+    | 48 | 35 s | 23 s; 28 s were measured | 17 s, for half as much GPU time again as with 2 |
+    | 250 | 136 s | 74 s | 42 s |
+
+    The seconds are from the first worker's start to the last frame, worked out as 11 seconds for the start and half a second a frame, shared among workers that all start at once. Only the 28 seconds were measured.
+  - **Set it** with `--max-workers`, as in `bcloud submit <snapshot id> --gpu --max-workers 1` for a short EEVEE job. `bcloud mcp` has no argument for it: `submit_render` takes what `BLENDERCLOUD_MAX_WORKERS` says where the server runs, and 4 without it.
+  - **A frame that takes longer makes a further worker pay sooner.** For Cycles a chunk takes 13 seconds or more on a GPU worker, and a new worker 2 to 11 seconds longer for its first, so the default of 4 fits there.
 - **Not for Workbench.** It is not measured on a GPU worker, so the submit refuses it a GPU: `bcloud submit: The snapshot renders with Workbench, and a job is given a GPU on Modal for Cycles and EEVEE only: those two were measured there on a GPU, and no other engine was run on one yet. Submit the snapshot without a GPU, and it renders on CPU workers.` `engine` in the answer of `bcloud snapshot` says which engine a scene renders with.
 - **Not for a job on this machine.** There the submit refuses it: `bcloud submit: A job is given a GPU where it renders on Modal, and this job would render on this machine, because its storage is a folder. Submit it without a GPU: on this machine a scene that is set to GPU compute renders on the GPU of the machine by itself. Or name a Modal Volume as the storage.` Nothing is written or started by either refusal.
 - **The scene need not be set to GPU compute.** A job with a GPU renders a Cycles scene with OptiX on the GPU whatever the scene says, and denoises there. EEVEE has no such setting: it draws on the GPU of the worker. A scene that was set to the CPU gets a `note` in `rendered_on` that says so.
