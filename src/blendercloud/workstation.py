@@ -106,16 +106,14 @@ class Machine:
 SANDBOX = Machine()
 
 
-def start_command(
+def session_lines(
     lifetime: timedelta,
     idle: timedelta,
-    machine: Machine = SANDBOX,
-    *,
-    volume: str | None = None,
-    cpu: float = CPU_CORES,
-    memory: int = MEMORY_MIB,
-) -> str:
-    display = f":{machine.display}"
+    machine: Machine,
+    volume: str | None,
+    cpu: float,
+    memory: int,
+) -> list[str]:
     passwords = shlex.quote(machine.passwords_file)
     ends_at = f"$(( $(date +%s) + {int(lifetime.total_seconds())} ))"
     session = (
@@ -123,8 +121,37 @@ def start_command(
         f'"volume": {json.dumps(volume)}, "cpu": {json.dumps(float(cpu))}, '
         f'"memory_mib": {int(memory)}}}\\n'
     )
+    return [
+        "set -eu",
+        "umask 077",
+        f"mkdir -p {shlex.quote(machine.session)}",
+        "password() { tr -dc A-Za-z0-9 < /dev/urandom "
+        f"| head -c {PASSWORD_LENGTH}; }}",
+        "control=$(password)",
+        "watch=$(password)",
+        f'printf \'%s\\n__BEGIN_VIEWONLY__\\n%s\\n\' "$control" "$watch" > {passwords}',
+        f'printf \'{session}\' "$control" "$watch" "{ends_at}" '
+        f"{int(idle.total_seconds())} > {shlex.quote(machine.session_file)}",
+    ]
+
+
+def screen_lines(machine: Machine) -> list[str]:
+    display = f":{machine.display}"
+    passwords = shlex.quote(machine.passwords_file)
+    return [
+        f"Xvfb {display} -screen 0 {SCREEN} -nolisten tcp &",
+        f"until [ -e /tmp/.X11-unix/X{machine.display} ]; do sleep 0.1; done",
+        f"x11vnc -display {display} -rfbport {VNC_PORT} -localhost -forever "
+        f"-shared -passwdfile {passwords} -quiet -bg",
+        f"websockify --web {VIEWER_FILES} {machine.viewer_port} "
+        f"localhost:{VNC_PORT} > /dev/null 2>&1 &",
+        f"export DISPLAY={display} {PORT_VARIABLE}={machine.blender_port}",
+    ]
+
+
+def blender_command(machine: Machine) -> str:
     scripts = f"{machine.package}/blender_scripts"
-    blender = shlex.join(
+    return shlex.join(
         [
             machine.blender,
             "--python",
@@ -135,27 +162,22 @@ def start_command(
             machine.window_marker,
         ]
     )
+
+
+def start_command(
+    lifetime: timedelta,
+    idle: timedelta,
+    machine: Machine = SANDBOX,
+    *,
+    volume: str | None = None,
+    cpu: float = CPU_CORES,
+    memory: int = MEMORY_MIB,
+) -> str:
     return "\n".join(
         [
-            "set -eu",
-            "umask 077",
-            f"mkdir -p {shlex.quote(machine.session)}",
-            "password() { tr -dc A-Za-z0-9 < /dev/urandom "
-            f"| head -c {PASSWORD_LENGTH}; }}",
-            "control=$(password)",
-            "watch=$(password)",
-            'printf \'%s\\n__BEGIN_VIEWONLY__\\n%s\\n\' "$control" "$watch" '
-            f"> {passwords}",
-            f'printf \'{session}\' "$control" "$watch" "{ends_at}" '
-            f"{int(idle.total_seconds())} > {shlex.quote(machine.session_file)}",
-            f"Xvfb {display} -screen 0 {SCREEN} -nolisten tcp &",
-            f"until [ -e /tmp/.X11-unix/X{machine.display} ]; do sleep 0.1; done",
-            f"x11vnc -display {display} -rfbport {VNC_PORT} -localhost -forever "
-            f"-shared -passwdfile {passwords} -quiet -bg",
-            f"websockify --web {VIEWER_FILES} {machine.viewer_port} "
-            f"localhost:{VNC_PORT} > /dev/null 2>&1 &",
-            f"export DISPLAY={display} {PORT_VARIABLE}={machine.blender_port}",
-            f"exec {blender}",
+            *session_lines(lifetime, idle, machine, volume, cpu, memory),
+            *screen_lines(machine),
+            f"exec {blender_command(machine)}",
         ]
     )
 
