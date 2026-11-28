@@ -23,6 +23,7 @@ SPEC = JobSpec(
     max_workers=2,
 )
 GPU = "RTX-PRO-6000"
+ROUNDS_AT_MOST = 20_000
 IN_REGIONS = "fu-in-regions"
 ANYWHERE = "fu-anywhere"
 
@@ -220,12 +221,14 @@ class CallOfAChunk:
 
     @property
     def taken(self) -> bool:
-        if self.on == ANYWHERE:
-            return True
         waited = self.worker.clock.now - self.went
+        if self.on == ANYWHERE:
+            return waited >= self.worker.taken_anywhere_after
         return waited >= self.worker.taken_in_regions_after(self.start)
 
     def get(self, timeout: float) -> object:
+        self.worker.asked += 1
+        assert self.worker.asked < ROUNDS_AT_MOST, "The job does not end"
         if self is self.worker.running()[0]:
             self.worker.clock.now += self.worker.seconds_a_round
         if not self.taken or self.rounds_left:
@@ -262,14 +265,17 @@ class WorkersInRegionsAndOut:
         rounds: int = 2,
         seconds_a_round: float = 1.0,
         listing: Exception | None = None,
+        taken_anywhere_after: float = 0.0,
     ) -> None:
         self.clock = clock
+        self.taken_anywhere_after = taken_anywhere_after
         self.taken_in_regions_after = taken_in_regions_after
         self.rounds = rounds
         self.seconds_a_round = seconds_a_round
         self.listing = listing
         self.calls: list[CallOfAChunk] = []
         self.done: list[CallOfAChunk] = []
+        self.asked = 0
         self.asked_for: list[dict] = []
         self.asked_of_modal: list[str] = []
 
@@ -359,11 +365,14 @@ def test_workers_of_a_job_without_a_gpu_are_asked_for_in_the_us_and_europe(
 def test_workers_of_a_job_with_a_gpu_are_asked_for_in_no_region_and_called_once(
     storage: LocalFolderStorage,
 ) -> None:
-    worker = WorkersInRegionsAndOut(Clock(), lambda start: NEVER, rounds=100)
+    worker = WorkersInRegionsAndOut(
+        Clock(), lambda start: NEVER, taken_anywhere_after=90.0
+    )
 
     results, _ = rendered(storage, worker, gpu=GPU)
 
     assert results == [[1, 2], [3, 4]]
+    assert worker.clock.now >= 90
     assert worker.asked_for == [{"gpu": GPU, "volumes": {}}]
     assert worker.went(ANYWHERE) == [1, 3]
     assert [call for call in worker.calls if call.cancelled] == []
@@ -400,6 +409,32 @@ def test_chunk_no_worker_took_in_its_regions_is_called_again_with_no_region(
         "frames 3 to 4: the job process starts the call of the chunk",
         "frames 3 to 4: the call of the chunk is started, fc-3",
     ]
+
+
+def test_free_container_is_stopped_while_a_chunk_of_the_second_try_still_renders(
+    storage: LocalFolderStorage,
+) -> None:
+    worker = WorkersInRegionsAndOut(
+        Clock(), lambda start: NEVER if start == 3 else 2.0, rounds=60
+    )
+    still_rendering: dict[str, int] = {}
+
+    def stop(container: str) -> None:
+        still_rendering[container] = len(worker.running())
+
+    render_on_workers(
+        storage,
+        "job-a",
+        None,
+        SPEC,
+        SPEC.chunks(),
+        tasks={"5.2.5": worker},
+        clock=worker.clock,
+        containers_listed=worker.listed,
+        stop_worker=stop,
+    )
+
+    assert still_rendering == {"ta-of-fc-1": 1, "ta-of-fc-3": 0}
 
 
 def test_chunk_a_worker_took_is_not_called_again_however_long_it_renders(
