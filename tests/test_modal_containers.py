@@ -1,3 +1,7 @@
+import threading
+import time
+from collections.abc import Callable
+
 import pytest
 from modal_proto import api_pb2
 
@@ -5,6 +9,7 @@ from blendercloud.backends import modal_containers
 from blendercloud.backends.chunk_calls import ChunkCall
 from blendercloud.backends.modal_containers import (
     LOOK_SECONDS,
+    Beside,
     WorkersOfAJob,
     calls_to_list,
     containers_of_calls,
@@ -324,3 +329,114 @@ def test_containers_of_calls_are_what_modal_lists_for_the_last_calls_of_the_func
             tail=api_pb2.FunctionCallFetchRequest.Tail(count=20),
         )
     ]
+
+
+class AsksLater:
+    def __init__(self) -> None:
+        self.asked: list[Callable[[], object]] = []
+
+    def __call__(self, work: Callable[[], object]) -> None:
+        self.asked.append(work)
+
+    def does_it(self) -> None:
+        while self.asked:
+            self.asked.pop(0)()
+
+
+def test_look_asks_nothing_of_modal_on_the_thread_that_renders() -> None:
+    job = Job(chunks=1)
+    job.workers.beside = later = AsksLater()
+    asked_of_modal = []
+    job.workers.listed_by_modal = lambda: (
+        asked_of_modal.append("the list") or {FIRST: {"ta-1"}}
+    )
+    job.goes_out(FIRST)
+    job.ends(FIRST)
+
+    job.look_later()
+    job.workers.stop_all()
+
+    assert asked_of_modal == [] and job.stopped == []
+    later.does_it()
+    assert asked_of_modal == ["the list", "the list"]
+    assert job.stopped == ["ta-1"]
+
+
+def test_look_is_not_asked_for_again_while_the_one_before_is_under_way() -> None:
+    job = Job(chunks=1)
+    job.workers.beside = later = AsksLater()
+    job.goes_out(FIRST, to="ta-1")
+
+    job.look_later()
+    job.look_later()
+    assert len(later.asked) == 1
+
+    later.does_it()
+    job.look_later()
+    assert len(later.asked) == 1
+
+
+def test_containers_with_no_chunk_left_are_stopped_at_the_same_time() -> None:
+    job = Job(chunks=3)
+    both_under_way = threading.Barrier(3, timeout=5)
+    stopped = []
+
+    def stop(container: str) -> None:
+        both_under_way.wait()
+        stopped.append(container)
+
+    job.workers.stop = stop
+    for call, container in ((FIRST, "ta-1"), (SECOND, "ta-2"), (THIRD, "ta-3")):
+        job.goes_out(call, to=container)
+
+    job.workers.stop_all()
+
+    assert sorted(stopped) == ["ta-1", "ta-2", "ta-3"]
+    assert job.told == [
+        f"the worker container {container} has no chunk left and is stopped"
+        for container in ("ta-1", "ta-2", "ta-3")
+    ]
+
+
+def test_work_beside_is_done_on_another_thread_one_piece_after_the_other() -> None:
+    beside = Beside()
+    done: list[tuple[str, bool]] = []
+    here = threading.current_thread()
+
+    def piece(name: str) -> None:
+        time.sleep(0.02 if name == "first" else 0)
+        done.append((name, threading.current_thread() is here))
+
+    beside(lambda: piece("first"))
+    beside(lambda: piece("second"))
+    beside.wait()
+
+    assert done == [("first", False), ("second", False)]
+
+
+def test_wait_for_work_beside_ends_after_its_seconds_although_the_work_goes_on() -> (
+    None
+):
+    beside = Beside()
+    let_go = threading.Event()
+    beside(let_go.wait)
+
+    began = time.monotonic()
+    beside.wait(0.05)
+
+    assert 0.05 <= time.monotonic() - began < 2
+    let_go.set()
+
+
+def test_work_beside_that_fails_does_not_stop_the_work_after_it() -> None:
+    beside = Beside()
+    done = []
+
+    def fails() -> None:
+        raise RuntimeError("Modal did not answer")
+
+    beside(fails)
+    beside(lambda: done.append("the next piece"))
+    beside.wait()
+
+    assert done == ["the next piece"]
