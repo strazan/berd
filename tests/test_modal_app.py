@@ -10,7 +10,7 @@ import tarfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from functools import partial
 from importlib.metadata import packages_distributions, version
@@ -741,6 +741,7 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
         on_clock: object,
         every: float,
         gpu_backend: object,
+        clock: object,
     ) -> None:
         given.append((storage, job_id, chunk))
 
@@ -1897,7 +1898,7 @@ def test_worker_that_is_asked_writes_when_it_stored_its_first_three_frames(
 ) -> None:
     def render(storage: Storage, job_id: str, chunk: Chunk, **settings: Any) -> list:
         for frame in chunk.frames:
-            settings["on_frame"](frame)
+            settings["on_frame"](frame, settings["clock"]())
         return list(chunk.frames)
 
     chunk = Chunk(1, frames)
@@ -1910,6 +1911,39 @@ def test_worker_that_is_asked_writes_when_it_stored_its_first_three_frames(
     assert len(stored_after) == written
     assert stored_after == sorted(stored_after)
     assert all(0 <= seconds < 1 for seconds in stored_after)
+
+
+class ClockOfTheTest:
+    def __init__(self, now: float) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_frame_times_a_worker_writes_are_when_blender_wrote_the_frames(
+    storage: CountsListings,
+) -> None:
+    clock = ClockOfTheTest(100.0)
+
+    def stores_three_frames_together(
+        storage: Storage, job_id: str, chunk: Chunk, **settings: Any
+    ) -> list[int]:
+        clock.now = 110.0
+        for frame, written_at in ((1, 104.0), (2, 104.5), (3, 105.0)):
+            settings["on_frame"](frame, written_at)
+        return [1, 2, 3]
+
+    rendered_chunk(
+        storage,
+        "job-a",
+        Chunk(1, 3),
+        stores_three_frames_together,
+        frame_times=True,
+        clock=clock,
+    )
+
+    assert first_frame_times(storage, "job-a") == [4.0, 4.5, 5.0]
 
 
 def test_job_for_a_blender_version_without_a_worker_fails_and_names_the_versions(
@@ -2048,12 +2082,13 @@ def test_worker_writes_a_line_to_the_log_at_each_step_of_a_chunk(
         on_clock: Any,
         every: float,
         gpu_backend: Any,
+        clock: Any,
     ) -> list[int]:
         rendered_with.append(storage)
         tell("the job is read from storage")
-        on_frame(9)
+        on_frame(9, clock())
         tell("the first frame is stored")
-        on_frame(10)
+        on_frame(10, clock())
         return [9, 10]
 
     assert rendered_chunk(storage, "job-a", Chunk(9, 10), render) == [9, 10]
@@ -2087,11 +2122,12 @@ class EndsWhenAFrameIsStored(CountsListings):
         self.frame = frame
         self.end = end
 
-    def rename(self, source: str, destination: str) -> None:
-        super().rename(source, destination)
-        job_id = destination.split("/")[1]
-        if destination == frame_key(job_id, self.frame):
-            self.end(self, job_id)
+    def put_all(self, objects: Mapping[str, bytes]) -> None:
+        super().put_all(objects)
+        for key in objects:
+            job_id = key.split("/")[1]
+            if key == frame_key(job_id, self.frame):
+                self.end(self, job_id)
 
 
 @pytest.mark.parametrize(
@@ -2213,7 +2249,7 @@ def test_worker_has_the_render_look_for_the_end_of_its_job_every_five_seconds(
         storage: Storage, job_id: str, chunk: Chunk, **settings: Any
     ) -> list[int]:
         handed.append(settings["every"])
-        settings["on_frame"](1)
+        settings["on_frame"](1, settings["clock"]())
         settings["on_clock"]()
         settings["on_clock"]()
         assert claim(storage, job_id, ending)
