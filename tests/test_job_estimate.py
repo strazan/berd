@@ -13,6 +13,7 @@ from blendercloud.backends.job_estimate import (
     estimate_from,
     first_frame_times,
     keep_frame_times,
+    longest_write,
     seconds_a_frame,
     start_of_a_chunk,
     start_of_a_later_chunk,
@@ -186,6 +187,69 @@ def test_start_of_a_later_chunk_is_read_from_the_frame_times_of_one_of_them(
 
     assert start_of_a_later_chunk(storage, JOB_ID, [second, third]) == 3
     assert start_of_a_later_chunk(storage, JOB_ID, [first]) == 20
+
+
+@pytest.mark.parametrize("write", [0.0, 0.66, 3.0])
+def test_estimate_counts_for_every_chunk_what_a_frame_waits_from_written_to_stored(
+    write: float,
+) -> None:
+    thirty_chunks_on_four_workers = (SPEC, [30.0, 40.0, 50.0], 65.0, 4, 0.001, 0.0001)
+
+    stored_at_once = estimate_from(*thirty_chunks_on_four_workers)
+    estimate = estimate_from(*thirty_chunks_on_four_workers, write=write)
+
+    more = 30 * write
+    assert estimate.cost == pytest.approx(
+        stored_at_once.cost + more * 0.001 + more / 4 * 0.0001, abs=0.0001
+    )
+    assert estimate.seconds == pytest.approx(stored_at_once.seconds + more / 4, abs=1)
+
+
+def test_chunk_keeps_how_long_a_frame_waited_beside_its_frame_times(
+    storage: LocalFolderStorage,
+) -> None:
+    first, second, third = Chunk(11, 18), Chunk(19, 26), Chunk(27, 34)
+    assert longest_write(storage, JOB_ID) == 0
+
+    keep_frame_times(storage, JOB_ID, first, [30.0, 40.0, 50.0], 0.6601)
+    keep_frame_times(storage, JOB_ID, second, [3.0, 4.0, 5.0], 2.25)
+    keep_frame_times(storage, JOB_ID, third, [3.0, 4.0, 5.0])
+
+    assert json.loads(storage.get(frame_times_key(JOB_ID, first))) == {
+        "written_after": [30.0, 40.0, 50.0],
+        "stored_within": 0.66,
+    }
+    assert first_frame_times(storage, JOB_ID) == [30.0, 40.0, 50.0]
+    assert longest_write(storage, JOB_ID) == 2.25
+    assert start_of_a_later_chunk(storage, JOB_ID, [third]) == 2
+
+
+@pytest.mark.parametrize(
+    ("stored", "times", "write"),
+    [
+        (b"[3.0, 4.0, 5.0]", [3.0, 4.0, 5.0], 0.0),
+        (b'{"written_after": [3.0, 4.0, 5.0]}', [3.0, 4.0, 5.0], 0.0),
+        (b'{"written_after": [3, 4, 5], "stored_within": -1}', [3, 4, 5], 0.0),
+        (b'{"written_after": [3, 4, 5], "stored_within": "long"}', None, 0.0),
+        (b'{"stored_within": 2.0}', None, 0.0),
+        (b'{"written_after": [3.0], "stored_within": 2.0}', None, 0.0),
+    ],
+    ids=[
+        "times-alone",
+        "no-wait",
+        "wait-below-none",
+        "wait-not-a-number",
+        "no-times",
+        "one-time",
+    ],
+)
+def test_frame_times_of_a_worker_that_tells_no_wait_are_read_and_the_rest_passed_over(
+    storage: LocalFolderStorage, stored: bytes, times: list[float] | None, write: float
+) -> None:
+    storage.put(frame_times_key(JOB_ID, Chunk(11, 18)), stored)
+
+    assert first_frame_times(storage, JOB_ID) == times
+    assert longest_write(storage, JOB_ID) == write
 
 
 def test_estimate_above_the_limit_says_what_the_job_would_cost_and_how_to_go_on() -> (
