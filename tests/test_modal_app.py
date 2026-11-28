@@ -114,6 +114,8 @@ from blendercloud.core.job import (
     devices_prefix,
     estimate_key,
     frame_key,
+    frame_times_key,
+    frame_times_prefix,
     frames_prefix,
     job_prefix,
     spec_key,
@@ -3101,6 +3103,36 @@ def test_worker_on_modal_without_a_gpu_fails_a_chunk_that_is_to_render_with_opti
 
     assert list(storage.list(frames_prefix(job_id))) == []
     assert list(storage.list(devices_prefix(job_id))) == []
+
+
+@pytest.mark.modal
+def test_job_on_modal_takes_the_start_of_later_chunks_from_one_whose_container_rendered(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    scene_file: Path,
+) -> None:
+    storage = modal_volume_storage
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    run_job = with_its_volume(
+        modal.Function.from_name(deployed_app, JOB_PROCESS), storage
+    )
+    four_chunks = replace(spec, frame_end=32, chunk_size=8, max_workers=1, max_cost=0.1)
+    chunks = four_chunks.chunks()
+    job_id = open_job(storage, four_chunks)
+
+    run_job.spawn(storage, job_id).get(timeout=240)
+
+    status = job_status(storage, job_id)
+    assert (status.state, status.frames_done) == (JobState.DONE, 32)
+    assert 0 < status.estimated_cost < 0.1
+    containers = [container_of(storage, job_id, chunk) for chunk in chunks]
+    assert None not in containers
+    assert len(set(containers)) < len(chunks)
+    keys = [stored.key for stored in storage.list(frame_times_prefix(job_id))]
+    wrote = [chunk for chunk in chunks if frame_times_key(job_id, chunk) in keys]
+    assert wrote[:2] == chunks[:2]
+    assert chunks[-1] not in wrote
 
 
 @pytest.mark.modal
