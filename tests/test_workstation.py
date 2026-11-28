@@ -2417,6 +2417,63 @@ def test_up_whose_request_fails_stops_the_workstation_modal_made_all_the_same(
     assert sandbox.terminated == [True]
 
 
+@pytest.mark.parametrize("lookup", ["is not answered", "is refused"])
+def test_up_whose_request_fails_says_that_it_may_run_when_modal_cannot_say_what_it_made(
+    workspace: WorkspaceStandIn, monkeypatch: pytest.MonkeyPatch, lookup: str
+) -> None:
+    sandbox = SandboxStandIn()
+    look = modal.Sandbox.from_name
+
+    def refused(app_name: str, name: str) -> None:
+        raise modal.exception.InternalError("Modal is having a bad time")
+
+    def made_and_lost(*command: str, **options: Any) -> None:
+        workspace.running[APP_NAME, "bert"] = sandbox
+        if lookup == "is refused":
+            monkeypatch.setattr(modal.Sandbox, "from_name", refused)
+        else:
+            workspace.silence.never_answered = {LOOKUP_OF_THE_WORKSTATION}
+        raise modal.exception.ConnectionError("The connection broke.")
+
+    monkeypatch.setattr(modal.Sandbox, "create", made_and_lost)
+
+    with pytest.raises(workstation.MayStillRunError) as failure:
+        up("bert")
+
+    monkeypatch.setattr(modal.Sandbox, "from_name", look)
+    assert str(failure.value) == f"The connection broke. {MAY_STILL_RUN}"
+    assert sandbox.terminated == []
+
+
+def test_up_that_is_stopped_at_ctrl_c_as_its_request_fails_does_not_say_that_nothing_runs(
+    workspace: WorkspaceStandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wait_for = workstation.wait_for
+    waits: list[float | None] = []
+
+    def made_and_lost(*command: str, **options: Any) -> None:
+        workspace.running[APP_NAME, "bert"] = SandboxStandIn()
+        workspace.silence.never_answered = {LOOKUP_OF_THE_WORKSTATION}
+        raise modal.exception.ConnectionError("The connection broke.")
+
+    def ctrl_c_once_the_request_failed(
+        starts: Any, timeout: float | None = None
+    ) -> Any:
+        waits.append(timeout)
+        done = wait_for(starts, timeout=HANG_SECONDS)
+        if len(waits) == 1:
+            raise KeyboardInterrupt
+        return done
+
+    monkeypatch.setattr(modal.Sandbox, "create", made_and_lost)
+    monkeypatch.setattr(workstation, "wait_for", ctrl_c_once_the_request_failed)
+
+    with pytest.raises(workstation.MayStillRunError) as failure:
+        up("bert")
+
+    assert str(failure.value) == f"{STOPPED_AT_CTRL_C} {MAY_STILL_RUN}"
+
+
 def test_up_whose_request_fails_and_made_nothing_says_only_what_modal_said(
     workspace: WorkspaceStandIn, monkeypatch: pytest.MonkeyPatch
 ) -> None:

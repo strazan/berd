@@ -552,7 +552,7 @@ def made_by(
         return under_way.result()
     if isinstance(error, AlreadyExistsError | StartEndedError):
         return None
-    return looked_for(app_name, name)
+    return within(MACHINE_CHECK_SECONDS, partial(running, app_name, name))
 
 
 def left_at_modal(app_name: str, name: str, begun: Begun) -> Left:
