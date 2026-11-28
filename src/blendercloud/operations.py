@@ -205,7 +205,15 @@ def status(storage: Storage, job_id: str, wait_seconds: int = 0) -> dict[str, An
 
 
 def ends_wait(first: JobStatus, found: JobStatus) -> bool:
-    return found.state not in RUNNING or found.state is not first.state
+    return (
+        found.state not in RUNNING
+        or found.state is not first.state
+        or estimate_of(found) != estimate_of(first)
+    )
+
+
+def estimate_of(status: JobStatus) -> tuple[int | None, float | None]:
+    return status.estimated_seconds, status.estimated_cost
 
 
 def cancel(backend: RenderBackend, job_id: str) -> dict[str, Any]:
