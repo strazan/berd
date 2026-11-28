@@ -2,7 +2,7 @@ import os
 import shutil
 import stat
 import uuid
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from operator import attrgetter
@@ -40,6 +40,34 @@ class LocalFolderStorage:
     ) -> None:
         with self._staged_write(key, before_it_appears=before_it_appears) as staged:
             staged.write(data)
+
+    def put_all(
+        self,
+        objects: Mapping[str, bytes],
+        before_they_appear: Callable[[], object] = nothing,
+    ) -> None:
+        """Stores several objects, each of them whole or not at all.
+
+        All of them are written aside first, then `before_they_appear` is
+        called once, then each is moved to its key.
+        """
+        self._staging.mkdir(parents=True, exist_ok=True)
+        staged: dict[Path, Path] = {}
+        try:
+            for key, data in objects.items():
+                path = self._path(key)
+                staged[path] = self._staging / uuid.uuid4().hex
+                with staged[path].open("xb") as file:
+                    file.write(data)
+                    file.flush()
+                    os.fsync(file.fileno())
+            before_they_appear()
+            for path, staged_path in staged.items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                staged_path.replace(path)
+        finally:
+            for staged_path in staged.values():
+                staged_path.unlink(missing_ok=True)
 
     def create(self, key: str, data: bytes) -> None:
         def link(staged_path: Path, path: Path) -> None:

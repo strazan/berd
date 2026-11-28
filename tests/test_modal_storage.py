@@ -210,6 +210,27 @@ def writes_no_file(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ModalVolumeStorage, "_upload", stop)
 
 
+def test_objects_put_together_are_uploaded_one_after_the_other_or_not_at_all(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uploaded = []
+    monkeypatch.setattr(
+        ModalVolumeStorage,
+        "_upload",
+        lambda storage, key, source: uploaded.append((key, source.getvalue())),
+    )
+    storage = ModalVolumeStorage("renders")
+
+    storage.put_all({"jobs/a/frames/1.png": b"one", "jobs/a/frames/2.png": b"two"})
+    with pytest.raises(InvalidKeyError):
+        storage.put_all({"jobs/a/frames/3.png": b"three", "../escape.bin": b"four"})
+
+    assert uploaded == [
+        ("jobs/a/frames/1.png", b"one"),
+        ("jobs/a/frames/2.png", b"two"),
+    ]
+
+
 def test_storage_is_the_name_of_its_volume_when_it_is_pickled() -> None:
     storage = ModalVolumeStorage("renders")
 
