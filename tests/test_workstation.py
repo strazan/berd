@@ -280,6 +280,7 @@ def start(tmp_path: Path) -> Iterator[Start]:
             package=str(PACKAGE),
             session=str(tmp_path / "session"),
             display=free_display(),
+            screen_port=free_port(),
             viewer_port=free_port(),
             blender_port=free_port(),
             scenes=str(tmp_path / "scenes"),
@@ -447,7 +448,7 @@ def test_start_command_shows_the_screen_to_the_machine_itself_only_and_asks_a_pa
     screen = arguments_of(started.programs / "x11vnc")
     display = f":{started.machine.display}"
     assert screen[screen.index("-display") + 1] == display
-    assert screen[screen.index("-rfbport") + 1] == "5900"
+    assert screen[screen.index("-rfbport") + 1] == str(started.machine.screen_port)
     assert screen[screen.index("-passwdfile") + 1] == started.machine.passwords_file
     assert "-localhost" in screen
     assert "-forever" in screen
@@ -466,7 +467,7 @@ def test_start_command_serves_the_viewer_page_and_the_screen_on_the_viewer_port(
         "--web",
         "/usr/share/novnc",
         str(started.machine.viewer_port),
-        "localhost:5900",
+        f"localhost:{started.machine.screen_port}",
     ]
 
 
@@ -713,11 +714,14 @@ def test_start_command_in_the_sandbox_uses_the_blender_and_the_package_of_the_im
         "/run/blendercloud/window"
     )
     assert "export DISPLAY=:1 BLENDER_MCP_PORT=9876" in command.splitlines()
+    assert "-rfbport 5900 " in command
+    assert "localhost:5900 " in command
     assert Machine() == Machine(
         blender=BLENDER,
         package="/root/blendercloud",
         session="/run/blendercloud",
         display=1,
+        screen_port=5900,
         viewer_port=6080,
         blender_port=9876,
     )
