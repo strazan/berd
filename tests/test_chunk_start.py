@@ -265,9 +265,11 @@ def test_container_that_starts_on_one_chunk_after_another_is_told_once() -> None
 
     assert start(watch, clock, FIRST, SECOND) == 2
     assert watch.containers_not_counted() == 0
+    assert watch.later == set()
     assert start(watch, clock, third) == 0
     assert start(watch, clock, fourth) == 1
     assert watch.containers == {"a", "b", "c"}
+    assert watch.later == {third}
 
 
 def test_chunk_whose_start_names_no_container_is_taken_for_a_container_of_its_own() -> (
@@ -279,6 +281,7 @@ def test_chunk_whose_start_names_no_container_is_taken_for_a_container_of_its_ow
     assert start(watch, clock, FIRST) == 1
     assert start(watch, clock, SECOND) == 1
     assert start(watch, clock, third) == 1
+    assert watch.later == set()
     assert StartWatch(10, Looks(), clock).container(FIRST) is None
 
 
