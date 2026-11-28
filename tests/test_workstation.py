@@ -38,7 +38,7 @@ from modal.exception import (
     ResourceExhaustedError,
 )
 
-from blendercloud import workstation
+from blendercloud import workstation, workstation_tools
 from blendercloud.backends import modal_app, modal_rate_limit
 from blendercloud.backends.chunk_start import DEFAULT_START_MINUTES
 from blendercloud.backends.modal_app import BLENDER, WORKER_PLATFORM
@@ -2513,6 +2513,106 @@ def test_up_that_is_told_to_end_while_it_has_no_machine_stops_what_it_asked_for(
     assert sandbox.terminated == [True]
 
 
+@pytest.mark.parametrize("modal_says_it_ended", [False, True])
+def test_up_that_is_told_to_end_while_blender_starts_says_that_it_was_stopped(
+    workspace: WorkspaceStandIn,
+    monkeypatch: pytest.MonkeyPatch,
+    modal_says_it_ended: bool,
+) -> None:
+    sandbox = SandboxStandIn(exit_status=137 if modal_says_it_ended else None)
+    workspace.new_sandbox = lambda: sandbox
+    ended = threading.Event()
+
+    def stopped_from_outside(*, timeout: int) -> None:
+        ended.set()
+        raise ConflictError("Sandbox has already terminated")
+
+    monkeypatch.setattr(sandbox, "wait_until_ready", stopped_from_outside)
+
+    with pytest.raises(workstation.StartEndedError) as failure:
+        up("bert", ended=ended)
+
+    assert str(failure.value) == (
+        f"The start of workstation bert was stopped. {NOTHING_RUNS}"
+    )
+    assert sandbox.terminated[-1] is True
+
+
+def test_up_that_is_told_to_end_does_not_say_that_nothing_runs_when_modal_does_not_say_so(
+    workspace: WorkspaceStandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = SandboxStandIn(exit_status=137)
+    workspace.new_sandbox = lambda: sandbox
+    ended = threading.Event()
+
+    def stopped_from_outside(*, timeout: int) -> None:
+        ended.set()
+        workspace.silence.never_answered = {TERMINATE}
+        raise ConflictError("Sandbox has already terminated")
+
+    monkeypatch.setattr(sandbox, "wait_until_ready", stopped_from_outside)
+
+    with pytest.raises(WorkstationError) as failure:
+        up("bert", ended=ended)
+
+    assert str(failure.value) == (
+        f"The start of workstation bert was stopped. {MAY_STILL_RUN}"
+    )
+
+
+def test_up_that_is_told_to_end_as_its_wait_for_a_machine_is_cancelled_says_that_it_was_stopped(
+    workspace: WorkspaceStandIn,
+) -> None:
+    sandbox = no_machine_for(workspace)
+    ended = threading.Event()
+
+    def stopped_from_outside(seconds: float | None) -> None:
+        sandbox.terminate(wait=True)
+        ended.set()
+
+    with pytest.raises(workstation.StartEndedError) as failure:
+        up("bert", gpu=GPU, ended=ended, without_a_machine=stopped_from_outside)
+
+    assert str(failure.value) == (
+        f"The start of workstation bert was stopped. {NOTHING_RUNS}"
+    )
+
+
+def test_stop_tool_during_the_start_of_blender_has_the_start_say_that_it_was_stopped(
+    workspace: WorkspaceStandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(STORAGE_VARIABLE, "modal://scenes")
+    monkeypatch.setattr(workstation, "volume_named", VolumeStandIn)
+    sandbox = SandboxStandIn()
+    workspace.new_sandbox = lambda: sandbox
+    waits_for_the_window = threading.Event()
+    stopped = threading.Event()
+    stop_of_the_sandbox = sandbox.terminate
+
+    def window_that_never_opens(*, timeout: int) -> None:
+        waits_for_the_window.set()
+        stopped.wait(HANG_SECONDS)
+        raise ConflictError("Sandbox has already terminated")
+
+    def stop_of_the_tool(*, wait: bool = False) -> int | None:
+        stopped.set()
+        return stop_of_the_sandbox(wait=wait)
+
+    monkeypatch.setattr(sandbox, "wait_until_ready", window_that_never_opens)
+    monkeypatch.setattr(sandbox, "terminate", stop_of_the_tool)
+    workstation_tools.start(wait=PATIENCE)
+    name = workstation.default_name()
+    (start,) = workstation_tools.UNDER_WAY.starts.values()
+    assert waits_for_the_window.wait(HANG_SECONDS)
+
+    answer = workstation_tools.stop(wait=HANG_SECONDS)
+
+    assert answer == {"workstation": name, "state": "stopped"}
+    assert str(start.exception(HANG_SECONDS)) == (
+        f"The start of workstation {name} was stopped. {NOTHING_RUNS}"
+    )
+
+
 def test_up_that_is_told_to_end_while_the_image_builds_asks_modal_for_nothing(
     workspace: WorkspaceStandIn,
 ) -> None:
@@ -3409,6 +3509,29 @@ def test_start_on_modal_that_is_ended_at_ctrl_c_before_its_answer_is_stopped(
     assert all(
         sandbox.poll() is not None for sandbox in modal.Sandbox.list(app_id=app.app_id)
     )
+
+
+@pytest.mark.modal
+def test_start_on_modal_that_is_stopped_while_blender_starts_says_that_it_was_stopped(
+    test_app: str,
+) -> None:
+    ended = threading.Event()
+    start = workstation.in_the_background(
+        lambda: up("bert", test_app, **SMALL, idle=timedelta(minutes=2), ended=ended)
+    )
+    while workstation.running(test_app, "bert") is None and not start.done():
+        time.sleep(0.2)
+
+    ended.set()
+    stopped = down("bert", test_app)
+
+    assert stopped == {"workstation": "bert", "state": "stopped"}
+    failure = start.exception(180)
+    assert isinstance(failure, workstation.StartEndedError)
+    assert str(failure) == (
+        "The start of workstation bert was stopped. Nothing runs and nothing costs."
+    )
+    assert workstation.running(test_app, "bert") is None
 
 
 @pytest.mark.modal
