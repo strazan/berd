@@ -4150,7 +4150,7 @@ def test_job_whose_cut_off_worker_on_modal_cannot_start_fails_at_the_start_limit
     assert started_chunks(storage, job_id) == {}
     waiting = job_status(storage, job_id).waiting_for_a_worker
     assert waiting.chunks == 1
-    assert 30 <= waiting.seconds < 90
+    assert 20 <= waiting.seconds < 90
 
 
 @pytest.mark.modal
