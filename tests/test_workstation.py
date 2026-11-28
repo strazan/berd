@@ -3251,34 +3251,54 @@ def test_workstation_on_modal_shows_its_viewer_to_who_has_the_link_until_it_is_s
 
 
 @pytest.mark.modal
-def test_start_on_modal_that_gets_no_machine_in_time_is_stopped_and_leaves_nothing(
+def test_start_on_modal_that_is_ended_while_modal_is_asked_is_stopped_and_leaves_nothing(
     test_app: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ask_modal = modal.Sandbox.create
     made: list[modal.Sandbox] = []
+    ended = threading.Event()
     start_is_over = threading.Event()
 
     def answered_late(*command: str, **options: Any) -> modal.Sandbox:
         made.append(ask_modal(*command, **options))
+        ended.set()
         start_is_over.wait(120)
         return made[0]
 
     monkeypatch.setattr(modal.Sandbox, "create", answered_late)
-    monkeypatch.setattr(workstation, "MACHINE_MINUTES", 3 / 60)
 
     try:
-        with pytest.raises(WorkstationError) as failure:
-            up("bert", test_app, **SMALL)
+        with pytest.raises(workstation.StartEndedError) as failure:
+            up("bert", test_app, **SMALL, ended=ended)
     finally:
         start_is_over.set()
 
     assert str(failure.value) == (
-        "Workstation bert never started: Modal had no machine for it within 0.05 "
-        "minutes, so the start was stopped. Nothing runs and nothing costs. Try "
-        "again later."
+        "The start of workstation bert was stopped. Nothing runs and nothing costs."
     )
     assert workstation.running(test_app, "bert") is None
     assert all(sandbox.poll() is not None for sandbox in made)
+
+
+@pytest.mark.modal
+def test_start_on_modal_that_is_ended_at_ctrl_c_before_its_answer_is_stopped(
+    test_app: str,
+) -> None:
+    def ctrl_c(answer: dict[str, Any]) -> dict[str, Any]:
+        raise KeyboardInterrupt
+
+    with pytest.raises(WorkstationError) as failure:
+        up("bert", test_app, **SMALL, before_the_answer=ctrl_c)
+
+    assert str(failure.value) == (
+        "The start of workstation bert was stopped at Ctrl-C. Nothing runs and "
+        "nothing costs."
+    )
+    assert workstation.running(test_app, "bert") is None
+    app = modal.App.lookup(test_app)
+    assert all(
+        sandbox.poll() is not None for sandbox in modal.Sandbox.list(app_id=app.app_id)
+    )
 
 
 @pytest.mark.modal
