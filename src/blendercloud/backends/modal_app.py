@@ -97,7 +97,7 @@ from blendercloud.core.modal_storage import (
     volume_to_hand_on,
     volumes_to_mount,
 )
-from blendercloud.core.snapshot import SNAPSHOTS_FOLDER, snapshot_prefix
+from blendercloud.core.snapshot import SNAPSHOTS_FOLDER, read_manifest, snapshot_prefix
 from blendercloud.core.storage import Storage
 from blendercloud.core.storage_setting import on_its_mount, on_its_mount_alone
 from blendercloud.worker.kernel_caches import (
@@ -202,6 +202,10 @@ NO_KERNELS_TO_COPY = "storage has no kernel caches to copy into the folder of th
 KERNELS_NOT_COPIED = "the kernel caches were not copied into the folder of the job:"
 KERNELS_TAKEN_OVER = "the kernel caches a worker kept are in storage for the next job"
 KERNELS_NOT_TAKEN_OVER = "the kernel caches of the job were not taken over:"
+ENGINE_WITH_KERNELS = "CYCLES"
+ENGINE_NOT_READ = (
+    "the render engine of the scene was not read, so the job goes on as for Cycles:"
+)
 CALL_STARTS = "the job process starts the call of the chunk"
 CALL_STARTED = "the call of the chunk is started,"
 JOB_PROCESS_RUNS = "the job process runs, its call is"
@@ -340,7 +344,7 @@ def rendered_chunk(
                 raise job_has_ended(job_id)
 
         kernels = None
-        if gpu_backend:
+        if gpu_backend and renders_with_kernels(here, job_id, tell):
             folders = kernel_folders or folders_of_the_driver()
             kernels = KernelCaches(here, job_id, gpu_backend, folders, tell)
             kernels.fetch()
@@ -524,6 +528,22 @@ def take_over_the_kernels_of_the_job(
     say(job_id, KERNELS_TAKEN_OVER)
 
 
+def renders_with_kernels(
+    storage: Storage, job_id: str, tell: Callable[[str], object]
+) -> bool:
+    """Whether the scene of a job renders with the engine the kernel caches are for.
+
+    Only Cycles compiles kernels. A scene Blender draws, with EEVEE or
+    Workbench, leaves the caches of the driver as they are.
+    """
+    try:
+        spec = JobSpec.from_json(storage.get(spec_key(job_id)))
+        return read_manifest(storage, spec.snapshot_id).engine == ENGINE_WITH_KERNELS
+    except Exception as error:
+        tell(f"{ENGINE_NOT_READ} {error!r}")
+        return True
+
+
 def worker_of_a_job(
     function: modal.Function,
     storage: Storage,
@@ -531,9 +551,10 @@ def worker_of_a_job(
     job_id: str,
     snapshot_id: str,
     workers: int | None = None,
+    kernels: bool = True,
 ) -> modal.Function:
     copy_the_snapshot_into_the_job(storage, job_id, snapshot_id)
-    if gpu:
+    if gpu and kernels:
         copy_the_kernels_into_the_job(storage, job_id, GPU_BACKEND)
     return with_the_folder_of_its_job(function, storage, gpu, job_id, workers)
 
@@ -555,6 +576,7 @@ def render_on_workers(
     later_start: Callable[[Collection[Chunk]], float | None] = lambda later: None,
     containers_listed: Callable[[str, int], Containers] | None = None,
     stop_worker: Callable[[str], object] = stop_container,
+    kernels_of_use: Callable[[], bool] = lambda: True,
 ) -> list[object]:
     if spec.blender_version not in tasks:
         raise no_worker_for(spec.blender_version, list(tasks))
@@ -563,7 +585,13 @@ def render_on_workers(
     meter = CostMeter(spec.max_cost, JOB_SECOND, worker_second(gpu), clock)
     meter.must_hold(min(workers, len(chunks)))
     task = worker_of_a_job(
-        tasks[spec.blender_version], storage, gpu, job_id, spec.snapshot_id, workers
+        tasks[spec.blender_version],
+        storage,
+        gpu,
+        job_id,
+        spec.snapshot_id,
+        workers,
+        kernels=bool(gpu) and kernels_of_use(),
     )
     volume = volume_to_hand_on(storage)
 
@@ -685,6 +713,9 @@ def run_job_on_workers(
         later_start=partial(start_of_a_later_chunk, here, job_id),
         containers_listed=containers_listed,
         stop_worker=stop_worker,
+        kernels_of_use=partial(
+            renders_with_kernels, here, job_id, partial(say, job_id)
+        ),
     )
 
     def work() -> str:
