@@ -740,7 +740,9 @@ def test_frames_blender_wrote_while_one_was_stored_go_to_storage_together(
         told[-1],
     )
     waited = float(told[-1].rpartition("the last one ")[2].split()[0])
-    assert waited >= HOLDS_WHAT_WAITED_SECONDS / 2
+    assert waited == pytest.approx(
+        slow.wrote_first_at - written_at[4], abs=RENDERS_ON_SECONDS / 2
+    )
     blender_took = float(told[-1].partition(" frames in ")[2].split()[0])
     blender_started_at = told_at[told.index(BLENDER_STARTS)]
     assert written_at[4] - written_at[1] >= RENDERS_ON_SECONDS
