@@ -13,7 +13,6 @@ from blendercloud.core.job import job_prefix
 from blendercloud.core.storage import ObjectNotFoundError, Storage
 
 KERNELS_FOLDER = "kernels"
-KEPT_FOLDER = "kernels-kept"
 LOCKS = frozenset({".gclock"})
 MB = 1000 * 1000
 TIME_OF_LAST_USE = "timestamp"
@@ -32,7 +31,7 @@ def kernels_key(backend: str) -> str:
 
 
 def kept_key(job_id: str, backend: str) -> str:
-    return f"{job_prefix(job_id)}{KEPT_FOLDER}/{backend}.tar"
+    return f"{job_prefix(job_id)}{KERNELS_FOLDER}-kept-{backend}.tar"
 
 
 def files_of(folders: Folders) -> list[tuple[str, Path]]:
