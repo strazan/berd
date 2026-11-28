@@ -111,7 +111,7 @@ from blendercloud.backends.modal_app import (
 from blendercloud.backends.modal_call import WATCH_SECONDS, EndWatch, call_key
 from blendercloud.backends.modal_containers import calls_to_list
 from blendercloud.backends.modal_jobs import NotEnded
-from blendercloud.backends.modal_regions import regions_of_workers
+from blendercloud.backends.modal_regions import JOB_REGION, regions_of_workers
 from blendercloud.backends.modal_registers import APP_TAG
 from blendercloud.backends.modal_sweep import STOPPED_ON_MODAL
 from blendercloud.backends.modal_sweep import sweep as sweep_jobs
@@ -755,6 +755,7 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
         every: float,
         gpu_backend: object,
         clock: object,
+        beside_the_frames: object,
     ) -> None:
         given.append((storage, job_id, chunk))
 
@@ -2082,6 +2083,7 @@ def test_worker_that_is_asked_writes_when_it_stored_its_first_three_frames(
     def render(storage: Storage, job_id: str, chunk: Chunk, **settings: Any) -> list:
         for frame in chunk.frames:
             settings["on_frame"](frame, settings["clock"]())
+        storage.put_all(settings["beside_the_frames"]())
         return list(chunk.frames)
 
     chunk = Chunk(1, frames)
@@ -2104,6 +2106,44 @@ class ClockOfTheTest:
         return self.now
 
 
+class TellsHowItWasWritten(CountsListings):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.put_alone: list[str] = []
+        self.put_together: list[list[str]] = []
+
+    def put(self, key: str, data: bytes) -> None:
+        self.put_alone.append(key)
+        super().put(key, data)
+
+    def put_all(self, objects: Mapping[str, bytes]) -> None:
+        self.put_together.append(list(objects))
+        super().put_all(objects)
+
+
+def test_worker_stores_its_frame_times_once_and_in_a_write_of_several_objects(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    spec: JobSpec,
+    scene_file: Path,
+    blender: Path,
+) -> None:
+    storage = TellsHowItWasWritten(tmp_path / "storage")
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    job_id = open_job(storage, spec)
+    monkeypatch.setattr(modal_app, "BLENDER", str(blender))
+
+    rendered_chunk(storage, job_id, Chunk(1, 4), frame_times=True)
+
+    frame_times = frame_times_key(job_id, Chunk(1, 4))
+    assert frame_times not in storage.put_alone
+    assert [frame_times in write for write in storage.put_together].count(True) == 1
+    written_after = first_frame_times(storage, job_id)
+    assert len(written_after) == 3
+    assert written_after == sorted(written_after)
+    assert longest_write(storage, job_id) > 0
+
+
 def test_frame_times_a_worker_writes_are_when_blender_wrote_the_frames(
     storage: CountsListings,
 ) -> None:
@@ -2115,6 +2155,7 @@ def test_frame_times_a_worker_writes_are_when_blender_wrote_the_frames(
         clock.now = 110.0
         for frame, written_at in ((1, 104.0), (2, 104.5), (3, 105.0)):
             settings["on_frame"](frame, written_at)
+        storage.put_all(settings["beside_the_frames"]())
         return [1, 2, 3]
 
     rendered_chunk(
@@ -2340,6 +2381,7 @@ def test_worker_writes_a_line_to_the_log_at_each_step_of_a_chunk(
         every: float,
         gpu_backend: Any,
         clock: Any,
+        beside_the_frames: Any,
     ) -> list[int]:
         rendered_with.append(storage)
         tell("the job is read from storage")
@@ -3722,6 +3764,40 @@ def test_deploy_from_a_checkout_sends_modal_nothing_that_git_knows(
         assert [method for method, request in sent if told.encode() in request] == []
 
 
+def job_process_of(app: str, storage: Storage | None = None) -> modal.Function:
+    """The job process of a deployed app, asked for in the region the backend asks for.
+
+    With a storage it mounts the Volume, as the backend starts it.
+    """
+    job_process = modal.Function.from_name(app, JOB_PROCESS)
+    if storage is None:
+        return job_process.with_options(region=JOB_REGION)
+    return with_its_volume(job_process, storage, region=JOB_REGION)
+
+
+@pytest.mark.parametrize("mounted", [True, False], ids=["mounted", "not mounted"])
+def test_job_process_a_test_starts_is_asked_for_in_the_region_the_backend_asks_for(
+    storage: CountsListings, monkeypatch: pytest.MonkeyPatch, mounted: bool
+) -> None:
+    job_process = WorkerStandIn()
+    looked_up: list[tuple[str, str]] = []
+
+    def from_name(app: str, name: str) -> WorkerStandIn:
+        looked_up.append((app, name))
+        return job_process
+
+    monkeypatch.setattr(modal.Function, "from_name", from_name)
+
+    job_process_of("blendercloud-test-0123456789ab", storage if mounted else None)
+
+    assert looked_up == [("blendercloud-test-0123456789ab", "run_job")]
+    assert JOB_REGION == "us-east"
+    assert [asked["region"] for asked in job_process.asked_for] == [JOB_REGION]
+    assert [asked.get("volumes") for asked in job_process.asked_for] == [
+        {} if mounted else None
+    ]
+
+
 @pytest.mark.modal
 def test_job_given_to_the_deployed_app_renders_on_its_workers_and_ends_with_a_video(
     deployed_app: str,
@@ -3737,9 +3813,7 @@ def test_job_given_to_the_deployed_app_renders_on_its_workers_and_ends_with_a_vi
     job_id = open_job(modal_volume_storage, spec)
     leave_aside(modal_volume_storage, f"jobs/{job_id}")
 
-    modal.Function.from_name(deployed_app, JOB_PROCESS).remote(
-        modal_volume_storage, job_id
-    )
+    job_process_of(deployed_app).remote(modal_volume_storage, job_id)
 
     assert left_aside(modal_volume_storage, f"jobs/{job_id}") == []
     assert job_status(modal_volume_storage, job_id) == JobStatus(JobState.DONE, 4, 4)
@@ -3771,7 +3845,7 @@ def test_job_on_modal_whose_submitter_kept_no_call_stops_on_a_cancel_in_storage(
     storage = modal_volume_storage
     storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
     ends_by_itself = replace(spec, frame_end=400, chunk_size=400, max_cost=0.02)
-    run_job = modal.Function.from_name(deployed_app, JOB_PROCESS)
+    run_job = job_process_of(deployed_app)
 
     def rendered(job_id: str) -> int:
         return job_status(storage, job_id).frames_done
@@ -3784,7 +3858,7 @@ def test_job_on_modal_whose_submitter_kept_no_call_stops_on_a_cancel_in_storage(
     wait_for(lambda: call_key(before_a_frame) in keys_of(before_a_frame), 60, "a call")
     cancel_job(storage, before_a_frame)
     while_it_renders = open_job(storage, ends_by_itself)
-    second = with_its_volume(run_job, storage).spawn(storage, while_it_renders)
+    second = job_process_of(deployed_app, storage).spawn(storage, while_it_renders)
     wait_for(lambda: rendered(while_it_renders) > 0, 90, "a frame")
     cancel_job(storage, while_it_renders)
 
@@ -3870,9 +3944,7 @@ def test_job_on_modal_takes_the_start_of_later_chunks_from_one_whose_container_r
 ) -> None:
     storage = modal_volume_storage
     storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
-    run_job = with_its_volume(
-        modal.Function.from_name(deployed_app, JOB_PROCESS), storage
-    )
+    run_job = job_process_of(deployed_app, storage)
     four_chunks = replace(spec, frame_end=32, chunk_size=8, max_workers=1, max_cost=0.1)
     chunks = four_chunks.chunks()
     job_id = open_job(storage, four_chunks)
@@ -3900,9 +3972,7 @@ def test_job_on_modal_is_estimated_while_it_renders_and_stops_above_its_limit(
 ) -> None:
     storage = modal_volume_storage
     storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
-    run_job = with_its_volume(
-        modal.Function.from_name(deployed_app, JOB_PROCESS), storage
-    )
+    run_job = job_process_of(deployed_app, storage)
     two_chunks = replace(spec, frame_end=8, chunk_size=4, max_workers=2)
     many_chunks = replace(spec, frame_end=2000, chunk_size=8, max_workers=2)
     too_long = open_job(storage, replace(many_chunks, max_cost=0.1))

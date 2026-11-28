@@ -5,7 +5,14 @@ import tempfile
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -85,12 +92,17 @@ def render_chunk(
     every: float = CLOCK_SECONDS,
     gpu_backend: str | None = None,
     clock: Callable[[], float] = time.monotonic,
+    beside_the_frames: Callable[[], Mapping[str, bytes]] = dict,
 ) -> list[int]:
     """Renders the frames of a chunk that storage lacks, and stores them.
 
     Blender renders on while a frame is stored, so the frames that came in the
     meantime are stored together. `on_frame` gets each stored frame with the
     time of `clock` at which Blender had written it.
+
+    `beside_the_frames` gives objects of the caller that are to be stored. They
+    go with the next write of frames when frames wait for one, and in a write
+    of their own as soon as none does.
     """
     spec = JobSpec.from_json(storage.get(spec_key(job_id)))
     if not (
@@ -138,7 +150,7 @@ def render_chunk(
             together[frame_key(job_id, came.frame)] = image
             whole.append(came)
         if whole:
-            storage.put_all(together)
+            storage.put_all({**together, **beside_the_frames()})
             stored_at.append(clock())
         for came in whole:
             stored.append(came.frame)
@@ -148,6 +160,11 @@ def render_chunk(
             tell(FIRST_FRAME_STORED)
         if refused:
             raise refused
+
+    def store_what_is_beside() -> None:
+        beside = beside_the_frames()
+        if beside:
+            storage.put_all(beside)
 
     with tempfile.TemporaryDirectory() as directory:
         scene = fetch_snapshot(storage, spec.snapshot_id, Path(directory) / "snapshot")
@@ -177,11 +194,13 @@ def render_chunk(
             on_clock,
             every,
             clock,
+            store_what_is_beside,
         )
     if stored != frames:
         raise RenderError(
             f"Blender finished after frames {stored}, it was asked for {frames}"
         )
+    store_what_is_beside()
     several = len(stored) > 1
     tell(
         f"Blender wrote the {counted(len(stored), 'frame')} in "
@@ -230,11 +249,7 @@ END_OF_OUTPUT = object()
 Line = tuple[float, str]
 
 
-def lines_and_ticks(
-    output: Iterable[str],
-    every: float | None,
-    clock: Callable[[], float] = time.monotonic,
-) -> Iterator[Line | Tick | NothingWaits]:
+class LinesAndTicks:
     """The lines of an output as they come, each with the time it was read.
 
     Another thread reads the output. So a tick comes each time `every` seconds
@@ -242,41 +257,63 @@ def lines_and_ticks(
     when it is taken up later. `NOTHING_WAITS` comes when every line read so
     far was passed on.
     """
-    lines: queue.SimpleQueue = queue.SimpleQueue()
 
-    def read() -> None:
+    def __init__(
+        self,
+        output: Iterable[str],
+        every: float | None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._lines: queue.SimpleQueue = queue.SimpleQueue()
+        self._every = every
+        self._clock = clock
+        self._came = self._come()
+        threading.Thread(target=self._read, args=(output,), daemon=True).start()
+
+    def __iter__(self) -> Iterator[Line | Tick | NothingWaits]:
+        return self
+
+    def __next__(self) -> Line | Tick | NothingWaits:
+        return next(self._came)
+
+    def nothing_waits(self) -> bool:
+        """Whether no line that was read is waiting to be passed on, at this moment."""
+        return self._lines.empty()
+
+    def _read(self, output: Iterable[str]) -> None:
         try:
             for line in output:
-                lines.put((clock(), line))
+                self._lines.put((self._clock(), line))
         except BaseException as error:
-            lines.put(error)
+            self._lines.put(error)
         else:
-            lines.put(END_OF_OUTPUT)
+            self._lines.put(END_OF_OUTPUT)
 
-    threading.Thread(target=read, daemon=True).start()
-    ticked = clock()
-    passed_on_all = True
-    while True:
-        if lines.empty() and not passed_on_all:
-            passed_on_all = True
-            yield NOTHING_WAITS
-        try:
-            patience = None if every is None else max(0.0, ticked + every - clock())
-            came = lines.get(timeout=patience)
-        except queue.Empty:
-            came = None
-        if every is not None and clock() - ticked >= every:
-            yield TICK
-            ticked = clock()
-        if came is END_OF_OUTPUT:
-            if not passed_on_all:
+    def _come(self) -> Iterator[Line | Tick | NothingWaits]:
+        every, clock = self._every, self._clock
+        ticked = clock()
+        passed_on_all = True
+        while True:
+            if self._lines.empty() and not passed_on_all:
+                passed_on_all = True
                 yield NOTHING_WAITS
-            return
-        if isinstance(came, BaseException):
-            raise came
-        if came is not None:
-            passed_on_all = False
-            yield came
+            try:
+                patience = None if every is None else max(0.0, ticked + every - clock())
+                came = self._lines.get(timeout=patience)
+            except queue.Empty:
+                came = None
+            if every is not None and clock() - ticked >= every:
+                yield TICK
+                ticked = clock()
+            if came is END_OF_OUTPUT:
+                if not passed_on_all:
+                    yield NOTHING_WAITS
+                return
+            if isinstance(came, BaseException):
+                raise came
+            if came is not None:
+                passed_on_all = False
+                yield came
 
 
 def run_blender(
@@ -285,8 +322,13 @@ def run_blender(
     on_clock: Callable[[], object] | None = None,
     every: float = CLOCK_SECONDS,
     clock: Callable[[], float] = time.monotonic,
+    when_nothing_waits: Callable[[], object] = lambda: None,
 ) -> None:
-    """Runs Blender and hands on the frames it reports, those that wait together."""
+    """Runs Blender and hands on the frames it reports, those that wait together.
+
+    `when_nothing_waits` is called each time the frames that waited are handed
+    on and Blender has written no further line.
+    """
     log = deque(maxlen=LOG_TAIL_LINES)
     devices: list[Device] = []
     waiting: list[Rendered] = []
@@ -298,7 +340,7 @@ def run_blender(
         encoding="utf-8",
         errors="replace",
     ) as blender:
-        output = lines_and_ticks(blender.stdout, every if on_clock else None, clock)
+        output = LinesAndTicks(blender.stdout, every if on_clock else None, clock)
         try:
             for came in output:
                 if isinstance(came, Tick):
@@ -308,6 +350,8 @@ def run_blender(
                     if waiting:
                         on_frames(waiting)
                         waiting = []
+                    if output.nothing_waits():
+                        when_nothing_waits()
                     continue
                 at, line = came
                 _, marker, report = line.partition(FRAME_MARKER)
