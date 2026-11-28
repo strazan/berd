@@ -54,8 +54,8 @@ JOB_STATUS_DESCRIPTION = (
     "frames_done, frames_total, last_error, seconds_running, seconds_left, "
     "rendered_on (devices per frame range), gpu, estimated_seconds and "
     "estimated_cost (whole job, dollars). Estimates: null if unknown.\n"
-    "wait_seconds: waits up to that many seconds for state to change. "
-    f"{MAX_WAIT_SECONDS} at most."
+    f"wait_seconds: seconds to wait, {MAX_WAIT_SECONDS} at most, for state or "
+    "estimates to change."
 )
 FETCH_PREVIEW_FRAME_DESCRIPTION = (
     "One rendered frame of a job as an image, also while it renders.\n"
