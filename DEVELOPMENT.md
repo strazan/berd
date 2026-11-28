@@ -625,6 +625,48 @@ A worker that cannot start cannot say so: Modal refuses a cut-off container the 
 - **What it does not catch.** A worker that started and then stops storing frames: its job goes on until the worker's time limit of 2 hours or the cost limit ends it.
 - **The option wins over the variable**, as for the limits above, and the tools of `bcloud mcp` read the variable of the server. The limit is not written into `job.json`: `ModalBackend.submit` hands it to the job process with the call.
 
+## Workstation with a GPU
+
+`blendercloud.workstation` starts a workstation; [the README](README.md#a-workstation-with-a-gpu) says what one with a GPU is for its user, with what was measured. This is how it is built, and what one workstation with a GPU on Modal showed.
+
+- **No GPU unless it is asked for.** `up(..., gpu=None)` gives `modal.Sandbox.create` no `gpu` at all; `bcloud up --gpu` and `gpu` of `start_workstation` pass `GPU`, which is the GPU of a job, `"RTX-PRO-6000"`. `test_up_asks_for_no_gpu_and_opens_no_port_of_the_sandbox` holds the options of a start without one.
+- **The image.** `workstation_image(blender, gpu)` is the image without a GPU with two more layers before the package: `GPU_PACKAGES` (`xprintidle`, and three libraries VirtualGL needs) and VirtualGL 3.1.5.
+  - VirtualGL is not in Debian. It is fetched from its release on GitHub and installed with `dpkg -i` only when its SHA256 is `VIRTUALGL_SHA256`, the way the Blender archive is checked.
+  - The layers come after those of the image without a GPU, so that image is the same as before.
+- **Why VirtualGL.** The display of a workstation is Xvfb, which no card drives. Blender's window on it uses GLX and gets Mesa's software drawing, with or without a card in the machine. VirtualGL is preloaded into Blender, runs its GLX on the EGL of a card (`vglrun -d egl`, the first EGL device) and copies each finished picture into the window.
+  - On Modal a GPU container has NVIDIA's EGL, and Blender's window was drawn by the card through it: see the table below.
+  - Run on a machine without a GPU, with Mesa's software EGL device as the device: Blender 5.2.5 under `vglrun -d egl` on Xvfb opens its window with `libvglfaker.so` and `libEGL_mesa.so` loaded where `libGLX_mesa.so` was; a look of the viewport took 0.16 s and 0.17 s in two runs; the second Blender of a render look started from it and ended `ready`.
+- **The start command.** `blender_lines` ends it. Without a GPU it is `exec blender ...`, as before. With one:
+  - Blender runs in the background under `vglrun -d egl`, with `use_optix.py` before the two other scripts.
+  - A loop ends it when it is unused, see below.
+  - `wait` returns Blender's status, so the sandbox ends when Blender ends, as without a GPU.
+- **`use_optix.py`** selects OptiX in the Cycles preferences of that Blender and switches its devices on, when it finds any. `announce_window.py`, which runs after it, then writes what Cycles renders on.
+- **The end when unused** is `lines_that_end_it_unused`. Every `UNUSED_CHECK_SECONDS` it takes the smaller of two times and ends Blender when that reaches the idle time:
+  - **The seconds since the last input on the display**, from `xprintidle`. x11vnc puts the mouse and the keys of a viewer into the display as input. Run with the real programs: a pointer event and a key through VNC each set the time back to under half a second; through a view-only server they did not.
+  - **The seconds since the file `used` in the session folder was touched.** `in_workstation` touches it when a command starts and every 30 seconds while it runs; its path comes in `BLENDERCLOUD_WORKSTATION_USED`. The loop touches it too when something below the folder of the scenes has changed, which is how files that arrive count.
+  - A reading that fails counts as unused, so a workstation that cannot tell ends.
+  - Run for real with an idle time of 24 seconds: the mouse, calls through `in_workstation` and files that arrived each kept it running for 64 seconds; with nothing it ended after 32 seconds, with status 143 and the line "Nobody has used this workstation for 24 seconds: it ends."
+- **`up`** reads `gpu` from the session file of the sandbox. `card_left_idle` makes the sentence for a workstation with a GPU whose window is drawn in software or whose Cycles lists no OptiX device. For a workstation this call started it is the error, after a stop; for one that ran already it is the `note`.
+- **The price** is `sandbox_hour(cpu, memory, gpu)`: the sandbox rates and `gpu_second(gpu)` for an hour.
+- **The tests give Modal no GPU and start no card.** Modal is a stand-in, and so are `vglrun` and `xprintidle`; the start command itself runs for real, with Xvfb.
+
+**What a workstation with a GPU on Modal showed.** One, on 28 November 2026, from `bcloud up --gpu` to its own end 31 minutes later; the figures for its user are in [the README](README.md#a-workstation-with-a-gpu):
+
+| Question | Seen |
+| --- | --- |
+| Does the image build | Yes. The two layers and the package built in 13.5 s, ahead of the start, through the same `workstation_image(blender, GPU)`: `xprintidle` 0.3.0 with the three libraries, and VirtualGL 3.1.5 with its SHA256 confirmed |
+| Does the sandbox start with the card | Yes. `bcloud up --gpu` answered in 8.7 s. `nvidia-smi` in it names the RTX PRO 6000 Blackwell Server Edition, driver 620.70.06 |
+| Does VirtualGL load in a sandbox | Yes. Blender's window was open when `bcloud up` answered, with `libvglfaker.so`, `libdlfaker.so` and `libEGL_nvidia.so` loaded and no `libGLX_mesa` |
+| Is the window drawn by the card | Yes. `drawn_by`: `OPENGL`, "NVIDIA RTX PRO 6000 Blackwell Server Edition/PCIe/SSE2". `eglinfo -e` lists two EGL devices there, and `-d egl` took NVIDIA's without being told which |
+| Does Cycles find OptiX there | Yes. `renders_on`: `OPTIX` with the card's name; the preferences have the card switched on and the CPU off |
+| Does the second Blender of a render look work with VirtualGL preloaded on NVIDIA's EGL | Yes. The state file under `blendercloud/gpu-warm-up` said `ready` after 8.14 s, and the next render look rendered on OptiX |
+| The frames a second of the live view | Blender drew 24 of 24 and 120 of 120, also with 2 million faces; the browser tab showed 17 to 22 pictures a second. The card was 18 to 36% busy at 120, so the way to the browser sets the pace: x11vnc with the browser. Blender took 5.5 to 6.3 cores while it played at 120, of the 18 the sandbox sees; x11vnc 0.2 to 0.3 and Xvfb 0.3 to 0.4 |
+| Does it end by itself | Yes: 616 to 617 s after the last input, with a viewer tab and a watch tab open, status 143. Calls alone kept it running, and so did the mouse in the viewer alone; input in the watch tab did not |
+| What an hour costs | About $3.20 billed, against 3.41 in the answer. The card is billed at the $0.000842 a second the code counts. The cores and the memory are billed by use, not by the size the sandbox asks for, so `sandbox_hour` is the most a workstation costs while it stays within its size |
+| The four tests marked `modal` of the workstation, which pass no GPU | All four passed |
+
+Not shown: whether Modal ends a sandbox with a GPU on its own. It did not in those 31 minutes, and longer was not tried.
+
 ## Storage
 
 Snapshots, frames and videos are objects in a storage, each under a key such as `jobs/<job id>/frames/frame_0001.png`. `Storage` in `blendercloud.core.storage` is the interface; snapshots, workers and backends reach their files through it only.

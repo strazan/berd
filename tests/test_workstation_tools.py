@@ -40,24 +40,33 @@ LONG = 20.0
 @dataclass
 class Modal:
     ups: list[tuple[str, str | None]] = field(default_factory=list)
+    gpus: list[str | None] = field(default_factory=list)
+    given: dict[str, str | None] = field(default_factory=dict)
     downs: list[str] = field(default_factory=list)
     scenes: list[tuple[str, Path, Path | None]] = field(default_factory=list)
     running: set[str] = field(default_factory=set)
     may_start: threading.Event = field(default_factory=threading.Event)
     refuses: Exception | None = None
 
-    def up(self, name: str, volume: str | None = None) -> dict[str, Any]:
+    def up(
+        self, name: str, volume: str | None = None, gpu: str | None = None
+    ) -> dict[str, Any]:
         self.ups.append((name, volume))
+        self.gpus.append(gpu)
         assert self.may_start.wait(LONG)
         if self.refuses is not None:
             raise self.refuses
+        if gpu and self.given.setdefault(name, gpu) != gpu:
+            raise WorkstationError(f"Workstation {name} runs without a GPU.")
+        self.given.setdefault(name, gpu)
         self.running.add(name)
         return {
             "workstation": name,
             "state": "running",
             "viewer": "https://viewer",
             "watch": "https://watch",
-            "dollars_per_hour": 0.38,
+            "gpu": self.given[name],
+            "dollars_per_hour": 3.41 if self.given[name] else 0.38,
             "stop": f"bcloud down --name {name}",
         }
 
@@ -89,6 +98,7 @@ def modal_here(monkeypatch: pytest.MonkeyPatch) -> Iterator[Modal]:
     for under_way in list(workstation_tools.UNDER_WAY.starts.values()):
         under_way.exception(LONG)
     workstation_tools.UNDER_WAY.starts.clear()
+    workstation_tools.UNDER_WAY.with_a_gpu.clear()
 
 
 @pytest.fixture
@@ -121,10 +131,76 @@ def test_start_starts_the_workstation_of_this_machine_and_the_tools_then_use_it(
         "state": "running",
         "viewer": "https://viewer",
         "watch": "https://watch",
+        "gpu": None,
         "dollars_per_hour": 0.38,
         "stop": f"the tool stop_workstation, or `bcloud down --name {name}` in a shell",
     }
     assert modal_here.scenes == []
+    assert modal_here.gpus == [None]
+
+
+def test_start_with_a_gpu_starts_the_workstation_with_the_gpu_and_tells_its_price(
+    modal_here: Modal,
+) -> None:
+    started = workstation_tools.start(gpu=True)
+    found = workstation_tools.start()
+
+    assert modal_here.gpus == ["RTX-PRO-6000", None]
+    assert (started["gpu"], started["dollars_per_hour"]) == ("RTX-PRO-6000", 3.41)
+    assert (found["gpu"], found["dollars_per_hour"]) == ("RTX-PRO-6000", 3.41)
+    assert workstation_tools.UNDER_WAY.with_a_gpu == set()
+
+
+def test_start_with_a_gpu_refuses_the_workstation_that_runs_without_one(
+    modal_here: Modal,
+) -> None:
+    workstation_tools.start()
+
+    with pytest.raises(OperationError) as refusal:
+        workstation_tools.start(gpu=True)
+
+    assert str(refusal.value) == f"Workstation {default_name()} runs without a GPU."
+    assert modal_here.downs == []
+
+
+def test_start_with_a_gpu_that_joins_a_start_without_one_is_refused_once_it_runs(
+    modal_here: Modal,
+) -> None:
+    modal_here.may_start.clear()
+    workstation_tools.start(wait=NO_WAIT)
+    joined = workstation_tools.start(gpu=True, wait=NO_WAIT)
+    modal_here.may_start.set()
+
+    with pytest.raises(OperationError) as refusal:
+        workstation_tools.start(gpu=True, wait=LONG)
+
+    assert (joined["state"], joined["gpu"]) == ("starting", None)
+    assert str(refusal.value) == f"Workstation {default_name()} runs without a GPU."
+
+
+def test_start_with_a_gpu_that_takes_long_says_the_gpu_and_what_it_costs(
+    modal_here: Modal,
+) -> None:
+    modal_here.may_start.clear()
+
+    starting = workstation_tools.start(gpu=True, wait=NO_WAIT)
+    stopping = workstation_tools.stop(wait=NO_WAIT)
+
+    for answer in (starting, stopping):
+        assert answer["state"] == "starting"
+        assert (answer["gpu"], answer["dollars_per_hour"]) == ("RTX-PRO-6000", 3.41)
+
+
+def test_tool_of_the_server_starts_a_workstation_with_a_gpu_only_when_asked(
+    modal_here: Modal,
+) -> None:
+    without = answer_of("start_workstation")
+    answer_of("stop_workstation")
+    modal_here.given.clear()
+    with_one = answer_of("start_workstation", gpu=True)
+
+    assert modal_here.gpus == [None, "RTX-PRO-6000"]
+    assert (without["gpu"], with_one["gpu"]) == (None, "RTX-PRO-6000")
 
 
 def test_start_again_finds_the_workstation_and_starts_no_second_one(
@@ -247,6 +323,7 @@ def test_start_that_takes_long_answers_in_time_that_it_is_starting_and_what_it_c
     assert starting == {
         "workstation": name,
         "state": "starting",
+        "gpu": None,
         "dollars_per_hour": 0.38,
         "stop": f"the tool stop_workstation, or `bcloud down --name {name}` in a shell",
         "next": "Call start_workstation again: the start is still under way.",
@@ -524,6 +601,14 @@ def test_tool_whose_workstation_has_ended_says_that_its_scene_is_gone(
 
 def test_what_the_tools_say_an_hour_costs_is_the_price_of_the_size_they_start() -> None:
     assert workstation_tools.dollars_an_hour() == 0.38
+    assert workstation_tools.dollars_an_hour(gpu=True) == 3.41
     assert (workstation.CPU_CORES, workstation.MEMORY_MIB) == (2, 4096)
-    assert "Costs about $0.38 an hour" in mcp_server.START_WORKSTATION_DESCRIPTION
+    assert (
+        "About $0.38 an hour, $3.41 with gpu, until stop_workstation"
+        in mcp_server.START_WORKSTATION_DESCRIPTION
+    )
     assert "ends after 10 idle minutes" in mcp_server.START_WORKSTATION_DESCRIPTION
+    assert (
+        "gpu: a GPU draws its looks. Only when the user asked for one."
+        in mcp_server.START_WORKSTATION_DESCRIPTION
+    )

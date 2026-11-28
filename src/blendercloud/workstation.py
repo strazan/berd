@@ -24,6 +24,7 @@ from blendercloud.backends.modal_app import (
     blender_image,
     with_the_package,
 )
+from blendercloud.backends.modal_backend import JOB_GPU
 from blendercloud.backends.modal_prices import sandbox_hour
 from blendercloud.backends.modal_rate_limit import trying_again_when_made_too_fast
 from blendercloud.blender_executable import DATA_HOME_VARIABLE, data_folder
@@ -47,6 +48,17 @@ NAME = re.compile(rf"(?=.{{1,{MAX_NAME_LENGTH}}}\Z){SEGMENT}")
 SNAPSHOT_TOOLS = ("blender-asset-tracer",)
 VIEWER_PACKAGES = ("novnc", "websockify", "x11vnc", "xvfb")
 VIEWER_FILES = "/usr/share/novnc"
+GPU = JOB_GPU
+GPU_PACKAGES = ("libglu1-mesa", "libxtst6", "libxv1", "xprintidle")
+VIRTUALGL = (
+    "https://github.com/VirtualGL/virtualgl/releases/download/3.1.5/"
+    "virtualgl_3.1.5_amd64.deb"
+)
+VIRTUALGL_SHA256 = "df3f7788ce41b182a47c0d298e5cd6d2d63579522cb41825970b7726e825485e"
+DRAWS_THROUGH_THE_CARD = "vglrun -d egl"
+UNUSED_CHECK_SECONDS = 15
+DRAWN_BY_THE_CPU = "CPU"
+OPTIX = "OPTIX"
 VIEWER_PAGE = "vnc.html"
 VNC_PORT = 5900
 SCREEN = "1920x1080x24"
@@ -68,11 +80,22 @@ class WorkstationError(Exception):
 OpenScene = Callable[[str, Path, Path | None], dict[str, Any]]
 
 
-def workstation_image(blender: PinnedBlender) -> modal.Image:
-    pinned = [f"{name}=={version(name)}" for name in SNAPSHOT_TOOLS]
-    return with_the_package(
-        blender_image(blender).apt_install(*VIEWER_PACKAGES).pip_install(*pinned)
+def fetch_virtualgl() -> str:
+    package = "/tmp/virtualgl.deb"
+    checksum = shlex.quote(f"{VIRTUALGL_SHA256}  {package}")
+    return (
+        f"set -eu; curl -fsSL --retry 3 -o {package} {shlex.quote(VIRTUALGL)}; "
+        f"echo {checksum} | sha256sum -c -; dpkg -i {package}; rm {package}; "
+        "command -v vglrun"
     )
+
+
+def workstation_image(blender: PinnedBlender, gpu: str | None = None) -> modal.Image:
+    pinned = [f"{name}=={version(name)}" for name in SNAPSHOT_TOOLS]
+    image = blender_image(blender).apt_install(*VIEWER_PACKAGES).pip_install(*pinned)
+    if gpu:
+        image = image.apt_install(*GPU_PACKAGES).run_commands(fetch_virtualgl())
+    return with_the_package(image)
 
 
 def staging_prefix(name: str) -> str:
@@ -102,6 +125,10 @@ class Machine:
     def window_marker(self) -> str:
         return f"{self.session}/window"
 
+    @property
+    def used_marker(self) -> str:
+        return f"{self.session}/used"
+
 
 SANDBOX = Machine()
 
@@ -113,13 +140,14 @@ def session_lines(
     volume: str | None,
     cpu: float,
     memory: int,
+    gpu: str | None,
 ) -> list[str]:
     passwords = shlex.quote(machine.passwords_file)
     ends_at = f"$(( $(date +%s) + {int(lifetime.total_seconds())} ))"
     session = (
         '{"control": "%s", "watch": "%s", "ends_at": %d, "idle_seconds": %d, '
         f'"volume": {json.dumps(volume)}, "cpu": {json.dumps(float(cpu))}, '
-        f'"memory_mib": {int(memory)}}}\\n'
+        f'"memory_mib": {int(memory)}, "gpu": {json.dumps(gpu)}}}\\n'
     )
     return [
         "set -eu",
@@ -149,11 +177,13 @@ def screen_lines(machine: Machine) -> list[str]:
     ]
 
 
-def blender_command(machine: Machine) -> str:
+def blender_command(machine: Machine, gpu: str | None = None) -> str:
     scripts = f"{machine.package}/blender_scripts"
+    with_the_card = ["--python", f"{scripts}/use_optix.py"] if gpu else []
     return shlex.join(
         [
             machine.blender,
+            *with_the_card,
             "--python",
             f"{scripts}/announce_window.py",
             "--python",
@@ -164,6 +194,46 @@ def blender_command(machine: Machine) -> str:
     )
 
 
+def lines_that_end_it_unused(machine: Machine, idle: timedelta) -> list[str]:
+    used = shlex.quote(machine.used_marker)
+    scenes = shlex.quote(machine.scenes)
+    limit = int(idle.total_seconds())
+    return [
+        "unused_seconds() {",
+        f'  if [ -n "$(find {scenes} -cnewer {used} -print -quit 2> /dev/null)" ]',
+        f"  then touch {used}; fi",
+        "  input=$(xprintidle) || return 1",
+        f"  marked=$(stat -c %Y {used}) || return 1",
+        "  input=$(( input / 1000 ))",
+        "  calls=$(( $(date +%s) - marked ))",
+        "  echo $(( input < calls ? input : calls ))",
+        "}",
+        "(",
+        f"  while sleep {UNUSED_CHECK_SECONDS}; do",
+        f"    unused=$(unused_seconds) || unused={limit}",
+        f'    if [ "$unused" -ge {limit} ]; then',
+        f'      echo "Nobody has used this workstation for {limit} seconds: it ends."',
+        '      kill "$blender"',
+        "      exit",
+        "    fi",
+        "  done",
+        ") &",
+    ]
+
+
+def blender_lines(machine: Machine, idle: timedelta, gpu: str | None) -> list[str]:
+    blender = blender_command(machine, gpu)
+    if not gpu:
+        return [f"exec {blender}"]
+    return [
+        f": > {shlex.quote(machine.used_marker)}",
+        f"{DRAWS_THROUGH_THE_CARD} {blender} &",
+        "blender=$!",
+        *lines_that_end_it_unused(machine, idle),
+        'wait "$blender"',
+    ]
+
+
 def start_command(
     lifetime: timedelta,
     idle: timedelta,
@@ -172,12 +242,13 @@ def start_command(
     volume: str | None = None,
     cpu: float = CPU_CORES,
     memory: int = MEMORY_MIB,
+    gpu: str | None = None,
 ) -> str:
     return "\n".join(
         [
-            *session_lines(lifetime, idle, machine, volume, cpu, memory),
+            *session_lines(lifetime, idle, machine, volume, cpu, memory, gpu),
             *screen_lines(machine),
-            f"exec {blender_command(machine)}",
+            *blender_lines(machine, idle, gpu),
         ]
     )
 
@@ -213,6 +284,7 @@ def start(
     lifetime: timedelta,
     idle: timedelta,
     volume: str | None = None,
+    gpu: str | None = None,
 ) -> modal.Sandbox:
     blender = pinned_blenders(WORKER_PLATFORM)[0]
     volumes = {}
@@ -224,20 +296,24 @@ def start(
     app = trying_again_when_made_too_fast(
         partial(modal.App.lookup, app_name, create_if_missing=True)
     )
+    command = start_command(
+        lifetime, idle, volume=volume, cpu=cpu, memory=memory, gpu=gpu
+    )
     try:
         return modal.Sandbox.create(
             "bash",
             "-c",
-            start_command(lifetime, idle, volume=volume, cpu=cpu, memory=memory),
+            command,
             app=app,
             name=name,
-            image=workstation_image(blender),
+            image=workstation_image(blender, gpu),
             cpu=cpu,
             memory=memory,
             timeout=int(lifetime.total_seconds()),
             idle_timeout=int(idle.total_seconds()),
             readiness_probe=modal.Probe.with_exec("bash", "-c", ready_check()),
             volumes=volumes,
+            **({"gpu": gpu} if gpu else {}),
         )
     except AlreadyExistsError:
         return modal.Sandbox.from_name(app_name, name)
@@ -275,22 +351,24 @@ def up(
     idle: timedelta = IDLE,
     ready_seconds: int = READY_SECONDS,
     volume: str | None = None,
+    gpu: str | None = None,
 ) -> dict[str, Any]:
     commands = (
         f"run `bcloud up --name {name}` again for its links, or "
         f"`bcloud down --name {name}` to stop it."
     )
     runs = f"Workstation {name} runs and costs until it ends: {commands}"
-    sandbox = asked(
+    found = asked(
         ANSWER_SECONDS,
         f"workstation {name} was looked for",
         "Nothing was started. Try again.",
         partial(running, app_name, name),
-    ) or asked(
+    )
+    sandbox = found or asked(
         START_SECONDS,
         f"workstation {name} was to be started",
         f"A workstation that started all the same runs and costs: {commands}",
-        partial(start, app_name, name, cpu, memory, lifetime, idle, volume),
+        partial(start, app_name, name, cpu, memory, lifetime, idle, volume, gpu),
     )
     try:
         asked(
@@ -333,6 +411,25 @@ def up(
     session_line, _, window_line = written.partition("\n")
     session = json.loads(session_line)
     window = json.loads(window_line) if window_line.strip() else {}
+    given = session.get("gpu")
+    if gpu and not given:
+        raise WorkstationError(
+            f"Workstation {name} runs without a GPU, and a workstation that runs "
+            f"is not given one. Stop it with `bcloud down --name {name}` and start "
+            "it again with a GPU. What is open in it is lost by that: save a "
+            "snapshot first."
+        )
+    idle_card = card_left_idle(given, window)
+    if idle_card and found is None:
+        output = asked(
+            ANSWER_SECONDS,
+            "the workstation was to be stopped, because Blender does not use its GPU",
+            runs,
+            partial(stopped, sandbox),
+        )
+        raise WorkstationError(
+            f"{idle_card} The workstation was stopped, so it costs no more. {output}"
+        )
     viewer = asked(
         ANSWER_SECONDS,
         "a link to the workstation was asked for",
@@ -350,17 +447,48 @@ def up(
         "ends_at": ends_at.isoformat(timespec="seconds"),
         "idle_minutes": session["idle_seconds"] // 60,
         "storage": session["volume"] and MODAL_VOLUME + session["volume"],
+        "gpu": given,
         "dollars_per_hour": dollars_per_hour(session),
         "drawn_by": window.get("drawn_by"),
         "renders_on": window.get("renders_on"),
+        "note": idle_card,
         "stop": f"bcloud down --name {name}",
     }
+
+
+def stopped(sandbox: modal.Sandbox) -> str:
+    sandbox.terminate(wait=True)
+    return f"Its output is at {sandbox.get_dashboard_url()}."
+
+
+def card_left_idle(gpu: str | None, window: dict[str, Any]) -> str | None:
+    drawn_by, renders_on = window.get("drawn_by"), window.get("renders_on")
+    left_idle = []
+    if drawn_by and drawn_by["type"] == DRAWN_BY_THE_CPU:
+        left_idle.append(
+            f"Blender draws its window in software, with {drawn_by['name']}"
+        )
+    if renders_on is not None and OPTIX not in {on["type"] for on in renders_on}:
+        names = ", ".join(on["name"] for on in renders_on) or "nothing"
+        left_idle.append(f"Cycles finds no OptiX device and renders on {names}")
+    if not gpu or not left_idle:
+        return None
+    return (
+        f"The workstation has a GPU, {gpu}, and {' and '.join(left_idle)}: it pays "
+        "for a card that does not do that work."
+    )
+
+
+def gpu_dollars_per_hour() -> float:
+    return sandbox_hour(CPU_CORES, MEMORY_MIB, GPU)
 
 
 def dollars_per_hour(session: dict[str, Any]) -> float | None:
     if "cpu" not in session or "memory_mib" not in session:
         return None
-    return round(sandbox_hour(session["cpu"], session["memory_mib"]), 2)
+    return round(
+        sandbox_hour(session["cpu"], session["memory_mib"], session.get("gpu")), 2
+    )
 
 
 def down(name: str = DEFAULT_NAME, app_name: str = APP_NAME) -> dict[str, Any]:
@@ -472,12 +600,16 @@ def nothing_to_open(scene: Path | None, project: Path | None) -> str | None:
 
 
 def started(
-    name: str, scene: Path | None, project: Path | None, open_scene: OpenScene
+    name: str,
+    scene: Path | None,
+    project: Path | None,
+    open_scene: OpenScene,
+    gpu: bool = False,
 ) -> dict[str, Any]:
     refusal = nothing_to_open(scene, project)
     if refusal:
         raise WorkstationError(f"{refusal} No workstation was started.")
-    result = up(name, volume=volume_of_the_storage())
+    result = up(name, volume=volume_of_the_storage(), **({"gpu": GPU} if gpu else {}))
     if scene is not None:
         result["scene"] = open_scene(name, scene, project)
     return result
@@ -487,7 +619,11 @@ def run_up(open_scene: OpenScene, options: argparse.Namespace) -> int:
     return report(
         "up",
         lambda: started(
-            options.name or default_name(), options.scene, options.project, open_scene
+            options.name or default_name(),
+            options.scene,
+            options.project,
+            open_scene,
+            options.gpu,
         ),
     )
 
@@ -514,6 +650,20 @@ def add_commands(commands: Any, open_scene: OpenScene) -> None:
         ),
     )
     up_command.set_defaults(run=partial(run_up, open_scene))
+    up_command.add_argument(
+        "--gpu",
+        action="store_true",
+        help=(
+            f"start the workstation with a GPU, an {GPU}, so that Blender draws "
+            "its window with the card and Cycles renders with OptiX. It costs "
+            f"about ${gpu_dollars_per_hour():.2f} an hour in place of "
+            f"${sandbox_hour(CPU_CORES, MEMORY_MIB):.2f}, and it also ends when "
+            f"nobody has used it for {idle_minutes} minutes although a viewer is "
+            "open: used means the mouse or a key in the viewer, a look, Python "
+            "or a snapshot through bcloud, or files of a scene that arrive "
+            "(default: no GPU)"
+        ),
+    )
     up_command.add_argument(
         "--scene",
         type=Path,

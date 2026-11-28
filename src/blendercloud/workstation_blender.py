@@ -235,7 +235,10 @@ class WorkstationBlender:
             in_workstation.__name__,
             command,
             workdir=PACKAGE_PARENT,
-            env={PORT_VARIABLE: str(SANDBOX.blender_port)},
+            env={
+                PORT_VARIABLE: str(SANDBOX.blender_port),
+                in_workstation.USED_VARIABLE: SANDBOX.used_marker,
+            },
         )
         process.stdin.write(request)
         process.stdin.write_eof()

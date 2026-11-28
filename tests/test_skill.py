@@ -128,7 +128,11 @@ STARTED = {
     "ends_at": "2026-11-27T20:15:17+00:00",
     "idle_minutes": 10,
     "storage": "modal://scenes",
+    "gpu": None,
     "dollars_per_hour": 0.38,
+    "drawn_by": {"type": "CPU", "name": "llvmpipe (LLVM 19.1.7, 256 bits)"},
+    "renders_on": [{"type": "CPU", "name": "AMD EPYC 9R14"}],
+    "note": None,
     "stop": "bcloud down --name ws-3f9a1c0b",
     "scene": {
         "file": "/root/scenes/3f9a1c0b/scene.blend",
