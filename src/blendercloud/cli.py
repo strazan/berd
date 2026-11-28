@@ -436,8 +436,9 @@ def add_render_commands(commands: Any) -> None:
         default=0,
         metavar="SECONDS",
         help=(
-            "answer when the state changes, or after this many seconds with the "
-            f"progress as it is then, {WAITS[0]} to {MAX_WAIT_SECONDS} (default: 0)"
+            "answer when the state or the estimate changes, or after this many "
+            f"seconds with the progress as it is then, {WAITS[0]} to "
+            f"{MAX_WAIT_SECONDS} (default: 0)"
         ),
     )
     command = add(
