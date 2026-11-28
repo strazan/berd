@@ -32,6 +32,7 @@ from blendercloud.backends.job_estimate import (
     estimate_from,
     first_frame_times,
     keep_frame_times,
+    longest_write,
     start_of_a_later_chunk,
 )
 from blendercloud.backends.job_process import (
@@ -301,11 +302,14 @@ def rendered_chunk(
         tell(START_WRITTEN)
         looks: list[float] = []
 
+        waited: list[float] = []
+
         def on_frame(frame: int, rendered_at: float) -> None:
             stored.append(frame)
             stored_after.append(rendered_at - began)
+            waited.append(clock() - rendered_at)
             if frame_times and len(stored_after) == TEST_FRAMES:
-                keep_frame_times(here, job_id, chunk, stored_after)
+                keep_frame_times(here, job_id, chunk, stored_after, max(waited))
 
         def look_for_the_end() -> None:
             looking = clock()
@@ -493,6 +497,7 @@ def render_on_workers(
     start_minutes: float | None = None,
     container: Callable[[Chunk], str | None] = lambda chunk: None,
     later_start: Callable[[Collection[Chunk]], float | None] = lambda later: None,
+    write_seconds: Callable[[], float] = lambda: 0.0,
     containers_listed: Callable[[str, int], Containers] | None = None,
     stop_worker: Callable[[str], object] = stop_container,
 ) -> list[object]:
@@ -553,7 +558,7 @@ def render_on_workers(
             start = later_start(starts.later)
             if start is None:
                 return
-            estimates.append(first[0](later_start=start))
+            estimates.append(first[0](later_start=start, write=write_seconds()))
         else:
             stored_after = frame_times()
             if stored_after is None:
@@ -571,7 +576,7 @@ def render_on_workers(
                     meter.containers,
                 )
             )
-            estimates.append(first[0]())
+            estimates.append(first[0](write=write_seconds()))
         keep(estimates[-1])
         if spec.max_cost is not None and estimates[-1].cost > spec.max_cost:
             raise above_the_limit(estimates[-1], spec.max_cost, gpu)
@@ -623,6 +628,7 @@ def run_job_on_workers(
         start_minutes=start_minutes,
         container=partial(container_of, here, job_id),
         later_start=partial(start_of_a_later_chunk, here, job_id),
+        write_seconds=partial(longest_write, here, job_id),
         containers_listed=containers_listed,
         stop_worker=stop_worker,
     )
