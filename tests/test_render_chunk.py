@@ -394,8 +394,8 @@ def test_chunk_tells_when_it_has_the_job_the_scene_blender_and_its_first_frame(
         "the first frame is stored",
     ]
     assert re.fullmatch(
-        r"Blender wrote the 2 frames in \d+\.\d\d seconds, and they went to "
-        r"storage in [12] writes, the last one \d+\.\d\d seconds after it was written",
+        r"Blender wrote the 2 frames in \d+\.\d\d seconds, and they went to storage "
+        r"in (1 write|2 writes), the last one \d+\.\d\d seconds after it was written",
         how_the_frames_went,
     )
 
@@ -773,6 +773,26 @@ def test_four_frames_on_a_mounted_volume_take_four_commits_when_three_of_them_wa
     assert keys(storage.list(frames_prefix(JOB_ID))) == [
         frame_key(JOB_ID, frame) for frame in (1, 2, 3, 4)
     ]
+
+
+def test_chunk_of_one_frame_tells_of_one_frame_and_one_write(
+    storage: Storage, stand_in_that_prints: Callable[..., Path]
+) -> None:
+    told: list[str] = []
+
+    render_chunk(
+        storage,
+        JOB_ID,
+        Chunk(3, 3),
+        blender=stand_in_that_prints(MAC_ON_METAL, "GPU"),
+        tell=told.append,
+    )
+
+    assert re.fullmatch(
+        r"Blender wrote the 1 frame in \d+\.\d\d seconds, and it went to storage in "
+        r"1 write, the last one \d+\.\d\d seconds after it was written",
+        told[-1],
+    )
 
 
 def test_frames_before_an_image_that_is_not_whole_are_stored_and_no_later_one(

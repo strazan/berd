@@ -10,7 +10,9 @@ from modal_proto import api_pb2
 
 from blendercloud.backends.chunk_calls import ChunkCall
 
-LOOK_SECONDS = 2.0
+LOOK_SECONDS = 0.5
+LATER_LOOK_SECONDS = 2.0
+LIST_IS_BEHIND_SECONDS = 8.0
 STOPS_SECONDS = 30.0
 CALLS_LISTED = 20
 CALLS_LISTED_FOR_A_WORKER = 4
@@ -112,6 +114,8 @@ class WorkersOfAJob:
     stopped: set[str] = field(default_factory=set, init=False)
     looked: float | None = field(default=None, init=False)
     looking: bool = field(default=False, init=False)
+    to_look_for: bool = field(default=True, init=False)
+    changed: float | None = field(default=None, init=False)
     not_listed: str | None = field(default=None, init=False)
     lock: threading.Lock = field(default_factory=threading.Lock, init=False)
 
@@ -123,24 +127,42 @@ class WorkersOfAJob:
     def ended(self, call_id: str) -> None:
         with self.lock:
             self.done.add(call_id)
+            self.to_look_for = True
+            self.changed = self.clock()
 
     def look(self) -> None:
+        """Looks for free containers when one may have become free, and no more.
+
+        Modal's list names the container of a call 1 to 6 seconds after the
+        container began it. Until it has named one for every call that renders,
+        the job process cannot tell which containers are free, so it asks twice
+        a second for some seconds and less often after that. Once it can tell,
+        it asks again only when a call has ended.
+        """
         with self.lock:
-            if len(self.out) < self.chunks or self.looking:
+            if len(self.out) < self.chunks or self.looking or not self.to_look_for:
                 return
             now = self.clock()
-            if self.looked is not None and now - self.looked < LOOK_SECONDS:
+            if self.changed is None:
+                self.changed = now
+            behind_for_long = now - self.changed >= LIST_IS_BEHIND_SECONDS
+            every = LATER_LOOK_SECONDS if behind_for_long else LOOK_SECONDS
+            if self.looked is not None and now - self.looked < every:
                 return
             self.looked = now
             self.looking = True
-        self.beside(self.stop_the_free)
+            self.to_look_for = False
+            rendering = self.out - self.done
+        self.beside(lambda: self.stop_the_free(rendering))
 
-    def stop_the_free(self) -> None:
+    def stop_the_free(self, rendering: Set[str]) -> None:
         try:
-            with self.lock:
-                rendering = self.out - self.done
-            containers = self.of_this_job()
+            containers = self.listed_for_this_job()
+            if containers is None:
+                return
             if rendering - containers.keys():
+                with self.lock:
+                    self.to_look_for = True
                 return
             self.stop_all_but(
                 containers, {c for call in rendering for c in containers[call]}
@@ -150,16 +172,16 @@ class WorkersOfAJob:
                 self.looking = False
 
     def stop_all(self) -> None:
-        self.beside(lambda: self.stop_all_but(self.of_this_job(), set()))
+        self.beside(lambda: self.stop_all_but(self.listed_for_this_job() or {}, set()))
 
-    def of_this_job(self) -> dict[str, Set[str]]:
+    def listed_for_this_job(self) -> dict[str, Set[str]] | None:
         try:
             listed = self.listed_by_modal()
         except Exception as error:
             if self.not_listed != str(error):
                 self.not_listed = str(error)
                 self.tell(f"Modal did not list the containers of the workers: {error}")
-            return {}
+            return None
         with self.lock:
             return {call: listed[call] for call in self.out & listed.keys()}
 

@@ -179,10 +179,12 @@ def render_chunk(
         raise RenderError(
             f"Blender finished after frames {stored}, it was asked for {frames}"
         )
+    several = len(stored) > 1
     tell(
-        f"Blender wrote the {len(stored)} frames in "
-        f"{written_at[-1] - started:.2f} seconds, and they went to storage in "
-        f"{len(stored_at)} writes, the last one "
+        f"Blender wrote the {counted(len(stored), 'frame')} in "
+        f"{written_at[-1] - started:.2f} seconds, and "
+        f"{'they' if several else 'it'} went to storage in "
+        f"{counted(len(stored_at), 'write')}, the last one "
         f"{stored_at[-1] - written_at[-1]:.2f} seconds after it was written"
     )
     return stored
@@ -323,6 +325,10 @@ def reported_device(line: str) -> Device | None:
     if marker:
         return Device(**json.loads(report))
     return path_tracing_device(line)
+
+
+def counted(number: int, of: str) -> str:
+    return f"{number} {of}" if number == 1 else f"{number} {of}s"
 
 
 def whole_image(frame: int, image: Path) -> bytes:
