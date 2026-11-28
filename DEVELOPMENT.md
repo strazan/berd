@@ -547,6 +547,7 @@ The option wins over the variable. The tools of `bcloud mcp` have no argument fo
     | 12 frames at 320x180 on two CPU workers, twice. Nothing stopped the containers | $0.0045 each | $0.0063 and $0.0077 | $0.015 and $0.016 | none |
     | Nine jobs of six chunks whose frames were all there, so that their CPU workers started and rendered nothing. Nothing stopped the containers | $0.084 together | $0.014 together | at least $0.098 together | 12.5 s at the most: the logs show 20 containers at the least, 54 at the most |
     | 32 frames at 320x180 on one CPU worker, whose container the job process stopped | $0.0052 | $0.017 | $0.022 | none |
+    | 64 frames of Workbench at 1080p on two CPU workers, whose containers the job process stopped. A third container came that got no chunk and was listed 19 seconds | $0.013 | $0.034 | $0.043 | none |
 
     The counts are worked out from the logs of the jobs at today's prices; no job was run again. Without an allowance the count of nearly every job with a GPU is below its bill.
   - **Where the 15 come from.** Four bills from before the job process stopped containers need 10 to 14.2 seconds for a container. The three jobs since need 3.3 at the most, on five containers. One figure for both keeps the count above every bill there is: the closest are the second job for the kernel caches, by 2%, and the first GPU job, by 4%. A job on GPU workers whose containers the job process stops now counts at 1.4 to 1.6 times its bill, where it was 2.6 times.
