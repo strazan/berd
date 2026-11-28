@@ -899,7 +899,7 @@ def test_container_with_the_folder_of_a_job_fetches_and_keeps_its_kernel_caches_
         "the kernel caches are kept in storage",
     ]
     assert sorted(files_under(tmp_path / "volume")) == [
-        "jobs/a/kernels-kept/OPTIX.tar",
+        "jobs/a/kernels-kept-OPTIX.tar",
         "jobs/a/kernels/OPTIX.tar",
     ]
     assert (tmp_path / "volume" / "jobs/a/kernels/OPTIX.tar").read_bytes() == (
@@ -931,9 +931,9 @@ def test_job_process_takes_over_on_its_mount_the_last_kernel_caches_a_worker_kep
     containers: tuple[Container, Container],
 ) -> None:
     worker, job_process = containers
-    worker.put("jobs/a/kernels-kept/OPTIX.tar", b"kept first")
-    seen_while_the_job_ran = job_process.get("jobs/a/kernels-kept/OPTIX.tar")
-    worker.put("jobs/a/kernels-kept/OPTIX.tar", b"kept last")
+    worker.put("jobs/a/kernels-kept-OPTIX.tar", b"kept first")
+    seen_while_the_job_ran = job_process.get("jobs/a/kernels-kept-OPTIX.tar")
+    worker.put("jobs/a/kernels-kept-OPTIX.tar", b"kept last")
     job_process.did.clear()
 
     take_over_the_kernels_of_the_job(job_process, "a", "OPTIX")
