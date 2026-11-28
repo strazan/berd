@@ -6,6 +6,7 @@ import sys
 import threading
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager
+from dataclasses import fields
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult, ImageContent, Implementation, TextContent
 
 from blendercloud import mcp_server, operations, workstation_tools
+from blendercloud.core.job import JobStatus
 from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
 from blendercloud.core.storage_setting import STORAGE_VARIABLE
 from blendercloud.operations import OperationError
@@ -413,3 +415,9 @@ def test_every_tool_does_its_work_on_a_thread_and_leaves_the_event_loop_free(
         ["look", "run_python", *OPERATIONS, *WORKSTATION_TOOLS]
     )
     assert event_loop not in worked_on.values()
+
+
+def test_description_of_job_status_names_every_field_of_a_status() -> None:
+    told = mcp_server.JOB_STATUS_DESCRIPTION
+
+    assert [named.name for named in fields(JobStatus) if named.name not in told] == []

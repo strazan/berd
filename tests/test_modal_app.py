@@ -2088,6 +2088,22 @@ def test_job_process_marks_the_chunks_it_called_in_storage_without_bytes(
     assert called == {called_key(job_id, chunk): 0 for chunk in spec.chunks()}
 
 
+def test_job_process_marks_the_chunks_it_called_on_its_mount(
+    tmp_path: Path, spec: JobSpec, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    through_the_sdk = TellsHowItWasWritten(tmp_path / "storage")
+    on_the_mount = TellsHowItWasWritten(tmp_path / "storage")
+    monkeypatch.setattr(modal_app, "on_its_mount", lambda storage: on_the_mount)
+    job_id = open_job(through_the_sdk, spec)
+    worker = WorkerStandIn([[], []])
+
+    run_job_on_workers(through_the_sdk, job_id, tasks={spec.blender_version: worker})
+
+    marks = [called_key(job_id, chunk) for chunk in spec.chunks()]
+    assert marks in on_the_mount.put_together
+    assert through_the_sdk.put_together == []
+
+
 def test_chunks_called_together_are_marked_in_one_write(
     storage: CountsListings,
 ) -> None:
