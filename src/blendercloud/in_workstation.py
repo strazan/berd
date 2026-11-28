@@ -1,7 +1,10 @@
 import json
+import os
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -20,6 +23,8 @@ BLENDER_UNREACHABLE = "unreachable"
 OTHER_VOLUME = "other volume"
 NOT_READY = "not ready"
 SNAPSHOT_FAILED = "snapshot"
+USED_VARIABLE = "BLENDERCLOUD_WORKSTATION_USED"
+USE_MARK_SECONDS = 30.0
 
 
 @dataclass(frozen=True)
@@ -89,8 +94,23 @@ def save_snapshot_here(request: str) -> dict[str, Any]:
 COMMANDS = {"run": run_in_blender, "snapshot": save_snapshot_here}
 
 
+def mark_the_workstation_as_used(every: float = USE_MARK_SECONDS) -> None:
+    marker = os.environ.get(USED_VARIABLE)
+    if not marker or not Path(marker).exists():
+        return
+
+    def keep_marking() -> None:
+        while True:
+            os.utime(marker)
+            time.sleep(every)
+
+    os.utime(marker)
+    threading.Thread(target=keep_marking, daemon=True).start()
+
+
 def main(arguments: Sequence[str] | None = None) -> int:
     (command,) = sys.argv[1:] if arguments is None else arguments
+    mark_the_workstation_as_used()
     answer = COMMANDS[command](sys.stdin.read())
     sys.stdout.write(json.dumps(answer) + "\n")
     return 0

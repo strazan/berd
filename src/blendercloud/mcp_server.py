@@ -72,13 +72,15 @@ CANCEL_JOB_DESCRIPTION = (
 )
 START_WORKSTATION_DESCRIPTION = (
     "Starts a Blender on Modal for a machine with none, or finds the one it "
-    "started. look, run_python and save_snapshot then use it. Costs "
-    f"about ${workstation_tools.dollars_an_hour():.2f} an hour until "
+    "started. look, run_python and save_snapshot then use it. About "
+    f"${workstation_tools.dollars_an_hour():.2f} an hour, "
+    f"${workstation_tools.dollars_an_hour(gpu=True):.2f} with gpu, until "
     f"stop_workstation; ends after {workstation_tools.idle_minutes()} idle "
     "minutes.\n"
     "scene: a .blend file on this machine to open in it.\n"
-    "project: its project's folder. Files the scene uses in it are sent too.\n"
-    'While state is "starting", call again.'
+    "project: its folder; files the scene uses there are sent too.\n"
+    "gpu: a GPU draws its looks. Only when the user asked for one.\n"
+    'While "starting", call again.'
 )
 STOP_WORKSTATION_DESCRIPTION = (
     "Stops that workstation, so it costs no more. What is open in it is lost: "
@@ -230,9 +232,11 @@ def cancel_job(job_id: str) -> dict[str, Any]:
     structured_output=False,
 )
 @on_a_thread
-def start_workstation(scene: str = "", project: str = "") -> dict[str, Any]:
+def start_workstation(
+    scene: str = "", project: str = "", gpu: bool = False
+) -> dict[str, Any]:
     here = [Path(path).expanduser() if path else None for path in (scene, project)]
-    return workstation_tools.start(*here)
+    return workstation_tools.start(*here, gpu=gpu)
 
 
 @server.tool(

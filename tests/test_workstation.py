@@ -37,6 +37,7 @@ from blendercloud import workstation
 from blendercloud.backends import modal_app, modal_rate_limit
 from blendercloud.backends.modal_app import BLENDER, WORKER_PLATFORM
 from blendercloud.backends.modal_prices import (
+    GPU_SECOND,
     SANDBOX_CPU_CORE_HOUR,
     SANDBOX_MEMORY_GIB_HOUR,
 )
@@ -49,6 +50,8 @@ from blendercloud.workstation import (
     APP_NAME,
     CPU_CORES,
     DEFAULT_NAME,
+    GPU,
+    GPU_PACKAGES,
     IDLE,
     LIFETIME,
     MEMORY_MIB,
@@ -85,6 +88,25 @@ RECORDS_ITS_ARGUMENTS = """#!/bin/sh
 printf '%s\\n' "$@" > "$0.arguments"
 exit {status}
 """
+RUNS_WHAT_FOLLOWS_ITS_OPTIONS = """#!/bin/sh
+printf '%s\\n' "$1" "$2" > "$0.arguments"
+shift 2
+exec "$@"
+"""
+SAYS_THE_IDLE_TIME_OF_THE_DISPLAY = """#!/bin/sh
+cat "$0.milliseconds"
+"""
+STAYS = """#!/bin/sh
+printf '%s\\n' "$@" > "$0.arguments"
+exec sleep 60
+"""
+CHECK_SECONDS = 0.2
+GPU_IN_EVERY_BLENDER = (
+    Path(__file__).resolve().parent / "blender_scripts" / "gpu_in_every_blender"
+)
+UNUSED_FOR_GOOD = "3600000"
+JUST_USED = "0"
+ENDED_BY_THE_WATCH = 128 + signal.SIGTERM
 RECORDS_ITS_DISPLAY = """#!/bin/sh
 printf '%s\\n' "$DISPLAY" "$BLENDER_MCP_PORT" "$@" > "$0.arguments"
 exit {status}
@@ -109,6 +131,15 @@ import sys
 from blendercloud.cli import main
 
 sys.exit(main(sys.argv[1:]))
+"""
+SELECTED_FOR_CYCLES = """
+import bpy
+
+preferences = bpy.context.preferences.addons["cycles"].preferences
+result = {
+    "backend": preferences.compute_device_type,
+    "used": [device.name for device in preferences.devices if device.use],
+}
 """
 OBJECTS_AND_WINDOWS = """
 import bpy
@@ -175,6 +206,20 @@ class Started:
     started_at: datetime
     lifetime: timedelta
     idle: timedelta
+    output: Path
+
+    def display_was_used(self, milliseconds_ago: str) -> None:
+        said = self.programs / "xprintidle.milliseconds"
+        new = said.with_name("xprintidle.new")
+        new.write_text(milliseconds_ago)
+        new.replace(said)
+
+    def runs_for(self, seconds: float) -> bool:
+        try:
+            self.process.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            return True
+        return False
 
     def wait_for_the_window(self) -> None:
         deadline = time.monotonic() + WINDOW_SECONDS
@@ -209,12 +254,24 @@ def start(tmp_path: Path) -> Iterator[Start]:
         blender: Path | str,
         screen_status: int = 0,
         volume: str | None = None,
+        idle: timedelta = timedelta(minutes=7),
+        display_used: str = JUST_USED,
+        display_status: int = 0,
+        environment: dict[str, str] | None = None,
         **size: Any,
     ) -> Started:
         programs = tmp_path / "programs"
         programs.mkdir()
         stand_in(programs, "x11vnc", RECORDS_ITS_ARGUMENTS, screen_status)
         stand_in(programs, "websockify", RECORDS_ITS_ARGUMENTS)
+        stand_in(programs, "vglrun", RUNS_WHAT_FOLLOWS_ITS_OPTIONS)
+        stand_in(
+            programs,
+            "xprintidle",
+            SAYS_THE_IDLE_TIME_OF_THE_DISPLAY + "exit {status}\n",
+            display_status,
+        )
+        (programs / "xprintidle.milliseconds").write_text(display_used)
         machine = Machine(
             blender=str(blender),
             package=str(PACKAGE),
@@ -222,21 +279,29 @@ def start(tmp_path: Path) -> Iterator[Start]:
             display=free_display(),
             viewer_port=free_port(),
             blender_port=free_port(),
+            scenes=str(tmp_path / "scenes"),
         )
-        lifetime, idle = timedelta(hours=3), timedelta(minutes=7)
-        process = subprocess.Popen(
-            [
-                "bash",
-                "-c",
-                start_command(lifetime, idle, machine, volume=volume, **size),
-            ],
-            env={**os.environ, "PATH": f"{programs}{os.pathsep}{os.environ['PATH']}"},
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        lifetime, output = timedelta(hours=3), tmp_path / "output-of-the-start-command"
+        with output.open("w") as said:
+            process = subprocess.Popen(
+                [
+                    "bash",
+                    "-c",
+                    start_command(lifetime, idle, machine, volume=volume, **size),
+                ],
+                env={
+                    **os.environ,
+                    **(environment or {}),
+                    "PATH": f"{programs}{os.pathsep}{os.environ['PATH']}",
+                },
+                stdout=said,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
         started.append(
-            Started(machine, programs, process, datetime.now(UTC), lifetime, idle)
+            Started(
+                machine, programs, process, datetime.now(UTC), lifetime, idle, output
+            )
         )
         return started[-1]
 
@@ -348,6 +413,7 @@ def test_start_command_writes_the_volume_the_workstation_saves_snapshots_in(
         "volume",
         "cpu",
         "memory_mib",
+        "gpu",
     ]
 
 
@@ -439,6 +505,197 @@ def test_start_command_fails_before_blender_when_the_screen_cannot_be_shown(
     assert started.process.wait(timeout=PROGRAM_SECONDS) == 3
     assert not Path(f"{blender}.arguments").exists()
     assert not (started.programs / "websockify.arguments").exists()
+
+
+@pytest.fixture
+def watched_often(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(workstation, "UNUSED_CHECK_SECONDS", CHECK_SECONDS)
+
+
+def recorded(program: Path) -> list[str]:
+    deadline = time.monotonic() + PROGRAM_SECONDS
+    while not Path(f"{program}.arguments").exists():
+        assert time.monotonic() < deadline, f"{program.name} was not started."
+        time.sleep(0.05)
+    return arguments_of(program)
+
+
+def test_start_command_with_a_gpu_runs_blender_through_the_card_and_selects_optix(
+    start: Start, tmp_path: Path
+) -> None:
+    blender = stand_in(tmp_path, "blender", STAYS)
+
+    started = start(blender, gpu=GPU)
+
+    scripts = PACKAGE / "blender_scripts"
+    assert recorded(blender) == [
+        "--python",
+        str(scripts / "use_optix.py"),
+        "--python",
+        str(scripts / "announce_window.py"),
+        "--python",
+        str(scripts / "python_socket.py"),
+        "--",
+        started.machine.window_marker,
+    ]
+    assert arguments_of(started.programs / "vglrun") == ["-d", "egl"]
+    assert (scripts / "use_optix.py").is_file()
+    assert started.runs_for(1)
+
+
+def test_start_command_without_a_gpu_goes_through_no_card_and_watches_no_use(
+    start: Start, tmp_path: Path
+) -> None:
+    blender = stand_in(tmp_path, "blender", RECORDS_ITS_DISPLAY)
+
+    started = start(blender)
+
+    assert started.process.wait(timeout=PROGRAM_SECONDS) == 0
+    assert "use_optix.py" not in " ".join(arguments_of(blender))
+    assert not (started.programs / "vglrun.arguments").exists()
+    assert not Path(started.machine.used_marker).exists()
+
+
+@pytest.mark.parametrize("gpu", [GPU, None])
+def test_start_command_writes_the_gpu_of_the_workstation_into_its_session(
+    start: Start, tmp_path: Path, gpu: str | None
+) -> None:
+    started = start(stand_in(tmp_path, "blender", RECORDS_ITS_DISPLAY), gpu=gpu)
+
+    assert started.process.wait(timeout=PROGRAM_SECONDS) == 0
+    assert started.session["gpu"] == gpu
+    assert GPU == "RTX-PRO-6000"
+
+
+def test_start_command_with_a_gpu_ends_when_blender_quits_with_the_status_of_blender(
+    start: Start, tmp_path: Path
+) -> None:
+    blender = stand_in(tmp_path, "blender", RECORDS_ITS_DISPLAY, status=7)
+
+    started = start(blender, gpu=GPU)
+
+    assert started.process.wait(timeout=PROGRAM_SECONDS) == 7
+
+
+@pytest.mark.usefixtures("watched_often")
+def test_workstation_with_a_gpu_ends_when_nobody_has_used_it_for_the_idle_time(
+    start: Start, tmp_path: Path
+) -> None:
+    idle = timedelta(seconds=2)
+    began = time.monotonic()
+
+    started = start(
+        stand_in(tmp_path, "blender", STAYS),
+        gpu=GPU,
+        idle=idle,
+        display_used=UNUSED_FOR_GOOD,
+    )
+
+    assert started.process.wait(timeout=PROGRAM_SECONDS) == ENDED_BY_THE_WATCH
+    assert time.monotonic() - began >= idle.total_seconds() - 1
+    assert started.output.read_text().splitlines()[-1] == (
+        "Nobody has used this workstation for 2 seconds: it ends."
+    )
+
+
+@pytest.mark.usefixtures("watched_often")
+def test_workstation_with_a_gpu_runs_on_while_mouse_or_keys_are_used_in_its_viewer(
+    start: Start, tmp_path: Path
+) -> None:
+    started = start(
+        stand_in(tmp_path, "blender", STAYS),
+        gpu=GPU,
+        idle=timedelta(seconds=1),
+        display_used=JUST_USED,
+    )
+
+    assert started.runs_for(4)
+    started.display_was_used(UNUSED_FOR_GOOD)
+    assert started.process.wait(timeout=PROGRAM_SECONDS) == ENDED_BY_THE_WATCH
+
+
+@pytest.mark.usefixtures("watched_often")
+def test_workstation_with_a_gpu_runs_on_while_calls_of_bcloud_mark_it_as_used(
+    start: Start, tmp_path: Path
+) -> None:
+    started = start(
+        stand_in(tmp_path, "blender", STAYS),
+        gpu=GPU,
+        idle=timedelta(seconds=2),
+        display_used=UNUSED_FOR_GOOD,
+    )
+    used = Path(started.machine.used_marker)
+
+    for _ in range(10):
+        assert started.runs_for(0.5)
+        os.utime(used)
+
+    assert started.process.wait(timeout=PROGRAM_SECONDS) == ENDED_BY_THE_WATCH
+
+
+@pytest.mark.usefixtures("watched_often")
+def test_workstation_with_a_gpu_runs_on_while_files_of_a_scene_arrive(
+    start: Start, tmp_path: Path
+) -> None:
+    started = start(
+        stand_in(tmp_path, "blender", STAYS),
+        gpu=GPU,
+        idle=timedelta(seconds=2),
+        display_used=UNUSED_FOR_GOOD,
+    )
+    scenes = Path(started.machine.scenes)
+    scenes.mkdir()
+
+    for arrived in range(10):
+        assert started.runs_for(0.5)
+        (scenes / f"texture-{arrived}.png").write_bytes(b"a texture")
+
+    assert started.process.wait(timeout=PROGRAM_SECONDS) == ENDED_BY_THE_WATCH
+
+
+@pytest.mark.usefixtures("watched_often")
+def test_workstation_with_a_gpu_ends_when_it_cannot_tell_whether_it_is_used(
+    start: Start, tmp_path: Path
+) -> None:
+    started = start(
+        stand_in(tmp_path, "blender", STAYS),
+        gpu=GPU,
+        idle=timedelta(minutes=10),
+        display_used=JUST_USED,
+        display_status=1,
+    )
+
+    assert started.process.wait(timeout=PROGRAM_SECONDS) == ENDED_BY_THE_WATCH
+    assert started.output.read_text().splitlines()[-1] == (
+        "Nobody has used this workstation for 600 seconds: it ends."
+    )
+
+
+def test_blender_of_a_workstation_with_a_gpu_takes_the_optix_devices_it_finds(
+    start: Start, blender: Path
+) -> None:
+    listed = {"BLENDER_SYSTEM_SCRIPTS": str(GPU_IN_EVERY_BLENDER)}
+    started = start(blender, gpu=GPU, environment=listed)
+    started.wait_for_the_window()
+
+    window = json.loads(Path(started.machine.window_marker).read_text())
+    selected = LiveBlender(port=started.machine.blender_port).run(SELECTED_FOR_CYCLES)
+
+    assert window["renders_on"] == [{"type": "OPTIX", "name": "A GPU"}]
+    assert selected == {"backend": "OPTIX", "used": ["A GPU"]}
+
+
+def test_blender_of_a_workstation_with_a_gpu_that_finds_no_card_says_the_cpu(
+    start: Start, blender: Path
+) -> None:
+    started = start(blender, gpu=GPU)
+    started.wait_for_the_window()
+
+    window = json.loads(Path(started.machine.window_marker).read_text())
+    selected = LiveBlender(port=started.machine.blender_port).run(SELECTED_FOR_CYCLES)
+
+    assert [device["type"] for device in window["renders_on"]] == ["CPU"]
+    assert selected["used"] == []
 
 
 def test_start_command_in_the_sandbox_uses_the_blender_and_the_package_of_the_image() -> (
@@ -695,7 +952,11 @@ def workspace(monkeypatch: pytest.MonkeyPatch) -> Iterator[WorkspaceStandIn]:
     monkeypatch.setattr(modal.Sandbox, "from_name", stand_in_workspace.from_name)
     monkeypatch.setattr(modal.Sandbox, "create", stand_in_workspace.create)
     monkeypatch.setattr(modal.App, "lookup", stand_in_workspace.lookup)
-    monkeypatch.setattr(workstation, "workstation_image", lambda blender: blender)
+    monkeypatch.setattr(
+        workstation,
+        "workstation_image",
+        lambda blender, gpu=None: (blender, gpu) if gpu else blender,
+    )
     monkeypatch.setattr(workstation, "ANSWER_SECONDS", PATIENCE)
     monkeypatch.setattr(workstation, "START_SECONDS", START_PATIENCE)
     yield stand_in_workspace
@@ -804,6 +1065,153 @@ def test_up_tells_what_an_hour_costs_from_the_size_the_workstation_was_made_with
     assert (SANDBOX_CPU_CORE_HOUR, SANDBOX_MEMORY_GIB_HOUR) == (0.1419, 0.024)
 
 
+def with_a_gpu(
+    drawn_by: dict[str, str] | None = None,
+    renders_on: list[dict[str, str]] | None = None,
+) -> SandboxStandIn:
+    window = {
+        "drawn_by": drawn_by or DRAWN_BY_THE_CARD,
+        "renders_on": RENDERS_ON_THE_CARD if renders_on is None else renders_on,
+    }
+    return SandboxStandIn(
+        session=json.dumps(SESSION | {"gpu": GPU}), window=json.dumps(window)
+    )
+
+
+def test_up_with_a_gpu_asks_modal_for_the_card_and_the_image_that_draws_through_it(
+    workspace: WorkspaceStandIn,
+) -> None:
+    workspace.new_sandbox = with_a_gpu
+
+    started = up("bert", gpu=GPU)
+
+    ((command, options),) = workspace.created
+    assert options["gpu"] == GPU == "RTX-PRO-6000"
+    assert options["image"] == (pinned_blenders(WORKER_PLATFORM)[0], GPU)
+    assert command == ("bash", "-c", start_command(LIFETIME, IDLE, gpu=GPU))
+    assert (options["cpu"], options["memory"]) == (CPU_CORES, MEMORY_MIB)
+    assert options["idle_timeout"] == IDLE.total_seconds()
+    assert started["gpu"] == GPU
+    assert started["note"] is None
+    assert workspace.running[APP_NAME, "bert"].terminated == []
+
+
+def test_up_tells_what_an_hour_of_a_workstation_with_a_gpu_costs(
+    workspace: WorkspaceStandIn,
+) -> None:
+    workspace.running[APP_NAME, "bert"] = with_a_gpu()
+
+    started = up("bert")
+
+    assert started["gpu"] == GPU
+    assert started["dollars_per_hour"] == 3.41
+    assert started["dollars_per_hour"] == round(
+        2 * SANDBOX_CPU_CORE_HOUR
+        + 4 * SANDBOX_MEMORY_GIB_HOUR
+        + 3600 * GPU_SECOND[GPU],
+        2,
+    )
+    assert GPU_SECOND[GPU] == 0.000842
+    assert workspace.created == []
+
+
+def test_up_with_a_gpu_refuses_a_workstation_that_runs_without_one_and_leaves_it(
+    workspace: WorkspaceStandIn,
+) -> None:
+    workspace.running[APP_NAME, "bert"] = SandboxStandIn()
+
+    with pytest.raises(WorkstationError) as failure:
+        up("bert", gpu=GPU)
+
+    assert str(failure.value) == (
+        "Workstation bert runs without a GPU, and a workstation that runs is not "
+        "given one. Stop it with `bcloud down --name bert` and start it again with "
+        "a GPU. What is open in it is lost by that: save a snapshot first."
+    )
+    assert workspace.created == []
+    assert workspace.running[APP_NAME, "bert"].terminated == []
+
+
+@pytest.mark.parametrize(
+    ("drawn_by", "renders_on", "left_idle"),
+    [
+        (
+            DRAWN_IN_SOFTWARE,
+            RENDERS_ON_THE_CARD,
+            "Blender draws its window in software, with llvmpipe (LLVM 19.1.7, "
+            "256 bits)",
+        ),
+        (
+            DRAWN_BY_THE_CARD,
+            RENDERS_ON_THE_CPU,
+            "Cycles finds no OptiX device and renders on AMD EPYC 9R14",
+        ),
+        (
+            DRAWN_IN_SOFTWARE,
+            RENDERS_ON_THE_CPU,
+            "Blender draws its window in software, with llvmpipe (LLVM 19.1.7, "
+            "256 bits) and Cycles finds no OptiX device and renders on AMD EPYC 9R14",
+        ),
+    ],
+)
+def test_up_stops_a_new_workstation_with_a_gpu_whose_card_is_left_idle(
+    workspace: WorkspaceStandIn,
+    drawn_by: dict[str, str],
+    renders_on: list[dict[str, str]],
+    left_idle: str,
+) -> None:
+    workspace.new_sandbox = lambda: with_a_gpu(drawn_by, renders_on)
+
+    with pytest.raises(WorkstationError) as failure:
+        up("bert", gpu=GPU)
+
+    assert str(failure.value) == (
+        f"The workstation has a GPU, RTX-PRO-6000, and {left_idle}: it pays for a "
+        "card that does not do that work. The workstation was stopped, so it costs "
+        "no more. Its output is at https://modal.com/id/sb-1."
+    )
+    assert workspace.running[APP_NAME, "bert"].terminated == [True]
+    assert workspace.running[APP_NAME, "bert"].token_ports == []
+
+
+def test_up_notes_a_card_left_idle_in_a_workstation_that_runs_and_leaves_it_running(
+    workspace: WorkspaceStandIn,
+) -> None:
+    workspace.running[APP_NAME, "bert"] = with_a_gpu(DRAWN_IN_SOFTWARE)
+
+    for gpu in (GPU, None):
+        started = up("bert", gpu=gpu)
+
+        assert started["note"] == (
+            "The workstation has a GPU, RTX-PRO-6000, and Blender draws its window "
+            "in software, with llvmpipe (LLVM 19.1.7, 256 bits): it pays for a card "
+            "that does not do that work."
+        )
+        assert started["drawn_by"] == DRAWN_IN_SOFTWARE
+    assert workspace.running[APP_NAME, "bert"].terminated == []
+
+
+@pytest.mark.parametrize(
+    "window",
+    [
+        {"drawn_by": DRAWN_IN_SOFTWARE, "renders_on": RENDERS_ON_THE_CPU},
+        {"drawn_by": None, "renders_on": None},
+        {},
+    ],
+)
+def test_up_has_no_note_for_a_workstation_without_a_gpu_or_one_that_cannot_tell(
+    workspace: WorkspaceStandIn, window: dict[str, Any]
+) -> None:
+    workspace.running[APP_NAME, "bert"] = SandboxStandIn(window=json.dumps(window))
+    workspace.running[APP_NAME, "carla"] = SandboxStandIn(
+        session=json.dumps(SESSION | {"gpu": GPU}),
+        window=json.dumps({"drawn_by": None, "renders_on": None}),
+    )
+
+    assert up("bert")["note"] is None
+    assert up("carla")["note"] is None
+
+
 def test_up_tells_no_cost_for_a_workstation_that_does_not_say_its_size(
     workspace: WorkspaceStandIn,
 ) -> None:
@@ -860,9 +1268,11 @@ def test_up_tells_the_links_to_control_and_to_watch_and_when_the_workstation_end
         "ends_at": "2026-11-27T20:15:17+00:00",
         "idle_minutes": 10,
         "storage": None,
+        "gpu": None,
         "dollars_per_hour": 0.38,
         "drawn_by": None,
         "renders_on": None,
+        "note": None,
         "stop": "bcloud down --name bert",
     }
 
@@ -1263,6 +1673,9 @@ class ImageStandIn:
     def pip_install(self, *packages: str) -> "ImageStandIn":
         return ImageStandIn((*self.steps, ("pip_install", packages)))
 
+    def run_commands(self, *commands: str) -> "ImageStandIn":
+        return ImageStandIn((*self.steps, ("run_commands", commands)))
+
 
 def test_workstation_image_is_the_blender_image_with_viewer_and_packer_then_the_package(
     monkeypatch: pytest.MonkeyPatch,
@@ -1288,6 +1701,49 @@ def test_workstation_image_is_the_blender_image_with_viewer_and_packer_then_the_
     )
     assert set(VIEWER_PACKAGES) == {"novnc", "websockify", "x11vnc", "xvfb"}
     assert modal_app.blender_image is not None
+
+
+def test_image_of_a_workstation_with_a_gpu_adds_virtualgl_on_top_of_the_other_image(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    blender = pinned_blenders(WORKER_PLATFORM)[0]
+    monkeypatch.setattr(
+        workstation, "blender_image", lambda pinned: ImageStandIn((pinned,))
+    )
+    monkeypatch.setattr(
+        workstation,
+        "with_the_package",
+        lambda image: ImageStandIn((*image.steps, "the package")),
+    )
+
+    without, with_a_card = workstation_image(blender), workstation_image(blender, GPU)
+
+    assert with_a_card.steps == (
+        *without.steps[:-1],
+        ("apt_install", GPU_PACKAGES),
+        ("run_commands", (workstation.fetch_virtualgl(),)),
+        "the package",
+    )
+    assert set(GPU_PACKAGES) == {"libglu1-mesa", "libxtst6", "libxv1", "xprintidle"}
+
+
+def test_virtualgl_is_fetched_by_its_checksum_and_installed_only_when_it_matches() -> (
+    None
+):
+    fetch = workstation.fetch_virtualgl()
+
+    steps = [step.strip() for step in fetch.split(";")]
+    assert steps == [
+        "set -eu",
+        "curl -fsSL --retry 3 -o /tmp/virtualgl.deb "
+        "https://github.com/VirtualGL/virtualgl/releases/download/3.1.5/"
+        "virtualgl_3.1.5_amd64.deb",
+        "echo 'df3f7788ce41b182a47c0d298e5cd6d2d63579522cb41825970b7726e825485e  "
+        "/tmp/virtualgl.deb' | sha256sum -c -",
+        "dpkg -i /tmp/virtualgl.deb",
+        "rm /tmp/virtualgl.deb",
+        "command -v vglrun",
+    ]
 
 
 @pytest.mark.parametrize("command", ["up", "down"])
@@ -1316,6 +1772,35 @@ def test_up_prints_what_it_started(
     assert status == 0
     assert names == [("bert", None)]
     assert json.loads(capsys.readouterr().out) == started
+
+
+def test_up_with_the_gpu_option_asks_for_the_gpu_and_without_it_for_none(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    asked_for = []
+    monkeypatch.delenv(STORAGE_VARIABLE, raising=False)
+    monkeypatch.setattr(
+        workstation, "up", lambda name, **options: asked_for.append(options) or {}
+    )
+
+    assert main(["up", "--name", "bert", "--gpu"]) == 0
+    assert main(["up", "--name", "bert"]) == 0
+
+    assert asked_for == [{"volume": None, "gpu": "RTX-PRO-6000"}, {"volume": None}]
+
+
+def test_help_of_up_says_what_a_gpu_costs_and_what_ends_a_workstation_that_has_one(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        main(["up", "--help"])
+
+    help_of_up = " ".join(capsys.readouterr().out.split())
+    assert "--gpu" in help_of_up
+    assert "an RTX-PRO-6000" in help_of_up
+    assert "about $3.41 an hour in place of $0.38" in help_of_up
+    assert "nobody has used it for 10 minutes although a viewer is open" in help_of_up
+    assert "(default: no GPU)" in help_of_up
 
 
 @pytest.mark.parametrize(

@@ -23,7 +23,7 @@ from blendercloud.operations import OperationError
 
 BCLOUD = Path(sys.executable).with_name("bcloud")
 MAX_DEFINITION_CHARACTERS = 800
-MAX_CHARACTERS_OF_ALL_DEFINITIONS = 4900
+MAX_CHARACTERS_OF_ALL_DEFINITIONS = 5000
 PING_SECONDS = 5
 REQUIRED_ARGUMENTS = {
     "look": ["mode"],
