@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from datetime import date
 
 READ_FROM = "https://modal.com/pricing"
@@ -17,6 +18,8 @@ GPU_SECOND = {
     "B200": 0.001736,
 }
 REGION_PRICES_READ_FROM = "https://modal.com/docs/guide/region-selection"
+BROAD_REGIONS = ("us", "eu", "ap")
+BROAD_REGION_TIMES = 1.15
 NARROW_REGION_TIMES = 1.75
 SANDBOX_RATES_READ_WITH = "modal billing rates"
 SANDBOX_CPU_CORE_HOUR = 0.1419
@@ -43,6 +46,16 @@ def sandbox_hour(cpu_cores: float, memory_mib: int) -> float:
     return (
         cpu_cores * SANDBOX_CPU_CORE_HOUR
         + memory_mib / MIB_IN_A_GIB * SANDBOX_MEMORY_GIB_HOUR
+    )
+
+
+def times_for_regions(regions: Sequence[str]) -> float:
+    """What Modal multiplies the price of a container by that is asked for in these regions."""
+    if not regions:
+        return 1.0
+    return min(
+        BROAD_REGION_TIMES if region in BROAD_REGIONS else NARROW_REGION_TIMES
+        for region in regions
     )
 
 
