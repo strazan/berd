@@ -38,6 +38,7 @@ from blendercloud.backends import (
     job_process,
     modal_app,
     modal_backend,
+    modal_containers,
     modal_deploy,
     modal_rate_limit,
 )
@@ -94,6 +95,7 @@ from blendercloud.backends.modal_app import (
     worker_second,
 )
 from blendercloud.backends.modal_call import WATCH_SECONDS, EndWatch, call_key
+from blendercloud.backends.modal_containers import calls_to_list
 from blendercloud.backends.modal_jobs import NotEnded
 from blendercloud.backends.modal_registers import APP_TAG
 from blendercloud.backends.modal_sweep import STOPPED_ON_MODAL
@@ -1897,6 +1899,191 @@ def test_worker_writes_that_it_started_on_its_chunk_before_it_renders(
     rendered_chunk(storage, "job-a", Chunk(3, 4), render)
 
     assert started_when_it_renders == [{Chunk(3, 4)}]
+
+
+class WorkerInContainers(SlowWorker):
+    object_id = "fu-of-this-job"
+
+    def __init__(self, rounds: int, containers: Sequence[str]) -> None:
+        super().__init__(rounds)
+        self.containers = list(containers)
+        self.listed_by_modal: dict[str, set[str]] = {}
+        self.asked_of_modal: list[tuple[str, int]] = []
+
+    def spawn(self, *arguments: Any, **more: Any) -> "SlowCall":
+        call = super().spawn(*arguments, **more)
+        call.object_id = f"fc-{len(self.calls)}"
+        container = self.containers[len(self.calls) % len(self.containers)]
+        self.listed_by_modal[call.object_id] = {container}
+        return call
+
+    def listed(self, function_id: str, calls: int) -> dict[str, set[str]]:
+        self.asked_of_modal.append((function_id, calls))
+        return dict(self.listed_by_modal)
+
+
+@pytest.fixture
+def looks_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(modal_containers, "LOOK_SECONDS", 0)
+    monkeypatch.setattr(chunk_start, "LOOK_SECONDS", 0)
+
+
+def test_job_process_stops_each_worker_container_that_no_chunk_is_left_for(
+    storage: CountsListings,
+    spec: JobSpec,
+    no_pause: None,
+    looks_at_once: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    job = replace(spec, frame_end=6, chunk_size=1, max_workers=2)
+    job_id = open_job(storage, job)
+    worker = WorkerInContainers(rounds=2, containers=["ta-1", "ta-2", "ta-3"])
+    stopped: list[str] = []
+    rendering_at_the_stop: list[int] = []
+
+    def stop(container: str) -> None:
+        stopped.append(container)
+        rendering_at_the_stop.append(len(worker.running))
+
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={job.blender_version: worker},
+        containers_listed=worker.listed,
+        stop_worker=stop,
+    )
+
+    assert sorted(stopped) == ["ta-1", "ta-2", "ta-3"]
+    assert rendering_at_the_stop[0] > 0
+    told = lines_of(capsys.readouterr().out, job_id)
+    assert [line for line in told if "container" in line] == [
+        f"the worker container {container} has no chunk left and is stopped"
+        for container in stopped
+    ]
+
+
+def test_job_process_asks_modal_for_the_calls_of_the_worker_function_of_its_job(
+    storage: CountsListings, spec: JobSpec, no_pause: None, looks_at_once: None
+) -> None:
+    job = replace(spec, frame_end=2, chunk_size=1, max_workers=2)
+    job_id = open_job(storage, job)
+    worker = WorkerInContainers(rounds=1, containers=["ta-1"])
+
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={job.blender_version: worker},
+        containers_listed=worker.listed,
+        stop_worker=lambda container: None,
+    )
+
+    assert set(worker.asked_of_modal) == {("fu-of-this-job", calls_to_list(2))}
+
+
+def test_job_process_stops_no_worker_container_while_a_chunk_waits_to_go_out(
+    storage: CountsListings, spec: JobSpec, no_pause: None, looks_at_once: None
+) -> None:
+    job = replace(spec, frame_end=6, chunk_size=1, max_workers=2)
+    job_id = open_job(storage, job)
+    worker = WorkerInContainers(rounds=2, containers=["ta-1", "ta-2", "ta-3"])
+    out_at_the_stop: list[int] = []
+
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={job.blender_version: worker},
+        containers_listed=worker.listed,
+        stop_worker=lambda container: out_at_the_stop.append(len(worker.calls)),
+    )
+
+    assert out_at_the_stop == [6, 6, 6]
+
+
+def test_start_mark_that_names_a_container_of_another_job_stops_nothing(
+    storage: CountsListings, spec: JobSpec, no_pause: None, looks_at_once: None
+) -> None:
+    job = replace(spec, frame_end=4, chunk_size=1, max_workers=2)
+    job_id = open_job(storage, job)
+
+    class WritesForeignContainers(WorkerInContainers):
+        def spawn(self, storage: Storage, job_id: str, *frames: Any, **more: Any):
+            chunk = Chunk(*frames[:2])
+            storage.put(started_key(job_id, chunk), b"ta-of-another-job")
+            storage.put(f"{job_prefix(job_id)}container", b"ta-of-the-job-process")
+            return super().spawn(storage, job_id, *frames, **more)
+
+    worker = WritesForeignContainers(rounds=2, containers=["ta-1", "ta-2"])
+    stopped: list[str] = []
+
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={job.blender_version: worker},
+        containers_listed=worker.listed,
+        stop_worker=stopped.append,
+    )
+
+    assert sorted(stopped) == ["ta-1", "ta-2"]
+
+
+def test_container_modal_lists_for_a_call_of_another_job_is_not_stopped(
+    storage: CountsListings, spec: JobSpec, no_pause: None, looks_at_once: None
+) -> None:
+    job = replace(spec, frame_end=2, chunk_size=1, max_workers=2)
+    job_id = open_job(storage, job)
+    worker = WorkerInContainers(rounds=2, containers=["ta-1"])
+    worker.listed_by_modal["fc-of-another-job"] = {"ta-of-another-job"}
+    stopped: list[str] = []
+
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={job.blender_version: worker},
+        containers_listed=worker.listed,
+        stop_worker=stopped.append,
+    )
+
+    assert stopped == ["ta-1"]
+
+
+def test_job_process_stops_the_worker_containers_of_a_job_that_fails(
+    storage: CountsListings, no_pause: None, looks_at_once: None
+) -> None:
+    spec = replace(WIDE_SPEC, frame_end=3, chunk_size=1, max_cost=0.05)
+    worker = WorkerInContainers(rounds=1_000, containers=["ta-1", "ta-2"])
+    stopped: list[str] = []
+
+    with pytest.raises(JobFailedError, match="reached its cost limit"):
+        render_on_workers(
+            storage,
+            "job-a",
+            None,
+            spec,
+            spec.chunks(),
+            tasks={"5.2.5": worker},
+            clock=JumpingClock(60),
+            containers_listed=worker.listed,
+            stop_worker=stopped.append,
+        )
+
+    assert worker.stopped == worker.calls
+    assert stopped == ["ta-1", "ta-2"]
+
+
+def test_job_process_that_is_given_no_list_of_modal_stops_no_container(
+    storage: CountsListings, spec: JobSpec, no_pause: None, looks_at_once: None
+) -> None:
+    job_id = open_job(storage, spec)
+    stopped: list[str] = []
+
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={spec.blender_version: WorkerStandIn([[], []])},
+        stop_worker=stopped.append,
+    )
+
+    assert stopped == []
 
 
 def test_worker_hands_the_render_the_claim_as_what_ends_its_job(

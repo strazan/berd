@@ -146,7 +146,9 @@ def test_estimate_of_a_job_with_fewer_chunks_than_workers_holds_one_for_each_chu
     assert none_counted.cost == pytest.approx(both_counted.cost + 2 * 43 * 0.001)
 
 
-def test_start_of_a_chunk_is_what_came_before_its_first_frame_beyond_one_frame() -> None:
+def test_start_of_a_chunk_is_what_came_before_its_first_frame_beyond_one_frame() -> (
+    None
+):
     assert seconds_a_frame([30.0, 40.0, 50.0]) == 10
     assert start_of_a_chunk([30.0, 40.0, 50.0]) == 20
     assert start_of_a_chunk([12.434, 12.891, 13.467]) == pytest.approx(11.9175)

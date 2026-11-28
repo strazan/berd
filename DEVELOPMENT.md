@@ -531,7 +531,23 @@ The option wins over the variable. The tools of `bcloud mcp` have no argument fo
   | Worker containers in all | 8 | 5 |
   | Of those, never given a chunk | 2, for 46 seconds | none |
 
-- **Modal still ends a worker between two chunks and starts another.** In the run after the change a worker that had been free for 1.5 seconds was ended, and the chunk that was called then waited 6 seconds for a new container: the fifth container above. And a worker stays some seconds after its last chunk, 13 and 28 seconds for two of them, although the worker function says 2. Modal bills both.
+- **A worker container is stopped when no chunk is left for it.** Modal keeps a container after its last call: 8 to 30 seconds were measured, although the worker function says 2, and a small function with nothing of `bcloud` in it stays 12 to 18 seconds too. Modal bills that time: a GPU job of 27 November 2026 was billed 48 seconds more than its chunks took, a fifth of it. Only the job process knows that no call will come. When every chunk is out and a container has taken each, it asks Modal to stop every container of its workers that holds no chunk that still renders, then each other one as its chunk ends, and what is left when the job ends, fails or is cancelled. It writes a line to the log for each: `the worker container ta-… has no chunk left and is stopped`.
+- **Which containers are a job's is taken from Modal alone.** The job process asks Modal for the last calls of its job's worker function and the container of each (`FunctionCallFetch`), and takes from that list only the calls it made itself. Nothing a worker wrote is read for it: a worker runs a scene that may be hostile and can write in the folder of its job, so a mark could name the container of another job or of the job process. A worker cannot ask to leave by itself either: Modal refuses that request (401) in a container that is shut in.
+- **The stop is the request `modal container stop` makes**, not the graceful one: Modal cancels what such a container runs and gives it to another container, so a stop that came a moment too soon costs time and no frame. Modal's client has no public function for either request; `blendercloud.backends.modal_containers` makes them as Modal's own command line does, and tests hold the requests as they are.
+- **What it does not reach.** A container that never took a call is on no list, so it stays as long as Modal keeps it. The container of the job process stays some 15 seconds after the job. And when Modal does not give the list, nothing is stopped and the log says so once.
+- **Measured on Modal**, the same job as above:
+
+  | | Before | With the cap | With the cap and the stop |
+  | --- | --- | --- | --- |
+  | Seconds of worker containers | 315 | 300 | 198 |
+  | Of those, seconds in which the container had no chunk | 149 | 92 | 71 |
+  | A worker stayed after its last chunk | 0 to 28 s | 8 to 30 s | 5 to 9 s |
+
+  The chunks themselves took 127 to 208 seconds in the three runs, on workers of different speed, so the second row says more than the first.
+
+  The stop itself takes some seconds: 3 to 8 on these workers.
+- **Modal still ends a worker between two chunks and starts another.** In the run with the stop a worker that had been free for 3 seconds was ended by Modal while a chunk was called, and the container Modal started for that chunk was never given it: one container without a chunk, for 17 seconds.
+- **A longer wait of the workers was tried and dropped.** With `scaledown_window` at 15 seconds no worker was ended between two chunks and no chunk waited for a container. But Modal then holds the number of containers: when the job process stopped a free worker while others rendered, Modal started another, which no call ever reached and which stayed 41 seconds. And when the job process stopped the workers only once nothing rendered, three of them stood free for over 30 seconds beside one slow chunk. Seconds in which a worker container had no chunk, same job: 110 and 162, against 71 with the 2 seconds. On a GPU a chunk in a new container takes about 10 seconds longer than in one that has rendered, so this is worth another try if Modal ever lists the containers of a function that took no call.
 
 #### A chunk that no worker starts on
 
