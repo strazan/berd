@@ -29,6 +29,7 @@ from blendercloud.core.job import (
     spec_key,
 )
 from blendercloud.core.local_storage import LocalFolderStorage
+from blendercloud.core.modal_storage import MountOnlyStorage
 from blendercloud.core.storage import Storage, StoredObject
 from blendercloud.worker.png import png_size
 from blendercloud.worker.render_chunk import (
@@ -273,6 +274,27 @@ class SlowAtItsFirstWrite(LocalFolderStorage):
             self.wrote_first_at = time.monotonic()
         super().put_all(objects)
         self.written.append(list(objects))
+
+
+class VolumeSlowAtItsFirstCommit:
+    """Stands for a mounted Volume whose first commit lasts until Blender is done."""
+
+    def __init__(self, sign: Path, all_written: Path) -> None:
+        self.sign = sign
+        self.all_written = all_written
+        self.commits = 0
+
+    def commit(self) -> None:
+        if not self.commits:
+            self.sign.touch()
+            deadline = time.monotonic() + STAND_IN_PATIENCE_SECONDS
+            while not self.all_written.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            time.sleep(HOLDS_WHAT_WAITED_SECONDS)
+        self.commits += 1
+
+    def reload(self) -> None:
+        pass
 
 
 class GoesDown(LocalFolderStorage):
@@ -722,6 +744,30 @@ def test_frames_blender_wrote_while_one_was_stored_go_to_storage_together(
     )
     waited = float(told[-1].rpartition("the last one ")[2].split()[0])
     assert waited >= HOLDS_WHAT_WAITED_SECONDS / 2
+
+
+def test_four_frames_on_a_mounted_volume_take_four_commits_when_three_of_them_waited(
+    storage: Storage,
+    storage_root: Path,
+    tmp_path: Path,
+    writes_its_other_frames_after_a_sign: Callable[[Path], Path],
+) -> None:
+    sign = tmp_path / "the-first-commit-began"
+    volume = VolumeSlowAtItsFirstCommit(sign, tmp_path / "all-written")
+    on_its_mount = MountOnlyStorage(volume, LocalFolderStorage(storage_root))
+
+    rendered = render_chunk(
+        on_its_mount,
+        JOB_ID,
+        Chunk(1, 4),
+        blender=writes_its_other_frames_after_a_sign(sign),
+    )
+
+    assert rendered == [1, 2, 3, 4]
+    assert volume.commits == 4
+    assert keys(storage.list(frames_prefix(JOB_ID))) == [
+        frame_key(JOB_ID, frame) for frame in (1, 2, 3, 4)
+    ]
 
 
 def test_frames_before_an_image_that_is_not_whole_are_stored_and_no_later_one(
