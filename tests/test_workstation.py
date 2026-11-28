@@ -596,6 +596,21 @@ def test_screen_takes_the_password_that_controls_and_the_one_that_watches_and_no
     assert not Viewer(port, "").let_in
 
 
+def test_screen_takes_no_new_viewer_after_five_wrong_passwords_and_keeps_who_is_there(
+    start: Start, tmp_path: Path
+) -> None:
+    started = start(stand_in(tmp_path, "blender", STAYS))
+    there = started.viewer("control")
+    port = started.machine.screen_port
+
+    for _ in range(5):
+        assert not Viewer(port, "n0tAp4ss").let_in
+
+    with pytest.raises(OSError):
+        started.viewer("control")
+    assert there.is_shown_the_screen()
+
+
 def test_screen_shows_two_viewers_at_once_also_when_the_second_asks_for_it_alone(
     start: Start, tmp_path: Path
 ) -> None:

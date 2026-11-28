@@ -606,6 +606,7 @@ bcloud down
 - **Who can open a link.** Whoever has the whole link, and nobody else:
   - The address answers only to a request that carries the token: Modal turns every other request away with 401 before it reaches the workstation. The token is made by Modal for this one sandbox and this one port, and is valid for 24 hours or until the workstation ends, whichever comes first. The workstation has no other address: no port of it is open to the internet.
   - The screen then asks for the password after the `#`. It has two, made of 8 random letters and digits when the workstation starts: one that may control, one that may only watch. A browser keeps the part after `#` to itself; it is sent neither to Modal nor to the workstation's web server.
+  - After five wrong passwords in a row the screen takes no new viewer for about 10 seconds, also not one with the right password, and for longer when the wrong ones go on. Who is connected stays connected.
   - Whoever holds the Modal token can run `bcloud up` and get both links.
   - A link cannot be withdrawn while the workstation runs. `bcloud down` ends every link; the next workstation has a new address and new passwords.
 - **Errors.** Without a token, or when Modal refuses, the commands print `bcloud up: <reason>` on one line and exit 1. When Blender does not open its window within 120 seconds, `bcloud up` stops the workstation and says where Modal keeps its output.
