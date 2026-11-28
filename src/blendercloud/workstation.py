@@ -63,7 +63,6 @@ UNUSED_CHECK_SECONDS = 15
 DRAWN_BY_THE_CPU = "CPU"
 OPTIX = "OPTIX"
 VIEWER_PAGE = "vnc.html"
-VNC_PORT = 5900
 SCREEN = "1920x1080x24"
 PASSWORD_LENGTH = 8
 CPU_CORES = 2.0
@@ -111,6 +110,7 @@ class Machine:
     package: str = "/root/blendercloud"
     session: str = "/run/blendercloud"
     display: int = 1
+    screen_port: int = 5900
     viewer_port: int = 6080
     blender_port: int = 9876
     storage: str = "/mnt/blendercloud"
@@ -172,10 +172,10 @@ def screen_lines(machine: Machine) -> list[str]:
     return [
         f"Xvfb {display} -screen 0 {SCREEN} -nolisten tcp &",
         f"until [ -e /tmp/.X11-unix/X{machine.display} ]; do sleep 0.1; done",
-        f"x11vnc -display {display} -rfbport {VNC_PORT} -localhost -forever "
-        f"-shared -passwdfile {passwords} -quiet -bg",
+        f"x11vnc -display {display} -rfbport {machine.screen_port} -localhost "
+        f"-forever -shared -passwdfile {passwords} -quiet -bg",
         f"websockify --web {VIEWER_FILES} {machine.viewer_port} "
-        f"localhost:{VNC_PORT} > /dev/null 2>&1 &",
+        f"localhost:{machine.screen_port} > /dev/null 2>&1 &",
         f"export DISPLAY={display} {PORT_VARIABLE}={machine.blender_port}",
     ]
 
