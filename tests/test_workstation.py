@@ -37,6 +37,9 @@ from blendercloud import workstation
 from blendercloud.backends import modal_app, modal_rate_limit
 from blendercloud.backends.modal_app import BLENDER, WORKER_PLATFORM
 from blendercloud.backends.modal_prices import (
+    CORES_ABOVE_THE_REQUEST,
+    GPU_SANDBOX_CPU_CORE_HOUR,
+    GPU_SANDBOX_MEMORY_GIB_HOUR,
     GPU_SECOND,
     SANDBOX_CPU_CORE_HOUR,
     SANDBOX_MEMORY_GIB_HOUR,
@@ -1041,28 +1044,33 @@ def test_up_writes_the_size_it_asks_modal_for_into_the_workstation(
 
 
 @pytest.mark.parametrize(
-    ("size", "dollars"),
+    ("size", "at_rest", "every_core_busy"),
     [
-        ({"cpu": 2.0, "memory_mib": 4096}, 0.38),
-        ({"cpu": 0.5, "memory_mib": 1024}, 0.09),
-        ({"cpu": 8.0, "memory_mib": 32768}, 1.9),
+        ({"cpu": 2.0, "memory_mib": 4096}, 0.38, 2.65),
+        ({"cpu": 0.5, "memory_mib": 1024}, 0.09, 2.37),
+        ({"cpu": 8.0, "memory_mib": 32768}, 1.9, 4.17),
     ],
 )
-def test_up_tells_what_an_hour_costs_from_the_size_the_workstation_was_made_with(
-    workspace: WorkspaceStandIn, size: dict[str, Any], dollars: float
+def test_up_tells_what_an_hour_costs_at_rest_and_with_every_core_busy_from_its_size(
+    workspace: WorkspaceStandIn,
+    size: dict[str, Any],
+    at_rest: float,
+    every_core_busy: float,
 ) -> None:
     session = json.dumps(SESSION | size)
     workspace.running[APP_NAME, "bert"] = SandboxStandIn(session=session)
 
     started = up("bert", cpu=64, memory=65536)
 
-    assert started["dollars_per_hour"] == dollars
-    assert dollars == round(
-        size["cpu"] * SANDBOX_CPU_CORE_HOUR
-        + size["memory_mib"] / 1024 * SANDBOX_MEMORY_GIB_HOUR,
-        2,
+    memory = size["memory_mib"] / 1024 * SANDBOX_MEMORY_GIB_HOUR
+    assert started["dollars_per_hour"] == at_rest
+    assert at_rest == round(size["cpu"] * SANDBOX_CPU_CORE_HOUR + memory, 2)
+    assert started["dollars_per_hour_every_core_busy"] == every_core_busy
+    assert every_core_busy == round(
+        (size["cpu"] + CORES_ABOVE_THE_REQUEST) * SANDBOX_CPU_CORE_HOUR + memory, 2
     )
     assert (SANDBOX_CPU_CORE_HOUR, SANDBOX_MEMORY_GIB_HOUR) == (0.1419, 0.024)
+    assert CORES_ABOVE_THE_REQUEST == 16
 
 
 def with_a_gpu(
@@ -1096,21 +1104,26 @@ def test_up_with_a_gpu_asks_modal_for_the_card_and_the_image_that_draws_through_
     assert workspace.running[APP_NAME, "bert"].terminated == []
 
 
-def test_up_tells_what_an_hour_of_a_workstation_with_a_gpu_costs(
+def test_up_tells_what_an_hour_of_a_workstation_with_a_gpu_costs_at_a_third_for_its_cores(
     workspace: WorkspaceStandIn,
 ) -> None:
     workspace.running[APP_NAME, "bert"] = with_a_gpu()
 
     started = up("bert")
 
+    card = 3600 * GPU_SECOND[GPU]
+    memory = 4 * GPU_SANDBOX_MEMORY_GIB_HOUR
     assert started["gpu"] == GPU
-    assert started["dollars_per_hour"] == 3.41
+    assert started["dollars_per_hour"] == 3.16
     assert started["dollars_per_hour"] == round(
-        2 * SANDBOX_CPU_CORE_HOUR
-        + 4 * SANDBOX_MEMORY_GIB_HOUR
-        + 3600 * GPU_SECOND[GPU],
-        2,
+        2 * GPU_SANDBOX_CPU_CORE_HOUR + memory + card, 2
     )
+    assert started["dollars_per_hour_every_core_busy"] == 3.91
+    assert started["dollars_per_hour_every_core_busy"] == round(
+        18 * GPU_SANDBOX_CPU_CORE_HOUR + memory + card, 2
+    )
+    assert GPU_SANDBOX_CPU_CORE_HOUR == round(SANDBOX_CPU_CORE_HOUR / 3, 4) == 0.0473
+    assert GPU_SANDBOX_MEMORY_GIB_HOUR == round(SANDBOX_MEMORY_GIB_HOUR / 3, 4) == 0.008
     assert GPU_SECOND[GPU] == 0.000842
     assert workspace.created == []
 
@@ -1212,13 +1225,21 @@ def test_up_has_no_note_for_a_workstation_without_a_gpu_or_one_that_cannot_tell(
     assert up("carla")["note"] is None
 
 
+@pytest.mark.parametrize(
+    "not_said",
+    [{"cpu", "memory_mib"}, {"cpu"}, {"memory_mib"}],
+    ids=["neither", "no cores", "no memory"],
+)
 def test_up_tells_no_cost_for_a_workstation_that_does_not_say_its_size(
-    workspace: WorkspaceStandIn,
+    workspace: WorkspaceStandIn, not_said: set[str]
 ) -> None:
-    session = {key: SESSION[key] for key in SESSION if key not in {"cpu", "memory_mib"}}
+    session = {key: SESSION[key] for key in SESSION if key not in not_said}
     workspace.running[APP_NAME, "bert"] = SandboxStandIn(session=json.dumps(session))
 
-    assert up("bert")["dollars_per_hour"] is None
+    started = up("bert")
+
+    assert started["dollars_per_hour"] is None
+    assert started["dollars_per_hour_every_core_busy"] is None
 
 
 def test_up_tells_the_command_that_stops_this_workstation(
@@ -1270,6 +1291,7 @@ def test_up_tells_the_links_to_control_and_to_watch_and_when_the_workstation_end
         "storage": None,
         "gpu": None,
         "dollars_per_hour": 0.38,
+        "dollars_per_hour_every_core_busy": 2.65,
         "drawn_by": None,
         "renders_on": None,
         "note": None,
@@ -1798,7 +1820,14 @@ def test_help_of_up_says_what_a_gpu_costs_and_what_ends_a_workstation_that_has_o
     help_of_up = " ".join(capsys.readouterr().out.split())
     assert "--gpu" in help_of_up
     assert "an RTX-PRO-6000" in help_of_up
-    assert "about $3.41 an hour in place of $0.38" in help_of_up
+    assert (
+        "It costs while it runs: about $0.38 an hour at rest and $2.65 with every "
+        "core busy." in help_of_up
+    )
+    assert (
+        "It costs about $3.16 an hour at rest and $3.91 with every core busy, and "
+        "it also ends" in help_of_up
+    )
     assert "nobody has used it for 10 minutes although a viewer is open" in help_of_up
     assert "(default: no GPU)" in help_of_up
 
@@ -2232,6 +2261,7 @@ def test_workstation_on_modal_shows_its_viewer_to_who_has_the_link_until_it_is_s
     again = up("bert", test_app, idle=timedelta(minutes=2))
 
     assert started["dollars_per_hour"] == again["dollars_per_hour"] == 0.09
+    assert started["dollars_per_hour_every_core_busy"] == 2.37
     assert started["drawn_by"]["type"] == again["drawn_by"]["type"] == "CPU"
     assert [device["type"] for device in started["renders_on"]] == ["CPU"]
     assert started["stop"] == "bcloud down --name bert"
