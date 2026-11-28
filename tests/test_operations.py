@@ -594,6 +594,28 @@ def test_status_tells_what_each_range_of_frames_rendered_on(storage: Storage) ->
     assert json.loads(json.dumps(found)) == found
 
 
+def test_status_tells_what_drew_the_frames_of_a_scene_that_does_not_render_with_cycles(
+    storage: Storage,
+) -> None:
+    store_job(storage, frames=range(3, 11))
+    card = Device("OPENGL", "NVIDIA RTX PRO 6000 Blackwell Server Edition/PCIe/SSE2")
+    record = device_record(None, [card])
+    storage.put(device_record_key(JOB_ID, Chunk(3, 10), record), record)
+
+    found = operations.status(storage, JOB_ID)
+
+    assert found["rendered_on"] == [
+        {
+            "frame_start": 3,
+            "frame_end": 10,
+            "scene_device": None,
+            "devices": [{"type": "OPENGL", "name": card.name}],
+            "note": None,
+        }
+    ]
+    assert json.loads(json.dumps(found)) == found
+
+
 def test_status_tells_the_gpu_of_a_job_from_its_job_json(storage: Storage) -> None:
     store_job(storage)
     without = operations.status(storage, JOB_ID)

@@ -4,10 +4,14 @@ import sys
 from pathlib import Path
 
 import bpy
+from gpu import platform as gpu_platform
 
 FRAME_MARKER = "blendercloud-frame "
+DEVICE_MARKER = "blendercloud-device "
 GPU_BACKENDS = ("METAL", "OPTIX", "CUDA")
 GPU_COMPUTE = "GPU"
+CPU = "CPU"
+DRAWN_IN_SOFTWARE = "SOFTWARE"
 
 Devices = list[bpy.types.PropertyGroup]
 
@@ -49,6 +53,18 @@ def take_the_gpus_of(preferences: bpy.types.AddonPreferences, backend: str) -> N
         gpu.use = True
 
 
+def drawing_device() -> dict[str, str] | None:
+    try:
+        in_software = gpu_platform.device_type_get() == DRAWN_IN_SOFTWARE
+        backend = gpu_platform.backend_type_get()
+        return {
+            "type": CPU if in_software else backend,
+            "name": gpu_platform.renderer_get(),
+        }
+    except SystemError:
+        return None
+
+
 def options() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--gpu-backend")
@@ -85,6 +101,9 @@ def main() -> None:
         scene.frame_set(frame)
         scene.render.filepath = path
         bpy.ops.render.render(write_still=True)
+        drew = None if scene_device else drawing_device()
+        if drew:
+            print(DEVICE_MARKER + json.dumps(drew), flush=True)
         rendered = {"frame": frame, "path": path, "scene_device": scene_device}
         print(FRAME_MARKER + json.dumps(rendered), flush=True)
 
