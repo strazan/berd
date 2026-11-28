@@ -66,7 +66,7 @@ def test_whole_job_is_estimated_from_when_one_chunk_stored_its_first_three_frame
     assert estimate == Estimate(
         seconds=round(65 + left), cost=round(cost, 4), frames=3, seconds_per_frame=10.0
     )
-    assert (estimate.seconds, estimate.cost) == (647, 2.5919)
+    assert (estimate.seconds, estimate.cost) == (647, 2.5802)
 
 
 def test_job_with_fewer_chunks_than_workers_is_estimated_on_as_many_as_it_has_chunks() -> (

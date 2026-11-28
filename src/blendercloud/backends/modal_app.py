@@ -506,6 +506,7 @@ def render_on_workers(
 
     def settled() -> bool:
         return len(estimates) > (1 if later_chunks else 0)
+
     free = (
         WorkersOfAJob(
             len(chunks),
