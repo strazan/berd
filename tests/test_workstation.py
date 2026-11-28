@@ -2055,17 +2055,59 @@ def test_up_gives_a_machine_ten_minutes_which_is_what_a_chunk_of_a_job_gets() ->
     assert workstation.MACHINE_MINUTES == DEFAULT_START_MINUTES == 10
 
 
-def test_up_counts_the_wait_for_a_machine_from_when_modal_has_the_workstation(
+def test_up_counts_the_wait_for_a_machine_from_when_the_image_is_built(
     workspace: WorkspaceStandIn, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(workstation, "MACHINE_MINUTES", PATIENCE / 3 / 60)
+    monkeypatch.setattr(workstation, "MACHINE_MINUTES", PATIENCE * 2 / 3 / 60)
     workspace.build_seconds = PATIENCE
+    no_machine_for(workspace)
     told: list[float | None] = []
+
+    def tell(seconds: float | None) -> None:
+        told.append(seconds)
+        workspace.has_a_machine.set()
+
+    started = up("bert", without_a_machine=tell)
+
+    assert started["state"] == "running"
+    assert told[0] is not None
+    assert told[0] < PATIENCE
+    assert told[-1] is None
+
+
+def test_up_tells_of_no_wait_while_modal_does_not_have_the_workstation_under_its_name(
+    workspace: WorkspaceStandIn,
+) -> None:
+    workspace.silence.never_answered = {START}
+    told: list[float | None] = []
+
+    with pytest.raises(WorkstationError, match=r"Modal did not answer within 0\.6"):
+        up("bert", without_a_machine=told.append)
+
+    assert told == []
+    assert workspace.running == {}
+
+
+def test_up_leaves_a_workstation_of_its_name_that_another_call_starts_while_it_builds(
+    workspace: WorkspaceStandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    of_the_other_call = SandboxStandIn()
+    build = workspace.built_image
+    told: list[float | None] = []
+
+    def build_while_another_call_starts(blender: Any, gpu: str | None, app: str) -> Any:
+        workspace.running[APP_NAME, "bert"] = of_the_other_call
+        return build(blender, gpu, app)
+
+    monkeypatch.setattr(workstation, "built_image", build_while_another_call_starts)
+    workspace.build_seconds = PATIENCE
 
     started = up("bert", without_a_machine=told.append)
 
     assert started["state"] == "running"
     assert told == []
+    assert workspace.created == []
+    assert of_the_other_call.terminated == []
 
 
 def test_up_that_modal_never_answers_when_it_gives_a_start_up_says_what_may_still_run(
@@ -2147,7 +2189,7 @@ def test_look_for_a_workstation_that_modal_does_not_answer_finds_none_in_time(
     found = workstation.looked_for(APP_NAME, "bert")
 
     assert found is None
-    assert time.monotonic() - began < HANG_SECONDS / 2
+    assert time.monotonic() - began < PATIENCE
 
 
 def test_look_for_a_workstation_that_modal_refuses_finds_none(
