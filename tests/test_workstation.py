@@ -1225,10 +1225,15 @@ def test_up_has_no_note_for_a_workstation_without_a_gpu_or_one_that_cannot_tell(
     assert up("carla")["note"] is None
 
 
+@pytest.mark.parametrize(
+    "not_said",
+    [{"cpu", "memory_mib"}, {"cpu"}, {"memory_mib"}],
+    ids=["neither", "no cores", "no memory"],
+)
 def test_up_tells_no_cost_for_a_workstation_that_does_not_say_its_size(
-    workspace: WorkspaceStandIn,
+    workspace: WorkspaceStandIn, not_said: set[str]
 ) -> None:
-    session = {key: SESSION[key] for key in SESSION if key not in {"cpu", "memory_mib"}}
+    session = {key: SESSION[key] for key in SESSION if key not in not_said}
     workspace.running[APP_NAME, "bert"] = SandboxStandIn(session=json.dumps(session))
 
     started = up("bert")
