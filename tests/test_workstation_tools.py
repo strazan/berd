@@ -98,6 +98,7 @@ def modal_here(monkeypatch: pytest.MonkeyPatch) -> Iterator[Modal]:
     for under_way in list(workstation_tools.UNDER_WAY.starts.values()):
         under_way.exception(LONG)
     workstation_tools.UNDER_WAY.starts.clear()
+    workstation_tools.UNDER_WAY.with_a_gpu.clear()
 
 
 @pytest.fixture
@@ -136,6 +137,70 @@ def test_start_starts_the_workstation_of_this_machine_and_the_tools_then_use_it(
     }
     assert modal_here.scenes == []
     assert modal_here.gpus == [None]
+
+
+def test_start_with_a_gpu_starts_the_workstation_with_the_gpu_and_tells_its_price(
+    modal_here: Modal,
+) -> None:
+    started = workstation_tools.start(gpu=True)
+    found = workstation_tools.start()
+
+    assert modal_here.gpus == ["RTX-PRO-6000", None]
+    assert (started["gpu"], started["dollars_per_hour"]) == ("RTX-PRO-6000", 3.41)
+    assert (found["gpu"], found["dollars_per_hour"]) == ("RTX-PRO-6000", 3.41)
+    assert workstation_tools.UNDER_WAY.with_a_gpu == set()
+
+
+def test_start_with_a_gpu_refuses_the_workstation_that_runs_without_one(
+    modal_here: Modal,
+) -> None:
+    workstation_tools.start()
+
+    with pytest.raises(OperationError) as refusal:
+        workstation_tools.start(gpu=True)
+
+    assert str(refusal.value) == f"Workstation {default_name()} runs without a GPU."
+    assert modal_here.downs == []
+
+
+def test_start_with_a_gpu_that_joins_a_start_without_one_is_refused_once_it_runs(
+    modal_here: Modal,
+) -> None:
+    modal_here.may_start.clear()
+    workstation_tools.start(wait=NO_WAIT)
+    joined = workstation_tools.start(gpu=True, wait=NO_WAIT)
+    modal_here.may_start.set()
+
+    with pytest.raises(OperationError) as refusal:
+        workstation_tools.start(gpu=True, wait=LONG)
+
+    assert (joined["state"], joined["gpu"]) == ("starting", None)
+    assert str(refusal.value) == f"Workstation {default_name()} runs without a GPU."
+
+
+def test_start_with_a_gpu_that_takes_long_says_the_gpu_and_what_it_costs(
+    modal_here: Modal,
+) -> None:
+    modal_here.may_start.clear()
+
+    starting = workstation_tools.start(gpu=True, wait=NO_WAIT)
+    stopping = workstation_tools.stop(wait=NO_WAIT)
+
+    for answer in (starting, stopping):
+        assert answer["state"] == "starting"
+        assert (answer["gpu"], answer["dollars_per_hour"]) == ("RTX-PRO-6000", 3.41)
+
+
+def test_tool_of_the_server_starts_a_workstation_with_a_gpu_only_when_asked(
+    modal_here: Modal,
+) -> None:
+    without = answer_of("start_workstation")
+    answer_of("stop_workstation")
+    modal_here.given.clear()
+    with_one = answer_of("start_workstation", gpu=True)
+
+    assert modal_here.gpus == [None, "RTX-PRO-6000"]
+    assert (without["gpu"], with_one["gpu"]) == (None, "RTX-PRO-6000")
 
 
 def test_start_again_finds_the_workstation_and_starts_no_second_one(

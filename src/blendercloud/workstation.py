@@ -57,7 +57,7 @@ VIRTUALGL = (
 VIRTUALGL_SHA256 = "df3f7788ce41b182a47c0d298e5cd6d2d63579522cb41825970b7726e825485e"
 DRAWS_THROUGH_THE_CARD = "vglrun -d egl"
 UNUSED_CHECK_SECONDS = 15
-DRAWN_IN_SOFTWARE = "CPU"
+DRAWN_BY_THE_CPU = "CPU"
 OPTIX = "OPTIX"
 VIEWER_PAGE = "vnc.html"
 VNC_PORT = 5900
@@ -202,8 +202,10 @@ def lines_that_end_it_unused(machine: Machine, idle: timedelta) -> list[str]:
         "unused_seconds() {",
         f'  if [ -n "$(find {scenes} -cnewer {used} -print -quit 2> /dev/null)" ]',
         f"  then touch {used}; fi",
-        "  input=$(( $(xprintidle) / 1000 ))",
-        f"  calls=$(( $(date +%s) - $(stat -c %Y {used}) ))",
+        "  input=$(xprintidle) || return 1",
+        f"  marked=$(stat -c %Y {used}) || return 1",
+        "  input=$(( input / 1000 ))",
+        "  calls=$(( $(date +%s) - marked ))",
         "  echo $(( input < calls ? input : calls ))",
         "}",
         "(",
@@ -423,10 +425,7 @@ def up(
             ANSWER_SECONDS,
             "the workstation was to be stopped, because Blender does not use its GPU",
             runs,
-            lambda: (
-                sandbox.terminate(wait=True),
-                f"Its output is at {sandbox.get_dashboard_url()}.",
-            )[1],
+            partial(stopped, sandbox),
         )
         raise WorkstationError(
             f"{idle_card} The workstation was stopped, so it costs no more. {output}"
@@ -457,10 +456,15 @@ def up(
     }
 
 
+def stopped(sandbox: modal.Sandbox) -> str:
+    sandbox.terminate(wait=True)
+    return f"Its output is at {sandbox.get_dashboard_url()}."
+
+
 def card_left_idle(gpu: str | None, window: dict[str, Any]) -> str | None:
     drawn_by, renders_on = window.get("drawn_by"), window.get("renders_on")
     left_idle = []
-    if drawn_by and drawn_by["type"] == DRAWN_IN_SOFTWARE:
+    if drawn_by and drawn_by["type"] == DRAWN_BY_THE_CPU:
         left_idle.append(
             f"Blender draws its window in software, with {drawn_by['name']}"
         )

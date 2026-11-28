@@ -161,6 +161,68 @@ def asked_in_the_workstation(port: int, code: str) -> dict[str, Any]:
     return json.loads(completed.stdout)
 
 
+LONG_AGO = 1_000_000_000
+
+
+def marked_long_ago(tmp_path: Path) -> Path:
+    marker = tmp_path / "used"
+    marker.touch()
+    os.utime(marker, (LONG_AGO, LONG_AGO))
+    return marker
+
+
+def test_command_run_in_a_workstation_that_watches_its_use_marks_it_as_used(
+    blender_on_its_port: LiveBlender, tmp_path: Path
+) -> None:
+    marker = marked_long_ago(tmp_path)
+    before = time.time()
+
+    completed = subprocess.run(
+        [sys.executable, "-m", "blendercloud.in_workstation", "run"],
+        input="result = {}",
+        cwd=SOURCE,
+        env={
+            **os.environ,
+            PORT_VARIABLE: str(blender_on_its_port.port),
+            in_workstation.USED_VARIABLE: str(marker),
+        },
+        capture_output=True,
+        text=True,
+        timeout=PROGRAM_SECONDS,
+    )
+
+    assert json.loads(completed.stdout) == {"status": "ok", "result": {}}
+    assert marker.stat().st_mtime >= before - 1
+
+
+def test_command_that_runs_long_in_a_workstation_keeps_marking_it_as_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marker = marked_long_ago(tmp_path)
+    monkeypatch.setenv(in_workstation.USED_VARIABLE, str(marker))
+
+    in_workstation.mark_the_workstation_as_used(every=0.05)
+
+    for _ in range(3):
+        os.utime(marker, (LONG_AGO, LONG_AGO))
+        deadline = time.monotonic() + PROGRAM_SECONDS
+        while marker.stat().st_mtime == LONG_AGO:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+
+
+def test_command_in_a_workstation_that_watches_no_use_makes_no_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(in_workstation.USED_VARIABLE, str(tmp_path / "used"))
+    in_workstation.mark_the_workstation_as_used()
+    monkeypatch.delenv(in_workstation.USED_VARIABLE)
+    in_workstation.mark_the_workstation_as_used()
+
+    assert list(tmp_path.iterdir()) == []
+    assert in_workstation.USED_VARIABLE == "BLENDERCLOUD_WORKSTATION_USED"
+
+
 def test_code_given_to_the_side_in_the_workstation_runs_in_the_blender_on_its_port(
     blender_on_its_port: LiveBlender,
 ) -> None:
