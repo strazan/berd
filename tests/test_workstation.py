@@ -2171,6 +2171,57 @@ def test_up_that_is_stopped_at_ctrl_c_while_it_has_no_machine_ends_the_start(
     assert sandbox.terminated == [True]
 
 
+def test_up_that_is_stopped_at_ctrl_c_the_moment_its_machine_is_there_stops_it_first(
+    workspace: WorkspaceStandIn,
+) -> None:
+    sandbox = no_machine_for(workspace)
+
+    def ctrl_c_when_the_machine_is_there(seconds: float | None) -> None:
+        if seconds is None:
+            raise KeyboardInterrupt
+        workspace.has_a_machine.set()
+
+    with pytest.raises(WorkstationError) as failure:
+        up("bert", without_a_machine=ctrl_c_when_the_machine_is_there)
+
+    assert str(failure.value) == (
+        "The start of workstation bert was stopped at Ctrl-C. Nothing runs and "
+        "nothing costs."
+    )
+    assert sandbox.terminated == [True]
+
+
+def test_up_that_cannot_stop_what_it_asked_for_at_ctrl_c_does_not_say_that_nothing_runs(
+    workspace: WorkspaceStandIn,
+) -> None:
+    no_machine_for(workspace)
+    workspace.silence.never_answered = {TERMINATE}
+
+    def ctrl_c(seconds: float | None) -> None:
+        raise KeyboardInterrupt
+
+    with pytest.raises(WorkstationError) as failure:
+        up("bert", without_a_machine=ctrl_c)
+
+    assert str(failure.value) == (
+        "Modal did not answer within 0.3 seconds when the start of workstation bert "
+        "was to be stopped. It may still be given a machine, and then it runs and "
+        "costs: stop it with `bcloud down --name bert`."
+    )
+
+
+def test_up_that_is_stopped_at_ctrl_c_once_it_has_its_machine_says_nothing_of_what_runs(
+    workspace: WorkspaceStandIn,
+) -> None:
+    sandbox = SandboxStandIn(not_ready=KeyboardInterrupt())
+    workspace.new_sandbox = lambda: sandbox
+
+    with pytest.raises(KeyboardInterrupt):
+        up("bert")
+
+    assert sandbox.terminated == []
+
+
 def test_up_that_is_stopped_at_ctrl_c_before_modal_has_the_workstation_stops_nothing(
     workspace: WorkspaceStandIn, monkeypatch: pytest.MonkeyPatch
 ) -> None:
