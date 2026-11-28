@@ -10,12 +10,14 @@ from blendercloud.backends.cost_limit import (
 )
 from blendercloud.backends.job_process import JobFailedError
 from blendercloud.backends.modal_prices import (
+    BROAD_REGION_TIMES,
     CPU_CORE_SECOND,
     GPU_SECOND,
     MEMORY_GIB_SECOND,
     NARROW_REGION_TIMES,
     NoPriceError,
     container_second,
+    times_for_regions,
 )
 
 JOB_SECOND = 0.001
@@ -233,6 +235,26 @@ def test_container_with_a_narrow_region_costs_one_and_three_quarters_of_its_pric
     assert container_second(
         4, 8192, "RTX-PRO-6000", region_times=NARROW_REGION_TIMES
     ) == pytest.approx(1.75 * container_second(4, 8192, "RTX-PRO-6000"))
+
+
+@pytest.mark.parametrize(
+    ("regions", "times"),
+    [
+        ((), 1.0),
+        (("us-east",), 1.75),
+        (("us",), 1.15),
+        (("us", "eu"), 1.15),
+        (("us-east", "us-west"), 1.75),
+        (("us", "us-east"), 1.15),
+        (("ap", "me"), 1.15),
+    ],
+    ids=["none", "narrow", "broad", "two broad", "two narrow", "both", "broad first"],
+)
+def test_price_of_a_container_in_regions_is_times_the_least_of_what_each_costs(
+    regions: tuple[str, ...], times: float
+) -> None:
+    assert (BROAD_REGION_TIMES, NARROW_REGION_TIMES) == (1.15, 1.75)
+    assert times_for_regions(regions) == times
 
 
 def test_gpu_without_a_price_is_refused_with_the_ones_that_have_one() -> None:

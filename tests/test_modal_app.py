@@ -10,7 +10,7 @@ import tarfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from functools import partial
 from importlib.metadata import packages_distributions, version
@@ -57,6 +57,7 @@ from blendercloud.backends.cost_limit import (
 from blendercloud.backends.job_estimate import (
     first_frame_times,
     keep_frame_times,
+    longest_write,
     start_of_a_later_chunk,
 )
 from blendercloud.backends.job_process import (
@@ -746,6 +747,7 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
         on_clock: object,
         every: float,
         gpu_backend: object,
+        clock: object,
     ) -> None:
         given.append((storage, job_id, chunk))
 
@@ -1902,7 +1904,7 @@ def test_worker_that_is_asked_writes_when_it_stored_its_first_three_frames(
 ) -> None:
     def render(storage: Storage, job_id: str, chunk: Chunk, **settings: Any) -> list:
         for frame in chunk.frames:
-            settings["on_frame"](frame)
+            settings["on_frame"](frame, settings["clock"]())
         return list(chunk.frames)
 
     chunk = Chunk(1, frames)
@@ -1915,6 +1917,113 @@ def test_worker_that_is_asked_writes_when_it_stored_its_first_three_frames(
     assert len(stored_after) == written
     assert stored_after == sorted(stored_after)
     assert all(0 <= seconds < 1 for seconds in stored_after)
+
+
+class ClockOfTheTest:
+    def __init__(self, now: float) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_frame_times_a_worker_writes_are_when_blender_wrote_the_frames(
+    storage: CountsListings,
+) -> None:
+    clock = ClockOfTheTest(100.0)
+
+    def stores_three_frames_together(
+        storage: Storage, job_id: str, chunk: Chunk, **settings: Any
+    ) -> list[int]:
+        clock.now = 110.0
+        for frame, written_at in ((1, 104.0), (2, 104.5), (3, 105.0)):
+            settings["on_frame"](frame, written_at)
+        return [1, 2, 3]
+
+    rendered_chunk(
+        storage,
+        "job-a",
+        Chunk(1, 3),
+        stores_three_frames_together,
+        frame_times=True,
+        clock=clock,
+    )
+
+    assert first_frame_times(storage, "job-a") == [4.0, 4.5, 5.0]
+    assert longest_write(storage, "job-a") == 6.0
+
+
+def test_estimate_of_a_job_counts_the_longest_wait_for_storage_once_for_every_chunk(
+    storage: CountsListings, looks_every_round: None
+) -> None:
+    worker = RendersInContainers(
+        rounds=3,
+        containers=2,
+        in_a_new_one=[12.4, 12.9, 13.4],
+        in_one_that_rendered=[2.5, 3.0, 3.5],
+    )
+    writes = iter([0.7, 1.5])
+
+    with_the_writes = render_on_workers(
+        storage,
+        "job-a",
+        None,
+        SIX_CHUNKS,
+        SIX_CHUNKS.chunks(),
+        tasks={"5.2.5": worker},
+        clock=SetClock(),
+        frame_times=partial(first_frame_times, storage, "job-a"),
+        keep=worker.estimates.append,
+        started=partial(started_chunks, storage, "job-a"),
+        container=partial(container_of, storage, "job-a"),
+        later_start=partial(start_of_a_later_chunk, storage, "job-a"),
+        write_seconds=lambda: next(writes),
+    )
+
+    assert with_the_writes == [[]] * 6
+    at_first, with_the_later_start = worker.estimates
+    stored_at_once = estimates_of(
+        LocalFolderStorage(storage.root.parent / "another"),
+        RendersInContainers(
+            rounds=3,
+            containers=2,
+            in_a_new_one=[12.4, 12.9, 13.4],
+            in_one_that_rendered=[2.5, 3.0, 3.5],
+        ),
+    )
+    six_chunks, two_workers = 6, 2
+    for estimate, without, write in zip(
+        (at_first, with_the_later_start), stored_at_once, (0.7, 1.5), strict=True
+    ):
+        more = six_chunks * write
+        assert estimate.cost == pytest.approx(
+            without.cost + more * worker_second(None) + more / two_workers * JOB_SECOND,
+            abs=0.00015,
+        )
+        assert estimate.seconds == pytest.approx(
+            without.seconds + more / two_workers, abs=1
+        )
+
+
+def test_job_process_asks_the_frame_times_of_its_job_for_the_longest_wait(
+    storage: CountsListings, spec: JobSpec, no_pause: None
+) -> None:
+    job = replace(spec, frame_end=16, chunk_size=8, max_workers=2, max_cost=1.0)
+    waits = {}
+    for wait in (0.0, 30.0):
+        job_id = open_job(storage, job)
+        keep_frame_times(storage, job_id, Chunk(9, 16), [4.0, 4.5, 5.0], wait)
+        run_job_on_workers(
+            storage,
+            job_id,
+            tasks={spec.blender_version: WritesFrameTimes(2, [4.0, 4.5, 5.0])},
+        )
+        waits[wait] = job_status(storage, job_id).estimated_cost
+
+    more = 2 * 30
+    assert waits[30.0] == pytest.approx(
+        waits[0.0] + more * worker_second(None) + more / 2 * JOB_SECOND, abs=0.00015
+    )
 
 
 def test_job_for_a_blender_version_without_a_worker_fails_and_names_the_versions(
@@ -2053,12 +2162,13 @@ def test_worker_writes_a_line_to_the_log_at_each_step_of_a_chunk(
         on_clock: Any,
         every: float,
         gpu_backend: Any,
+        clock: Any,
     ) -> list[int]:
         rendered_with.append(storage)
         tell("the job is read from storage")
-        on_frame(9)
+        on_frame(9, clock())
         tell("the first frame is stored")
-        on_frame(10)
+        on_frame(10, clock())
         return [9, 10]
 
     assert rendered_chunk(storage, "job-a", Chunk(9, 10), render) == [9, 10]
@@ -2092,11 +2202,12 @@ class EndsWhenAFrameIsStored(CountsListings):
         self.frame = frame
         self.end = end
 
-    def rename(self, source: str, destination: str) -> None:
-        super().rename(source, destination)
-        job_id = destination.split("/")[1]
-        if destination == frame_key(job_id, self.frame):
-            self.end(self, job_id)
+    def put_all(self, objects: Mapping[str, bytes]) -> None:
+        super().put_all(objects)
+        for key in objects:
+            job_id = key.split("/")[1]
+            if key == frame_key(job_id, self.frame):
+                self.end(self, job_id)
 
 
 @pytest.mark.parametrize(
@@ -2218,7 +2329,7 @@ def test_worker_has_the_render_look_for_the_end_of_its_job_every_five_seconds(
         storage: Storage, job_id: str, chunk: Chunk, **settings: Any
     ) -> list[int]:
         handed.append(settings["every"])
-        settings["on_frame"](1)
+        settings["on_frame"](1, settings["clock"]())
         settings["on_clock"]()
         settings["on_clock"]()
         assert claim(storage, job_id, ending)

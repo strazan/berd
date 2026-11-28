@@ -25,7 +25,6 @@ from blendercloud.backends.modal_app import (
     APP_NAME,
     BLENDERS_TAG,
     JOB_PROCESS,
-    JOB_REGION,
     MAX_WORKERS,
     PACKAGE,
     SOURCE_TAG,
@@ -50,6 +49,7 @@ from blendercloud.backends.modal_jobs import (
     stops_them,
 )
 from blendercloud.backends.modal_prices import NoPriceError, gpu_second
+from blendercloud.backends.modal_regions import JOB_REGION
 from blendercloud.backends.modal_registers import registers_of
 from blendercloud.backends.modal_sweep import Register, register_named
 from blendercloud.blender_executable import ENGINES_THAT_DRAW
