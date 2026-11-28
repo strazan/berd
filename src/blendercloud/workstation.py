@@ -134,6 +134,7 @@ SANDBOX = Machine()
 
 
 def session_lines(
+<<<<<<< HEAD
     lifetime: timedelta,
     idle: timedelta,
     machine: Machine,
@@ -235,11 +236,74 @@ def blender_lines(machine: Machine, idle: timedelta, gpu: str | None) -> list[st
 def start_command(
     lifetime: timedelta,
     idle: timedelta,
+=======
+    lifetime: timedelta,
+    idle: timedelta,
+    machine: Machine,
+    volume: str | None,
+    cpu: float,
+    memory: int,
+) -> list[str]:
+    passwords = shlex.quote(machine.passwords_file)
+    ends_at = f"$(( $(date +%s) + {int(lifetime.total_seconds())} ))"
+    session = (
+        '{"control": "%s", "watch": "%s", "ends_at": %d, "idle_seconds": %d, '
+        f'"volume": {json.dumps(volume)}, "cpu": {json.dumps(float(cpu))}, '
+        f'"memory_mib": {int(memory)}}}\\n'
+    )
+    return [
+        "set -eu",
+        "umask 077",
+        f"mkdir -p {shlex.quote(machine.session)}",
+        "password() { tr -dc A-Za-z0-9 < /dev/urandom "
+        f"| head -c {PASSWORD_LENGTH}; }}",
+        "control=$(password)",
+        "watch=$(password)",
+        f'printf \'%s\\n__BEGIN_VIEWONLY__\\n%s\\n\' "$control" "$watch" > {passwords}',
+        f'printf \'{session}\' "$control" "$watch" "{ends_at}" '
+        f"{int(idle.total_seconds())} > {shlex.quote(machine.session_file)}",
+    ]
+
+
+def screen_lines(machine: Machine) -> list[str]:
+    display = f":{machine.display}"
+    passwords = shlex.quote(machine.passwords_file)
+    return [
+        f"Xvfb {display} -screen 0 {SCREEN} -nolisten tcp &",
+        f"until [ -e /tmp/.X11-unix/X{machine.display} ]; do sleep 0.1; done",
+        f"x11vnc -display {display} -rfbport {VNC_PORT} -localhost -forever "
+        f"-shared -passwdfile {passwords} -quiet -bg",
+        f"websockify --web {VIEWER_FILES} {machine.viewer_port} "
+        f"localhost:{VNC_PORT} > /dev/null 2>&1 &",
+        f"export DISPLAY={display} {PORT_VARIABLE}={machine.blender_port}",
+    ]
+
+
+def blender_command(machine: Machine) -> str:
+    scripts = f"{machine.package}/blender_scripts"
+    return shlex.join(
+        [
+            machine.blender,
+            "--python",
+            f"{scripts}/announce_window.py",
+            "--python",
+            f"{scripts}/python_socket.py",
+            "--",
+            machine.window_marker,
+        ]
+    )
+
+
+def start_command(
+    lifetime: timedelta,
+    idle: timedelta,
+>>>>>>> origin/main
     machine: Machine = SANDBOX,
     *,
     volume: str | None = None,
     cpu: float = CPU_CORES,
     memory: int = MEMORY_MIB,
+<<<<<<< HEAD
     gpu: str | None = None,
 ) -> str:
     return "\n".join(
@@ -247,6 +311,14 @@ def start_command(
             *session_lines(lifetime, idle, machine, volume, cpu, memory, gpu),
             *screen_lines(machine),
             *blender_lines(machine, idle, gpu),
+=======
+) -> str:
+    return "\n".join(
+        [
+            *session_lines(lifetime, idle, machine, volume, cpu, memory),
+            *screen_lines(machine),
+            f"exec {blender_command(machine)}",
+>>>>>>> origin/main
         ]
     )
 
@@ -409,6 +481,7 @@ def up(
     session_line, _, window_line = written.partition("\n")
     session = json.loads(session_line)
     window = json.loads(window_line) if window_line.strip() else {}
+<<<<<<< HEAD
     given = session.get("gpu")
     if gpu and not given:
         raise WorkstationError(
@@ -431,6 +504,8 @@ def up(
         raise WorkstationError(
             f"{idle_card} The workstation was stopped, so it costs no more. {output}"
         )
+=======
+>>>>>>> origin/main
     viewer = asked(
         ANSWER_SECONDS,
         "a link to the workstation was asked for",
@@ -452,7 +527,10 @@ def up(
         "dollars_per_hour": dollars_per_hour(session),
         "drawn_by": window.get("drawn_by"),
         "renders_on": window.get("renders_on"),
+<<<<<<< HEAD
         "note": idle_card,
+=======
+>>>>>>> origin/main
         "stop": f"bcloud down --name {name}",
     }
 

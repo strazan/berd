@@ -130,6 +130,40 @@ def test_object_does_not_appear_when_the_caller_fails_before_it_does(
     assert files_under(root) == ["jobs/a/job.json"]
 
 
+def test_objects_put_together_do_not_appear_when_the_caller_fails_before_they_do(
+    storage: LocalFolderStorage, root: Path
+) -> None:
+    storage.put("jobs/a/job.json", b"old")
+
+    def fail() -> None:
+        raise OSError("The connection was lost")
+
+    with pytest.raises(OSError, match="The connection was lost"):
+        storage.put_all(
+            {"jobs/a/job.json": b"new", "jobs/b/job.json": b"new"},
+            before_they_appear=fail,
+        )
+
+    assert storage.get("jobs/a/job.json") == b"old"
+    assert files_under(root) == ["jobs/a/job.json"]
+
+
+def test_objects_put_together_are_all_on_disk_when_the_caller_can_act(
+    storage: LocalFolderStorage, root: Path
+) -> None:
+    seen = []
+
+    storage.put_all(
+        {"jobs/a/frames/1.png": b"one", "jobs/a/frames/2.png": b"two"},
+        before_they_appear=lambda: seen.append(
+            sorted(path.read_bytes() for path in (root / ".staging").iterdir())
+        ),
+    )
+
+    assert seen == [[b"one", b"two"]]
+    assert files_under(root) == ["jobs/a/frames/1.png", "jobs/a/frames/2.png"]
+
+
 def test_writes_are_staged_in_the_folder_the_storage_was_given_for_it(
     root: Path, tmp_path: Path
 ) -> None:

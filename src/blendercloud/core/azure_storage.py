@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -109,6 +109,12 @@ class AzureBlobStorage:
 
     def put(self, key: str, data: bytes) -> None:
         self._upload(key, data, overwrite=True)
+
+    def put_all(self, objects: Mapping[str, bytes]) -> None:
+        for key in objects:
+            validate_key(key)
+        for key, data in objects.items():
+            self.put(key, data)
 
     def create(self, key: str, data: bytes) -> None:
         try:

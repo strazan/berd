@@ -14,6 +14,7 @@ from blendercloud.backends.modal_prices import (
     CPU_CORE_SECOND,
     GPU_SECOND,
     MEMORY_GIB_SECOND,
+    NARROW_REGION_TIMES,
     NoPriceError,
     container_second,
 )
@@ -185,6 +186,18 @@ def test_container_costs_its_cores_its_memory_and_its_gpu_for_each_second() -> N
         container_second(20, 8192) + GPU_SECOND["RTX-PRO-6000"]
     )
     assert container_second(1, 2048, None) == pytest.approx(0.00001754)
+
+
+def test_container_with_a_narrow_region_costs_one_and_three_quarters_of_its_price() -> (
+    None
+):
+    assert NARROW_REGION_TIMES == 1.75
+    assert container_second(1, 2048, region_times=NARROW_REGION_TIMES) == pytest.approx(
+        1.75 * 0.00001754
+    )
+    assert container_second(
+        4, 8192, "RTX-PRO-6000", region_times=NARROW_REGION_TIMES
+    ) == pytest.approx(1.75 * container_second(4, 8192, "RTX-PRO-6000"))
 
 
 def test_gpu_without_a_price_is_refused_with_the_ones_that_have_one() -> None:
