@@ -1,7 +1,12 @@
 import json
 from collections.abc import Sequence
 
-from blendercloud.backends.cost_limit import RAISE_THE_LIMIT, about, dollars
+from blendercloud.backends.cost_limit import (
+    RAISE_THE_LIMIT,
+    about,
+    dollars,
+    outside_chunks,
+)
 from blendercloud.backends.job_process import JobFailedError
 from blendercloud.core.job import (
     Chunk,
@@ -52,6 +57,7 @@ def estimate_from(
     worker_second: float,
     job_second: float,
     spent: float = 0.0,
+    containers: int = 0,
 ) -> Estimate:
     per_frame = (stored_after[-1] - stored_after[0]) / (len(stored_after) - 1)
     start_of_a_chunk = max(0.0, stored_after[0] - per_frame)
@@ -60,9 +66,11 @@ def estimate_from(
     frames_left = max(0, len(spec.frames) - at_once * len(stored_after))
     rendering = frames_left * per_frame + (chunks - at_once) * start_of_a_chunk
     left = rendering / at_once + video_seconds(len(spec.frames))
+    to_start = outside_chunks(max(0, at_once - containers), worker_second)
+    cost = spent + to_start + rendering * worker_second + left * job_second
     return Estimate(
         seconds=round(elapsed + left),
-        cost=round(spent + rendering * worker_second + left * job_second, 4),
+        cost=round(cost, 4),
         frames=len(stored_after),
         seconds_per_frame=round(per_frame, 3),
     )

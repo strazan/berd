@@ -20,6 +20,7 @@ from blendercloud.backends.chunk_calls import ChunkCall, results_of
 from blendercloud.backends.chunk_start import (
     DEFAULT_START_MINUTES,
     StartWatch,
+    container_of,
     mark_started,
     started_chunks,
 )
@@ -479,6 +480,7 @@ def render_on_workers(
     keep: Callable[[Estimate], object] = lambda estimate: None,
     started: Callable[[], Mapping[Chunk, float]] | None = None,
     start_minutes: float | None = None,
+    container: Callable[[Chunk], str | None] = lambda chunk: None,
     containers_listed: Callable[[str, int], Containers] | None = None,
     stop_worker: Callable[[str], object] = stop_container,
 ) -> list[object]:
@@ -486,16 +488,17 @@ def render_on_workers(
         raise no_worker_for(spec.blender_version, list(tasks))
     gpu = gpu or spec.gpu
     workers = min(spec.max_workers, MAX_WORKERS)
+    meter = CostMeter(spec.max_cost, JOB_SECOND, worker_second(gpu), clock)
+    meter.must_hold(min(workers, len(chunks)))
     task = worker_of_a_job(
         tasks[spec.blender_version], storage, gpu, job_id, spec.snapshot_id, workers
     )
     volume = volume_to_hand_on(storage)
-    meter = CostMeter(spec.max_cost, JOB_SECOND, worker_second(gpu), clock)
 
     began = clock()
     estimates: list[Estimate] = []
     looked: list[float] = []
-    starts = StartWatch(start_minutes, started, clock) if started else None
+    starts = StartWatch(start_minutes, started, clock, container) if started else None
     free = (
         WorkersOfAJob(
             len(chunks),
@@ -540,6 +543,7 @@ def render_on_workers(
                 worker_second(gpu),
                 JOB_SECOND,
                 meter.spent,
+                meter.containers,
             )
         )
         keep(estimates[0])
@@ -550,6 +554,7 @@ def render_on_workers(
         if starts:
             starts.look()
             meter.add(starts.seconds_not_counted())
+            meter.add_containers(starts.containers_not_counted())
             running = max(0, running - starts.waiting)
         meter.count(running)
         look_for_the_end()
@@ -590,6 +595,7 @@ def run_job_on_workers(
         ),
         started=partial(started_chunks, here, job_id),
         start_minutes=start_minutes,
+        container=partial(container_of, here, job_id),
         containers_listed=containers_listed,
         stop_worker=stop_worker,
     )
