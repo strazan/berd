@@ -65,11 +65,24 @@ def test_call_that_no_container_has_taken_after_its_seconds_is_told_once() -> No
     after = second.to_call_again()
     later = second.to_call_again()
 
-    assert (before, asked_before) == (set(), 0)
-    assert at_the_look == set()
-    assert after == {"fc-waits"}
-    assert later == set()
+    assert (before, asked_before) == ([], 0)
+    assert at_the_look == []
+    assert after == ["fc-waits"]
+    assert later == []
     assert listing.asked == 1
+
+
+def test_calls_no_container_took_are_told_in_the_order_they_were_made() -> None:
+    clock, listing = Clock(), Listing({})
+    second = tried(listing, clock)
+    for call_id in ("fc-3", "fc-1", "fc-2"):
+        clock.now += 0.1
+        second.went(call_id)
+
+    clock.now = 31.0
+    second.to_call_again()
+
+    assert second.to_call_again() == ["fc-3", "fc-1", "fc-2"]
 
 
 def test_call_that_a_container_took_is_not_looked_for_again() -> None:
@@ -82,7 +95,7 @@ def test_call_that_a_container_took_is_not_looked_for_again() -> None:
     clock.now = 400.0
     later = [second.to_call_again(), second.to_call_again()]
 
-    assert first + later == [set(), set(), set(), set()]
+    assert first + later == [[], [], [], []]
     assert listing.asked == 1
 
 
@@ -94,7 +107,7 @@ def test_call_that_modal_lists_with_no_container_counts_as_not_taken() -> None:
     clock.now = 31.0
     second.to_call_again()
 
-    assert second.to_call_again() == {"fc-waits"}
+    assert second.to_call_again() == ["fc-waits"]
 
 
 def test_call_that_has_ended_is_not_told_although_the_listing_found_it() -> None:
@@ -107,7 +120,7 @@ def test_call_that_has_ended_is_not_told_although_the_listing_found_it() -> None
     second.to_call_again()
     second.ended("fc-ends")
 
-    assert second.to_call_again() == {"fc-waits"}
+    assert second.to_call_again() == ["fc-waits"]
 
 
 def test_listing_that_fails_tells_no_call_and_is_asked_again() -> None:
@@ -121,7 +134,7 @@ def test_listing_that_fails_tells_no_call_and_is_asked_again() -> None:
     listing.listed = {}
     found += [second.to_call_again(), second.to_call_again()]
 
-    assert found == [set(), set(), set(), {"fc-waits"}]
+    assert found == [[], [], [], ["fc-waits"]]
     assert listing.asked == 2
 
 
@@ -141,10 +154,10 @@ def test_modal_is_asked_no_more_often_than_every_two_seconds() -> None:
     clock.now = 32.0
     second.to_call_again()
 
-    assert found_meanwhile == {"fc-first"}
+    assert found_meanwhile == ["fc-first"]
     assert asked_within_two_seconds == 1
     assert listing.asked == 2
-    assert second.to_call_again() == {"fc-second"}
+    assert second.to_call_again() == ["fc-second"]
 
 
 def test_listing_runs_beside_and_what_it_found_is_told_at_the_next_round() -> None:
@@ -159,8 +172,8 @@ def test_listing_runs_beside_and_what_it_found_is_told_at_the_next_round() -> No
     (work,) = put_off
     work()
 
-    assert (while_it_runs, asked_while_it_runs) == ([set(), set()], 0)
-    assert second.to_call_again() == {"fc-waits"}
+    assert (while_it_runs, asked_while_it_runs) == ([[], []], 0)
+    assert second.to_call_again() == ["fc-waits"]
 
 
 class Call:

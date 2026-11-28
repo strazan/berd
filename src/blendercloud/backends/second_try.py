@@ -53,12 +53,18 @@ class SecondTry:
             self.went_at.pop(call_id, None)
             self.not_taken.discard(call_id)
 
-    def to_call_again(self) -> set[str]:
-        """The calls the last listing found without a container, each told once."""
+    def to_call_again(self) -> list[str]:
+        """The calls the last listing found without a container, each told once.
+
+        In the order they were made.
+        """
         with self.lock:
-            found, self.not_taken = self.not_taken, set()
+            found = sorted(
+                self.not_taken, key=lambda call_id: (self.went_at[call_id], call_id)
+            )
+            self.not_taken = set()
             for call_id in found:
-                self.went_at.pop(call_id, None)
+                del self.went_at[call_id]
             now = self.clock()
             waited = {
                 call_id
