@@ -1,5 +1,6 @@
 import json
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ from blendercloud.core.job import (
     Chunk,
     Estimate,
     JobSpec,
+    JobState,
     estimate_key,
     frame_times_key,
     video_seconds,
@@ -341,6 +343,58 @@ def test_status_of_a_job_tells_its_estimate_once_there_is_one(
     assert (before.estimated_seconds, before.estimated_cost) == (None, None)
     assert (after.estimated_seconds, after.estimated_cost) == (823, 3.1743)
     assert after == before
+
+
+def test_estimate_keeps_what_was_left_when_it_was_written_and_reads_more_than_it_knows() -> (
+    None
+):
+    estimate = Estimate(
+        seconds=823, cost=3.1743, frames=3, seconds_per_frame=10.0, left=758.4
+    )
+
+    assert json.loads(estimate.to_json()) == {
+        "seconds": 823,
+        "cost": 3.1743,
+        "frames": 3,
+        "seconds_per_frame": 10.0,
+        "left": 758.4,
+    }
+    assert Estimate.from_json(estimate.to_json()).left == 758.4
+    with_more = json.dumps(json.loads(estimate.to_json()) | {"of_a_later_bcloud": 1})
+    assert Estimate.from_json(with_more) == estimate
+    assert Estimate.from_json(with_more).left == 758.4
+
+
+def test_status_of_a_job_that_renders_counts_on_from_what_its_estimate_left(
+    storage: LocalFolderStorage,
+) -> None:
+    job_id = open_job(storage, SPEC)
+    estimate = Estimate(
+        seconds=823, cost=3.1743, frames=3, seconds_per_frame=10.0, left=758.4
+    )
+    storage.put(estimate_key(job_id), estimate.to_json().encode())
+    (written,) = [stored.modified for stored in storage.list(estimate_key(job_id))]
+
+    at_once = job_status(storage, job_id, written)
+    a_minute_later = job_status(storage, job_id, written + timedelta(seconds=60))
+    long_after = job_status(storage, job_id, written + timedelta(hours=1))
+
+    assert at_once.seconds_left == 758
+    assert a_minute_later.seconds_left == 698
+    assert long_after.seconds_left == 0
+    assert a_minute_later.state is JobState.RENDERING
+
+
+def test_status_of_a_job_whose_estimate_does_not_say_what_was_left_is_as_before(
+    storage: LocalFolderStorage,
+) -> None:
+    job_id = open_job(storage, SPEC)
+    estimate = Estimate(seconds=823, cost=3.1743, frames=3, seconds_per_frame=10.0)
+    storage.put(estimate_key(job_id), estimate.to_json().encode())
+
+    status = job_status(storage, job_id)
+
+    assert (status.estimated_seconds, status.seconds_left) == (823, None)
 
 
 @pytest.mark.parametrize("stored", [b"", b"[]", b'{"seconds": 823}', b"not json"])

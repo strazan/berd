@@ -1915,6 +1915,10 @@ def test_estimate_counts_the_slow_start_once_for_a_worker_and_then_what_a_later_
     assert with_the_later_start.cost == pytest.approx(at_first.cost + later, abs=0.0001)
     assert with_the_later_start.seconds == at_first.seconds + 4
     assert worker.asked_for_frame_times == [True, True, True, True, False, False]
+    assert (at_first.left, with_the_later_start.left) == (
+        at_first.seconds,
+        with_the_later_start.seconds,
+    )
 
 
 def test_job_is_stopped_when_the_start_of_its_later_chunks_takes_it_above_its_limit(
