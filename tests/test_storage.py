@@ -62,6 +62,35 @@ def test_put_replaces_an_existing_object(storage: Storage) -> None:
     assert storage.get("jobs/a/job.json") == b"second"
 
 
+def test_put_all_stores_every_object_and_replaces_those_that_were_there(
+    storage: Storage,
+) -> None:
+    storage.put("jobs/a/frames/0002.png", b"an earlier try")
+    together = {
+        "jobs/a/devices/frames_0001_0002.json": b"{}",
+        "jobs/a/frames/0001.png": b"one",
+        "jobs/a/frames/0002.png": b"two",
+        "jobs/a/started/frames_0001_0002": b"",
+    }
+
+    storage.put_all(together)
+
+    assert {key: storage.get(key) for key in keys(storage.list())} == together
+
+
+def test_put_all_with_one_key_that_is_none_stores_nothing(storage: Storage) -> None:
+    with pytest.raises(InvalidKeyError):
+        storage.put_all({"jobs/a/frames/0001.png": b"one", "../escape.bin": b"two"})
+
+    assert list(storage.list()) == []
+
+
+def test_put_all_of_no_object_stores_nothing(storage: Storage) -> None:
+    storage.put_all({})
+
+    assert list(storage.list()) == []
+
+
 def test_create_stores_an_object_where_there_is_none(storage: Storage) -> None:
     storage.create("jobs/a/claim", b"cancel")
 
@@ -373,6 +402,8 @@ def test_every_operation_rejects_an_invalid_key(
 
     with pytest.raises(InvalidKeyError):
         storage.put("../escape.bin", b"data")
+    with pytest.raises(InvalidKeyError):
+        storage.put_all({"../escape.bin": b"data"})
     with pytest.raises(InvalidKeyError):
         storage.create("../escape.bin", b"data")
     with pytest.raises(InvalidKeyError):

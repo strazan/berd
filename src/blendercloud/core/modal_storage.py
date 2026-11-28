@@ -6,7 +6,7 @@ import secrets
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -227,6 +227,12 @@ class ModalVolumeStorage:
     def put(self, key: str, data: bytes) -> None:
         validate_key(key)
         self._upload(key, StillReadByAnUpload(data))
+
+    def put_all(self, objects: Mapping[str, bytes]) -> None:
+        for key in objects:
+            validate_key(key)
+        for key, data in objects.items():
+            self.put(key, data)
 
     def create(self, key: str, data: bytes) -> None:
         validate_key(key)
@@ -600,6 +606,14 @@ class MountedVolumeStorage:
         self._has_file_where_one_can_be(key)
         self._put_whole(key, data)
 
+    def put_all(self, objects: Mapping[str, bytes]) -> None:
+        """Stores several objects with two commits for all of them."""
+        for key in objects:
+            self._has_file_where_one_can_be(key)
+        before_they_appear = self._commit if any(objects.values()) else nothing
+        self.files.put_all(objects, before_they_appear=before_they_appear)
+        self._commit()
+
     def create(self, key: str, data: bytes) -> None:
         validate_key(key)
         self._reload()
@@ -697,6 +711,15 @@ class MountOnlyStorage:
         file_where_one_can_be(self.files.root, key)
         before_it_appears = self.volume.commit if data else nothing
         self.files.put(key, data, before_it_appears=before_it_appears)
+        self.volume.commit()
+
+    def put_all(self, objects: Mapping[str, bytes]) -> None:
+        """Stores several objects with two commits for all of them."""
+        for key in objects:
+            self._may_write(key)
+            file_where_one_can_be(self.files.root, key)
+        before_they_appear = self.volume.commit if any(objects.values()) else nothing
+        self.files.put_all(objects, before_they_appear=before_they_appear)
         self.volume.commit()
 
     def create(self, key: str, data: bytes) -> None:
