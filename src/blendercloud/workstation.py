@@ -605,7 +605,7 @@ def started(
     refusal = nothing_to_open(scene, project)
     if refusal:
         raise WorkstationError(f"{refusal} No workstation was started.")
-    result = up(name, volume=volume_of_the_storage(), gpu=GPU if gpu else None)
+    result = up(name, volume=volume_of_the_storage(), **({"gpu": GPU} if gpu else {}))
     if scene is not None:
         result["scene"] = open_scene(name, scene, project)
     return result

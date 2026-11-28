@@ -348,6 +348,7 @@ def test_start_command_writes_the_volume_the_workstation_saves_snapshots_in(
         "volume",
         "cpu",
         "memory_mib",
+        "gpu",
     ]
 
 
@@ -695,7 +696,11 @@ def workspace(monkeypatch: pytest.MonkeyPatch) -> Iterator[WorkspaceStandIn]:
     monkeypatch.setattr(modal.Sandbox, "from_name", stand_in_workspace.from_name)
     monkeypatch.setattr(modal.Sandbox, "create", stand_in_workspace.create)
     monkeypatch.setattr(modal.App, "lookup", stand_in_workspace.lookup)
-    monkeypatch.setattr(workstation, "workstation_image", lambda blender: blender)
+    monkeypatch.setattr(
+        workstation,
+        "workstation_image",
+        lambda blender, gpu=None: (blender, gpu) if gpu else blender,
+    )
     monkeypatch.setattr(workstation, "ANSWER_SECONDS", PATIENCE)
     monkeypatch.setattr(workstation, "START_SECONDS", START_PATIENCE)
     yield stand_in_workspace
@@ -860,9 +865,11 @@ def test_up_tells_the_links_to_control_and_to_watch_and_when_the_workstation_end
         "ends_at": "2026-11-27T20:15:17+00:00",
         "idle_minutes": 10,
         "storage": None,
+        "gpu": None,
         "dollars_per_hour": 0.38,
         "drawn_by": None,
         "renders_on": None,
+        "note": None,
         "stop": "bcloud down --name bert",
     }
 

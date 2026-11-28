@@ -40,24 +40,33 @@ LONG = 20.0
 @dataclass
 class Modal:
     ups: list[tuple[str, str | None]] = field(default_factory=list)
+    gpus: list[str | None] = field(default_factory=list)
+    given: dict[str, str | None] = field(default_factory=dict)
     downs: list[str] = field(default_factory=list)
     scenes: list[tuple[str, Path, Path | None]] = field(default_factory=list)
     running: set[str] = field(default_factory=set)
     may_start: threading.Event = field(default_factory=threading.Event)
     refuses: Exception | None = None
 
-    def up(self, name: str, volume: str | None = None) -> dict[str, Any]:
+    def up(
+        self, name: str, volume: str | None = None, gpu: str | None = None
+    ) -> dict[str, Any]:
         self.ups.append((name, volume))
+        self.gpus.append(gpu)
         assert self.may_start.wait(LONG)
         if self.refuses is not None:
             raise self.refuses
+        if gpu and self.given.setdefault(name, gpu) != gpu:
+            raise WorkstationError(f"Workstation {name} runs without a GPU.")
+        self.given.setdefault(name, gpu)
         self.running.add(name)
         return {
             "workstation": name,
             "state": "running",
             "viewer": "https://viewer",
             "watch": "https://watch",
-            "dollars_per_hour": 0.38,
+            "gpu": self.given[name],
+            "dollars_per_hour": 3.41 if self.given[name] else 0.38,
             "stop": f"bcloud down --name {name}",
         }
 
@@ -121,10 +130,12 @@ def test_start_starts_the_workstation_of_this_machine_and_the_tools_then_use_it(
         "state": "running",
         "viewer": "https://viewer",
         "watch": "https://watch",
+        "gpu": None,
         "dollars_per_hour": 0.38,
         "stop": f"the tool stop_workstation, or `bcloud down --name {name}` in a shell",
     }
     assert modal_here.scenes == []
+    assert modal_here.gpus == [None]
 
 
 def test_start_again_finds_the_workstation_and_starts_no_second_one(
@@ -247,6 +258,7 @@ def test_start_that_takes_long_answers_in_time_that_it_is_starting_and_what_it_c
     assert starting == {
         "workstation": name,
         "state": "starting",
+        "gpu": None,
         "dollars_per_hour": 0.38,
         "stop": f"the tool stop_workstation, or `bcloud down --name {name}` in a shell",
         "next": "Call start_workstation again: the start is still under way.",
@@ -524,6 +536,14 @@ def test_tool_whose_workstation_has_ended_says_that_its_scene_is_gone(
 
 def test_what_the_tools_say_an_hour_costs_is_the_price_of_the_size_they_start() -> None:
     assert workstation_tools.dollars_an_hour() == 0.38
+    assert workstation_tools.dollars_an_hour(gpu=True) == 3.41
     assert (workstation.CPU_CORES, workstation.MEMORY_MIB) == (2, 4096)
-    assert "Costs about $0.38 an hour" in mcp_server.START_WORKSTATION_DESCRIPTION
+    assert (
+        "About $0.38 an hour, $3.41 with gpu, until stop_workstation"
+        in mcp_server.START_WORKSTATION_DESCRIPTION
+    )
     assert "ends after 10 idle minutes" in mcp_server.START_WORKSTATION_DESCRIPTION
+    assert (
+        "gpu: a GPU draws its looks. Only when the user asked for one."
+        in mcp_server.START_WORKSTATION_DESCRIPTION
+    )

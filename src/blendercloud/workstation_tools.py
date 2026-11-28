@@ -35,16 +35,11 @@ START_TOOL = "start_workstation"
 STOP_TOOL = "stop_workstation"
 
 
-@dataclass(frozen=True)
-class Start:
-    outcome: Future[dict[str, Any]]
-    gpu: bool
-
-
 @dataclass
 class UnderWay:
     lock: threading.Lock = field(default_factory=threading.Lock)
-    starts: dict[str, Start] = field(default_factory=dict)
+    starts: dict[str, Future[dict[str, Any]]] = field(default_factory=dict)
+    with_a_gpu: set[str] = field(default_factory=set)
 
 
 UNDER_WAY = UnderWay()
@@ -86,16 +81,19 @@ def still_starting(name: str, call_again: str, gpu: bool = False) -> dict[str, A
     }
 
 
-def outcome_of(name: str, start: Start, wait: float) -> dict[str, Any] | None:
+def outcome_of(
+    name: str, start: Future[dict[str, Any]], wait: float
+) -> dict[str, Any] | None:
     try:
-        return start.outcome.result(timeout=wait)
+        return start.result(timeout=wait)
     except NotDoneYet:
         return None
     finally:
-        if start.outcome.done():
+        if start.done():
             with UNDER_WAY.lock:
                 if UNDER_WAY.starts.get(name) is start:
                     del UNDER_WAY.starts[name]
+                    UNDER_WAY.with_a_gpu.discard(name)
 
 
 def said_to_a_tool[**P, T](work: Callable[P, T]) -> Callable[P, T]:
@@ -120,14 +118,16 @@ def start(
     name = name_for_the_tools()
     with UNDER_WAY.lock:
         if name not in UNDER_WAY.starts:
-            start_it = in_the_background(
+            UNDER_WAY.starts[name] = in_the_background(
                 lambda: workstation.started(name, scene, project, open_scene, gpu)
             )
-            UNDER_WAY.starts[name] = Start(start_it, gpu)
+            if gpu:
+                UNDER_WAY.with_a_gpu.add(name)
         under_way = UNDER_WAY.starts[name]
+        starts_with_a_gpu = name in UNDER_WAY.with_a_gpu
     started = outcome_of(name, under_way, wait)
     if started is None:
-        return still_starting(name, START_TOOL, under_way.gpu)
+        return still_starting(name, START_TOOL, starts_with_a_gpu)
     if gpu and not started["gpu"]:
         started = workstation.started(name, None, None, open_scene, gpu)
     if workstation_of_this_process() != name:
@@ -140,13 +140,14 @@ def stop(wait: float = WAIT_SECONDS) -> dict[str, Any]:
     name = name_for_the_tools()
     with UNDER_WAY.lock:
         under_way = UNDER_WAY.starts.get(name)
+        starts_with_a_gpu = name in UNDER_WAY.with_a_gpu
     if under_way is not None:
         try:
             still_under_way = outcome_of(name, under_way, wait) is None
         except Exception:
             still_under_way = False
         if still_under_way:
-            return still_starting(name, STOP_TOOL, under_way.gpu)
+            return still_starting(name, STOP_TOOL, starts_with_a_gpu)
     stopped = workstation.down(name)
     let_go_of_the_workstation()
     return stopped

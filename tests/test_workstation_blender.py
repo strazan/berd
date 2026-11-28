@@ -446,7 +446,13 @@ def test_code_runs_in_the_blender_of_the_workstation_through_a_command_in_its_sa
     assert answer == {"sum": 2}
     [(command, options)] = sandbox.asked
     assert command == ("python", "-m", "blendercloud.in_workstation", "run")
-    assert options == {"workdir": "/root", "env": {PORT_VARIABLE: "9876"}}
+    assert options == {
+        "workdir": "/root",
+        "env": {
+            PORT_VARIABLE: "9876",
+            in_workstation.USED_VARIABLE: workstation_blender.SANDBOX.used_marker,
+        },
+    }
     [process] = sandbox.processes
     assert process.stdin.written == "result = {'sum': 1 + 1}"
     assert process.stdin.ended
@@ -2051,7 +2057,13 @@ def test_snapshot_of_a_workstation_is_asked_of_the_side_in_its_sandbox(
 
     [(command, options)] = sandbox.asked
     assert command == ("python", "-m", "blendercloud.in_workstation", "snapshot")
-    assert options == {"workdir": "/root", "env": {PORT_VARIABLE: "9876"}}
+    assert options == {
+        "workdir": "/root",
+        "env": {
+            PORT_VARIABLE: "9876",
+            in_workstation.USED_VARIABLE: workstation_blender.SANDBOX.used_marker,
+        },
+    }
     machine = workstation_blender.SANDBOX
     assert json.loads(sandbox.processes[0].stdin.written) == {
         "volume": "scenes",
