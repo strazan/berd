@@ -438,7 +438,7 @@ def test_start_after_one_that_got_no_machine_waits_anew_and_not_from_the_old_wai
     assert len(modal_here.ups) == 2
 
 
-def test_stop_of_a_start_that_has_no_machine_stops_it_at_once_and_the_next_starts_anew(
+def test_stop_of_a_start_that_has_no_machine_stops_it_at_once(
     modal_here: Modal,
 ) -> None:
     modal_here.may_start.clear()
@@ -447,10 +447,22 @@ def test_stop_of_a_start_that_has_no_machine_stops_it_at_once_and_the_next_start
     assert modal_here.told_of_the_wait.wait(LONG)
     name = default_name()
 
-    stopped = workstation_tools.stop(wait=LONG)
+    stopped = workstation_tools.stop(wait=NO_WAIT)
 
     assert stopped == {"workstation": name, "state": "stopped"}
     assert modal_here.downs == [name]
+
+
+def test_start_after_a_stop_of_one_that_had_no_machine_starts_anew(
+    modal_here: Modal,
+) -> None:
+    modal_here.may_start.clear()
+    modal_here.without_a_machine = [35.0]
+    workstation_tools.start(wait=NO_WAIT)
+    assert modal_here.told_of_the_wait.wait(LONG)
+
+    workstation_tools.stop(wait=LONG)
+
     assert workstation_tools.UNDER_WAY.starts == {}
     assert workstation_tools.UNDER_WAY.without_a_machine == {}
     modal_here.without_a_machine = []
