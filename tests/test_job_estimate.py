@@ -7,8 +7,6 @@ import pytest
 from blendercloud.backends.base import job_status
 from blendercloud.backends.job_estimate import (
     TEST_FRAMES,
-    VIDEO_SECONDS,
-    VIDEO_SECONDS_A_FRAME,
     above_the_limit,
     estimate_from,
     first_frame_times,
@@ -17,15 +15,17 @@ from blendercloud.backends.job_estimate import (
     seconds_a_frame,
     start_of_a_chunk,
     start_of_a_later_chunk,
-    video_seconds,
 )
 from blendercloud.backends.job_process import open_job
 from blendercloud.core.job import (
+    VIDEO_SECONDS,
+    VIDEO_SECONDS_A_FRAME,
     Chunk,
     Estimate,
     JobSpec,
     estimate_key,
     frame_times_key,
+    video_seconds,
 )
 from blendercloud.core.local_storage import LocalFolderStorage
 

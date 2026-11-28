@@ -39,6 +39,7 @@ from blendercloud.core.job import (
     frame_key,
     spec_key,
     video_key,
+    video_seconds,
 )
 from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
 from blendercloud.core.local_storage import LocalFolderStorage
@@ -641,7 +642,8 @@ def test_status_tells_how_long_a_job_has_run_and_about_how_long_the_rest_takes(
 
     assert set(TIMES) <= set(found)
     assert 100 <= found["seconds_running"] <= 100 + SOON_SECONDS
-    assert found["seconds_left"] == 30 * 6 - 40
+    video = round(video_seconds(len(SPEC.frames)))
+    assert found["seconds_left"] == 30 * 6 - 40 + video
     assert json.loads(json.dumps(found)) == found
 
 
@@ -670,8 +672,13 @@ def test_status_tells_the_times_from_what_any_storage_keeps(
     time.sleep(FRAME_SECONDS)
 
     assert 2 <= rendering["seconds_running"] <= told - submitted + SOON_SECONDS
-    assert rendering["seconds_left"] >= 6 * 1 - (told - began[4]) - SOON_SECONDS
-    assert rendering["seconds_left"] <= 6 * (both_stored - began[3] + SOON_SECONDS)
+    video = video_seconds(len(SPEC.frames))
+    assert rendering["seconds_left"] >= (
+        6 * 1 - (told - began[4]) - SOON_SECONDS + video
+    )
+    assert rendering["seconds_left"] <= (
+        6 * (both_stored - began[3] + SOON_SECONDS) + video
+    )
     assert 3 <= failed["seconds_running"] <= error_stored - submitted + SOON_SECONDS
     assert failed["seconds_left"] is None
     assert operations.status(each_storage, JOB_ID) == failed
