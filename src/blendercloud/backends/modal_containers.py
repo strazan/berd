@@ -136,6 +136,12 @@ class WorkersOfAJob:
             self.to_look_for = True
             self.changed = self.clock()
 
+    def withdrawn(self, call_id: str) -> None:
+        """A call that was cancelled before a container took it is no chunk that is out."""
+        with self.lock:
+            self.out.discard(call_id)
+            self.done.discard(call_id)
+
     def look(self) -> None:
         """Looks for free containers when one may have become free, and no more.
 
