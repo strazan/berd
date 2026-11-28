@@ -704,9 +704,9 @@ Not shown: whether Modal ends a sandbox with a GPU on its own. It did not in tho
 - **Xvnc took 0.40 to 0.47 of a core** while Blender played at 120, where x11vnc and Xvfb together took 0.5 to 0.7. Blender took 4.6 to 5.0.
 - **It sent 46 to 56 updates a second, more than the 30 it is held to,** and 3.0 to 6.8 MB a second. The links named no quality then, so noVNC asked for its own, 6. Each viewer's bytes are in its lines of the sandbox's output: `EncodeManager: Framebuffer updates:` and the line under `Total:`. Modal's egress row agreed with their sum.
 - **The four tests marked `modal` of the workstation passed** on the new image.
-- Not shown: the end after 10 minutes without input, which the tests with a real Xvnc hold, and a second start. The one `bcloud up --gpu` took 36.5 s, 32 s of it before the start command ran.
+- Not shown: the end after 10 minutes without input, which the tests with a real Xvnc hold. The one `bcloud up --gpu` took 36.5 s, 32 s of it before the start command ran; the run with quality 3, below, says what that time is.
 
-**What a viewer is sent, and the quality the links ask for.** `QUALITY_IN_MOTION` is 3, and `viewer_link` puts it in both links as `quality=3`: noVNC reads its settings from the query of the page and asks Xvnc for that level. Measured on a development machine on 28 November 2026, not on Modal:
+**What a viewer is sent, and the quality the links ask for.** `QUALITY_IN_MOTION` is 3, and `viewer_link` puts it in both links as `quality=3`: noVNC reads its settings from the query of the page and asks Xvnc for that level. Measured on a development machine on 28 November 2026, and on Modal after that, which is further down:
 
 - **How.** Blender 5.2.5 played the two scenes of the run above, the cube and the 2 million faces, in EEVEE through the camera, and 250 frames of its window were recorded one by one. A small program put them on Xvnc at exactly 24 and at 120 a second, each as one whole window, as VirtualGL does. noVNC 1.6.0 in Chrome showed them through websockify, opened as the viewer link opens it. The bytes are Xvnc's own count for that viewer, the frames are counted in the tab.
 - **It gives what Modal gave** when the links name no quality: 3.3 and 4.0 MB a second with the cube at 24 and at 120, 5.7 and 6.7 with the faces, where Modal had 3.0 to 4.0 and 5.5 to 6.8. A third of the cube's bytes were not JPEG, as on Modal. The tab showed 24 of 24 frames and 30 of 120.
@@ -734,7 +734,38 @@ Not shown: whether Modal ends a sandbox with a GPU on its own. It did not in tho
   - **A lower hold.** It saves bytes only by frames: at 25 the tab showed 25 of 120 and Xvnc sent 17% less, at 20 it showed 20 of 24.
   - **Xvnc without comparing** (`-CompareFB 0`), at quality 3: 3.5 MB a second with the cube, and the panels go as JPEG too.
   - **Comparing with noVNC's `compression` at 1** (`-CompareFB 1`): 3.9 MB a second with the cube. More of the small pieces then go as JPEG.
-- Not shown on Modal: what a viewer is sent with the links that ask for 3, and how often a still picture stays soft there.
+
+**On Modal with the links that ask for 3,** on 28 November 2026 from 20:07 to 20:25 UTC: two workstations with a GPU, one after the other, and one without. The viewer was a headless Chrome on a cloud machine, one tab at a time. Each row is one viewer, by Xvnc's own count, beside the run before with the same scene, pace and round trip:
+
+| Scene, frames a second asked | Round trip | MB a second at quality 3 | The run before, at 6 | Fewer |
+| --- | --- | --- | --- | --- |
+| The cube, 24 | 11 ms | 2.62 | 3.30 | 21% |
+| The cube, 24 | 129 ms | 2.43 | 3.03 | 20% |
+| The cube, 120 | 12 ms | 3.08 | 3.97 | 22% |
+| The cube, 120 | 127 ms | 2.85 | 3.74 | 24% |
+| 2 million faces, 24 | 11 ms | 4.02 | 5.84 | 31% |
+| 2 million faces, 24 | 126 ms | 3.68 | 5.46 | 33% |
+| 2 million faces, 120 | 13 ms | 4.33 | 6.79 | 36% |
+| 2 million faces, 120 | 128 ms | 4.00 | 6.30 | 37% |
+
+- **The figures of the development machine held to within 3%.** With TigerVNC 1.15.0 it had 2.63, 3.16, 3.92 and 4.34; Modal gave 2.62, 3.08, 4.02 and 4.33 without the delay.
+- **Modal's egress row agreed with Xvnc's count:** 0.648 GiB billed, 0.649 counted over the two workstations with a GPU.
+- **What does not go as JPEG** was 38 to 42% of the bytes with the cube, where it was a third, and 14 to 24% with the faces.
+- **The updates:** 46 to 47 a second at 24 asked. At 120 asked, 30 and 33 without the delay and 44 and 51 with it, where the run before had 49 to 56.
+- **Xvnc took 0.34 of a core** with the faces at 120, where it took 0.40.
+- **The tab showed 24 of 24 frames and 30 of 120,** and with 100 ms of round trip more the same from the fourth second of a tab on. noVNC had asked for 3 in every tab, on both links (`UI.rfb.qualityLevel`).
+  - **With the delay, a tab's first four seconds showed 15.5 to 18 frames a second.** The run before did not count a tab's first seconds, so Modal does not say whether that is new with 3. On the development machine it is not. With 100 ms of round trip a new tab showed, in its first two seconds, 13.5 to 15.5 frames a second at quality 6 and 15.5 to 16 at 3 with the cube at 24, and 9 to 11.5 at 6 and 9.5 to 13.5 at 3 with the faces at 120. From the third second on it showed the full pace at either, and without the delay from the first.
+  - **The count itself read 23.3 to 23.7 of 24.** It counts the moves of the timeline's playhead, and at quality 3 the playhead comes a little blurred and sharp a moment later, so two moves count as one now and then. Blender drew 24.0.
+- **At rest the picture was whole in 9 of 9 stops,** each in a tab opened anew whose playback stopped 4 seconds later, 7 with a GPU and 2 without.
+  - Set beside a tab opened after the stop with quality 9, it read 55.7 to 56.4 dB. The same picture as JPEG of quality 42 with colour at half the width reads 35.7 dB.
+  - With a GPU it stopped changing 350 to 417 ms after the last frame.
+  - None stayed soft. At 1 in 80, nine stops could not be expected to meet one.
+- **Without a GPU:** 0.82 and 0.90 MB a second while Blender drew 7.2 frames a second. The run before had 1.0 to 1.3 with 6.1 to 6.6 drawn.
+- **Blender drew 118.1 of 120 with the faces,** through the same Xvnc that had 112 to 114 in the run before.
+- **The starts with a GPU,** each with the image built before: `bcloud up --gpu` answered after 64.4 s and after 6.9 s. A start four minutes before the first of them got no machine in 203 s and was stopped by hand; `bcloud up` wrote nothing while it waited.
+  - **The time is Modal finding a machine with the card.** 59.3 and 2.3 s passed before the start command ran, and 32 of the 36.5 s in the run before. From the start command to the answer it was 4.5 to 5.1 s each time.
+  - **No container is billed while it waits:** Modal's row has 279.9 s of the card for the 288 s the two workstations lived.
+- Not shown on Modal: a picture that stays soft and the mouse that makes it whole, noVNC's slider, two viewers at once, a narrow link, a designer's own browser.
 
 ## Storage
 
