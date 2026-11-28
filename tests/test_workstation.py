@@ -31,6 +31,7 @@ from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
 from cryptography.hazmat.primitives.ciphers import Cipher, modes
 from modal.exception import (
     AlreadyExistsError,
+    AuthError,
     ConflictError,
     InvalidError,
     NotFoundError,
@@ -2343,6 +2344,90 @@ def test_up_that_is_stopped_at_ctrl_c_while_modal_is_asked_says_that_it_may_stil
     assert str(failure.value) == f"{STOPPED_AT_CTRL_C} {MAY_STILL_RUN}"
     assert set(looks) == {("studio", "bert")}
     assert len(looks) > 1
+
+
+def test_up_that_is_ended_as_another_call_takes_the_name_leaves_that_workstation(
+    workspace: WorkspaceStandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    of_the_other_call = SandboxStandIn()
+    workspace.started_meanwhile = of_the_other_call
+    wait_for = workstation.wait_for
+    waits: list[float | None] = []
+
+    def ctrl_c_once_modal_refused(starts: Any, timeout: float | None = None) -> Any:
+        waits.append(timeout)
+        done = wait_for(starts, timeout=HANG_SECONDS)
+        if len(waits) == 1:
+            raise KeyboardInterrupt
+        return done
+
+    monkeypatch.setattr(workstation, "wait_for", ctrl_c_once_modal_refused)
+
+    with pytest.raises(WorkstationError) as failure:
+        up("bert")
+
+    assert str(failure.value) == f"{STOPPED_AT_CTRL_C} {NOTHING_RUNS}"
+    assert of_the_other_call.terminated == []
+
+
+def test_up_whose_request_fails_stops_the_workstation_modal_made_all_the_same(
+    workspace: WorkspaceStandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = SandboxStandIn()
+
+    def made_and_lost(*command: str, **options: Any) -> None:
+        workspace.running[APP_NAME, "bert"] = sandbox
+        raise modal.exception.ConnectionError("The connection broke.")
+
+    monkeypatch.setattr(modal.Sandbox, "create", made_and_lost)
+
+    with pytest.raises(WorkstationError) as failure:
+        up("bert")
+
+    assert str(failure.value) == f"The connection broke. {WAS_STOPPED}"
+    assert sandbox.terminated == [True]
+
+
+def test_up_whose_request_fails_and_made_nothing_says_only_what_modal_said(
+    workspace: WorkspaceStandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refused(*command: str, **options: Any) -> None:
+        raise modal.exception.InvalidError("Invalid Sandbox name.")
+
+    monkeypatch.setattr(modal.Sandbox, "create", refused)
+
+    with pytest.raises(InvalidError, match="Invalid Sandbox name"):
+        up("bert")
+
+
+def test_up_that_loses_its_token_on_the_way_says_so_as_modal_does(
+    workspace: WorkspaceStandIn,
+) -> None:
+    workspace.new_sandbox = lambda: SandboxStandIn(
+        not_ready=AuthError("Token missing.")
+    )
+
+    with pytest.raises(AuthError, match="Token missing"):
+        up("bert")
+
+
+def test_up_that_is_told_to_end_as_modal_answers_does_not_wait_for_the_window(
+    workspace: WorkspaceStandIn,
+) -> None:
+    sandbox = SandboxStandIn()
+    ended = threading.Event()
+
+    def made_as_the_start_is_told_to_end() -> SandboxStandIn:
+        ended.set()
+        return sandbox
+
+    workspace.new_sandbox = made_as_the_start_is_told_to_end
+
+    with pytest.raises(workstation.StartEndedError):
+        up("bert", ended=ended)
+
+    assert sandbox.waited_for == []
+    assert sandbox.terminated == [True]
 
 
 def test_up_stops_the_workstation_it_made_when_its_answer_cannot_be_made_whole(
