@@ -222,6 +222,9 @@ ENGINE_NOT_READ = (
 )
 CALL_STARTS = "the job process starts the call of the chunk"
 CALL_STARTED = "the call of the chunk is started,"
+CALLS_NOT_MARKED = (
+    "the chunks that were handed out were not marked for the status of the job:"
+)
 NO_WORKER_TOOK_IT = "no worker took the chunk within"
 JOB_PROCESS_RUNS = "the job process runs, its call is"
 JOB_PROCESS_IN = "the job process is in"
@@ -712,6 +715,12 @@ def render_on_workers(
             starts.went(chunk)
         return id_of(call), free.watched(id_of(call), call) if free else call
 
+    def mark_as_called(handed_out: Sequence[Chunk]) -> None:
+        try:
+            called(handed_out)
+        except Exception as error:
+            say(job_id, f"{CALLS_NOT_MARKED} {error!r}")
+
     def start(chunk: Chunk) -> ChunkCall:
         in_regions = next_in_regions.pop(0) if next_in_regions else True
         call_id, call = call_of(chunk, in_regions)
@@ -788,7 +797,7 @@ def render_on_workers(
 
     def each_round(running: int) -> None:
         if to_tell_as_called:
-            called(list(to_tell_as_called))
+            mark_as_called(list(to_tell_as_called))
             to_tell_as_called.clear()
         if starts:
             starts.look()
