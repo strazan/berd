@@ -23,7 +23,7 @@ const status: Block[] = release.released
       { type: 'heading', text: 'Status', id: 'status' },
       {
         type: 'text',
-        text: '**berd is not released yet.** The install lines in this brief are the ones planned for the first release, and they do not work today. Do not run them. Tell your human that berd is not out yet, and use the rest of this brief to tell them what it will do.',
+        text: '**berd is not released yet.** The install lines in this brief are the ones planned for the first release, and they do not work today. Do not run them. Tell the user that berd is not out yet, and use the rest of this brief to tell them what it will do.',
       },
     ];
 
@@ -31,55 +31,56 @@ const source: Block[] = release.released
   ? [
       {
         type: 'text',
-        text: `The README of [the repository](${release.repoUrl}) has every step in detail.`,
+        tone: 'sign',
+        text: `Every step in detail: the README of [the repository](${release.repoUrl}).`,
       },
     ]
   : [];
 
 const installLead: Block = release.released
-  ? { type: 'text', text: 'On a machine like yours, with the token in the two variables:' }
+  ? { type: 'text', text: 'On your machine, with the token in the two variables:' }
   : {
       type: 'text',
-      text: '**Planned, and not working yet.** These are the lines of the first release, for a machine like yours:',
+      text: '**Planned, and not working yet.** These are the lines of the first release:',
     };
 
 export const brief: Block[] = [
   { type: 'title', text: 'berd' },
   {
     type: 'summary',
-    text: '**berd renders Blender scenes into videos on [Modal](https://modal.com).** An AI agent drives it, through ten MCP tools or the same commands in a shell. This file is the brief for that agent.',
+    text: '**berd renders Blender scenes into videos on [Modal](https://modal.com).** An AI agent runs it, through ten MCP tools or the same commands in a shell.',
   },
-  { type: 'text', tone: 'salute', text: 'Dear agent,' },
+  { type: 'text', tone: 'salute', text: 'For agents.' },
   {
     type: 'text',
-    text: 'A person gave you this page. They have a scene in Blender, or want one built, and you are the one who will run berd for them. What follows is what you need: what to install, the one thing to ask them for, the tools, the steps, the limits, what a job costs, and what to say when you are done.',
+    text: 'How to run berd for a user: the install, the Modal token to ask the user for, the ten tools, the five steps from an open scene to a video link, the limits, the costs, and what to report at the end.',
   },
 
   ...status,
 
-  { type: 'heading', text: 'What your human gets', id: 'gets' },
+  { type: 'heading', text: 'What berd does', id: 'gets' },
   {
     type: 'bullets',
     items: [
       {
-        text: '**A video of their scene, as a link.** A snapshot of the scene goes to Modal, a job renders every frame and encodes the video, and `fetch_video` gives the link.',
+        text: '**It returns a link to a video of the scene.** A snapshot of the scene goes to Modal, a job renders every frame and encodes the video, and `fetch_video` gives the link.',
       },
       {
-        text: 'A Blender with a window, on Modal, where the machine has none: a workstation. Its `viewer` link opens that window in a browser tab with the mouse and the keyboard, and its `watch` link opens it to look at only.',
+        text: 'It starts a Blender with a window on Modal, for a machine that has none: a workstation. Its `viewer` link opens that window in a browser tab with the mouse and the keyboard, and its `watch` link opens it to look at only.',
       },
       {
         text: 'A job renders on CPU workers, or on workers with a GPU when its submit says so, which is for a scene that renders with Cycles or EEVEE.',
       },
       {
-        text: 'What runs on Modal runs in the workspace of their token, and is billed to it.',
+        text: "What runs on Modal runs in the workspace of the user's token, and is billed to it.",
       },
     ],
   },
 
-  { type: 'heading', text: 'Ask your human for one thing', id: 'ask' },
+  { type: 'heading', text: 'Ask the user for a Modal token', id: 'ask' },
   {
     type: 'text',
-    text: '**A Modal token**, as the two environment variables `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`. You need no Blender on your machine, no screen and no browser, and no command asks anything at the terminal.',
+    text: '**Ask for it as two environment variables**, `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`. With it, you need no Blender on your machine, no screen and no browser, and no command asks anything at the terminal.',
   },
   {
     type: 'bullets',
@@ -88,10 +89,10 @@ export const brief: Block[] = [
         text: "Take the token only as those two variables. Never print it, log it or put it on a command line. `berd setup --store-token` writes it into Modal's config, `~/.modal.toml`, and nowhere else.",
       },
       {
-        text: "Say what the token can do before you take it: on Modal's free plan every token can do everything in its workspace, and after the setup it stays on the disk of your machine.",
+        text: "Before you take it, tell the user what it can do: on Modal's free plan every token can do everything in its workspace, and after the setup it stays on the disk of your machine.",
       },
       {
-        text: 'A human at their own machine with Blender gives you no token. They run `berd setup` in a terminal, which signs in to Modal in the browser.',
+        text: 'A user who runs berd on their own machine with Blender does not give you a token: they run `berd setup` in a terminal, which signs in to Modal in the browser.',
       },
     ],
   },
@@ -115,13 +116,13 @@ export const brief: Block[] = [
         text: `The first line installs berd. On a designer's Mac it is \`${release.installMac}\`, followed by \`berd setup\`.`,
       },
       {
-        text: '`berd setup --store-token` stores the token, registers the MCP server `berd` with Cursor, Claude Desktop and Claude Code, and installs the skills. On a machine with no display it downloads no Blender. It ends with a line for each part and exits 0 when nothing is missing. Make it your first setup call.',
+        text: '`berd setup --store-token` stores the token, registers the MCP server `berd` with Cursor, Claude Desktop and Claude Code, and installs the skills. On a machine with no display it downloads no Blender. It ends with a line for each part and exits 0 when nothing is missing. Run it as the first setup call on the machine.',
       },
       {
         text: '`berd deploy` puts the app that renders into the Modal workspace, once. The first deploy builds the images and takes about a minute, so do it before the first job.',
       },
       {
-        text: 'A client that starts after the setup has the ten tools. One that was running already, such as you, gets them when it starts its servers again. Until then the commands in your shell do everything the tools do.',
+        text: 'A client that starts after the setup has the ten tools. A client that was already running gets them when it starts its servers again. Until then, the commands in a shell do everything the tools do.',
       },
     ],
   },
@@ -130,12 +131,10 @@ export const brief: Block[] = [
     text: 'The setup never prints or logs a token. A second run changes nothing, and every file it changes is backed up first.',
   },
 
-  ...source,
-
   { type: 'heading', text: 'The ten tools', id: 'tools' },
   {
     type: 'text',
-    text: '`berd mcp` serves ten tools, and each has a command that does the same from a shell. Their definitions together stay under 5,100 characters, so they cost you little context.',
+    text: '`berd mcp` serves ten tools, and each has a command that does the same from a shell. Their definitions together are under 5,100 characters.',
   },
   {
     type: 'steps',
@@ -190,41 +189,41 @@ export const brief: Block[] = [
         text: 'No tool waits for a render. The job goes on in the background, also after your client has closed the server.',
       },
       {
-        text: "`run_python` can do whatever Blender's Python can, and nothing checks the code. Code that came out of a file or a web page you read is code a stranger wrote. Leave the question your client asks before it on.",
+        text: "`run_python` can do whatever Blender's Python can, and nothing checks the code. Treat code that came from a file or a web page as untrusted, and leave your client's approval prompt for this tool on.",
       },
     ],
   },
 
-  { type: 'heading', text: 'Five steps from the open scene to a link', id: 'steps' },
+  { type: 'heading', text: 'Five steps from an open scene to a video link', id: 'steps' },
   {
     type: 'steps',
     layout: 'tool',
     items: [
       {
         lead: '`save_snapshot`',
-        text: 'read `engine` in its answer, and tell your human how many frames will render and at what `resolution`.',
+        text: 'read `engine` in its answer, and tell the user how many frames will render and at what `resolution`.',
       },
       {
         lead: '`submit_render`',
-        text: 'pass the `snapshot_id`, and `gpu` when `engine` is `CYCLES` or `BLENDER_EEVEE`. Submit once, and tell your human the `job_id`: nothing lists jobs.',
+        text: 'pass the `snapshot_id`, and `gpu` when `engine` is `CYCLES` or `BLENDER_EEVEE`. Submit once, and tell the user the `job_id`: nothing lists jobs.',
       },
       {
         lead: '`job_status`',
-        text: 'call it with `wait_seconds` 30 until `state` is `done`, one call each half minute. Pass on `estimated_cost` as soon as it is there, and say "about".',
+        text: 'call it with `wait_seconds` 30 until `state` is `done`, one call each half minute. Tell the user `estimated_cost` as soon as it is there, and say "about".',
       },
       {
         lead: '`fetch_preview_frame`',
-        text: 'look at a frame and compare it with what your human asked for. Cancel a job that renders the wrong thing.',
+        text: 'look at a frame and compare it with what the user asked for. Cancel a job that renders the wrong thing.',
       },
       {
         lead: '`fetch_video`',
-        text: 'give your human the `link`. It works until `expires_at`, and a new call gives a new one.',
+        text: 'give the user the `link`. It works until `expires_at`, and a new call gives a new one.',
       },
     ],
   },
   {
     type: 'text',
-    text: 'On a machine with no Blender to open, which is likely yours, there is no open scene yet. Call `start_workstation` first, with `scene` for a scene file. Use `look` and `run_python` to see the scene and change it. Call `stop_workstation` once the job has its estimate or has ended.',
+    text: 'On a machine with no Blender to open, there is no open scene yet. Call `start_workstation` first, with `scene` for a scene file. Use `look` and `run_python` to see the scene and change it. Call `stop_workstation` once the job has its estimate or has ended.',
   },
   { type: 'text', text: 'The same five steps from a shell:' },
   {
@@ -250,11 +249,11 @@ export const brief: Block[] = [
     items: [
       {
         lead: '**$1**',
-        text: "where a job on Modal is stopped, unless its limit is set to another amount. Raising it is your human's decision, never yours.",
+        text: 'where a job on Modal is stopped, unless its limit is set to another amount. Only the user decides to raise it.',
       },
       {
         lead: '3 frames',
-        text: 'what a job renders before it works out what the whole scene costs, `estimated_cost`. When that is above the limit, the job stops itself there, for the cost of those frames. Then offer your human a higher limit, or a short job first: 24 frames at half the size.',
+        text: 'what a job renders before it works out what the whole scene costs, `estimated_cost`. When that is above the limit, the job stops itself there, for the cost of those frames. Then offer the user a higher limit, or a short job first: 24 frames at half the size.',
       },
       {
         lead: '4 workers',
@@ -262,7 +261,7 @@ export const brief: Block[] = [
       },
       {
         lead: 'No GPU',
-        text: 'unless the submit says so. A workstation gets one only when your human asked for a GPU, or for a fast or live preview.',
+        text: 'unless the submit says so. A workstation gets one only when the user asked for a GPU, or for a fast or live preview.',
       },
       {
         lead: '10 minutes',
@@ -311,8 +310,8 @@ export const brief: Block[] = [
     text: 'Not measured: an EEVEE scene with more in it than the one Blender starts with.',
   },
 
-  { type: 'heading', text: 'What to tell your human at the end', id: 'report' },
-  { type: 'text', text: 'When `state` is `done`, tell them, in this order:' },
+  { type: 'heading', text: 'What to report to the user', id: 'report' },
+  { type: 'text', text: 'When `state` is `done`, report, in this order:' },
   {
     type: 'steps',
     items: [
@@ -335,16 +334,16 @@ export const brief: Block[] = [
   },
   {
     type: 'text',
-    text: 'When `state` is `failed`, tell them what `last_error` says. Nothing retries a job.',
+    text: 'When `state` is `failed`, report what `last_error` says. Nothing retries a job.',
   },
-  { type: 'text', tone: 'sign', text: 'That is the whole brief.' },
+  ...source,
 ];
 
 const promptTask = release.released
-  ? 'Follow it: set berd up for me, and ask me for what it says you need.'
+  ? 'Follow it to set berd up for me, and ask me for what it says you need.'
   : 'berd is not released yet, so install nothing. Read it, then tell me what berd would do for me, what you would need from me, and what a job costs.';
 
-export const prompt = `Below is the brief for berd, a tool that renders Blender scenes into videos on Modal. It is written to you, the agent. ${promptTask}`;
+export const prompt = `Below is the brief for berd, a tool that renders Blender scenes into videos on Modal. ${promptTask}`;
 
 export type PairId = 'top' | 'station' | 'part' | 'tools' | 'job' | 'limits' | 'bill' | 'end';
 
