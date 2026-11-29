@@ -624,8 +624,12 @@ def started_now(
         if begun.ended.is_set():
             raise stopped
         return answer
-    except (AuthError, NothingLeftError):
+    except AuthError:
         raise
+    except NothingLeftError as error:
+        if not begun.ended.is_set():
+            raise
+        raise ended_before_its_answer(app_name, name, gpu, begun, stopped) from error
     except (KeyboardInterrupt, Exception) as error:
         ended = ended_before_its_answer(app_name, name, gpu, begun, error)
         if ended is error:
