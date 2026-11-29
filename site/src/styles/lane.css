@@ -31,6 +31,11 @@
   background: var(--bg-2);
 }
 
+.lane__foot {
+  box-sizing: border-box;
+  min-height: 4.9rem;
+}
+
 .lane__head {
   display: flex;
   align-items: baseline;
@@ -212,6 +217,10 @@ html:not(.js) .lane--cpu .stage {
     column-gap: 0.9rem;
     border-right: 0;
     border-bottom: 1px solid var(--line);
+  }
+
+  .lane__foot {
+    min-height: 0;
   }
 
   .lane--cpu .lane__head,
