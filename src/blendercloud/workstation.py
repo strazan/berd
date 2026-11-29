@@ -724,20 +724,26 @@ def answer_of(
                 sandbox.poll(),
             ),
         )
-        if status is not None:
-            raise NothingLeftError(
-                f"Workstation {name} ended before its viewer was ready. {output}"
-            ) from error
-        asked(
-            ANSWER_SECONDS,
-            "the workstation was to be stopped, because Blender did not open its "
-            "window",
-            runs,
-            partial(sandbox.terminate, wait=True),
+        still_runs = status is None
+        window_did_not_open = still_runs and isinstance(
+            error, modal.exception.TimeoutError
         )
+        if window_did_not_open:
+            what = (
+                "the workstation was to be stopped, because Blender did not open "
+                "its window"
+            )
+        else:
+            what = "the end of the workstation was waited for"
+        if still_runs:
+            asked(ANSWER_SECONDS, what, runs, partial(sandbox.terminate, wait=True))
+        if window_did_not_open:
+            raise NothingLeftError(
+                f"Blender did not open its window in workstation {name} within "
+                f"{ready_seconds} seconds, so the workstation was stopped. {output}"
+            ) from error
         raise NothingLeftError(
-            f"Blender did not open its window in workstation {name} within "
-            f"{ready_seconds} seconds, so the workstation was stopped. {output}"
+            f"Workstation {name} ended before its viewer was ready. {output}"
         ) from error
     written = asked(
         ANSWER_SECONDS,
