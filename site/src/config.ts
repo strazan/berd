@@ -13,8 +13,8 @@ export const release: Release = {
 };
 
 export const site = {
-  title: 'berd: a brief for your AI agent',
+  title: 'berd: Blender scenes rendered on cloud GPUs, and a brief for your AI agent',
   description:
-    'berd renders Blender scenes into videos on Modal. An AI agent installs it and drives it, so this page is written to the agent: give it to yours.',
+    'berd renders Blender scenes into videos on cloud GPUs on Modal. See one measured job replayed, then hand the page to your agent: the second half is the brief it needs.',
   twin: 'llms.txt',
 };

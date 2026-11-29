@@ -1,6 +1,10 @@
 ---
 import { brief } from '../brief';
 import Handover from '../components/Handover.astro';
+import Measured from '../components/Measured.astro';
+import Opening from '../components/Opening.astro';
+import Replay from '../components/Replay.astro';
+import Turn from '../components/Turn.astro';
 import { release, site } from '../config';
 import Page from '../layouts/Page.astro';
 import { stats, toLines } from '../lib/lines';
@@ -15,40 +19,10 @@ const size = `${String(count.lines)} lines · ${count.words.toLocaleString('en')
 
 <Page>
   <main>
-    <header class="hand">
-      <div class="hand__bar">
-        <span class="wordmark">berd</span>
-        {!release.released && <span class="status">Not released yet</span>}
-      </div>
-      <div class="hand__main">
-        <p class="kicker">
-          To the human <span aria-hidden="true">/</span> your part is one step
-        </p>
-        <h1 class="hand__title">
-          Give this page <em>to your agent.</em>
-        </h1>
-        <div class="hand__grid">
-          <p class="hand__lede">
-            berd renders Blender scenes into videos on Modal. An agent installs it and drives it;
-            you hand over one Modal token. So the rest of this page is written to the agent, not to
-            you.
-          </p>
-          <Handover size={size} />
-        </div>
-      </div>
-      <div class="hand__foot">
-        <p class="hand__hint">
-          Reading over its shoulder? The lines marked
-          <span class="swatch">
-            <mark>like this</mark>
-          </span>{' '}
-          are the ones for you.
-        </p>
-        <p class="hand__next">
-          From here on, the page talks to the agent <span aria-hidden="true">↓</span>
-        </p>
-      </div>
-    </header>
+    <Opening lines={count.lines} />
+    <Replay />
+    <Measured />
+    <Turn size={size} />
 
     <input
       class="reader"
@@ -82,13 +56,13 @@ const size = `${String(count.lines)} lines · ${count.words.toLocaleString('en')
 
     <footer class="back">
       <p class="kicker">
-        To the human, again <span aria-hidden="true">/</span> still one step
+        Back to you <span aria-hidden="true">/</span> still one step
       </p>
       <p class="back__title">
         Now <em>hand it over.</em>
       </p>
-      <div class="hand__grid">
-        <p class="hand__lede">
+      <div class="back__grid">
+        <p class="back__lede">
           {release.released
             ? `Those ${String(count.lines)} lines are everything berd asks an agent to know. Copy them, or send the address.`
             : `Those ${String(count.lines)} lines are everything berd asks an agent to know. berd is not released yet, and the brief says so to the agent: the install lines in it are planned and do not work today.`}

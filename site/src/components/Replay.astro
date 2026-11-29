@@ -1,0 +1,733 @@
+---
+import { getImage } from 'astro:assets';
+import spriteSource from '../assets/media/job-frames.png';
+import posterSource from '../assets/media/job-poster.jpg';
+import videoUrl from '../assets/media/job.mp4';
+import { FRAMES, SPEED, TOTAL_SECONDS, lanes, segments } from '../data/job';
+
+const sprite = await getImage({ src: spriteSource, format: 'webp', quality: 74 });
+const poster = await getImage({ src: posterSource, format: 'webp', quality: 70 });
+
+const tiles = Array.from({ length: FRAMES }, (_, index) => String(index + 1).padStart(2, '0'));
+const ticks = [0, 10, 20, 30, 40];
+---
+
+<section
+  class="rp"
+  id="replay"
+  data-job
+  aria-label="Replay of one render job"
+  style={`--sprite:url(${sprite.src});--total:${TOTAL_SECONDS};--t:${TOTAL_SECONDS}`}
+>
+  <svg class="rp__defs" width="0" height="0" aria-hidden="true" focusable="false">
+    <filter id="two-inks" color-interpolation-filters="sRGB">
+      <feColorMatrix type="saturate" values="0"></feColorMatrix>
+      <feComponentTransfer>
+        <feFuncR type="linear" slope="3.2" intercept="-0.62"></feFuncR>
+        <feFuncG type="linear" slope="3.2" intercept="-0.62"></feFuncG>
+        <feFuncB type="linear" slope="3.2" intercept="-0.62"></feFuncB>
+      </feComponentTransfer>
+      <feComponentTransfer>
+        <feFuncR type="table" tableValues="0.102 0.839"></feFuncR>
+        <feFuncG type="table" tableValues="0.165 1"></feFuncG>
+        <feFuncB type="table" tableValues="0.839 0.239"></feFuncB>
+      </feComponentTransfer>
+    </filter>
+  </svg>
+
+  <header class="rp__head">
+    <p class="kicker">
+      The proof <span aria-hidden="true">/</span> one job, replayed
+    </p>
+    <p class="rp__cmd">
+      <span aria-hidden="true">$</span> berd submit &lt;snapshot id&gt; --gpu
+    </p>
+    <p class="rp__meta">48 frames · 1920 × 1080 · EEVEE · 2 workers, RTX PRO 6000</p>
+    <button class="rp__again" type="button" data-job-replay>
+      <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+        <path
+          d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2v3h-3"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.5"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        ></path>
+      </svg>
+      Replay
+    </button>
+  </header>
+
+  <div class="rp__top">
+    <p class="rp__clock">
+      <span data-job-clock>{TOTAL_SECONDS.toFixed(1)}</span>
+      <small>s</small>
+    </p>
+    <div class="rp__now">
+      <p class="rp__status" data-job-status aria-live="off">
+        From the submit to the link of the video
+      </p>
+      <dl class="rp__facts">
+        <div>
+          <dt>state</dt>
+          <dd data-job-state>done</dd>
+        </div>
+        <div>
+          <dt>frames</dt>
+          <dd>
+            <span data-job-count>{FRAMES}</span> / {FRAMES}
+          </dd>
+        </div>
+      </dl>
+    </div>
+    <dl class="rp__result">
+      <div>
+        <dt>$0.067</dt>
+        <dd>billed by Modal for the job</dd>
+      </div>
+      <div>
+        <dt>72 s</dt>
+        <dd>of GPU in that bill</dd>
+      </div>
+    </dl>
+  </div>
+
+  <div class="rp__body">
+    <div class="rp__left">
+      <div class="rp__sheet">
+        <div class="rp__print" aria-hidden="true"></div>
+        <ol class="rp__frames" data-job-frames aria-label="The 48 frames of the job">
+          {tiles.map((number) => (
+            <li data-frame>
+              <span aria-hidden="true">{number}</span>
+            </li>
+          ))}
+        </ol>
+      </div>
+      <ul class="rp__legend" aria-hidden="true">
+        <li class="is-waiting">waiting</li>
+        <li class="is-working">on a worker</li>
+        <li class="is-stored">stored</li>
+      </ul>
+    </div>
+
+    <figure class="rp__plate">
+      <div class="rp__monitor">
+        <div class="rp__last" data-job-last></div>
+        <video
+          class="rp__video"
+          data-job-video
+          src={videoUrl}
+          poster={poster.src}
+          width="960"
+          height="540"
+          controls
+          muted
+          loop
+          playsinline
+          preload="metadata"
+          aria-label="The video of the job: the cube of Blender's default scene, turning"
+        ></video>
+      </div>
+      <figcaption class="rp__chip" data-job-chip>
+        the video, 48 frames
+      </figcaption>
+    </figure>
+  </div>
+
+  <div class="rp__gantt" aria-hidden="true">
+    {lanes.map((lane) => (
+      <div class="rp__lane">
+        <span class="rp__lane-name">{lane}</span>
+        <div class="rp__track">
+          {segments
+            .filter((segment) => segment.lane === lane)
+            .map((segment) => (
+              <span
+                class={`rp__segment rp__segment--${segment.kind}`}
+                style={`--from:${segment.from};--to:${segment.to}`}
+              >
+                <i />
+                <b>{segment.label}</b>
+              </span>
+            ))}
+        </div>
+      </div>
+    ))}
+    <div class="rp__lane rp__lane--ticks">
+      <span class="rp__lane-name"></span>
+      <div class="rp__track">
+        {ticks.map((tick) => (
+          <span class="rp__tick" style={`--from:${tick}`}>
+            {tick}
+          </span>
+        ))}
+        <span class="rp__tick rp__tick--end" style={`--from:${TOTAL_SECONDS}`}>
+          {TOTAL_SECONDS} s
+        </span>
+        <span class="rp__playhead"></span>
+      </div>
+    </div>
+  </div>
+
+  <p class="rp__caption">
+    One job, replayed {SPEED} times faster than it ran on Modal on 27 November 2026. The frames are
+    the job's own, printed here in two inks, and the video is the job's own in its colours. The
+    times come from its measured steps; which of the two workers took which chunk is assumed. Point
+    at a frame to look at it.
+  </p>
+</section>
+
+<script>
+  import '../scripts/replay';
+</script>
+
+<style>
+  .rp {
+    display: grid;
+    padding: clamp(2.5rem, 5vw, 4.5rem) var(--pad) clamp(3rem, 6vw, 5.5rem);
+    gap: clamp(1.25rem, 2.2vw, 2rem);
+    scroll-margin-top: 0;
+  }
+
+  .rp__defs {
+    position: absolute;
+  }
+
+  .rp__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    padding-top: 1.3rem;
+    border-top: 1px solid var(--ink-rule);
+    font: 500 0.78rem/1.4 var(--mono);
+    gap: 0.5rem 2rem;
+  }
+
+  .rp__cmd {
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .rp__cmd span {
+    margin-right: 0.3em;
+    color: var(--blue);
+  }
+
+  .rp__meta {
+    margin-right: auto;
+    color: var(--ink-soft);
+  }
+
+  .rp__again {
+    display: inline-flex;
+    min-height: 2.1rem;
+    align-items: center;
+    padding: 0.3rem 0.85rem;
+    border: 1px solid currentColor;
+    border-radius: 99px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    font: 500 0.7rem/1 var(--mono);
+    gap: 0.5rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    transition:
+      background-color 0.2s,
+      color 0.2s;
+  }
+
+  :global(html:not(.js)) .rp__again {
+    display: none;
+  }
+
+  .rp__again svg {
+    width: 0.875rem;
+    height: 0.875rem;
+  }
+
+  .rp__again:hover {
+    background: var(--blue);
+    color: var(--lime);
+  }
+
+  .rp__top {
+    display: grid;
+    align-items: end;
+    gap: 1.5rem clamp(1.5rem, 4vw, 4rem);
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.25fr);
+  }
+
+  .rp__clock {
+    min-width: 3.1em;
+    margin-left: -0.04em;
+    color: var(--blue);
+    font: 340 clamp(5.5rem, 15vw, 16rem) / 0.78 var(--serif);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.055em;
+    white-space: nowrap;
+  }
+
+  .rp__clock small {
+    margin-left: 0.1em;
+    font-size: 0.36em;
+    font-style: italic;
+    letter-spacing: -0.02em;
+  }
+
+  .rp__now {
+    display: grid;
+    gap: 0.9rem;
+  }
+
+  .rp__status {
+    min-height: 2.5em;
+    font: italic 400 clamp(1.2rem, 1.7vw, 1.6rem) / 1.22 var(--serif);
+    letter-spacing: -0.015em;
+  }
+
+  .rp__facts {
+    display: grid;
+    max-width: 16rem;
+    margin: 0;
+    font: 500 0.76rem/1.4 var(--mono);
+  }
+
+  .rp__facts div {
+    display: flex;
+    justify-content: space-between;
+    padding: 0.32rem 0;
+    border-top: 1px solid var(--ink-rule);
+    gap: 1rem;
+  }
+
+  .rp__facts dd {
+    margin: 0;
+    font-variant-numeric: tabular-nums;
+  }
+
+  [data-job-state] {
+    color: var(--blue);
+    font-weight: 600;
+  }
+
+  .rp__result {
+    display: grid;
+    margin: 0;
+    gap: clamp(1rem, 2vw, 2rem);
+    grid-template-columns: 1fr 1fr;
+    transition:
+      opacity 0.5s linear,
+      visibility 0s;
+  }
+
+  .rp[data-live]:not([data-done]) .rp__result {
+    opacity: 0;
+    transition: none;
+    visibility: hidden;
+  }
+
+  .rp__result div {
+    padding-top: 0.8rem;
+    border-top: 2px solid var(--blue);
+  }
+
+  .rp__result dt {
+    color: var(--blue);
+    font: 380 clamp(2.2rem, 4.4vw, 4.4rem) / 0.95 var(--serif);
+    letter-spacing: -0.045em;
+  }
+
+  .rp__result dd {
+    margin: 0.5rem 0 0;
+    font: 400 clamp(0.95rem, 1.15vw, 1.08rem) / 1.3 var(--serif);
+  }
+
+  .rp__body {
+    display: grid;
+    align-items: start;
+    gap: clamp(1.5rem, 3vw, 3rem);
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  }
+
+  .rp__left {
+    display: grid;
+    gap: 0.8rem;
+  }
+
+  .rp__sheet {
+    position: relative;
+    aspect-ratio: 64 / 27;
+    background: var(--blue);
+  }
+
+  .rp__print,
+  .rp__frames {
+    position: absolute;
+    inset: 0;
+  }
+
+  .rp__print {
+    background: var(--sprite) 0 0 / 100% 100% no-repeat;
+    filter: url('#two-inks');
+  }
+
+  .rp__frames {
+    display: grid;
+    padding: 0;
+    margin: 0;
+    grid-template: repeat(6, minmax(0, 1fr)) / repeat(8, minmax(0, 1fr));
+    list-style: none;
+  }
+
+  .rp__frames li {
+    position: relative;
+    box-shadow: inset 0 0 0 1.5px var(--lime);
+    transition: background-color 0.25s linear;
+  }
+
+  .rp__frames li::after {
+    position: absolute;
+    box-shadow: inset 0 0 0 3px var(--white);
+    content: '';
+    inset: 1.5px;
+    opacity: 0;
+  }
+
+  .rp__frames span {
+    position: absolute;
+    bottom: 0.3rem;
+    left: 0.4rem;
+    color: var(--lime);
+    font: 500 0.56rem/1 var(--mono);
+  }
+
+  .rp__frames li[data-state='waiting'],
+  .rp__frames li[data-state='working'],
+  :global(.js) .rp:not([data-live]) .rp__frames li {
+    background: var(--lime);
+    box-shadow:
+      inset 0 0 0 1.5px var(--lime),
+      inset 0 0 0 2.5px rgba(26, 42, 214, 0.4);
+    transition: none;
+  }
+
+  .rp__frames li[data-state='waiting'] span,
+  .rp__frames li[data-state='working'] span,
+  :global(.js) .rp:not([data-live]) .rp__frames span {
+    color: var(--blue);
+  }
+
+  .rp__frames li[data-state='working'] {
+    background: repeating-linear-gradient(-45deg, var(--lime) 0 5px, var(--blue) 5px 6.5px);
+    box-shadow:
+      inset 0 0 0 1.5px var(--lime),
+      inset 0 0 0 3px var(--blue);
+  }
+
+  .rp__frames li[data-state='working'] span {
+    padding: 0.1rem 0.15rem;
+    background: var(--lime);
+  }
+
+  .rp__frames li[data-state='stored']::after {
+    animation: rp-flash 0.5s linear;
+  }
+
+  .rp[data-done] .rp__frames li::after {
+    animation: none;
+    transition: opacity 0.18s linear;
+  }
+
+  .rp__frames li[data-playing]::after,
+  .rp__frames li[data-picked]::after {
+    opacity: 1;
+    transition: none;
+  }
+
+  .rp[data-done] .rp__frames li {
+    cursor: crosshair;
+  }
+
+  @keyframes rp-flash {
+    from {
+      opacity: 1;
+    }
+
+    to {
+      opacity: 0;
+    }
+  }
+
+  .rp__legend {
+    display: flex;
+    flex-wrap: wrap;
+    padding: 0;
+    margin: 0;
+    color: var(--ink-soft);
+    font: 500 0.68rem/1.4 var(--mono);
+    gap: 0.4rem 1.4rem;
+    letter-spacing: 0.08em;
+    list-style: none;
+    text-transform: uppercase;
+  }
+
+  .rp__legend li {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55rem;
+  }
+
+  .rp__legend li::before {
+    width: 1.3rem;
+    height: 0.72rem;
+    box-shadow: inset 0 0 0 1px rgba(26, 42, 214, 0.5);
+    content: '';
+  }
+
+  .rp__legend .is-working::before {
+    background: repeating-linear-gradient(-45deg, var(--lime) 0 3px, var(--blue) 3px 4px);
+    box-shadow: inset 0 0 0 1px var(--blue);
+  }
+
+  .rp__legend .is-stored::before {
+    background: var(--blue);
+    box-shadow: none;
+  }
+
+  .rp__plate {
+    display: grid;
+    margin: 0 0.9rem 0 0;
+    gap: 1.5rem;
+  }
+
+  .rp__monitor {
+    position: relative;
+    overflow: hidden;
+    aspect-ratio: 16 / 9;
+    background: var(--navy);
+    box-shadow: 0.9rem 0.9rem 0 var(--blue);
+  }
+
+  .rp__last,
+  .rp__video {
+    position: absolute;
+    width: 100%;
+    height: 100%;
+    inset: 0;
+  }
+
+  .rp__last {
+    background-image: var(--sprite);
+    background-position: calc(var(--x, 0) * 100%) calc(var(--y, 0) * 100%);
+    background-size: 800% 600%;
+    opacity: 0;
+  }
+
+  .rp[data-live] .rp__last[data-shown] {
+    opacity: 1;
+  }
+
+  .rp__video {
+    object-fit: cover;
+    transition: opacity 0.35s linear;
+  }
+
+  .rp[data-live]:not([data-done]) .rp__video,
+  .rp[data-picking] .rp__video {
+    opacity: 0;
+    transition: none;
+  }
+
+  .rp__chip {
+    padding-top: 0.5rem;
+    font: 500 0.74rem/1.4 var(--mono);
+  }
+
+  .rp__chip::before {
+    margin-right: 0.7em;
+    content: 'Plate I';
+    font: italic 400 1.05rem/1 var(--serif);
+  }
+
+  .rp__gantt {
+    display: grid;
+    padding-top: clamp(1rem, 2vw, 1.75rem);
+    border-top: 1px solid var(--ink-rule);
+    font: 500 0.68rem/1 var(--mono);
+    gap: 0.35rem;
+  }
+
+  .rp__lane {
+    display: grid;
+    align-items: center;
+    gap: 0.6rem;
+    grid-template-columns: 3.4rem minmax(0, 1fr);
+  }
+
+  .rp__lane-name {
+    color: var(--ink-soft);
+  }
+
+  .rp__track {
+    position: relative;
+    height: 1.3rem;
+    background: rgba(26, 42, 214, 0.1);
+  }
+
+  .rp__segment {
+    --fill: clamp(0, (var(--t) - var(--from)) / (var(--to) - var(--from)), 1);
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(var(--from) / var(--total) * 100%);
+    overflow: hidden;
+    width: calc((var(--to) - var(--from)) / var(--total) * 100%);
+    box-shadow: inset 0 0 0 1px rgba(26, 42, 214, 0.45);
+  }
+
+  .rp__segment i {
+    position: absolute;
+    background: var(--blue);
+    inset: 0;
+    transform: scaleX(var(--fill));
+    transform-origin: left;
+  }
+
+  .rp__segment--start i {
+    background: repeating-linear-gradient(
+      -45deg,
+      rgba(26, 42, 214, 0.75) 0 1.5px,
+      transparent 1.5px 6px
+    );
+  }
+
+  .rp__segment--video i,
+  .rp__segment--link i {
+    background: var(--navy);
+  }
+
+  .rp__segment b {
+    position: relative;
+    display: block;
+    padding-inline: 0.4rem;
+    color: var(--lime);
+    font-size: 0.64rem;
+    font-weight: 500;
+    line-height: 1.3rem;
+    opacity: var(--fill);
+    white-space: nowrap;
+  }
+
+  .rp__segment--start b {
+    display: inline-block;
+    padding-inline: 0.35rem;
+    margin: 0.2rem 0 0 0.2rem;
+    background: var(--lime);
+    color: var(--navy);
+    line-height: 0.9rem;
+  }
+
+  .rp__lane--ticks .rp__track {
+    height: 1.1rem;
+    background: none;
+  }
+
+  .rp__tick {
+    position: absolute;
+    top: 0.2rem;
+    left: calc(var(--from) / var(--total) * 100%);
+    padding-left: 0.35rem;
+    border-left: 1px solid var(--ink-rule);
+    color: var(--ink-soft);
+    font-size: 0.64rem;
+    line-height: 0.9rem;
+  }
+
+  .rp__tick--end {
+    right: 0;
+    left: auto;
+    padding-right: 0.35rem;
+    padding-left: 0;
+    border-right: 1px solid var(--ink-rule);
+    border-left: 0;
+  }
+
+  .rp__playhead {
+    position: absolute;
+    bottom: 0;
+    left: calc(var(--t) / var(--total) * 100%);
+    width: 1.5px;
+    height: 6.1rem;
+    background: var(--navy);
+    pointer-events: none;
+  }
+
+  .rp__playhead::before {
+    position: absolute;
+    top: -3px;
+    left: -3.25px;
+    width: 8px;
+    height: 8px;
+    background: var(--navy);
+    content: '';
+    transform: rotate(45deg);
+  }
+
+  .rp__caption {
+    max-width: 68ch;
+    color: var(--ink-soft);
+    font: 400 0.8rem/1.55 var(--mono);
+  }
+
+  @media (max-width: 64rem) {
+    .rp__top {
+      grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    .rp__result {
+      grid-column: 1 / -1;
+    }
+  }
+
+  @media (max-width: 56rem) {
+    .rp__top,
+    .rp__body {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .rp__plate {
+      order: -1;
+    }
+
+    .rp__frames span {
+      display: none;
+    }
+
+    .rp__segment b {
+      padding-inline: 0.15rem;
+      font-size: 0.56rem;
+    }
+
+    .rp__segment--link b,
+    .rp__segment--video b,
+    .rp__segment--start b {
+      display: none;
+    }
+
+    .rp__tick:nth-last-child(3) {
+      display: none;
+    }
+
+    .rp__lane {
+      grid-template-columns: 2.6rem minmax(0, 1fr);
+    }
+  }
+
+  @media (max-width: 40rem) {
+    .rp__segment b {
+      display: none;
+    }
+  }
+</style>

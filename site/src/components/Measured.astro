@@ -1,0 +1,221 @@
+---
+import { Image } from 'astro:assets';
+import cyclesFrame from '../assets/media/cycles-frame.jpg';
+import Race from './Race.astro';
+---
+
+<section class="ms" id="measured">
+  <header class="ms__head">
+    <p class="kicker">
+      The proof <span aria-hidden="true">/</span> what was timed
+    </p>
+    <h2 class="ms__title">
+      Measured, <em>not promised.</em>
+    </h2>
+    <p class="ms__lede">
+      Timed and billed on real machines on Modal in November 2026. Where something has not been
+      measured, this page says so.
+    </p>
+  </header>
+
+  <div class="ms__grid">
+    <figure class="ms__plate">
+      <Image
+        src={cyclesFrame}
+        alt="A ring of glossy monkey heads around a glass sphere, rendered with Cycles"
+        widths={[480, 800, 1200, 1920]}
+        sizes="(min-width: 56rem) 48vw, 92vw"
+        quality={72}
+      />
+      <figcaption>The frame that was timed, as a GPU worker rendered it.</figcaption>
+      <dl class="ms__totals">
+        <div>
+          <dt>100 s</dt>
+          <dd>
+            From the submit to the link of the video: 48 of those Cycles frames, on four GPU
+            workers.
+          </dd>
+        </div>
+        <div>
+          <dt>$0.21</dt>
+          <dd>What Modal billed for that job.</dd>
+        </div>
+      </dl>
+    </figure>
+
+    <div class="ms__races">
+      <Race
+        title="One frame of Cycles"
+        setting="1920 × 1080 · 256 samples · denoised · 27 November 2026"
+        fastLabel="GPU worker · RTX PRO 6000, OptiX"
+        fastValue="2.7 s"
+        fastSeconds={2.7}
+        slowLabel="CPU worker · 8 cores"
+        slowValue="124 s"
+        slowSeconds={124}
+      />
+      <Race
+        title="One frame of EEVEE"
+        setting="1920 × 1080 · 64 samples · the scene Blender starts with · 27 November 2026"
+        fastLabel="GPU worker · RTX PRO 6000"
+        fastValue="0.2–0.3 s"
+        fastSeconds={0.25}
+        slowLabel="CPU worker"
+        slowValue="6.3 s"
+        slowSeconds={6.3}
+      >
+        <p class="ms__not">
+          Not measured: an EEVEE scene with more in it than the one Blender starts with.
+        </p>
+      </Race>
+    </div>
+  </div>
+
+  <dl class="ms__wait">
+    <div>
+      <dt>164 s</dt>
+      <dd>
+        The longest a job has waited for its GPU workers so far. Modal does not always have a card
+        at once, and the status of the job says so while it waits.
+      </dd>
+    </div>
+  </dl>
+</section>
+
+<style>
+  .ms {
+    padding: clamp(1rem, 3vw, 2.5rem) var(--pad) clamp(4rem, 9vw, 8rem);
+  }
+
+  .ms__head {
+    display: grid;
+    align-items: end;
+    padding-top: 1.3rem;
+    border-top: 1px solid var(--ink-rule);
+    gap: 1rem clamp(2rem, 7vw, 7rem);
+    grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr);
+  }
+
+  .ms__head .kicker {
+    grid-column: 1 / -1;
+  }
+
+  .ms__title {
+    margin-left: -0.045em;
+    color: var(--blue);
+    font: 360 clamp(3.2rem, 11vw, 12rem) / 0.86 var(--serif);
+    letter-spacing: -0.05em;
+  }
+
+  .ms__title em {
+    display: block;
+    font-weight: 320;
+  }
+
+  .ms__lede {
+    max-width: 30ch;
+    padding-bottom: 0.5rem;
+    font: 400 clamp(1.15rem, 1.6vw, 1.5rem) / 1.3 var(--serif);
+    letter-spacing: -0.012em;
+  }
+
+  .ms__grid {
+    display: grid;
+    align-items: start;
+    margin-top: clamp(2.5rem, 5vw, 4.5rem);
+    gap: clamp(2.5rem, 5vw, 5rem);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .ms__plate {
+    display: grid;
+    margin: 0 0.9rem 0 0;
+    gap: 1.6rem;
+  }
+
+  .ms__plate :global(img) {
+    display: block;
+    width: 100%;
+    height: auto;
+    background: var(--navy);
+    box-shadow: 0.9rem 0.9rem 0 var(--blue);
+  }
+
+  .ms__plate figcaption {
+    font: 500 0.74rem/1.4 var(--mono);
+  }
+
+  .ms__plate figcaption::before {
+    margin-right: 0.7em;
+    content: 'Plate II';
+    font: italic 400 1.05rem/1 var(--serif);
+  }
+
+  .ms__races {
+    display: grid;
+    gap: clamp(2rem, 4vw, 3.5rem);
+  }
+
+  .ms__not {
+    margin-top: 1.1rem;
+    color: var(--ink-soft);
+    font: 500 0.74rem/1.5 var(--mono);
+  }
+
+  .ms__totals {
+    display: grid;
+    margin: clamp(1rem, 2.5vw, 2.25rem) 0 0;
+    gap: 1.5rem clamp(1.5rem, 3vw, 3rem);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ms__totals div {
+    padding-top: 1rem;
+    border-top: 2px solid var(--blue);
+  }
+
+  .ms__totals dt,
+  .ms__wait dt {
+    color: var(--blue);
+    font: 380 clamp(2.6rem, 5.4vw, 5.4rem) / 0.95 var(--serif);
+    letter-spacing: -0.045em;
+    white-space: nowrap;
+  }
+
+  .ms__totals dd,
+  .ms__wait dd {
+    max-width: 34ch;
+    margin: 0.7rem 0 0;
+    font: 400 clamp(1rem, 1.25vw, 1.15rem) / 1.35 var(--serif);
+  }
+
+  .ms__wait {
+    margin: clamp(2.5rem, 5vw, 4.5rem) 0 0;
+  }
+
+  .ms__wait div {
+    display: grid;
+    align-items: center;
+    padding-top: 1.1rem;
+    border-top: 1px solid var(--ink-rule);
+    gap: 0.5rem clamp(2.5rem, 5vw, 5rem);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .ms__wait dt {
+    color: var(--navy);
+  }
+
+  .ms__wait dd {
+    max-width: 44ch;
+    margin: 0;
+  }
+
+  @media (max-width: 56rem) {
+    .ms__head,
+    .ms__grid,
+    .ms__wait div {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

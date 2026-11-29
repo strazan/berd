@@ -6,6 +6,9 @@
   --white: #fff;
   --soft: rgba(255, 255, 255, 0.72);
   --rule: rgba(255, 255, 255, 0.26);
+  --paper: #f7ffd6;
+  --ink-soft: rgba(6, 10, 58, 0.74);
+  --ink-rule: rgba(6, 10, 58, 0.28);
   --serif: 'Fraunces', 'Iowan Old Style', 'Palatino Linotype', Georgia, serif;
   --mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   --pad: clamp(1.1rem, 3.4vw, 3.25rem);
@@ -90,14 +93,6 @@ html:not(.js) .copy {
   opacity: 0.5;
 }
 
-.hand {
-  display: flex;
-  min-height: calc(100svh - 3.2rem);
-  flex-direction: column;
-  padding: 1.3rem var(--pad) 0;
-}
-
-.hand__bar,
 .back__foot {
   display: flex;
   align-items: center;
@@ -105,12 +100,6 @@ html:not(.js) .copy {
   gap: 1rem;
 }
 
-.hand__main {
-  margin-block: auto;
-  padding-block: clamp(2rem, 5vh, 4rem) clamp(1.5rem, 4vh, 3rem);
-}
-
-.hand__title,
 .back__title {
   margin: 1.1rem 0 0 -0.045em;
   color: var(--blue);
@@ -118,16 +107,11 @@ html:not(.js) .copy {
   letter-spacing: -0.05em;
 }
 
-.hand__title em,
 .back__title em {
   font-weight: 320;
 }
 
-.hand__title em {
-  display: block;
-}
-
-.hand__grid {
+.back__grid {
   display: grid;
   align-items: start;
   margin-top: clamp(2rem, 4.5vw, 3.75rem);
@@ -135,7 +119,7 @@ html:not(.js) .copy {
   grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
 }
 
-.hand__lede {
+.back__lede {
   max-width: 33ch;
   font: 400 clamp(1.3rem, 1.85vw, 1.8rem) / 1.28 var(--serif);
   letter-spacing: -0.012em;
@@ -196,37 +180,17 @@ html:not(.js) .copy {
   font: 400 0.74rem/1.5 var(--mono);
 }
 
-.hand__foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.6rem 2rem;
-  padding-block: 1rem 1.3rem;
-}
-
-.hand__hint {
-  font: italic 400 1.06rem/1.5 var(--serif);
-}
-
-.swatch {
-  padding: 0.26em 0.5em;
-  border-radius: 0.35em;
-  background: var(--blue);
-}
-
-.swatch mark {
-  padding: 0 0.3em;
-  border-radius: 0.2em;
+.handover--blue .copy {
   background: var(--lime);
   color: var(--navy);
-  font-style: normal;
 }
 
-.hand__next {
-  font: 500 0.74rem/1.4 var(--mono);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
+.handover--blue .copy[data-done] {
+  background: var(--white);
+}
+
+.handover--blue .handover__size {
+  color: var(--soft);
 }
 
 .reader {
@@ -644,12 +608,11 @@ html:not(.js) .copy {
     animation-delay: calc(var(--i) * 10ms);
   }
 
-  .hand__title,
-  .back__title em {
+  .open__title {
     animation: rise 1s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
   }
 
-  .hand__title em {
+  .open__title em {
     animation: rise 1s 0.12s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
   }
 
@@ -751,16 +714,8 @@ html:not(.js) .copy {
 }
 
 @media (max-width: 56rem) {
-  .hand {
-    min-height: calc(100svh - 3rem);
-  }
-
-  .hand__grid {
+  .back__grid {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .hand__next {
-    display: none;
   }
 
   .back__title em {

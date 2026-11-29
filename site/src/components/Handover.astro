@@ -4,13 +4,14 @@ import { site } from '../config';
 
 interface Props {
   size: string;
+  tone?: 'lime' | 'blue';
 }
 
-const { size } = Astro.props;
+const { size, tone = 'lime' } = Astro.props;
 const twin = `${import.meta.env.BASE_URL}${site.twin}`;
 ---
 
-<div class="handover">
+<div class:list={['handover', `handover--${tone}`]}>
   <button class="copy" type="button" data-copy data-prompt={prompt}>
     <span class="copy__label" data-copy-label aria-live="polite">
       Copy the brief

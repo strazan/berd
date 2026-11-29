@@ -1,0 +1,206 @@
+---
+import Handover from './Handover.astro';
+
+interface Props {
+  size: string;
+}
+
+const { size } = Astro.props;
+---
+
+<section class="turn" id="turn">
+  <div class="turn__stage">
+    <div class="turn__front">
+      <p class="kicker">End of act one</p>
+      <p class="turn__title">
+        That was for you. <em>Now turn the page.</em>
+      </p>
+      <p class="turn__cue">
+        Act two is for your agent <span aria-hidden="true">↓</span>
+      </p>
+    </div>
+    <div class="turn__back">
+      <div class="turn__main">
+        <p class="kicker">
+          Act two <span aria-hidden="true">/</span> for your agent
+        </p>
+        <p class="turn__title">
+          The rest is <em>for your agent.</em>
+        </p>
+        <div class="turn__grid">
+          <p class="turn__lede">
+            What follows is a letter to it: what berd is, how to install it, the one thing to ask
+            you for, the ten tools, the limits, what a job costs, and what to tell you at the end.
+            Your part is one step: give it the page.
+          </p>
+          <Handover size={size} tone="blue" />
+        </div>
+      </div>
+      <p class="turn__hint">
+        Reading over its shoulder? The lines marked <mark>like this</mark> are the ones for you.
+      </p>
+    </div>
+  </div>
+</section>
+
+<style>
+  @property --turned {
+    inherits: true;
+    initial-value: 112px;
+    syntax: '<length>';
+  }
+
+  .turn {
+    --turned: 7rem;
+    background: var(--blue);
+    color: var(--white);
+  }
+
+  .turn__front,
+  .turn__back {
+    display: flex;
+    flex-direction: column;
+    padding: clamp(2.5rem, 6vw, 5rem) var(--pad) 1.4rem;
+  }
+
+  .turn__front {
+    position: relative;
+    min-height: 78svh;
+    justify-content: center;
+    background: var(--lime);
+    clip-path: polygon(
+      -1px -1px,
+      calc(100% + 1px) -1px,
+      calc(100% + 1px) calc(100% - var(--turned)),
+      100% calc(100% - var(--turned)),
+      calc(100% - var(--turned)) 100%,
+      calc(100% - var(--turned)) calc(100% + 1px),
+      -1px calc(100% + 1px)
+    );
+    color: var(--navy);
+  }
+
+  .turn__front::after {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    width: var(--turned);
+    height: var(--turned);
+    background: var(--paper);
+    clip-path: polygon(0 0, 100% 0, 0 100%);
+    content: '';
+  }
+
+  .turn__back {
+    min-height: 100svh;
+  }
+
+  .turn__main {
+    margin-block: auto;
+  }
+
+  .turn__title {
+    margin: 1.1rem 0 0 -0.045em;
+    font: 360 clamp(3.3rem, 13.4vw, 15rem) / 0.86 var(--serif);
+    letter-spacing: -0.05em;
+  }
+
+  .turn__front .turn__title {
+    color: var(--blue);
+  }
+
+  .turn__title em {
+    display: block;
+    font-weight: 320;
+  }
+
+  .turn__cue {
+    margin-top: clamp(2rem, 4vw, 3.5rem);
+    font: 500 0.74rem/1.4 var(--mono);
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+
+  .turn__grid {
+    display: grid;
+    align-items: start;
+    margin-top: clamp(2rem, 4.5vw, 3.75rem);
+    gap: 2rem clamp(2rem, 7vw, 7rem);
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  }
+
+  .turn__lede {
+    max-width: 36ch;
+    font: 400 clamp(1.25rem, 1.75vw, 1.7rem) / 1.28 var(--serif);
+    letter-spacing: -0.012em;
+  }
+
+  .turn__hint {
+    padding-top: 2rem;
+    font: italic 400 1.06rem/1.6 var(--serif);
+  }
+
+  .turn__hint mark {
+    padding: 0.05em 0.35em;
+    border-radius: 0.2em;
+    background: var(--lime);
+    color: var(--navy);
+    font-style: normal;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    @supports (animation-timeline: view()) {
+      .turn {
+        height: 250svh;
+        scroll-margin-top: -150svh;
+        view-timeline-name: --turn;
+      }
+
+      .turn__stage {
+        position: sticky;
+        top: 0;
+        display: grid;
+        overflow: clip;
+        height: 100svh;
+        animation: turn-page linear both;
+        animation-range: contain 0% contain 100%;
+      }
+
+      .turn .turn__stage {
+        animation-timeline: --turn;
+      }
+
+      .turn__front,
+      .turn__back {
+        min-height: 0;
+        grid-area: 1 / 1;
+      }
+
+      .turn__front {
+        z-index: 1;
+      }
+    }
+  }
+
+  @keyframes turn-page {
+    0%,
+    6% {
+      --turned: 7rem;
+    }
+
+    90%,
+    100% {
+      --turned: calc(100vw + 100svh);
+    }
+  }
+
+  @media (max-width: 56rem) {
+    .turn__title {
+      font-size: clamp(2.6rem, 11.4vw, 6rem);
+    }
+
+    .turn__grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>
