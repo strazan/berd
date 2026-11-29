@@ -29,6 +29,15 @@ const status: Block[] = release.released
       },
     ];
 
+const source: Block[] = release.released
+  ? [
+      {
+        type: 'text',
+        text: `The README of [the repository](${release.repoUrl}) has every step in detail.`,
+      },
+    ]
+  : [];
+
 const installLead: Block = release.released
   ? { type: 'text', text: 'On a machine like yours, with the token in the two variables:' }
   : {
@@ -126,6 +135,8 @@ export const brief: Block[] = [
     type: 'text',
     text: 'The setup never prints or logs a token. A second run changes nothing, and every file it changes is backed up first.',
   },
+
+  ...source,
 
   { type: 'heading', text: 'The ten tools', id: 'tools' },
   {
