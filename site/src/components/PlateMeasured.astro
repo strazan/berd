@@ -1,0 +1,244 @@
+---
+import { Image } from 'astro:assets';
+import cyclesFrame from '../assets/media/cycles-frame.jpg';
+
+const SCALE_SECONDS = 124;
+const MS_PER_SECOND = 34;
+
+interface Run {
+  label: string;
+  value: string;
+  seconds: number;
+  ink: 'red' | 'blue';
+  count?: number;
+}
+
+interface Race {
+  title: string;
+  setting: string;
+  runs: Run[];
+}
+
+const races: Race[] = [
+  {
+    title: 'One frame of Cycles',
+    setting: '1920 × 1080 · 256 samples · denoised · 27 November 2026',
+    runs: [
+      { label: 'GPU worker · RTX PRO 6000, OptiX', value: '2.7 s', seconds: 2.7, ink: 'red' },
+      { label: 'CPU worker · 8 cores', value: 's', seconds: 124, ink: 'blue', count: 124 },
+    ],
+  },
+  {
+    title: 'One frame of EEVEE',
+    setting: '1920 × 1080 · 64 samples · 27 November 2026',
+    runs: [
+      { label: 'GPU worker · RTX PRO 6000', value: '0.2–0.3 s', seconds: 0.25, ink: 'red' },
+      { label: 'CPU worker', value: '6.3 s', seconds: 6.3, ink: 'blue' },
+    ],
+  },
+];
+---
+
+<figure class="plate measured" id="plate-4" data-reveal style={`--scale:${SCALE_SECONDS}`}>
+  <header class="plate__head">
+    <p class="plate__no">
+      Plate <b>IV</b>
+    </p>
+    <h3 class="plate__title">
+      One frame, <em>two machines.</em>
+    </h3>
+    <p class="plate__meta">
+      <span>Timed on Modal, 27 November 2026</span>
+      <span>One tick is one second, at one scale</span>
+    </p>
+  </header>
+
+  <div class="measured__body">
+    <div class="measured__frame">
+      <Image
+        src={cyclesFrame}
+        alt="A ring of glossy monkey heads around a glass sphere, rendered with Cycles"
+        widths={[480, 800, 1200]}
+        sizes="(min-width: 72rem) 38vw, 88vw"
+        quality={72}
+      />
+      <p>The Cycles frame that was timed, as a GPU worker rendered it.</p>
+    </div>
+
+    <div class="measured__races">
+      {races.map((race) => (
+        <section class="race">
+          <h4>{race.title}</h4>
+          <p class="race__setting">{race.setting}</p>
+          <dl>
+            {race.runs.map((run) => (
+              <div
+                class={`race__run race__run--${run.ink}`}
+                style={`--seconds:${run.seconds};--draw:${Math.round(run.seconds * MS_PER_SECOND)}ms`}
+              >
+                <dt>{run.label}</dt>
+                <dd>
+                  <span class="race__ticks">
+                    <i />
+                  </span>
+                  <span class="race__value">
+                    {run.count ? (
+                      <>
+                        <span data-count-to={run.count} data-count-ms={run.count * MS_PER_SECOND}>
+                          {run.count}
+                        </span>{' '}
+                        {run.value}
+                      </>
+                    ) : (
+                      run.value
+                    )}
+                  </span>
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      ))}
+    </div>
+  </div>
+
+  <figcaption class="plate__cap">
+    Measured, not worked out: each time is one frame at 1920 by 1080 on a worker on Modal. The EEVEE
+    frame is of the scene Blender starts with. Not measured: an EEVEE scene with more in it than
+    that one.
+  </figcaption>
+</figure>
+
+<style>
+  .measured {
+    --line: rgba(7, 10, 56, 0.28);
+  }
+
+  .measured__body {
+    display: grid;
+    align-items: start;
+    gap: clamp(1.5rem, 4vw, 4rem);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  }
+
+  .measured__frame {
+    padding: 0.45rem 0.45rem 0.7rem;
+    background: var(--white);
+    box-shadow:
+      0 0 0 1.5px var(--navy),
+      0.6rem 0.6rem 0 var(--blue);
+    font: 400 0.72rem/1.5 var(--mono);
+    transform: rotate(-1.4deg);
+  }
+
+  .measured__frame img {
+    width: 100%;
+    margin-bottom: 0.6rem;
+  }
+
+  .measured__races {
+    display: grid;
+    gap: clamp(1.5rem, 3vw, 2.6rem);
+  }
+
+  .race h4 {
+    margin: 0;
+    font: 900 clamp(1.5rem, 2.4vw, 2.2rem) / 1 var(--serif);
+    font-variation-settings: var(--fat);
+    letter-spacing: -0.045em;
+  }
+
+  .race__setting {
+    margin: 0.4rem 0 0.9rem;
+    font: 400 0.72rem/1.5 var(--mono);
+  }
+
+  .race__run {
+    padding-block: 0.7rem 0.8rem;
+    border-top: 1px solid var(--line);
+  }
+
+  .race__run dt {
+    font: 500 0.72rem/1.4 var(--mono);
+  }
+
+  .race__run dd {
+    display: grid;
+    align-items: end;
+    margin-top: 0.35rem;
+    gap: 0.4rem 1.5rem;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .race__ticks {
+    position: relative;
+    height: 1.9rem;
+    margin-bottom: 0.25rem;
+    background: repeating-linear-gradient(
+      90deg,
+      var(--line) 0 calc(100% / var(--scale) * 0.45),
+      transparent calc(100% / var(--scale) * 0.45) calc(100% / var(--scale))
+    );
+  }
+
+  .race__ticks i {
+    --rest: calc(100% - max(2px, var(--seconds) / var(--scale) * 100%));
+    position: absolute;
+    background: repeating-linear-gradient(
+      90deg,
+      var(--ink-colour) 0 calc(100% / var(--scale) * 0.62),
+      transparent calc(100% / var(--scale) * 0.62) calc(100% / var(--scale))
+    );
+    clip-path: inset(0 var(--rest) 0 0);
+    inset: 0;
+  }
+
+  .race__run--red {
+    --ink-colour: var(--red);
+  }
+
+  .race__run--blue {
+    --ink-colour: var(--blue);
+  }
+
+  .race__value {
+    min-width: 4.6em;
+    color: var(--ink-colour);
+    font: 900 clamp(1.9rem, 3.4vw, 3.2rem) / 0.86 var(--serif);
+    font-variant-numeric: tabular-nums;
+    font-variation-settings: var(--fat);
+    letter-spacing: -0.055em;
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    :global(html.js) .measured .race__ticks i {
+      transition: clip-path var(--draw) linear 0.3s;
+    }
+
+    :global(html.js) .measured:not(.is-in) .race__ticks i {
+      clip-path: inset(0 100% 0 0);
+    }
+  }
+
+  @media (max-width: 56rem) {
+    .measured__body {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .measured__frame {
+      box-shadow:
+        0 0 0 1.5px var(--navy),
+        0.4rem 0.4rem 0 var(--blue);
+    }
+
+    .race__run dd {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .race__value {
+      text-align: left;
+    }
+  }
+</style>

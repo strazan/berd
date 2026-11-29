@@ -1,51 +1,114 @@
 ---
-import { brief } from '../brief';
+import { getImage } from 'astro:assets';
+import poster from '../assets/media/job-poster.jpg';
+import videoUrl from '../assets/media/job.mp4';
+import { brief, type PlateName } from '../brief';
 import Handover from '../components/Handover.astro';
+import PlateJob from '../components/PlateJob.astro';
+import PlateMeasured from '../components/PlateMeasured.astro';
+import PlatePrints from '../components/PlatePrints.astro';
 import { release, site } from '../config';
 import Page from '../layouts/Page.astro';
 import { stats, toLines } from '../lib/lines';
-import { renderSheet } from '../lib/render';
+import { renderSheets } from '../lib/render';
 
+type Field = 'blue' | 'navy' | 'paper' | 'red';
+
+const FIELDS: Record<string, Field> = {
+  opening: 'blue',
+  status: 'red',
+  gets: 'paper',
+  ask: 'blue',
+  install: 'navy',
+  tools: 'paper',
+  steps: 'blue',
+  limits: 'paper',
+  costs: 'blue',
+  report: 'paper',
+};
+
+const PLATES: Record<PlateName, typeof PlateJob> = {
+  job: PlateJob,
+  prints: PlatePrints,
+  measured: PlateMeasured,
+};
+
+const cover = await getImage({ src: poster, format: 'webp', quality: 72 });
 const lines = toLines(brief);
 const count = stats(lines);
-const sheet = renderSheet(lines);
+const sheets = renderSheets(lines, 'Dear agent');
 const twin = `${import.meta.env.BASE_URL}${site.twin}`;
 const size = `${String(count.lines)} lines · ${count.words.toLocaleString('en')} words · ${count.kilobytes} kB`;
+const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const span = Math.max(1, count.lines - 1);
+const ticks = Array.from(
+  { length: Math.floor(count.lines / 5) + 1 },
+  (_, index) => index * 5,
+).filter((line) => line < count.lines);
 ---
 
 <Page>
   <main>
-    <header class="hand">
-      <div class="hand__bar">
-        <span class="wordmark">berd</span>
-        {!release.released && <span class="status">Not released yet</span>}
+    <header class="cover field">
+      <span class="crop" aria-hidden="true"></span>
+      <div class="mast">
+        <span class="mast__name">berd</span>
+        <span class="mast__line">A letter to your agent, with four plates</span>
+        <span class="mast__no">No. 1 {!release.released && <b>Not released yet</b>}</span>
       </div>
-      <div class="hand__main">
+      <div class="cover__main">
         <p class="kicker">
           To the human <span aria-hidden="true">/</span> your part is one step
         </p>
-        <h1 class="hand__title">
-          Give this page <em>to your agent.</em>
+        <h1 class="cover__title">
+          <span>Give this page</span> <em>to your agent.</em>
         </h1>
-        <div class="hand__grid">
-          <p class="hand__lede">
+        <span class="sun" aria-hidden="true"></span>
+        <a class="tip" href="#plate-1">
+          <span class="tip__no">
+            <span>Plate I</span>
+            <span aria-hidden="true">↓</span>
+          </span>
+          <video
+            class="tip__video"
+            data-cover-video
+            src={videoUrl}
+            poster={cover.src}
+            width="960"
+            height="540"
+            muted
+            loop
+            playsinline
+            preload="metadata"
+            aria-label="The video of the job: the cube of Blender's default scene, turning"
+          ></video>
+          <span class="tip__cap">
+            <b>48 frames · 48.1 s · $0.067</b>One measured job, replayed
+          </span>
+        </a>
+        <div class="cover__grid">
+          <p class="lede">
             berd renders Blender scenes into videos on Modal. An agent installs it and drives it;
-            you hand over one Modal token. So the rest of this page is written to the agent, not to
-            you.
+            you hand over one Modal token. So this page is a letter to the agent, not to you, with
+            one measured job set into it as plates.
           </p>
           <Handover size={size} />
         </div>
       </div>
-      <div class="hand__foot">
-        <p class="hand__hint">
-          Reading over its shoulder? The lines marked
-          <span class="swatch">
-            <mark>like this</mark>
-          </span>{' '}
-          are the ones for you.
+      <div class="cover__foot">
+        <p class="cover__hint">
+          Reading over its shoulder? The <span class="slip">lime slips</span> are for you, and so
+          are the plates.
         </p>
-        <p class="hand__next">
-          From here on, the page talks to the agent <span aria-hidden="true">↓</span>
+        <p class="inks" aria-hidden="true">
+          <i style="background:var(--blue)"></i>
+          <i style="background:var(--lime)"></i>
+          <i style="background:var(--red)"></i>
+          <i style="background:var(--navy)"></i>
+          <span>Blue, lime, red and navy on paper</span>
+        </p>
+        <p class="cover__next">
+          The letter starts here <span aria-hidden="true">↓</span>
         </p>
       </div>
     </header>
@@ -55,7 +118,7 @@ const size = `${String(count.lines)} lines · ${count.words.toLocaleString('en')
       type="radio"
       name="reader"
       id="as-human"
-      aria-label="Read the brief as a human: typeset"
+      aria-label="Read the letter as a human: typeset, with plates"
       checked
     />
     <input
@@ -63,41 +126,144 @@ const size = `${String(count.lines)} lines · ${count.words.toLocaleString('en')
       type="radio"
       name="reader"
       id="as-agent"
-      aria-label="Read the brief as an agent: the plain file"
+      aria-label="Read the letter as an agent: the plain file"
     />
-    <article class="sheet" aria-label="The brief, written to an AI agent">
-      <div class="tab">
-        <a class="tab__file" href={twin}>
+    <article class="letter" aria-label="The letter, written to an AI agent">
+      <div class="bar">
+        <a class="bar__file" href={twin}>
           {site.twin}
         </a>
-        <span class="tab__size">{size}</span>
-        <div class="tab__switch">
-          <span class="tab__as">Read as</span>
+        <span class="bar__size">{size}</span>
+        <nav class="ruler" data-ruler aria-label="Sheets of the letter">
+          <div class="ruler__ticks" aria-hidden="true">
+            {ticks.map((line) => (
+              <i class={line % 10 === 0 ? 'is-ten' : ''} style={`--x:${line / span}`} />
+            ))}
+          </div>
+          <div class="ruler__keys">
+            {sheets.map((sheet) => (
+              <a
+                href={`#sheet-${sheet.id}`}
+                data-first={sheet.first}
+                style={`--x:${(sheet.first - 1) / span}`}
+              >
+                <span>{sheet.title}</span>
+              </a>
+            ))}
+          </div>
+          <span class="ruler__head" aria-hidden="true"></span>
+        </nav>
+        <span class="bar__line" data-ruler-line aria-hidden="true"></span>
+        <div class="bar__switch">
+          <span class="bar__as">Read as</span>
           <label for="as-human">a human</label>
           <label for="as-agent">an agent</label>
         </div>
       </div>
-      <div class="sheet__body" set:html={sheet} />
+
+      {sheets.map((sheet, index) => (
+        <section
+          class={`sheet sheet--${FIELDS[sheet.id] ?? 'paper'} sheet--${sheet.id}`}
+          id={`sheet-${sheet.id}`}
+        >
+          <span class="crop" aria-hidden="true" />
+          <p class="sheet__label" aria-hidden="true">
+            <b>Sheet {letters[index]}</b>
+            <span>
+              lines {sheet.first}–{sheet.last}
+            </span>
+          </p>
+          <p class="sheet__side" aria-hidden="true">
+            berd — a letter to your agent — {sheet.title}
+          </p>
+          {sheet.id === 'install' && !release.released && (
+            <p class="stamp" aria-hidden="true">
+              <span>Planned</span>
+              <b>Not working yet</b>
+              <span>First release</span>
+            </p>
+          )}
+          {sheet.parts.map((part) => {
+            if (part.kind === 'rows') {
+              return <Fragment set:html={part.html} />;
+            }
+            const Plate = PLATES[part.name];
+            return <Plate />;
+          })}
+        </section>
+      ))}
     </article>
 
-    <footer class="back">
+    <footer class="back field">
+      <span class="crop" aria-hidden="true"></span>
       <p class="kicker">
         To the human, again <span aria-hidden="true">/</span> still one step
       </p>
       <p class="back__title">
         Now <em>hand it over.</em>
       </p>
-      <div class="hand__grid">
-        <p class="hand__lede">
+      <div class="back__grid">
+        <p class="lede">
           {release.released
             ? `Those ${String(count.lines)} lines are everything berd asks an agent to know. Copy them, or send the address.`
-            : `Those ${String(count.lines)} lines are everything berd asks an agent to know. berd is not released yet, and the brief says so to the agent: the install lines in it are planned and do not work today.`}
+            : `Those ${String(count.lines)} lines are everything berd asks an agent to know. berd is not released yet, and the letter says so to the agent: the install lines in it are planned and do not work today.`}
         </p>
         <Handover size={size} />
       </div>
+      <div class="colophon">
+        <section>
+          <h2>The letter</h2>
+          <ul>
+            <li>
+              The page and <a href={twin}>/{site.twin}</a> are written from one source, line for
+              line.
+            </li>
+            <li>“Read as an agent” shows the file itself.</li>
+          </ul>
+        </section>
+        <section>
+          <h2>The plates</h2>
+          <ul>
+            <li>
+              <b>I</b> One job on Modal, 27 November 2026, replayed 6 times faster. Which worker
+              took which chunk is assumed.
+            </li>
+            <li>
+              <b>II</b> A still of the live view, 28 November 2026.
+            </li>
+            <li>
+              <b>III</b> A scene built by a script, rendered with Cycles.
+            </li>
+            <li>
+              <b>IV</b> Frame times measured on Modal, 27 November 2026, drawn to scale.
+            </li>
+          </ul>
+        </section>
+        <section>
+          <h2>The print</h2>
+          <ul>
+            <li>Blue, lime and red on paper, with navy for the type.</li>
+            <li>A picture in one ink is the real picture, shown in one colour.</li>
+            <li>Set in Fraunces and Geist Mono, both served from this page.</li>
+          </ul>
+        </section>
+        <section>
+          <h2>The state</h2>
+          <ul>
+            {release.released ? (
+              <li>
+                berd is released. <a href={release.repoUrl}>The repository</a> has the README.
+              </li>
+            ) : (
+              <li>berd is not released yet. The install lines are planned.</li>
+            )}
+            <li>Every figure is from berd's README or from its measurements.</li>
+          </ul>
+        </section>
+      </div>
       <div class="back__foot">
-        <span class="wordmark">berd</span>
-        {!release.released && <span class="status">Not released yet</span>}
+        <span class="mast__name">berd</span>
+        <span class="kicker">No. 1 {!release.released && '· Not released yet'}</span>
       </div>
     </footer>
   </main>
@@ -106,4 +272,7 @@ const size = `${String(count.lines)} lines · ${count.words.toLocaleString('en')
 <script>
   import '../scripts/handover';
   import '../scripts/reader';
+  import '../scripts/ruler';
+  import '../scripts/reveal';
+  import '../scripts/cover';
 </script>

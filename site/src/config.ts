@@ -13,8 +13,8 @@ export const release: Release = {
 };
 
 export const site = {
-  title: 'berd: a brief for your AI agent',
+  title: 'berd: a letter to your AI agent, with plates',
   description:
-    'berd renders Blender scenes into videos on Modal. An AI agent installs it and drives it, so this page is written to the agent: give it to yours.',
+    'berd renders Blender scenes into videos on Modal. An AI agent installs it and drives it, so this page is a letter to the agent, illustrated with one measured job: give it to yours.',
   twin: 'llms.txt',
 };

@@ -1,8 +1,8 @@
-const tab = document.querySelector<HTMLElement>('.tab');
-const sheet = document.querySelector<HTMLElement>('.sheet');
-const switcher = document.querySelector<HTMLElement>('.tab__switch');
+const tab = document.querySelector<HTMLElement>('.bar');
+const sheet = document.querySelector<HTMLElement>('.letter');
+const switcher = document.querySelector<HTMLElement>('.bar__switch');
 const inputs = document.querySelectorAll<HTMLInputElement>('input[name="reader"]');
-const rows = Array.from(document.querySelectorAll<HTMLElement>('.sheet__body .row'));
+const rows = Array.from(document.querySelectorAll<HTMLElement>('.letter .row'));
 
 interface Anchor {
   row: HTMLElement;

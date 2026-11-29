@@ -1,4 +1,4 @@
-import type { Block, Item, Layout, Tone } from '../brief';
+import type { Block, Item, Layout, PlateName, Tone } from '../brief';
 
 export type LineKind =
   'title' | 'summary' | 'heading' | 'text' | 'bullet' | 'step' | 'fence' | 'code' | 'blank';
@@ -15,6 +15,7 @@ export interface Line {
   id: string;
   lang: string;
   group: number;
+  plates: PlateName[];
 }
 
 export const LEAD_SEPARATOR = ': ';
@@ -54,6 +55,8 @@ function blockLines(block: Block): Draft[] {
       return itemLines('bullet', block.layout ?? 'plain', block.items);
     case 'steps':
       return itemLines('step', block.layout ?? 'plain', block.items);
+    case 'plate':
+      return [];
     case 'code':
       return [
         { kind: 'fence', mark: '```', text: '', lang: block.lang },
@@ -68,13 +71,17 @@ function blockLines(block: Block): Draft[] {
 }
 
 export function toLines(blocks: Block[]): Line[] {
-  const drafts: (Draft & { group: number })[] = [];
+  const drafts: (Draft & { group: number; plates: PlateName[] })[] = [];
   blocks.forEach((block, group) => {
-    if (group > 0) {
-      drafts.push({ kind: 'blank', mark: '', text: '', group: -1 });
+    if (block.type === 'plate') {
+      drafts.at(-1)?.plates.push(block.name);
+      return;
+    }
+    if (drafts.length > 0) {
+      drafts.push({ kind: 'blank', mark: '', text: '', group: -1, plates: [] });
     }
     for (const draft of blockLines(block)) {
-      drafts.push({ ...draft, group });
+      drafts.push({ ...draft, group, plates: [] });
     }
   });
   return drafts.map((draft, index) => ({

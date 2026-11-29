@@ -1,0 +1,116 @@
+.plate {
+  position: relative;
+  max-width: 92rem;
+  padding: clamp(1rem, 2.2vw, 2.1rem);
+  border: 1.5px solid var(--navy);
+  margin: clamp(2.2rem, 5vw, 4.5rem) calc(var(--pad) + 0.7rem) clamp(1.6rem, 3vw, 3rem) var(--pad);
+  background: var(--white);
+  box-shadow: 0.7rem 0.7rem 0 var(--accent);
+  color: var(--navy);
+}
+
+.plate__head {
+  display: grid;
+  align-items: end;
+  padding-bottom: clamp(0.9rem, 1.8vw, 1.6rem);
+  border-bottom: 3px solid var(--navy);
+  margin-bottom: clamp(1rem, 2vw, 1.9rem);
+  gap: 0.8rem clamp(1rem, 2.5vw, 2.5rem);
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+}
+
+.plate__no {
+  display: grid;
+  color: var(--red);
+  font: 600 0.66rem/1 var(--mono);
+  gap: 0.35rem;
+  justify-items: start;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.plate__no b {
+  color: var(--red);
+  font: 900 clamp(3.2rem, 6vw, 5.6rem) / 0.74 var(--serif);
+  font-variation-settings: var(--fat);
+  letter-spacing: -0.02em;
+}
+
+.plate__title {
+  max-width: 13em;
+  color: var(--blue);
+  font: 900 clamp(1.8rem, 3.8vw, 3.6rem) / 0.94 var(--serif);
+  font-variation-settings: var(--fat);
+  letter-spacing: -0.05em;
+  text-wrap: balance;
+}
+
+.plate__title em {
+  font-style: italic;
+  font-variation-settings: var(--thin);
+  font-weight: 200;
+  letter-spacing: -0.035em;
+}
+
+.plate__meta {
+  display: grid;
+  font: 400 0.72rem/1.5 var(--mono);
+  gap: 0.15rem;
+}
+
+.plate__cap {
+  max-width: 64em;
+  padding-top: 0.9rem;
+  border-top: 1px solid rgba(7, 10, 56, 0.28);
+  margin-top: clamp(1rem, 2vw, 1.8rem);
+  font: 400 0.74rem/1.55 var(--mono);
+}
+
+.duo {
+  position: relative;
+  overflow: hidden;
+  background: #fff;
+  isolation: isolate;
+}
+
+.duo img {
+  width: 100%;
+  filter: grayscale(1) contrast(1.12);
+}
+
+.duo::after {
+  position: absolute;
+  background: var(--duo, var(--blue));
+  content: '';
+  inset: 0;
+  mix-blend-mode: screen;
+  pointer-events: none;
+}
+
+@media (max-width: 72rem) {
+  .plate__head {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .plate__meta {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}
+
+@media (max-width: 56rem) {
+  .plate__head {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .plate__head > :nth-child(n + 3) {
+    grid-column: 1 / -1;
+    grid-row: auto;
+    justify-self: start;
+  }
+
+  .plate {
+    margin-right: calc(var(--pad) + 0.4rem);
+    box-shadow: 0.4rem 0.4rem 0 var(--accent);
+  }
+}

@@ -1,9 +1,11 @@
 ---
-import serifItalic from '@fontsource-variable/fraunces/files/fraunces-latin-standard-italic.woff2?url';
-import serif from '@fontsource-variable/fraunces/files/fraunces-latin-standard-normal.woff2?url';
+import serifItalic from '@fontsource-variable/fraunces/files/fraunces-latin-full-italic.woff2?url';
+import serif from '@fontsource-variable/fraunces/files/fraunces-latin-full-normal.woff2?url';
 import mono from '@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2?url';
 import { release, site } from '../config';
-import '../styles/page.css';
+import '../styles/base.css';
+import '../styles/letter.css';
+import '../styles/plates.css';
 
 const twin = `${import.meta.env.BASE_URL}${site.twin}`;
 const fontFaces = `

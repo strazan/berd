@@ -1,7 +1,8 @@
 import { release } from './config';
 
 export type Tone = 'plain' | 'salute' | 'sign';
-export type Layout = 'plain' | 'tool' | 'figure';
+export type Layout = 'plain' | 'tool' | 'strip' | 'figure' | 'price';
+export type PlateName = 'job' | 'prints' | 'measured';
 
 export interface Item {
   lead?: string;
@@ -16,7 +17,8 @@ export type Block =
   | { type: 'text'; text: string; tone?: Tone; note?: string }
   | { type: 'bullets'; layout?: Layout; items: Item[] }
   | { type: 'steps'; layout?: Layout; items: Item[] }
-  | { type: 'code'; lang: string; lines: string[] };
+  | { type: 'code'; lang: string; lines: string[] }
+  | { type: 'plate'; name: PlateName };
 
 const status: Block[] = release.released
   ? []
@@ -80,6 +82,8 @@ export const brief: Block[] = [
       },
     ],
   },
+
+  { type: 'plate', name: 'job' },
 
   { type: 'heading', text: 'Ask your human for one thing', id: 'ask' },
   {
@@ -201,10 +205,12 @@ export const brief: Block[] = [
     ],
   },
 
+  { type: 'plate', name: 'prints' },
+
   { type: 'heading', text: 'Five steps from the open scene to a link', id: 'steps' },
   {
     type: 'steps',
-    layout: 'tool',
+    layout: 'strip',
     items: [
       {
         lead: '`save_snapshot`',
@@ -289,7 +295,7 @@ export const brief: Block[] = [
   },
   {
     type: 'bullets',
-    layout: 'figure',
+    layout: 'price',
     items: [
       {
         lead: '**$0.067**',
@@ -318,6 +324,8 @@ export const brief: Block[] = [
     type: 'text',
     text: 'Not measured: an EEVEE scene with more in it than the one Blender starts with.',
   },
+
+  { type: 'plate', name: 'measured' },
 
   { type: 'heading', text: 'What to tell your human at the end', id: 'report' },
   { type: 'text', text: 'When `state` is `done`, tell them, in this order:' },

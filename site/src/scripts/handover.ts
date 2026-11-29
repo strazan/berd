@@ -3,7 +3,7 @@ const DONE_LABEL = 'Copied. Paste it to your agent.';
 const FAILED_LABEL = 'Not copied. Open /llms.txt instead.';
 
 function briefText(): string {
-  const rows = document.querySelectorAll('.sheet__body .row__text');
+  const rows = document.querySelectorAll('.letter .row__text');
   return `${Array.from(rows, (row) => row.textContent).join('\n')}\n`;
 }
 

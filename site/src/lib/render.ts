@@ -1,3 +1,4 @@
+import type { PlateName } from '../brief';
 import { LEAD_SEPARATOR, type Line } from './lines';
 
 const ESCAPES: Record<string, string> = {
@@ -58,7 +59,15 @@ function note(line: Line): string {
   return `<span class="note"><span class="note__to">Human: </span>${escapeHtml(line.note)}</span>`;
 }
 
+function lastWordLeaning(text: string): string {
+  const cut = text.lastIndexOf(' ') + 1;
+  return `${escapeHtml(text.slice(0, cut))}<em>${escapeHtml(text.slice(cut))}</em>`;
+}
+
 function body(line: Line): string {
+  if (line.kind === 'heading' || line.tone === 'salute') {
+    return lastWordLeaning(line.text);
+  }
   if (!line.lead) {
     return inline(line.text);
   }
@@ -101,12 +110,13 @@ function row(line: Line): string {
   }
 }
 
-function wrapper(kind: Line['kind']): [string, string] {
-  switch (kind) {
+function wrapper(line: Line): [string, string] {
+  const layout = line.layout === 'plain' ? '' : ` rows--${line.layout}`;
+  switch (line.kind) {
     case 'bullet':
-      return ['<ul class="rows">', '</ul>'];
+      return [`<ul class="rows${layout}">`, '</ul>'];
     case 'step':
-      return ['<ol class="rows">', '</ol>'];
+      return [`<ol class="rows${layout}">`, '</ol>'];
     case 'fence':
     case 'code':
       return ['<pre class="rows rows--code">', '</pre>'];
@@ -117,26 +127,73 @@ function wrapper(kind: Line['kind']): [string, string] {
     case 'blank':
       return ['', ''];
     default: {
-      const unknown: never = kind;
+      const unknown: never = line.kind;
       return unknown;
     }
   }
 }
 
-export function renderSheet(lines: Line[]): string {
-  const parts: string[] = [];
+export type Part = { kind: 'rows'; html: string } | { kind: 'plate'; name: PlateName };
+
+export interface Sheet {
+  id: string;
+  title: string;
+  first: number;
+  last: number;
+  parts: Part[];
+}
+
+function renderParts(lines: Line[]): Part[] {
+  const parts: Part[] = [];
+  let html: string[] = [];
   let open = -1;
   let close = '';
+  const flush = (): void => {
+    html.push(close);
+    close = '';
+    open = -1;
+    const joined = html.filter(Boolean).join('\n');
+    if (joined) {
+      parts.push({ kind: 'rows', html: joined });
+    }
+    html = [];
+  };
   for (const line of lines) {
     if (line.group !== open) {
-      parts.push(close);
-      const [before, after] = wrapper(line.kind);
-      parts.push(before);
+      html.push(close);
+      const [before, after] = wrapper(line);
+      html.push(before);
       close = after;
       open = line.group;
     }
-    parts.push(row(line));
+    html.push(row(line));
+    if (line.plates.length > 0) {
+      flush();
+      for (const name of line.plates) {
+        parts.push({ kind: 'plate', name });
+      }
+    }
   }
-  parts.push(close);
-  return parts.filter(Boolean).join('\n');
+  flush();
+  return parts;
+}
+
+export function renderSheets(lines: Line[], openingTitle: string): Sheet[] {
+  const groups: Line[][] = [];
+  for (const line of lines) {
+    if (line.kind === 'heading' || groups.length === 0) {
+      groups.push([]);
+    }
+    groups.at(-1)?.push(line);
+  }
+  return groups.map((group) => {
+    const heading = group.find((line) => line.kind === 'heading');
+    return {
+      id: heading?.id ?? 'opening',
+      title: heading?.text ?? openingTitle,
+      first: group[0]?.n ?? 0,
+      last: group.at(-1)?.n ?? 0,
+      parts: renderParts(group),
+    };
+  });
 }
