@@ -93,3 +93,24 @@ export const segments: Segment[] = [
 ];
 
 export const lanes: Segment['lane'][] = ['job', 'gpu 1', 'gpu 2'];
+
+export const PREROLL_SECONDS = 4;
+
+export function briefStepAt(seconds: number): number {
+  if (seconds < 0) {
+    return 1;
+  }
+  if (seconds < 3.7) {
+    return 2;
+  }
+  if (seconds < 19.9) {
+    return 3;
+  }
+  if (seconds < 25.8) {
+    return 4;
+  }
+  if (seconds < 44.0) {
+    return 3;
+  }
+  return 5;
+}

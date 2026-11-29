@@ -1,9 +1,11 @@
 import {
   FRAMES,
+  PREROLL_SECONDS,
   SPEED,
   SPRITE_COLUMNS,
   SPRITE_ROWS,
   TOTAL_SECONDS,
+  briefStepAt,
   events,
   frames,
   type JobEvent,
@@ -13,6 +15,7 @@ type TileState = 'waiting' | 'working' | 'stored';
 
 const VIDEO_FRAME_RATE = 24;
 const VIDEO_CHIP = 'berd video: 48 frames, 24 a second';
+const PREROLL_TEXT = 'Before the submit: a snapshot of the scene is saved';
 
 function pickOne<T extends Element>(root: ParentNode, selector: string): T {
   const found = root.querySelector<T>(selector);
@@ -51,6 +54,7 @@ function startJob(root: HTMLElement): void {
   const video = pickOne<HTMLVideoElement>(root, '[data-job-video]');
   const replay = pickOne<HTMLButtonElement>(root, '[data-job-replay]');
   const sheet = pickOne<HTMLElement>(root, '[data-job-frames]');
+  const pair = root.closest<HTMLElement>('[data-pair]');
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
 
   const tileStates: (TileState | undefined)[] = [];
@@ -68,7 +72,8 @@ function startJob(root: HTMLElement): void {
     last.dataset.shown = '';
   };
 
-  const draw = (seconds: number): void => {
+  const draw = (elapsed: number): void => {
+    const seconds = Math.max(0, elapsed);
     let stored = 0;
     let newest = -1;
     let newestAt = -1;
@@ -91,9 +96,12 @@ function startJob(root: HTMLElement): void {
     const event = eventAt(seconds);
     clock.textContent = seconds.toFixed(1);
     count.textContent = String(stored);
-    stateLabel.textContent = event?.state ?? 'submitted';
-    status.textContent = event?.text ?? '';
+    stateLabel.textContent = elapsed < 0 ? 'no job yet' : (event?.state ?? 'submitted');
+    status.textContent = elapsed < 0 ? PREROLL_TEXT : (event?.text ?? '');
     root.style.setProperty('--t', seconds.toFixed(2));
+    if (pair) {
+      pair.dataset.step = String(briefStepAt(elapsed));
+    }
 
     if (newest >= 0) {
       showFrame(newest);
@@ -179,7 +187,7 @@ function startJob(root: HTMLElement): void {
   };
 
   const tick = (now: number): void => {
-    const seconds = Math.min(TOTAL_SECONDS, ((now - startedAt) / 1000) * SPEED);
+    const seconds = Math.min(TOTAL_SECONDS, ((now - startedAt) / 1000) * SPEED - PREROLL_SECONDS);
     if (seconds >= TOTAL_SECONDS) {
       finish();
       return;
@@ -202,7 +210,7 @@ function startJob(root: HTMLElement): void {
       return;
     }
     startedAt = performance.now();
-    draw(0);
+    draw(-PREROLL_SECONDS);
     handle = requestAnimationFrame(tick);
   };
 
@@ -211,7 +219,7 @@ function startJob(root: HTMLElement): void {
   if (reduced.matches) {
     finish();
   } else {
-    draw(0);
+    draw(-PREROLL_SECONDS);
   }
 
   replay.addEventListener('click', run);
