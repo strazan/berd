@@ -290,7 +290,17 @@ html:not(.js) .app {
   align-items: baseline;
   gap: 10px;
   min-width: 0;
+  overflow: hidden;
   white-space: nowrap;
+}
+
+.pane__title .label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pane__head > :last-child {
+  flex: none;
 }
 
 .label {
