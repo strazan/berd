@@ -1,0 +1,711 @@
+---
+import { getImage } from 'astro:assets';
+import spriteSource from '../assets/media/job-frames.png';
+import posterSource from '../assets/media/job-poster.jpg';
+import videoUrl from '../assets/media/job.mp4';
+import {
+  FRAMES,
+  SPEED,
+  SPRITE_COLUMNS,
+  SPRITE_ROWS,
+  TOTAL_SECONDS,
+  lanes,
+  segments,
+} from '../data/job';
+
+const sprite = await getImage({ src: spriteSource, format: 'webp', quality: 74 });
+const poster = await getImage({ src: posterSource, format: 'webp', quality: 70 });
+
+const tiles = Array.from({ length: FRAMES }, (_, index) => ({
+  number: String(index + 1).padStart(2, '0'),
+  x: (index % SPRITE_COLUMNS) / (SPRITE_COLUMNS - 1),
+  y: Math.floor(index / SPRITE_COLUMNS) / (SPRITE_ROWS - 1),
+}));
+
+const ticks = [0, 10, 20, 30, 40];
+---
+
+<section
+  class="job on-ink"
+  data-job
+  aria-label="Replay of one render job"
+  style={`--sprite:url(${sprite.src});--total:${TOTAL_SECONDS};--t:${TOTAL_SECONDS}`}
+>
+  <header class="job__bar">
+    <p class="job__cmd">
+      <span aria-hidden="true">$</span> berd submit &lt;snapshot id&gt; --gpu
+    </p>
+    <p class="job__meta">48 frames · 1920 × 1080 · EEVEE · 2 workers, RTX PRO 6000</p>
+    <button class="job__replay" type="button" data-job-replay>
+      <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+        <path
+          d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2v3h-3"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.5"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        ></path>
+      </svg>
+      Replay
+    </button>
+  </header>
+
+  <div class="job__body">
+    <div class="job__sheet">
+      <ol class="job__frames" data-job-frames aria-label="The 48 frames of the job">
+        {tiles.map((tile) => (
+          <li data-frame style={`--x:${tile.x};--y:${tile.y}`}>
+            <span aria-hidden="true">{tile.number}</span>
+          </li>
+        ))}
+      </ol>
+      <ul class="job__legend" aria-hidden="true">
+        <li class="is-waiting">waiting</li>
+        <li class="is-working">on a worker</li>
+        <li class="is-stored">stored</li>
+      </ul>
+    </div>
+
+    <div class="job__side">
+      <div class="job__monitor">
+        <div class="job__last" data-job-last></div>
+        <video
+          class="job__video"
+          data-job-video
+          src={videoUrl}
+          poster={poster.src}
+          width="960"
+          height="540"
+          controls
+          muted
+          loop
+          playsinline
+          preload="metadata"
+          aria-label="The video of the job: the cube of Blender's default scene, turning"
+        ></video>
+        <p class="job__chip" data-job-chip>
+          the video, 48 frames
+        </p>
+      </div>
+
+      <div class="job__readout">
+        <p class="job__clock">
+          <span data-job-clock>{TOTAL_SECONDS.toFixed(1)}</span>
+          <small>s</small>
+        </p>
+        <dl class="job__facts">
+          <div>
+            <dt>state</dt>
+            <dd data-job-state>done</dd>
+          </div>
+          <div>
+            <dt>frames</dt>
+            <dd>
+              <span data-job-count>{FRAMES}</span> / {FRAMES}
+            </dd>
+          </div>
+        </dl>
+      </div>
+      <p class="job__status" data-job-status aria-live="off">
+        From the submit to the link of the video
+      </p>
+
+      <dl class="job__result">
+        <div>
+          <dt>$0.067</dt>
+          <dd>billed by Modal for the job</dd>
+        </div>
+        <div>
+          <dt>72 s</dt>
+          <dd>of GPU in that bill</dd>
+        </div>
+      </dl>
+    </div>
+  </div>
+
+  <div class="job__gantt" aria-hidden="true">
+    {lanes.map((lane) => (
+      <div class="job__lane">
+        <span class="job__lane-name">{lane}</span>
+        <div class="job__track">
+          {segments
+            .filter((segment) => segment.lane === lane)
+            .map((segment) => (
+              <span
+                class={`job__segment job__segment--${segment.kind}`}
+                style={`--from:${segment.from};--to:${segment.to}`}
+              >
+                <i />
+                <b>{segment.label}</b>
+              </span>
+            ))}
+        </div>
+      </div>
+    ))}
+    <div class="job__lane job__lane--ticks">
+      <span class="job__lane-name"></span>
+      <div class="job__track">
+        {ticks.map((tick) => (
+          <span class="job__tick" style={`--from:${tick}`}>
+            {tick}
+          </span>
+        ))}
+        <span class="job__tick job__tick--end" style={`--from:${TOTAL_SECONDS}`}>
+          {TOTAL_SECONDS} s
+        </span>
+        <span class="job__playhead"></span>
+      </div>
+    </div>
+  </div>
+
+  <p class="job__caption fine">
+    One job, replayed {SPEED} times faster than it ran on Modal on 27 November 2026. The frames are
+    the job's own and the times come from its measured steps; which of the two workers took which
+    chunk is assumed. Point at a frame to look at it.
+  </p>
+</section>
+
+<script>
+  import '../scripts/job';
+</script>
+
+<style>
+  .job {
+    --pad: clamp(0.875rem, 1.6vw, 1.5rem);
+    position: relative;
+    display: grid;
+    gap: var(--pad);
+    padding: var(--pad);
+    border-radius: calc(var(--radius) * 2);
+    background: var(--ink);
+    color: var(--paper);
+    font-family: var(--mono);
+    font-variation-settings: normal;
+    font-size: 0.75rem;
+  }
+
+  .job__bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1.5rem;
+    padding-bottom: var(--pad);
+    border-bottom: 1px solid var(--ink-line);
+  }
+
+  .job__cmd {
+    font-size: 0.875rem;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .job__cmd span {
+    color: var(--hot);
+    margin-right: 0.25em;
+  }
+
+  .job__meta {
+    color: var(--muted-on-ink);
+    margin-right: auto;
+  }
+
+  .job__replay {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 2rem;
+    padding: 0.25rem 0.75rem;
+    border: 1px solid var(--ink-line);
+    border-radius: 999px;
+    background: transparent;
+    font-family: inherit;
+    font-size: 0.75rem;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition:
+      background-color 0.2s var(--ease),
+      color 0.2s var(--ease);
+  }
+
+  :global(html:not(.js)) .job__replay {
+    display: none;
+  }
+
+  .job__replay svg {
+    width: 0.875rem;
+    height: 0.875rem;
+  }
+
+  .job__replay:hover {
+    background: var(--hot);
+    color: var(--ink);
+  }
+
+  .job__body {
+    display: grid;
+    grid-template-columns: minmax(0, 1.95fr) minmax(0, 1fr);
+    gap: var(--pad);
+    align-items: start;
+  }
+
+  .job__sheet {
+    display: grid;
+    gap: 0.75rem;
+  }
+
+  .job__frames {
+    display: grid;
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    gap: clamp(2px, 0.35vw, 5px);
+  }
+
+  .job__frames li {
+    position: relative;
+    aspect-ratio: 16 / 9;
+    border-radius: 2px;
+    background: #3d3d3d;
+    overflow: hidden;
+    isolation: isolate;
+  }
+
+  .job__frames li::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background-image: var(--sprite);
+    background-size: 800% 600%;
+    background-position: calc(var(--x) * 100%) calc(var(--y) * 100%);
+    transition: opacity 0.28s linear;
+  }
+
+  .job__frames li::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 2px var(--hot);
+    opacity: 0;
+  }
+
+  .job__frames span {
+    position: absolute;
+    left: 0.3rem;
+    bottom: 0.2rem;
+    z-index: 1;
+    font-size: 0.5625rem;
+    line-height: 1;
+    color: rgba(241, 238, 230, 0.55);
+  }
+
+  .job__frames li[data-state='waiting'],
+  .job__frames li[data-state='working'],
+  :global(.js) .job:not([data-live]) .job__frames li {
+    background: var(--ink-soft);
+    box-shadow: inset 0 0 0 1px var(--ink-line);
+  }
+
+  .job__frames li[data-state='waiting']::before,
+  .job__frames li[data-state='working']::before,
+  :global(.js) .job:not([data-live]) .job__frames li::before {
+    opacity: 0;
+  }
+
+  .job__frames li[data-state='working'] {
+    background: repeating-linear-gradient(
+      -45deg,
+      var(--ink-soft) 0 5px,
+      rgba(250, 67, 20, 0.34) 5px 6px
+    );
+    box-shadow: inset 0 0 0 1px rgba(250, 67, 20, 0.55);
+  }
+
+  .job__frames li[data-state='stored']::after {
+    animation: job-flash 0.5s linear;
+  }
+
+  .job[data-done] .job__frames li::after {
+    animation: none;
+    transition: opacity 0.18s linear;
+  }
+
+  .job__frames li[data-playing]::after,
+  .job__frames li[data-picked]::after {
+    opacity: 1;
+    transition: none;
+  }
+
+  .job[data-done] .job__frames li {
+    cursor: crosshair;
+  }
+
+  @keyframes job-flash {
+    from {
+      opacity: 1;
+    }
+
+    to {
+      opacity: 0;
+    }
+  }
+
+  .job__legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.375rem 1.25rem;
+    color: var(--muted-on-ink);
+    font-size: 0.6875rem;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  .job__legend li {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .job__legend li::before {
+    content: '';
+    width: 1.125rem;
+    height: 0.625rem;
+    border-radius: 1px;
+    box-shadow: inset 0 0 0 1px var(--ink-line);
+  }
+
+  .job__legend .is-working::before {
+    background: repeating-linear-gradient(
+      -45deg,
+      var(--ink-soft) 0 3px,
+      rgba(250, 67, 20, 0.5) 3px 4px
+    );
+    box-shadow: inset 0 0 0 1px rgba(250, 67, 20, 0.55);
+  }
+
+  .job__legend .is-stored::before {
+    background: #b9692f;
+    box-shadow: none;
+  }
+
+  .job__side {
+    display: grid;
+    gap: 0.875rem;
+  }
+
+  .job__monitor {
+    position: relative;
+    aspect-ratio: 16 / 9;
+    border-radius: 3px;
+    background: var(--ink-soft);
+    box-shadow: inset 0 0 0 1px var(--ink-line);
+    overflow: hidden;
+  }
+
+  .job__last,
+  .job__video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  .job__last {
+    background-image: var(--sprite);
+    background-size: 800% 600%;
+    background-position: calc(var(--x, 0) * 100%) calc(var(--y, 0) * 100%);
+    opacity: 0;
+  }
+
+  .job[data-live] .job__last[data-shown] {
+    opacity: 1;
+  }
+
+  .job__video {
+    object-fit: cover;
+    transition: opacity 0.35s linear;
+  }
+
+  .job[data-live]:not([data-done]) .job__video,
+  .job[data-picking] .job__video {
+    opacity: 0;
+    transition: none;
+  }
+
+  .job__chip {
+    position: absolute;
+    left: 0.5rem;
+    top: 0.5rem;
+    padding: 0.2rem 0.45rem;
+    border-radius: 2px;
+    background: rgba(17, 17, 15, 0.78);
+    font-size: 0.6875rem;
+  }
+
+  .job__readout {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+
+  .job__clock {
+    font-family: var(--display);
+    font-weight: 800;
+    font-stretch: 75%;
+    font-variation-settings: 'opsz' 96;
+    font-size: clamp(3rem, 5.4vw, 5rem);
+    letter-spacing: -0.03em;
+    line-height: 0.8;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .job__clock small {
+    margin-left: 0.08em;
+    font-size: 0.42em;
+    color: var(--muted-on-ink);
+  }
+
+  .job__facts {
+    display: grid;
+    gap: 0.25rem;
+    min-width: 9.5rem;
+  }
+
+  .job__facts div {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    padding-top: 0.25rem;
+    border-top: 1px solid var(--ink-line);
+  }
+
+  .job__facts dt {
+    color: var(--muted-on-ink);
+  }
+
+  .job__facts dd {
+    font-variant-numeric: tabular-nums;
+  }
+
+  [data-job-state] {
+    color: var(--hot);
+  }
+
+  .job__status {
+    min-height: 2.4em;
+    color: var(--muted-on-ink);
+    line-height: 1.2;
+  }
+
+  .job__result {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.75rem;
+    transition: opacity 0.4s linear;
+  }
+
+  .job[data-live]:not([data-done]) .job__result {
+    opacity: 0.22;
+  }
+
+  .job__result div {
+    padding-top: 0.625rem;
+    border-top: 2px solid var(--hot);
+  }
+
+  .job__result dt {
+    font-family: var(--display);
+    font-weight: 800;
+    font-stretch: 75%;
+    font-variation-settings: 'opsz' 60;
+    font-size: clamp(1.5rem, 2.3vw, 2.125rem);
+    letter-spacing: -0.02em;
+    line-height: 1;
+  }
+
+  .job__result dd {
+    margin-top: 0.3rem;
+    color: var(--muted-on-ink);
+    line-height: 1.3;
+  }
+
+  .job__gantt {
+    display: grid;
+    gap: 0.3125rem;
+    padding-top: var(--pad);
+    border-top: 1px solid var(--ink-line);
+  }
+
+  .job__lane {
+    display: grid;
+    grid-template-columns: 3.25rem minmax(0, 1fr);
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .job__lane-name {
+    color: var(--muted-on-ink);
+    font-size: 0.6875rem;
+  }
+
+  .job__track {
+    position: relative;
+    height: 1.125rem;
+    background: var(--ink-soft);
+    border-radius: 2px;
+  }
+
+  .job__segment {
+    --fill: clamp(0, (var(--t) - var(--from)) / (var(--to) - var(--from)), 1);
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(var(--from) / var(--total) * 100%);
+    width: calc((var(--to) - var(--from)) / var(--total) * 100%);
+    border-radius: 2px;
+    box-shadow: inset 0 0 0 1px var(--ink-line);
+    overflow: hidden;
+  }
+
+  .job__segment i {
+    position: absolute;
+    inset: 0;
+    transform-origin: left;
+    transform: scaleX(var(--fill));
+    background: var(--paper);
+  }
+
+  .job__segment--start i {
+    background: repeating-linear-gradient(-45deg, #4a4a45 0 4px, #33332f 4px 8px);
+  }
+
+  .job__segment--render i {
+    background: var(--hot);
+  }
+
+  .job__segment--video i {
+    background: var(--paper);
+  }
+
+  .job__segment--link i {
+    background: var(--muted-on-ink);
+  }
+
+  .job__segment b {
+    position: relative;
+    display: block;
+    padding-inline: 0.3rem;
+    font-size: 0.625rem;
+    font-weight: 500;
+    line-height: 1.125rem;
+    white-space: nowrap;
+    color: var(--ink);
+    opacity: var(--fill);
+  }
+
+  .job__segment--start b {
+    color: var(--paper);
+  }
+
+  .job__lane--ticks .job__track {
+    background: none;
+    height: 1rem;
+  }
+
+  .job__tick {
+    position: absolute;
+    top: 0.125rem;
+    left: calc(var(--from) / var(--total) * 100%);
+    padding-left: 0.3rem;
+    border-left: 1px solid var(--ink-line);
+    color: var(--muted-on-ink);
+    font-size: 0.625rem;
+    line-height: 0.875rem;
+  }
+
+  .job__tick--end {
+    left: auto;
+    right: 0;
+    padding-left: 0;
+    padding-right: 0.3rem;
+    border-left: 0;
+    border-right: 1px solid var(--ink-line);
+  }
+
+  .job__playhead {
+    position: absolute;
+    left: calc(var(--t) / var(--total) * 100%);
+    bottom: 0;
+    width: 1.5px;
+    height: 5.25rem;
+    background: var(--paper);
+    pointer-events: none;
+  }
+
+  .job__playhead::before {
+    content: '';
+    position: absolute;
+    left: -3.25px;
+    top: -3px;
+    width: 8px;
+    height: 8px;
+    background: var(--paper);
+    transform: rotate(45deg);
+  }
+
+  .job__caption {
+    max-width: 62em;
+  }
+
+  @media (max-width: 56rem) {
+    .job__body {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .job__side {
+      order: -1;
+    }
+
+    .job__frames span {
+      display: none;
+    }
+
+    .job__segment b {
+      font-size: 0.5625rem;
+      padding-inline: 0.15rem;
+    }
+
+    .job__segment--link b,
+    .job__segment--video b,
+    .job__segment--start b {
+      display: none;
+    }
+
+    .job__tick:nth-last-child(3) {
+      display: none;
+    }
+
+    .job__lane {
+      grid-template-columns: 2.5rem minmax(0, 1fr);
+    }
+  }
+
+  @media (max-width: 40rem) {
+    .job__segment b {
+      display: none;
+    }
+  }
+
+  @media (min-width: 40rem) and (max-width: 56rem) {
+    .job__side {
+      grid-template-columns: 1fr 1fr;
+      column-gap: var(--pad);
+      align-items: start;
+    }
+
+    .job__monitor {
+      grid-row: span 3;
+    }
+  }
+</style>

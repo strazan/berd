@@ -1,0 +1,48 @@
+---
+interface Props {
+  index: string;
+  name: string;
+  title: string;
+}
+
+const { index, name, title } = Astro.props;
+---
+
+<header class="section__head head">
+  <p class="label" data-reveal>
+    {index} / {name}
+  </p>
+  <h2 class="display h2" data-reveal>
+    {title}
+  </h2>
+  <div class="head__lede" data-reveal style="--i:1">
+    <slot />
+  </div>
+</header>
+
+<style>
+  .head {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .head__lede {
+    display: grid;
+    gap: 1rem;
+  }
+
+  @media (min-width: 64rem) {
+    .head {
+      grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+      align-items: end;
+      column-gap: clamp(2rem, 5vw, 5rem);
+    }
+
+    .head :global(.label) {
+      grid-column: 1 / -1;
+    }
+
+    .head__lede {
+      padding-bottom: 0.6rem;
+    }
+  }
+</style>
