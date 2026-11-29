@@ -32,7 +32,7 @@ const axes: Record<string, [number, number, number]> = {
   y: [0, -1, 0],
   z: [0, 0, 1],
 };
-const light = normal([-0.52, 0.58, 0.63]);
+const light = normal([-0.36, 0.5, 0.79]);
 const normals: Record<string, [number, number, number]> = {
   top: [0, 0, 1],
   bottom: [0, 0, -1],
@@ -139,7 +139,7 @@ export function peek(number: number): void {
     peeking = current;
   }
   paint('frame');
-  reelNote.textContent = `Frame ${number} of the job.`;
+  reelNote.textContent = `Frame ${number} of the job, from its video.`;
   seek(number);
   meta.textContent = `frame ${number} of ${gpuJob.frames}`;
 }
@@ -156,7 +156,7 @@ export function hold(number: number): void {
   peeking = null;
   current = 'frame';
   paint('frame');
-  reelNote.textContent = `Frame ${number} of the job.`;
+  reelNote.textContent = `Frame ${number} of the job, from its video.`;
   seek(number);
   meta.textContent = `frame ${number} of ${gpuJob.frames}`;
 }
@@ -185,7 +185,7 @@ function pose(): void {
     const [x, y, z] = normals[face.dataset['face'] ?? 'top'] ?? [0, 0, 1];
     const turned: [number, number, number] = [x * cos - y * sin, x * sin + y * cos, z];
     const lit = Math.max(0, turned[0] * light[0] + turned[1] * light[1] + turned[2] * light[2]);
-    face.style.setProperty('--l', `${(17 + 41 * lit).toFixed(1)}%`);
+    face.style.setProperty('--l', `${(15 + 44 * lit).toFixed(1)}%`);
   }
   const shown = Math.floor(sceneFrame);
   frameNow.textContent = String(shown);

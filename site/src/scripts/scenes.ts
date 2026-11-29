@@ -73,9 +73,10 @@ export async function install(asked: boolean): Promise<void> {
     const template = need<HTMLTemplateElement>('[data-install-template]');
     const card = template.content.firstElementChild?.cloneNode(true) as HTMLElement;
     const released = card.dataset['released'] === 'true';
+    const start = asked ? 'On' : released ? 'Next:' : 'Next would be';
     const lead = released
-      ? 'Next: your own machine. One line installs berd, and `berd setup` does the rest.'
-      : 'Next would be your own machine. berd is not released yet: these two lines are the plan, and they do not work today.';
+      ? `${start} your own machine. One line installs berd, and \`berd setup\` does the rest.`
+      : `${start} your own machine. berd is not released yet: these lines are the plan, and they do not work today.`;
     installBlock = h(
       'div',
       { class: 'next' },
