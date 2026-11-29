@@ -183,7 +183,11 @@ const renderBerd = (seconds: number) => {
     let text = '';
     for (const event of events) {
       if (event.at <= seconds) {
-        text = event.note ? `<b>${event.text}</b> · ${event.note}` : `<b>${event.text}</b>`;
+        text = event.note
+          ? `<b>${event.text}</b> · ${event.note}`
+          : event.at > 0
+            ? `<b>${event.text}</b> · ${event.at.toFixed(1)} s`
+            : `<b>${event.text}</b>`;
       }
     }
     put(berdStatus, text);
