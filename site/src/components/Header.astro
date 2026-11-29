@@ -1,0 +1,103 @@
+---
+import { release } from '../config';
+import Mark from './Mark.astro';
+---
+
+<header class="top wrap">
+  <a class="top__brand" href="#main" aria-label="berd">
+    <Mark />
+    <span>berd</span>
+  </a>
+  <nav class="top__nav" aria-label="Page">
+    <span class:list={['top__status', { 'is-live': release.released }]}>
+      {release.released ? 'Released' : 'Not released yet'}
+    </span>
+    {release.released && (
+      <a class="top__link" href={release.repoUrl}>
+        Repository
+      </a>
+    )}
+    <a class="top__link top__link--cta" href="#install">
+      Install
+    </a>
+  </nav>
+</header>
+
+<style>
+  .top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding-block: 1.125rem;
+  }
+
+  .top__brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-weight: 800;
+    font-stretch: 75%;
+    font-variation-settings: 'opsz' 40;
+    font-size: 1.875rem;
+    letter-spacing: -0.03em;
+    line-height: 1;
+    text-decoration: none;
+  }
+
+  .top__nav {
+    display: flex;
+    align-items: center;
+    gap: clamp(0.75rem, 2vw, 1.5rem);
+    font-family: var(--mono);
+    font-variation-settings: normal;
+    font-size: 0.75rem;
+    font-weight: 500;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  .top__status {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.4rem 0.7rem;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  .top__status::before {
+    content: '';
+    width: 0.4375rem;
+    height: 0.4375rem;
+    border-radius: 50%;
+    border: 1.5px solid var(--ink);
+  }
+
+  .top__status.is-live::before {
+    background: var(--hot);
+    border-color: var(--hot);
+  }
+
+  .top__link {
+    text-decoration: none;
+    padding-block: 0.4rem;
+    border-bottom: 1.5px solid transparent;
+    transition: border-color 0.2s var(--ease);
+  }
+
+  .top__link:hover {
+    border-color: var(--hot);
+  }
+
+  .top__link--cta {
+    border-color: var(--ink);
+  }
+
+  @media (max-width: 22.5rem) {
+    .top__link--cta {
+      display: none;
+    }
+  }
+</style>

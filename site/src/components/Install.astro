@@ -1,0 +1,262 @@
+---
+import { release } from '../config';
+
+const ways = [
+  {
+    who: 'On a designer’s Mac',
+    install: release.installMac,
+    setup: 'berd setup',
+    text: 'Signs in to Modal in the browser, installs the pinned Blender when there is none, puts the add-on into it, registers the MCP server with your AI clients and installs the skills.',
+  },
+  {
+    who: 'On an agent’s machine',
+    install: release.installAgent,
+    setup: 'berd setup --store-token',
+    text: 'With a Modal token in MODAL_TOKEN_ID and MODAL_TOKEN_SECRET: stores it in Modal’s config, registers the MCP server and installs the skills. On a machine with no display it downloads no Blender.',
+  },
+];
+---
+
+<section class="install" id="install">
+  <div class="wrap">
+    <header class="install__head">
+      <p class="label" data-reveal>
+        06 / Install
+      </p>
+      <h2 class="display install__title" data-reveal>
+        One install.
+      </h2>
+      {release.released ? (
+        <p class="lede" data-reveal style="--i:1">
+          Install berd, then run its setup once. The setup asks nothing at the terminal when a Modal
+          token is on the machine.
+        </p>
+      ) : (
+        <div class="install__notice" data-reveal style="--i:1" role="note">
+          <p class="install__stamp">Not released yet</p>
+          <p>These are the install lines planned for the first release. They do not work today.</p>
+        </div>
+      )}
+    </header>
+
+    <ul class="install__ways">
+      {ways.map((way, index) => (
+        <li class="on-ink" data-reveal style={`--i:${index}`}>
+          <h3>{way.who}</h3>
+          <div class="install__lines">
+            <p class="install__line">
+              <span class="install__prompt" aria-hidden="true">
+                $
+              </span>
+              <code>{way.install}</code>
+              {release.released ? (
+                <button type="button" data-copy={way.install}>
+                  Copy
+                </button>
+              ) : (
+                <span class="install__tag">planned</span>
+              )}
+            </p>
+            <p class="install__line">
+              <span class="install__prompt" aria-hidden="true">
+                $
+              </span>
+              <code>{way.setup}</code>
+              {release.released && (
+                <button type="button" data-copy={way.setup}>
+                  Copy
+                </button>
+              )}
+            </p>
+          </div>
+          <p class="install__text">{way.text}</p>
+        </li>
+      ))}
+    </ul>
+
+    <p class="install__foot" data-reveal>
+      {release.released ? (
+        <>
+          The code is in <a href={release.repoUrl}>the repository</a>.
+        </>
+      ) : (
+        'The repository is private.'
+      )}{' '}
+      The setup never prints or logs a token. A second run changes nothing, and every file it
+      changes is backed up first.
+    </p>
+  </div>
+</section>
+
+<script>
+  import '../scripts/copy';
+</script>
+
+<style>
+  .install {
+    padding-block: clamp(4rem, 8.5vw, 8rem);
+    background: var(--hot);
+    color: var(--ink);
+  }
+
+  .install :global(.label)::before {
+    background: var(--ink);
+  }
+
+  .install__head {
+    display: grid;
+    gap: clamp(1.25rem, 2.4vw, 2rem);
+    margin-bottom: clamp(2.5rem, 5vw, 4.5rem);
+  }
+
+  .install__title {
+    font-size: clamp(5rem, 19vw, 21rem);
+    line-height: 0.78;
+    margin-left: -0.04em;
+  }
+
+  .install__notice {
+    display: grid;
+    gap: 0.75rem;
+    justify-items: start;
+    font-size: clamp(1.125rem, 1.55vw, 1.4375rem);
+    line-height: 1.35;
+    max-width: 26em;
+  }
+
+  .install__stamp {
+    padding: 0.35rem 0.7rem;
+    border: 2px solid var(--ink);
+    border-radius: 0.25rem;
+    font-family: var(--mono);
+    font-variation-settings: normal;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    transform: rotate(-2deg);
+  }
+
+  .install__ways {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: clamp(1rem, 2vw, 1.75rem);
+  }
+
+  .install__ways li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    gap: 1.25rem;
+    padding: clamp(1.25rem, 2.6vw, 2.25rem);
+    border-radius: calc(var(--radius) * 2);
+    background: var(--ink);
+    color: var(--paper);
+  }
+
+  .install__ways h3 {
+    font-size: clamp(1.75rem, 3vw, 2.75rem);
+    font-weight: 800;
+    font-stretch: 75%;
+    font-variation-settings: 'opsz' 72;
+    letter-spacing: -0.025em;
+    line-height: 1;
+  }
+
+  .install__lines {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.5rem;
+  }
+
+  .install__line {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-height: 3rem;
+    padding: 0.5rem 0.875rem;
+    border-radius: var(--radius);
+    background: var(--ink-soft);
+    box-shadow: inset 0 0 0 1px var(--ink-line);
+    font-family: var(--mono);
+    font-variation-settings: normal;
+    font-size: clamp(0.78125rem, 1.15vw, 0.9375rem);
+  }
+
+  .install__line code {
+    padding: 0;
+    background: none;
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    white-space: nowrap;
+    font-weight: 500;
+    scrollbar-width: none;
+  }
+
+  .install__prompt {
+    color: var(--hot);
+  }
+
+  .install__tag,
+  .install__line button {
+    flex: none;
+    padding: 0.2rem 0.5rem;
+    border: 1px solid var(--ink-line);
+    border-radius: 999px;
+    background: none;
+    font-family: inherit;
+    font-size: 0.6875rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted-on-ink);
+  }
+
+  .install__line button {
+    min-height: 1.75rem;
+    cursor: pointer;
+    color: var(--paper);
+    transition:
+      background-color 0.2s var(--ease),
+      color 0.2s var(--ease);
+  }
+
+  .install__line button:hover {
+    background: var(--hot);
+    color: var(--ink);
+  }
+
+  .install__text {
+    color: var(--muted-on-ink);
+    max-width: 34em;
+    text-wrap: pretty;
+  }
+
+  .install__foot {
+    margin-top: clamp(1.5rem, 3vw, 2.5rem);
+    max-width: 44em;
+    font-weight: 500;
+    text-wrap: pretty;
+  }
+
+  @media (min-width: 64rem) {
+    .install__head {
+      grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+      align-items: end;
+      column-gap: clamp(2rem, 5vw, 5rem);
+    }
+
+    .install__head :global(.label) {
+      grid-column: 1 / -1;
+    }
+
+    .install__notice,
+    .install__head :global(.lede) {
+      padding-bottom: 1.25rem;
+    }
+
+    .install__ways {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+</style>

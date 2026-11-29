@@ -1,0 +1,417 @@
+---
+import SectionHead from './SectionHead.astro';
+
+interface Step {
+  command: string;
+  does: string;
+  output: string[];
+}
+
+const steps: Step[] = [
+  {
+    command: 'berd snapshot',
+    does: 'Saves a packed copy of the open scene to storage, unsaved changes included.',
+    output: ['{ "snapshot_id": "81576b65a29b", … }'],
+  },
+  {
+    command: 'berd submit 81576b65a29b --gpu',
+    does: 'Starts a job that renders every frame and encodes the video. It returns at once; the job runs on in the background.',
+    output: [
+      '{',
+      '  "job_id": "bf19bae50247",',
+      '  "snapshot_id": "81576b65a29b",',
+      '  "frame_start": 1,',
+      '  "frame_end": 48,',
+      '  "frame_rate": 24,',
+      '  "max_workers": 4,',
+      '  "max_cost": 1.0,',
+      '  "gpu": "RTX-PRO-6000"',
+      '}',
+    ],
+  },
+  {
+    command: 'berd status bf19bae50247 --wait 30',
+    does: 'Shows how far the job is: its state, the frames done, the seconds left and what it is estimated to cost.',
+    output: ['{ "state": "done", "frames_done": 48, "frames_total": 48, … }'],
+  },
+  {
+    command: 'berd preview bf19bae50247',
+    does: 'Writes one rendered frame as a JPEG: the last one rendered so far, or the one you name.',
+    output: ['{ "frame": 48, "image": "…", … }'],
+  },
+  {
+    command: 'berd video bf19bae50247',
+    does: 'Gives a link to the video of a job that is done.',
+    output: ['{ "link": "https://…", … }'],
+  },
+];
+
+const TYPE_MS = 26;
+const PAUSE_MS = 240;
+const READ_MS = 820;
+const LINE_MS = 45;
+
+let clock = 500;
+const timed = steps.map((step) => {
+  const start = clock;
+  const type = step.command.length * TYPE_MS;
+  const out = start + type + PAUSE_MS;
+  clock = out + READ_MS + step.output.length * LINE_MS;
+  return { ...step, start, type, out, length: clock - start };
+});
+const end = clock;
+
+const notes = [
+  {
+    title: 'A GPU when you ask',
+    text: 'With <code>--gpu</code> a job renders on workers with an RTX PRO 6000: Cycles with OptiX, whatever the scene is set to, and EEVEE on the card.',
+  },
+  {
+    title: 'Four workers, ten at most',
+    text: 'A job renders on four workers at once unless you say otherwise, and on ten at the most.',
+  },
+  {
+    title: 'No token, no cloud',
+    text: 'On a machine without a Modal token the files stay in a folder and the job renders on that machine.',
+  },
+];
+---
+
+<section class="section flow wrap" id="render">
+  <SectionHead index="02" name="Render" title="Five commands from the open scene to a link.">
+    <p class="lede">
+      berd takes the scene that is open in Blender to a video. Every command prints one JSON object,
+      so a person and an agent read the same answer.
+    </p>
+  </SectionHead>
+
+  <div class="flow__grid" data-reveal-class>
+    <ol class="flow__steps">
+      {timed.map((step, index) => (
+        <li style={`--start:${step.start}ms;--length:${step.length}ms`}>
+          <span class="flow__number">{index + 1}</span>
+          <div>
+            <h3>
+              <code>{step.command.split(' ').slice(0, 2).join(' ')}</code>
+            </h3>
+            <p>{step.does}</p>
+          </div>
+        </li>
+      ))}
+    </ol>
+
+    <div class="term on-ink">
+      <p class="term__bar">
+        <span class="term__dots" aria-hidden="true">
+          <i></i>
+          <i></i>
+          <i></i>
+        </span>
+        <span>Example answers, shortened</span>
+      </p>
+      <div class="term__body" role="group" aria-label="A terminal session with the five commands">
+        {timed.map((step) => (
+          <>
+            <p class="term__cmd" style={`--start:${step.start}ms`}>
+              <span class="term__prompt">$</span>
+              <span
+                class="term__typed"
+                style={`--type:${step.type}ms;--chars:${step.command.length}`}
+              >
+                {step.command}
+              </span>
+            </p>
+            <div class="term__out" style={`--out:${step.out}ms`}>
+              {step.output.map((line) => (
+                <p>{line}</p>
+              ))}
+            </div>
+          </>
+        ))}
+        <p class="term__cmd" style={`--start:${end}ms`}>
+          <span class="term__prompt">$</span>
+          <span class="term__cursor" aria-hidden="true"></span>
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <ul class="flow__notes">
+    {notes.map((note, index) => (
+      <li data-reveal style={`--i:${index}`}>
+        <h3>{note.title}</h3>
+        <p set:html={note.text} />
+      </li>
+    ))}
+  </ul>
+</section>
+
+<style>
+  .flow__grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: clamp(1.5rem, 4vw, 4rem);
+    align-items: start;
+  }
+
+  .flow__steps {
+    display: grid;
+  }
+
+  .flow__steps li {
+    position: relative;
+    display: grid;
+    grid-template-columns: 2.5rem minmax(0, 1fr);
+    gap: 0.5rem;
+    padding-block: 1.125rem;
+    border-top: 1px solid var(--line);
+  }
+
+  .flow__steps li:last-child {
+    border-bottom: 1px solid var(--line);
+  }
+
+  .flow__steps li::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: -1px;
+    width: 100%;
+    height: 2px;
+    background: var(--hot);
+    transform: scaleX(0);
+    transform-origin: left;
+  }
+
+  .flow__number {
+    font-family: var(--mono);
+    font-variation-settings: normal;
+    font-size: 0.75rem;
+    line-height: 1.75rem;
+    color: var(--muted);
+  }
+
+  .flow__steps h3 {
+    font-size: 1.25rem;
+    font-weight: 500;
+    line-height: 1.75rem;
+  }
+
+  .flow__steps h3 code {
+    font-size: 1.0625rem;
+    font-weight: 600;
+  }
+
+  .flow__steps p {
+    margin-top: 0.25rem;
+    color: var(--muted);
+    max-width: 30em;
+    text-wrap: pretty;
+  }
+
+  :global(.js) .flow__grid:not(.is-in) .flow__steps li {
+    opacity: 0.32;
+  }
+
+  :global(.js) .flow__grid.is-in .flow__steps li {
+    animation: flow-step var(--length) var(--start) linear backwards;
+  }
+
+  :global(.js) .flow__grid.is-in .flow__steps li::before {
+    animation: flow-bar var(--length) var(--start) linear backwards;
+  }
+
+  @keyframes flow-step {
+    from {
+      opacity: 0.32;
+    }
+
+    1% {
+      opacity: 1;
+    }
+
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes flow-bar {
+    from {
+      transform: scaleX(0);
+    }
+
+    to {
+      transform: scaleX(1);
+    }
+  }
+
+  .term {
+    border-radius: calc(var(--radius) * 2);
+    background: var(--ink);
+    color: var(--paper);
+    overflow: hidden;
+  }
+
+  .term__bar {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    padding: 0.75rem 1rem;
+    border-bottom: 1px solid var(--ink-line);
+    font-family: var(--mono);
+    font-variation-settings: normal;
+    font-size: 0.6875rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted-on-ink);
+  }
+
+  .term__dots {
+    display: inline-flex;
+    gap: 0.375rem;
+  }
+
+  .term__dots i {
+    width: 0.5625rem;
+    height: 0.5625rem;
+    border-radius: 50%;
+    box-shadow: inset 0 0 0 1px var(--muted-on-ink);
+  }
+
+  .term__body {
+    padding: clamp(1rem, 2vw, 1.5rem);
+    font-family: var(--mono);
+    font-variation-settings: normal;
+    font-size: clamp(0.71875rem, 1.05vw, 0.875rem);
+    line-height: 1.65;
+    overflow-x: auto;
+  }
+
+  .term__out p {
+    white-space: pre;
+  }
+
+  .term__typed {
+    white-space: nowrap;
+  }
+
+  .term__cmd {
+    display: flex;
+    gap: 1ch;
+    font-weight: 600;
+  }
+
+  .term__prompt {
+    color: var(--hot);
+  }
+
+  .term__out {
+    color: var(--muted-on-ink);
+  }
+
+  .term__cursor {
+    display: inline-block;
+    width: 0.6em;
+    height: 1.1em;
+    vertical-align: text-bottom;
+    background: var(--paper);
+    animation: term-blink 1.1s steps(2, jump-none) infinite;
+  }
+
+  :global(.js) .flow__grid:not(.is-in) .term__cmd,
+  :global(.js) .flow__grid:not(.is-in) .term__out {
+    opacity: 0;
+  }
+
+  :global(.js) .flow__grid.is-in .term__cmd {
+    animation: term-show 1ms var(--start) linear backwards;
+  }
+
+  :global(.js) .flow__grid.is-in .term__typed {
+    animation: term-type var(--type) steps(var(--chars), jump-none) backwards;
+    animation-delay: inherit;
+  }
+
+  :global(.js) .flow__grid.is-in .term__out {
+    animation: term-show 0.18s var(--out) linear backwards;
+  }
+
+  @keyframes term-show {
+    from {
+      opacity: 0;
+    }
+
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes term-type {
+    from {
+      clip-path: inset(0 100% 0 0);
+    }
+
+    to {
+      clip-path: inset(0 0 0 0);
+    }
+  }
+
+  @keyframes term-blink {
+    from {
+      opacity: 1;
+    }
+
+    to {
+      opacity: 0;
+    }
+  }
+
+  .flow__notes {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: clamp(1.25rem, 3vw, 3rem);
+    margin-top: clamp(2.5rem, 5vw, 4.5rem);
+  }
+
+  .flow__notes li {
+    padding-top: 1rem;
+    border-top: 2px solid var(--ink);
+  }
+
+  .flow__notes h3 {
+    font-size: 1.375rem;
+    font-weight: 700;
+    font-stretch: 87%;
+    letter-spacing: -0.01em;
+    line-height: 1.15;
+  }
+
+  .flow__notes p {
+    margin-top: 0.5rem;
+    color: var(--muted);
+    max-width: 30em;
+    text-wrap: pretty;
+  }
+
+  @media (min-width: 64rem) {
+    .flow__grid {
+      grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    }
+
+    .flow__notes {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :global(.js) .flow__grid .flow__steps li,
+    :global(.js) .flow__grid .flow__steps li::before,
+    :global(.js) .flow__grid .term__cmd,
+    :global(.js) .flow__grid .term__typed,
+    :global(.js) .flow__grid .term__out,
+    .term__cursor {
+      animation: none !important;
+      opacity: 1 !important;
+    }
+  }
+</style>

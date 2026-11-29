@@ -1,0 +1,62 @@
+---
+import { release } from '../config';
+---
+
+<footer class="foot on-ink">
+  <div class="wrap">
+    <div class="foot__row">
+      <p>
+        berd renders Blender scenes on Modal, in your own workspace.
+        {release.released ? 'Released.' : 'Not released yet.'}
+      </p>
+      <p class="fine">
+        Blender is a trademark of the Blender Foundation, and Modal of Modal Labs. berd is made
+        independently of both.
+      </p>
+    </div>
+    <p class="display foot__word" aria-hidden="true">
+      berd
+    </p>
+  </div>
+</footer>
+
+<style>
+  .foot {
+    padding-top: clamp(3rem, 6vw, 5rem);
+    background: var(--ink);
+    color: var(--paper);
+    overflow: clip;
+  }
+
+  .foot__row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+    padding-bottom: clamp(1.5rem, 3vw, 2.5rem);
+    border-bottom: 1px solid var(--ink-line);
+  }
+
+  .foot__row p {
+    max-width: 34em;
+    text-wrap: pretty;
+  }
+
+  .foot__word {
+    font-size: 44.5vw;
+    font-stretch: 100%;
+    line-height: 0.72;
+    letter-spacing: -0.05em;
+    margin-left: -0.06em;
+    margin-bottom: -0.2em;
+    padding-top: 0.06em;
+    white-space: nowrap;
+    user-select: none;
+  }
+
+  @media (min-width: 64rem) {
+    .foot__row {
+      grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+      column-gap: clamp(2rem, 5vw, 5rem);
+    }
+  }
+</style>

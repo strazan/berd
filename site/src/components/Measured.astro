@@ -1,0 +1,175 @@
+---
+import { Image } from 'astro:assets';
+import cyclesFrame from '../assets/media/cycles-frame.jpg';
+import eeveeFrame from '../assets/media/job-poster.jpg';
+import Race from './Race.astro';
+import SectionHead from './SectionHead.astro';
+---
+
+<section class="section measured wrap" id="measured">
+  <SectionHead index="01" name="Measured" title="Measured, not promised.">
+    <p class="lede">
+      Timed and billed on real machines on Modal in November 2026. Where something has not been
+      measured, this page says so.
+    </p>
+  </SectionHead>
+
+  <div class="bench">
+    <figure class="bench__media" data-reveal>
+      <Image
+        src={cyclesFrame}
+        alt="A ring of glossy monkey heads around a glass sphere, rendered with Cycles"
+        widths={[480, 800, 1200, 1920]}
+        sizes="(min-width: 64rem) 56vw, 94vw"
+        quality={72}
+      />
+      <figcaption class="fine">The frame that was timed, as a GPU worker rendered it.</figcaption>
+    </figure>
+    <div class="bench__data">
+      <h3 class="bench__title" data-reveal>
+        One frame of Cycles
+      </h3>
+      <p class="fine" data-reveal>
+        1920 × 1080 · 256 samples · denoised · 27 November 2026
+      </p>
+      <Race
+        fastLabel="GPU worker · RTX PRO 6000, OptiX"
+        fastValue="2.7 s"
+        fastSeconds={2.7}
+        slowLabel="CPU worker · 8 cores"
+        slowSeconds={124}
+      />
+    </div>
+  </div>
+
+  <div class="bench bench--flip">
+    <figure class="bench__media" data-reveal>
+      <Image
+        src={eeveeFrame}
+        alt="The cube of Blender's default scene, painted orange, rendered with EEVEE"
+        widths={[480, 960]}
+        sizes="(min-width: 64rem) 38vw, 94vw"
+        quality={72}
+      />
+      <figcaption class="fine">
+        The scene Blender starts with, its cube turning and painted.
+      </figcaption>
+    </figure>
+    <div class="bench__data">
+      <h3 class="bench__title" data-reveal>
+        One frame of EEVEE
+      </h3>
+      <p class="fine" data-reveal>
+        1920 × 1080 · 64 samples · 27 November 2026
+      </p>
+      <Race
+        fastLabel="GPU worker · RTX PRO 6000"
+        fastValue="0.2–0.3 s"
+        fastSeconds={0.25}
+        slowLabel="CPU worker"
+        slowSeconds={6.3}
+      />
+      <p class="fine" data-reveal>
+        Not measured: an EEVEE scene with more in it than the one Blender starts with.
+      </p>
+    </div>
+  </div>
+
+  <dl class="totals">
+    <div data-reveal>
+      <dt class="display">100 s</dt>
+      <dd>
+        From the submit to the link of the video: 48 of those Cycles frames, on four GPU workers.
+      </dd>
+    </div>
+    <div data-reveal style="--i:1">
+      <dt class="display">$0.21</dt>
+      <dd>What Modal billed for that job.</dd>
+    </div>
+    <div data-reveal style="--i:2">
+      <dt class="display">164 s</dt>
+      <dd>
+        The longest a job waited for its GPU workers. Modal does not always have a card at once, and
+        the status of the job says so while it waits.
+      </dd>
+    </div>
+  </dl>
+</section>
+
+<style>
+  .bench {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: clamp(1.5rem, 4vw, 4rem);
+    align-items: center;
+    padding-block: clamp(1.5rem, 3vw, 2.5rem);
+    border-top: 1px solid var(--line);
+  }
+
+  .bench__media {
+    display: grid;
+    gap: 0.625rem;
+  }
+
+  .bench__media :global(img) {
+    width: 100%;
+    border-radius: var(--radius);
+    background: var(--paper-deep);
+  }
+
+  .bench__data {
+    display: grid;
+    gap: 1rem;
+  }
+
+  .bench__title {
+    font-size: clamp(1.75rem, 3.2vw, 3rem);
+    font-weight: 800;
+    font-stretch: 75%;
+    font-variation-settings: 'opsz' 72;
+    letter-spacing: -0.025em;
+    line-height: 0.95;
+  }
+
+  .bench :global(.race) {
+    margin-block: 0.75rem;
+  }
+
+  .totals {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: clamp(1.75rem, 3vw, 3rem);
+    padding-top: clamp(2rem, 4vw, 3.5rem);
+    border-top: 1px solid var(--line);
+  }
+
+  .totals dt {
+    font-size: clamp(4.5rem, 10.5vw, 11rem);
+    line-height: 0.8;
+    margin-left: -0.03em;
+  }
+
+  .totals div:first-child dt {
+    color: var(--hot);
+  }
+
+  .totals dd {
+    margin-top: 1rem;
+    max-width: 24em;
+    text-wrap: pretty;
+  }
+
+  @media (min-width: 64rem) {
+    .bench {
+      grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+    }
+
+    .bench--flip {
+      grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    }
+
+    .totals {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+</style>

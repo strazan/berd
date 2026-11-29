@@ -1,0 +1,161 @@
+---
+interface Props {
+  fastLabel: string;
+  fastValue: string;
+  fastSeconds: number;
+  slowLabel: string;
+  slowSeconds: number;
+}
+
+const RUN_MS = 4200;
+const { fastLabel, fastValue, fastSeconds, slowLabel, slowSeconds } = Astro.props;
+const ratio = fastSeconds / slowSeconds;
+const counts = Number.isInteger(slowSeconds);
+---
+
+<dl class="race" data-reveal-class style={`--ratio:${ratio.toFixed(4)};--run:${RUN_MS}ms`}>
+  <div class="race__row race__row--fast">
+    <dt>{fastLabel}</dt>
+    <dd>
+      <span class="race__track">
+        <i></i>
+      </span>
+      <span class="race__value">{fastValue}</span>
+    </dd>
+  </div>
+  <div class="race__row race__row--slow">
+    <dt>{slowLabel}</dt>
+    <dd>
+      <span class="race__track">
+        <i></i>
+      </span>
+      <span class:list={['race__value', { 'race__value--counts': counts }]}>
+        {counts ? (
+          <span data-count-to={slowSeconds} data-count-ms={RUN_MS}>
+            {slowSeconds}
+          </span>
+        ) : (
+          slowSeconds
+        )}
+        s
+      </span>
+    </dd>
+  </div>
+</dl>
+
+<style>
+  .race {
+    display: grid;
+    gap: 1.25rem;
+  }
+
+  .race__row {
+    display: grid;
+    gap: 0.5rem;
+  }
+
+  .race dt {
+    font-family: var(--mono);
+    font-variation-settings: normal;
+    font-size: 0.75rem;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .race dd {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(6.25rem, 10vw, 9.5rem);
+    align-items: center;
+    gap: 1rem;
+  }
+
+  .race__track {
+    position: relative;
+    display: block;
+    height: clamp(1.75rem, 3vw, 2.75rem);
+    background: repeating-linear-gradient(
+      90deg,
+      var(--line) 0 1px,
+      transparent 1px calc(100% / 12)
+    );
+    border-bottom: 1px solid var(--line);
+  }
+
+  .race__track i {
+    position: absolute;
+    inset: 0;
+    transform-origin: left;
+    background: var(--ink);
+  }
+
+  .race__row--fast .race__track i {
+    width: max(3px, calc(var(--ratio) * 100%));
+    background: var(--hot);
+  }
+
+  .race__value {
+    font-family: var(--display);
+    font-weight: 800;
+    font-stretch: 75%;
+    font-variation-settings: 'opsz' 60;
+    font-size: clamp(1.5rem, 2.6vw, 2.5rem);
+    letter-spacing: -0.02em;
+    line-height: 1;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  :global(.js) .race:not(.is-in) .race__track i {
+    transform: scaleX(0);
+  }
+
+  :global(.js) .race:not(.is-in) .race__value {
+    opacity: 0;
+  }
+
+  :global(.js) .race.is-in .race__row--slow .race__track i {
+    animation: race-grow var(--run) linear both;
+  }
+
+  :global(.js) .race.is-in .race__row--fast .race__track i {
+    animation: race-grow calc(var(--run) * var(--ratio)) linear both;
+  }
+
+  :global(.js) .race.is-in .race__row--fast .race__value {
+    animation: race-show 0.3s calc(var(--run) * var(--ratio)) linear both;
+  }
+
+  :global(.js) .race.is-in .race__row--slow .race__value:not(.race__value--counts) {
+    animation: race-show 0.3s var(--run) linear both;
+  }
+
+  @keyframes race-grow {
+    from {
+      transform: scaleX(0);
+    }
+
+    to {
+      transform: scaleX(1);
+    }
+  }
+
+  @keyframes race-show {
+    from {
+      opacity: 0;
+    }
+
+    to {
+      opacity: 1;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :global(.js) .race .race__track i,
+    :global(.js) .race .race__value {
+      animation: none !important;
+      transform: none !important;
+      opacity: 1 !important;
+    }
+  }
+</style>
