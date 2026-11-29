@@ -821,8 +821,8 @@ Modal does not always have a machine with a GPU at once. For a sandbox with a GP
   - It sets `ended`. The start in the background looks at it right before `Sandbox.create` (`Begun.asks_modal`) and asks for nothing when it is set.
   - **Nothing was asked yet:** `NOTHING_MADE`.
   - **The sandbox is known:** it is stopped with `terminate`, waited for up to a minute. Then `STOPPED`.
-  - **Modal was asked and `create` has not returned** (`made_by`): it gives the request one second, then looks the sandbox up by its name for up to 5 seconds, and stops what it finds. A `create` that failed made nothing; one that failed because the name was taken leaves the other call's workstation alone.
-  - **Modal does not answer the stop, or the sandbox is not under its name in that time:** `MAY_RUN`.
+  - **Modal was asked and `create` has not returned** (`made_by`): it gives the request one second, then looks the sandbox up by its name for up to 5 seconds, and stops what it finds. A `create` that failed because the name was taken leaves the other call's workstation alone. After any other failure of `create` Modal is asked once what is under the name: only its own "not found" counts as nothing made.
+  - **Modal does not answer the stop, the sandbox is not under its name in that time, or Modal does not say what a `create` that failed has made:** `MAY_RUN`.
 - **The sentences:**
 
   | What ended it | Stopped, or nothing was made | May still run |
@@ -834,11 +834,13 @@ Modal does not always have a machine with a GPU at once. For a sandbox with a GP
   | A limit before Modal was asked | The error, then `Nothing was started. Try again.` | |
   | An error before Modal was asked | The error as it is | |
 
+- **A start that ends with `MAY_RUN` fails with a `MayStillRunError`,** whatever ended it, so that a caller can tell it from a start that left nothing without reading the sentence.
 - **Errors that already say that nothing is left pass through as they are** (`NothingLeftError`): the workstation ended before its viewer was ready, Blender did not open its window and the workstation was stopped, the card was left idle and the workstation was stopped.
 - **A workstation that `up` found running is outside of this.** Its `asked` calls keep the sentence that the workstation runs and costs, and nothing is stopped. So is one that another call made at the same moment: `start` no longer catches `AlreadyExistsError`; `up` does, and takes that workstation as found.
 - **`in_the_background` and the lines of Modal's client.** A start that is ended while `Sandbox.create` still waits leaves that call behind. At the end of the process asyncio then logs `unhandled exception during asyncio.run() shutdown` with a traceback, 300 lines on Modal on 28 Nov. `left_at_modal` puts the filter of `core/time_limit.py` on that log, the one `within` puts there when it leaves work behind.
 - **The tools.** `start` gives each start its own `ended` event. `stop` sets it, calls `down`, and waits up to 45 seconds for the start to end (`end_of`):
-  - **`down` stopped something, or the start ended because it was told to:** `stopped`.
+  - **`down` stopped something, or the start was stopped and left nothing (`StartEndedError`):** `stopped`.
+  - **The start ended and its workstation may still start or run (`MayStillRunError`):** `starting`, as `may_still_start` writes it. `next` says to call again in a minute, that the call stops the workstation if it is there, and that one that starts later ends by itself after 10 minutes with nothing connected.
   - **The start ended with a workstation all the same:** `down` once more.
   - **The start failed by itself:** what `down` said.
   - **The start has not ended:** `starting`, with `next` saying that the workstation may still start or run.
@@ -874,11 +876,44 @@ Modal does not always have a machine with a GPU at once. For a sandbox with a GP
   | 0.5 s, and 1.0 s twice | 31 to 35 s | Blender did not open its window within 120 seconds |
 
 - **Known, and not changed by this change:**
-  - **A stop sent in the start's first second took 31 to 35 s,** three times of four. Modal listed the workstation as running from the first second until then, and billed it. Which call waited is not known. A Ctrl-C at the same moment took hold at once.
+  - **A stop sent in the start's first second took 31 to 35 s,** three times of four. Modal listed the workstation as running from the first second until then, and billed it. Which call waited was not known then: the run of 29 Nov, below, shows it. A Ctrl-C at the same moment took hold at once.
   - **The stopped start named the wrong cause,** four times of five. Its sentence is the one `answer_of` writes when `wait_until_ready` fails and `poll()` says the sandbox has not ended: the start was already waiting for Blender's window when the stop came, and took the failed wait for a window that did not open.
   - **Ctrl-C in the first half second** leaves the traceback of the first row. Nothing was asked of Modal by then.
-  - **Found after the run, by reading: `stop_workstation` can answer `stopped` for a start that says its workstation may still start.** `end_of` in `blendercloud.workstation_tools` takes every `StartEndedError` for a start that left nothing, also the one whose sentence ends with "may still start or run". It takes two things: the lookup of the stop finds nothing under the name, and the start gives up on its request after 6 seconds. With the tests' stand-in for Modal holding the request back, the stop answered `stopped`, the start had ended with "may still start or run", and the sandbox was made when the request was let go. Not seen on Modal, where the request took 0.05 to 0.11 s.
+  - **Found after the run, by reading, and changed since: `stop_workstation` answered `stopped` for a start that said its workstation may still start.** `end_of` in `blendercloud.workstation_tools` took every `StartEndedError` for a start that left nothing, also the one whose sentence ended with "may still start or run". It took two things: the lookup of the stop found nothing under the name, and the start gave up on its request after 6 seconds. With the tests' stand-in for Modal holding the request back, the stop answered `stopped`, the start had ended with "may still start or run", and the sandbox was made when the request was let go. Not seen on Modal, where the request took 0.05 to 0.11 s. Such a start now fails with a `MayStillRunError`, and the tool passes that on.
+  - **Found while that was changed: at Ctrl-C a start could say that nothing runs when Modal had not said so.** A `create` that failed after Modal had made the sandbox was followed by one lookup under the name, and a lookup that Modal did not answer, or refused, counted as nothing made. Not seen on Modal. Now it counts as `MAY_RUN`.
 - **Not shown on Modal:** `stop_workstation` during the start of a workstation with a GPU, and a start that a limit or an error of Modal's ends, outside the two tests.
+
+**On Modal, on 29 Nov 2026 from 00:02 to 00:16 UTC,** with `bcloud` from the head of the change that has the tool pass on "may still start or run": the seven tests marked `modal` that start a workstation, four stops of the tool over stdio, four starts of the tool with a stop and every call timed, and two starts of `bcloud up`. No GPU.
+
+- **Nothing was left after any of the 12 starts that were ended.** Modal listed no sandbox and no container within a second or two of each end, and none in 105 looks over the 7 minutes after. Every `stopped` and every "Nothing runs and nothing costs" was true.
+- **The seven tests passed** in 128 s. The new one took 42.2 s: the 7 seconds the start looks under the name before it says that the workstation may still start or run, and a half minute for the `down` that stops what Modal then made.
+- **The tool over stdio, `stop_workstation` sent while `start_workstation` was under way:** `stopped` four times of four, each time truly. The answer that the workstation may still start did not come: Modal had the workstation under its name each time the stop looked, but for the first, which came before the request.
+
+  | Stop sent after the start | `stop_workstation` answered after | Modal listed the workstation as running |
+  | --- | --- | --- |
+  | 0.5 s | 0.1 s | Never |
+  | 1.0 s | 33.9 s | From 1 s to 34 s |
+  | 1.0 s | 1.4 s | From 1 s to 2 s |
+  | 4.0 s | 1.2 s | From 1 s to 4 s |
+
+- **Where the half minute goes.** Four more starts with a stop, the two tools called in one process and one row written for every request of bcloud's and every call of Modal's client under it:
+
+  | Stop sent | `stop_workstation` took | The request to stop, `terminate` | Modal's word that it ended, `wait` | Billed |
+  | --- | --- | --- | --- | --- |
+  | 0.5 s in | 0.23 s | Nothing was under the name yet | | Nothing |
+  | 1.0 s in | 0.54 s | 0.021 s | 0.503 s | 0.4 core-seconds |
+  | 1.0 s in | 30.78 s | 0.013 s | 30.754 s | 60.9 core-seconds |
+  | 4.0 s in | 1.03 s | 0.019 s | 0.983 s | 6.1 core-seconds |
+
+  - **The half minute is Modal's `wait`,** on both sides: the stop's took 30.754 s and the start's own 30.715 s. Both requests to stop came back in under 0.02 s. No call of bcloud's waited for anything else.
+  - **The workstation ran meanwhile.** Its sandbox wrote Xvnc's first line, and Blender's 4.8 s into its own start. The 60.9 core-seconds are 30.5 s of its 2 cores.
+  - **The second and the third start made the same calls at the same moments,** within 0.05 s of each other. `create` came back at 0.59 and 0.54 s, and the request to stop went out at 1.02 and 1.015 s. One had Modal's word after half a second, the other after half a minute. Nothing on bcloud's side tells them apart, and why Modal differs is not known.
+  - **Not known for a workstation with a GPU:** no stop was sent to one in its first second.
+  - **Over this run and the one before:** of 8 stops that reached a sandbox in its first second, 5 took 30.8 to 34.9 s and 3 took 0.2 to 1.4 s.
+  - **Where the sentence about Blender's window came from, in the same rows:** `wait_until_ready` failed with `ConflictError: Sandbox has already terminated` the moment the request to stop went out, and `poll` said 0.002 s later that the sandbox had not ended.
+  - **In the first of the four the stop came while `create` was under way,** 0.14 s before Modal answered it. The stop found nothing under the name; the start stopped the sandbox it was then given in 0.09 s, and nothing ever ran.
+- **`bcloud up`** answered in 7.3 s with nothing on stderr. With a Ctrl-C at 4 s it wrote its one line and exited 1, and nothing was listed.
+- **Not shown on Modal:** the tool's answer that the workstation may still start, since Modal held no request that long: `create` took 0.13 and 0.19 s in the two starts whose rows say so. It rests on the new test, where the request is held back on this side, and on the tests with the stand-in. Nor a request that fails after Modal made the workstation, with a lookup that gets no answer.
 
 ## Storage
 
