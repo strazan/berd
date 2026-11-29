@@ -1,0 +1,52 @@
+---
+import type { Line } from '../lib/lines';
+import { renderSheet } from '../lib/render';
+
+interface Props {
+  id: string;
+  verb: string;
+  subject: string;
+  heard?: string;
+  lines: Line[];
+}
+
+const { id, verb, subject, heard = 'It is told', lines } = Astro.props;
+const first = lines[0]?.n ?? 0;
+const last = lines.at(-1)?.n ?? 0;
+const range = `lines ${String(first)} to ${String(last)}`;
+---
+
+<section class={`pair pair--${id}`} id={id} data-pair>
+  <input
+    class="pair__flip"
+    type="checkbox"
+    id={`flip-${id}`}
+    aria-label={`Show what the agent is told about ${subject}`}
+  />
+  <div class="pair__side pair__human">
+    <label class="pair__tab" for={`flip-${id}`}>
+      <span class="pair__tab-text">
+        <b>You</b> {subject}
+      </span>
+    </label>
+    <div class="pair__content">
+      <p class="kicker">
+        <b>{verb}</b> {subject}
+      </p>
+      <slot />
+    </div>
+  </div>
+  <div class="pair__side pair__agent">
+    <label class="pair__tab" for={`flip-${id}`}>
+      <span class="pair__tab-text">
+        <b>Your agent</b> {range}
+      </span>
+    </label>
+    <div class="pair__content">
+      <p class="kicker">
+        <b>{heard}</b> {range}
+      </p>
+      <div class="sheet" set:html={renderSheet(lines)} />
+    </div>
+  </div>
+</section>

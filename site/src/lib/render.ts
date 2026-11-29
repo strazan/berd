@@ -51,13 +51,6 @@ export function inline(text: string): string {
     .join('');
 }
 
-function note(line: Line): string {
-  if (!line.note) {
-    return '';
-  }
-  return `<span class="note"><span class="note__to">Human: </span>${escapeHtml(line.note)}</span>`;
-}
-
 function body(line: Line): string {
   if (!line.lead) {
     return inline(line.text);
@@ -77,15 +70,15 @@ function row(line: Line): string {
     case 'title':
       return `<h1 ${attributes(line, modifiers)}><span class="row__text">${mark(line.mark)}${body(line)}</span></h1>`;
     case 'summary':
-      return `<blockquote ${attributes(line, modifiers)}><p class="row__text">${mark(line.mark)}${body(line)}</p>${note(line)}</blockquote>`;
+      return `<blockquote ${attributes(line, modifiers)}><p class="row__text">${mark(line.mark)}${body(line)}</p></blockquote>`;
     case 'heading':
       return `<h2 ${attributes(line, modifiers)}><span class="row__text">${mark(line.mark)}${body(line)}</span></h2>`;
     case 'text':
-      return `<p ${attributes(line, modifiers)}><span class="row__text">${body(line)}</span>${note(line)}</p>`;
+      return `<p ${attributes(line, modifiers)}><span class="row__text">${body(line)}</span></p>`;
     case 'bullet':
-      return `<li ${attributes(line, modifiers)}><span class="row__text">${mark(line.mark, 'bullet')}${body(line)}</span>${note(line)}</li>`;
+      return `<li ${attributes(line, modifiers)}><span class="row__text">${mark(line.mark, 'bullet')}${body(line)}</span></li>`;
     case 'step':
-      return `<li ${attributes(line, modifiers)}><span class="row__text">${mark(line.mark, 'step')}${body(line)}</span>${note(line)}</li>`;
+      return `<li ${attributes(line, modifiers)}><span class="row__text">${mark(line.mark, 'step')}${body(line)}</span></li>`;
     case 'fence': {
       const lang = line.lang ? `<span class="lang">${escapeHtml(line.lang)}</span>` : '';
       return `<code ${attributes(line, [line.lang ? 'open' : 'close'])}><span class="row__text">${mark(line.mark)}${lang}</span></code>`;

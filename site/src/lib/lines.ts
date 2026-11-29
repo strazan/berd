@@ -9,12 +9,12 @@ export interface Line {
   mark: string;
   lead: string;
   text: string;
-  note: string;
   tone: Tone;
   layout: Layout;
   id: string;
   lang: string;
   group: number;
+  section: string;
 }
 
 export const LEAD_SEPARATOR = ': ';
@@ -27,7 +27,6 @@ function itemLines(kind: 'bullet' | 'step', layout: Layout, items: Item[]): Draf
     mark: kind === 'bullet' ? '- ' : `${String(index + 1)}. `,
     lead: item.lead ?? '',
     text: item.text,
-    note: item.note ?? '',
     layout,
   }));
 }
@@ -37,7 +36,7 @@ function blockLines(block: Block): Draft[] {
     case 'title':
       return [{ kind: 'title', mark: '# ', text: block.text }];
     case 'summary':
-      return [{ kind: 'summary', mark: '> ', text: block.text, note: block.note ?? '' }];
+      return [{ kind: 'summary', mark: '> ', text: block.text }];
     case 'heading':
       return [{ kind: 'heading', mark: '## ', text: block.text, id: block.id }];
     case 'text':
@@ -47,7 +46,6 @@ function blockLines(block: Block): Draft[] {
           mark: '',
           text: block.text,
           tone: block.tone ?? 'plain',
-          note: block.note ?? '',
         },
       ];
     case 'bullets':
@@ -77,16 +75,22 @@ export function toLines(blocks: Block[]): Line[] {
       drafts.push({ ...draft, group });
     }
   });
-  return drafts.map((draft, index) => ({
-    lead: '',
-    note: '',
-    tone: 'plain',
-    layout: 'plain',
-    id: '',
-    lang: '',
-    ...draft,
-    n: index + 1,
-  }));
+  let section = '';
+  return drafts.map((draft, index) => {
+    if (draft.kind === 'heading') {
+      section = draft.id ?? '';
+    }
+    return {
+      lead: '',
+      tone: 'plain',
+      layout: 'plain',
+      id: '',
+      lang: '',
+      ...draft,
+      section,
+      n: index + 1,
+    };
+  });
 }
 
 export function rawLine(line: Line): string {

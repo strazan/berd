@@ -6,14 +6,13 @@ export type Layout = 'plain' | 'tool' | 'figure';
 export interface Item {
   lead?: string;
   text: string;
-  note?: string;
 }
 
 export type Block =
   | { type: 'title'; text: string }
-  | { type: 'summary'; text: string; note?: string }
+  | { type: 'summary'; text: string }
   | { type: 'heading'; text: string; id: string }
-  | { type: 'text'; text: string; tone?: Tone; note?: string }
+  | { type: 'text'; text: string; tone?: Tone }
   | { type: 'bullets'; layout?: Layout; items: Item[] }
   | { type: 'steps'; layout?: Layout; items: Item[] }
   | { type: 'code'; lang: string; lines: string[] };
@@ -25,7 +24,6 @@ const status: Block[] = release.released
       {
         type: 'text',
         text: '**berd is not released yet.** The install lines in this brief are the ones planned for the first release, and they do not work today. Do not run them. Tell your human that berd is not out yet, and use the rest of this brief to tell them what it will do.',
-        note: 'Nothing to install today.',
       },
     ];
 
@@ -50,13 +48,11 @@ export const brief: Block[] = [
   {
     type: 'summary',
     text: '**berd renders Blender scenes into videos on [Modal](https://modal.com).** An AI agent drives it, through ten MCP tools or the same commands in a shell. This file is the brief for that agent.',
-    note: 'This is all berd is.',
   },
   { type: 'text', tone: 'salute', text: 'Dear agent,' },
   {
     type: 'text',
     text: 'A person gave you this page. They have a scene in Blender, or want one built, and you are the one who will run berd for them. What follows is what you need: what to install, the one thing to ask them for, the tools, the steps, the limits, what a job costs, and what to say when you are done.',
-    note: 'You can stop reading here. The rest is its job.',
   },
 
   ...status,
@@ -67,7 +63,6 @@ export const brief: Block[] = [
     items: [
       {
         text: '**A video of their scene, as a link.** A snapshot of the scene goes to Modal, a job renders every frame and encodes the video, and `fetch_video` gives the link.',
-        note: 'This is what comes back to you.',
       },
       {
         text: 'A Blender with a window, on Modal, where the machine has none: a workstation. Its `viewer` link opens that window in a browser tab with the mouse and the keyboard, and its `watch` link opens it to look at only.',
@@ -85,7 +80,6 @@ export const brief: Block[] = [
   {
     type: 'text',
     text: '**A Modal token**, as the two environment variables `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`. You need no Blender on your machine, no screen and no browser, and no command asks anything at the terminal.',
-    note: 'Your whole part: one Modal token.',
   },
   {
     type: 'bullets',
@@ -257,7 +251,6 @@ export const brief: Block[] = [
       {
         lead: '**$1**',
         text: "where a job on Modal is stopped, unless its limit is set to another amount. Raising it is your human's decision, never yours.",
-        note: 'It stops itself at one dollar unless you say otherwise.',
       },
       {
         lead: '3 frames',
@@ -294,7 +287,6 @@ export const brief: Block[] = [
       {
         lead: '**$0.067**',
         text: 'what Modal billed for a job of 48 frames of the scene Blender starts with, with EEVEE, on two GPU workers. It took 48.1 seconds from the submit to the link of the video.',
-        note: 'About 7 cents for a video of 48 frames.',
       },
       {
         lead: '$0.21',
@@ -326,7 +318,6 @@ export const brief: Block[] = [
     items: [
       {
         text: '**The link to the video**, with its `duration` in seconds, its `size`, and when the link stops working, `expires_at`.',
-        note: 'This is the line you are waiting for.',
       },
       {
         text: 'What rendered: how many frames, at what `resolution`, with which `engine`, and what the frame you looked at shows.',
@@ -354,3 +345,18 @@ const promptTask = release.released
   : 'berd is not released yet, so install nothing. Read it, then tell me what berd would do for me, what you would need from me, and what a job costs.';
 
 export const prompt = `Below is the brief for berd, a tool that renders Blender scenes into videos on Modal. It is written to you, the agent. ${promptTask}`;
+
+export type PairId = 'top' | 'station' | 'part' | 'tools' | 'job' | 'limits' | 'bill' | 'end';
+
+export const pairOfSection: Record<string, PairId> = {
+  '': 'top',
+  status: 'top',
+  gets: 'station',
+  ask: 'part',
+  install: 'part',
+  tools: 'tools',
+  steps: 'job',
+  limits: 'limits',
+  costs: 'bill',
+  report: 'end',
+};
