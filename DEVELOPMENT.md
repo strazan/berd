@@ -916,6 +916,27 @@ Modal does not always have a machine with a GPU at once. For a sandbox with a GP
 - **`bcloud up`** answered in 7.3 s with nothing on stderr. With a Ctrl-C at 4 s it wrote its one line and exited 1, and nothing was listed.
 - **Not shown on Modal:** the tool's answer that the workstation may still start, since Modal held no request that long: `create` took 0.13 and 0.19 s in the two starts whose rows say so. It rests on the new test, where the request is held back on this side, and on the tests with the stand-in. Nor a request that fails after Modal made the workstation, with a lookup that gets no answer.
 
+**On Modal, on 29 Nov 2026 from 00:45 to 01:01 UTC,** with `bcloud` from the head of the change that has a start that was told to end say that it was stopped: the eight tests marked `modal` that start a workstation, eight starts of the tool with a stop, and one start of `bcloud up`. No GPU.
+
+- **Every start that was stopped said that it was stopped,** nine of nine: "The start of workstation … was stopped. Nothing runs and nothing costs." It was true each time: the first look after each sentence listed no sandbox. None named Blender's window or the viewer.
+- **The eight starts of the tool,** four with every call timed and four over stdio. `stop_workstation` answered `stopped` each time, truly:
+
+  | Stop sent | `stop_workstation` took, timed | Over stdio |
+  | --- | --- | --- |
+  | 0.5 s in | 0.23 s | 0.13 s |
+  | 1.0 s in | 31.18 s | 34.15 s |
+  | 1.0 s in | 35.93 s | 0.72 s |
+  | 4.0 s in | 3.11 s | 1.16 s |
+
+  - **The three timed starts at 1.0 and 4.0 s were in the case that used to name Blender's window:** each was waiting for the window, the wait failed with "Sandbox has already terminated", and Modal then said that the sandbox had not ended.
+  - **The two at 0.5 s came before Modal had the workstation.** Such a start said this sentence before.
+- **The eight tests passed** in 184 s. The new one took 31.3 s, 30.74 s of them its stop: Modal's half minute.
+- **Over the whole run,** five of six stops that reached a workstation in about its first second took 30.7 to 35.9 s. Two of them were billed 31 and 30 s of the 2 cores.
+- **`bcloud up`** answered in 11.0 s with nothing on stderr.
+- **Nothing was left after any of the 12 starts that were ended,** at once and in 105 looks over the 7 minutes after.
+- **Known, found in that run with the tests' stand-in and not on Modal:** a start that was told to end still names Blender's window in one case. Modal says that the sandbox has not ended, `answer_of` stops it under its own limit of 60 seconds, and Modal does not answer that stop in time. That is a `NoAnswerError`, and `started_now` gives the sentence of a stopped start only to a `NothingLeftError`. The start fails with "Modal did not answer within 60 seconds when the workstation was to be stopped, because Blender did not open its window.", followed by what is left, which is true. The longest stop on Modal took 35.9 s.
+- **Not shown on Modal:** a stop that Modal does not answer; the tool's answer that the workstation may still start; and `bcloud down` from another shell while `bcloud up` waits for Blender's window, which this change does not touch.
+
 ## Storage
 
 Snapshots, frames and videos are objects in a storage, each under a key such as `jobs/<job id>/frames/frame_0001.png`. `Storage` in `blendercloud.core.storage` is the interface; snapshots, workers and backends reach their files through it only.
