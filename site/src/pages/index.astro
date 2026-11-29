@@ -1,42 +1,109 @@
 ---
-import Agents from '../components/Agents.astro';
-import Flow from '../components/Flow.astro';
-import Footer from '../components/Footer.astro';
-import Header from '../components/Header.astro';
-import Hero from '../components/Hero.astro';
-import Install from '../components/Install.astro';
-import Limits from '../components/Limits.astro';
-import Measured from '../components/Measured.astro';
-import Timeline from '../components/Timeline.astro';
-import Workstation from '../components/Workstation.astro';
-import Base from '../layouts/Base.astro';
+import { brief } from '../brief';
+import Handover from '../components/Handover.astro';
+import { release, site } from '../config';
+import Page from '../layouts/Page.astro';
+import { stats, toLines } from '../lib/lines';
+import { renderSheet } from '../lib/render';
 
-const keys = [
-  { id: 'top', name: 'Top' },
-  { id: 'measured', name: 'Measured' },
-  { id: 'render', name: 'Render' },
-  { id: 'live', name: 'Live view' },
-  { id: 'agents', name: 'Agents' },
-  { id: 'limits', name: 'Limits' },
-  { id: 'install', name: 'Install' },
-];
+const lines = toLines(brief);
+const count = stats(lines);
+const sheet = renderSheet(lines);
+const twin = `${import.meta.env.BASE_URL}${site.twin}`;
+const size = `${String(count.lines)} lines · ${count.words.toLocaleString('en')} words · ${count.kilobytes} kB`;
 ---
 
-<Base>
-  <Header />
-  <main id="main">
-    <Hero />
-    <Measured />
-    <Flow />
-    <Workstation />
-    <Agents />
-    <Limits />
-    <Install />
+<Page>
+  <main>
+    <header class="hand">
+      <div class="hand__bar">
+        <span class="wordmark">berd</span>
+        {!release.released && <span class="status">Not released yet</span>}
+      </div>
+      <div class="hand__main">
+        <p class="kicker">
+          To the human <span aria-hidden="true">/</span> your part is one step
+        </p>
+        <h1 class="hand__title">
+          Give this page <em>to your agent.</em>
+        </h1>
+        <div class="hand__grid">
+          <p class="hand__lede">
+            berd renders Blender scenes into videos on Modal. An agent installs it and drives it;
+            you hand over one Modal token. So the rest of this page is written to the agent, not to
+            you.
+          </p>
+          <Handover size={size} />
+        </div>
+      </div>
+      <div class="hand__foot">
+        <p class="hand__hint">
+          Reading over its shoulder? The lines marked
+          <span class="swatch">
+            <mark>like this</mark>
+          </span>{' '}
+          are the ones for you.
+        </p>
+        <p class="hand__next">
+          From here on, the page talks to the agent <span aria-hidden="true">↓</span>
+        </p>
+      </div>
+    </header>
+
+    <input
+      class="reader"
+      type="radio"
+      name="reader"
+      id="as-human"
+      aria-label="Read the brief as a human: typeset"
+      checked
+    />
+    <input
+      class="reader"
+      type="radio"
+      name="reader"
+      id="as-agent"
+      aria-label="Read the brief as an agent: the plain file"
+    />
+    <article class="sheet" aria-label="The brief, written to an AI agent">
+      <div class="tab">
+        <a class="tab__file" href={twin}>
+          {site.twin}
+        </a>
+        <span class="tab__size">{size}</span>
+        <div class="tab__switch">
+          <span class="tab__as">Read as</span>
+          <label for="as-human">a human</label>
+          <label for="as-agent">an agent</label>
+        </div>
+      </div>
+      <div class="sheet__body" set:html={sheet} />
+    </article>
+
+    <footer class="back">
+      <p class="kicker">
+        To the human, again <span aria-hidden="true">/</span> still one step
+      </p>
+      <p class="back__title">
+        Now <em>hand it over.</em>
+      </p>
+      <div class="hand__grid">
+        <p class="hand__lede">
+          {release.released
+            ? `Those ${String(count.lines)} lines are everything berd asks an agent to know. Copy them, or send the address.`
+            : `Those ${String(count.lines)} lines are everything berd asks an agent to know. berd is not released yet, and the brief says so to the agent: the install lines in it are planned and do not work today.`}
+        </p>
+        <Handover size={size} />
+      </div>
+      <div class="back__foot">
+        <span class="wordmark">berd</span>
+        {!release.released && <span class="status">Not released yet</span>}
+      </div>
+    </footer>
   </main>
-  <Footer />
-  <Timeline keys={keys} />
-</Base>
+</Page>
 
 <script>
-  import '../scripts/reveal';
+  import '../scripts/handover';
+  import '../scripts/reader';
 </script>
