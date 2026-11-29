@@ -1791,18 +1791,109 @@ def test_up_stops_a_workstation_whose_window_does_not_open_in_time(
     )
 
 
+@pytest.mark.parametrize(
+    "not_ready",
+    [
+        ConflictError("Sandbox has already terminated"),
+        modal.exception.TimeoutError("Timeout expired"),
+    ],
+)
 def test_up_tells_when_the_workstation_ended_before_its_viewer_was_ready(
-    workspace: WorkspaceStandIn,
+    workspace: WorkspaceStandIn, not_ready: Exception
 ) -> None:
-    workspace.new_sandbox = lambda: SandboxStandIn(
-        not_ready=ConflictError("Sandbox has already terminated"), exit_status=1
-    )
+    workspace.new_sandbox = lambda: SandboxStandIn(not_ready=not_ready, exit_status=1)
 
     with pytest.raises(WorkstationError) as failure:
         up("bert")
 
     assert workspace.running[APP_NAME, "bert"].terminated == []
     assert str(failure.value) == (
+        "Workstation bert ended before its viewer was ready. "
+        "Its output is at https://modal.com/id/sb-1."
+    )
+
+
+def test_up_whose_wait_was_cut_short_says_that_the_workstation_ended_once_modal_says_so(
+    workspace: WorkspaceStandIn,
+) -> None:
+    workspace.new_sandbox = lambda: SandboxStandIn(
+        not_ready=ConflictError("Sandbox has already terminated")
+    )
+
+    with pytest.raises(workstation.NothingLeftError) as failure:
+        up("bert", ready_seconds=45)
+
+    assert workspace.running[APP_NAME, "bert"].terminated == [True]
+    assert str(failure.value) == (
+        "Workstation bert ended before its viewer was ready. "
+        "Its output is at https://modal.com/id/sb-1."
+    )
+
+
+def test_up_for_a_workstation_that_ran_and_is_stopped_under_its_wait_says_that_it_ended(
+    workspace: WorkspaceStandIn,
+) -> None:
+    up("bert")
+    sandbox = workspace.running[APP_NAME, "bert"]
+    sandbox.not_ready = ConflictError("Sandbox has already terminated")
+
+    with pytest.raises(workstation.NothingLeftError) as failure:
+        up("bert")
+
+    assert str(failure.value) == (
+        "Workstation bert ended before its viewer was ready. "
+        "Its output is at https://modal.com/id/sb-1."
+    )
+    assert len(workspace.created) == 1
+
+
+def test_up_whose_wait_was_cut_short_does_not_say_that_it_ended_when_modal_does_not_say_so(
+    workspace: WorkspaceStandIn,
+) -> None:
+    workspace.new_sandbox = lambda: SandboxStandIn(
+        not_ready=ConflictError("Sandbox has already terminated")
+    )
+    workspace.silence.never_answered = {TERMINATE}
+
+    with pytest.raises(workstation.MayStillRunError) as failure:
+        up("bert")
+
+    assert str(failure.value) == (
+        "Modal did not answer within 0.3 seconds when the end of the workstation "
+        f"was waited for. {MAY_STILL_RUN}"
+    )
+
+
+def test_up_whose_workstation_is_stopped_by_a_down_from_elsewhere_says_that_it_ended(
+    workspace: WorkspaceStandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = SandboxStandIn()
+    workspace.new_sandbox = lambda: sandbox
+    waits_for_the_window = threading.Event()
+    stopped = threading.Event()
+    stop_of_the_sandbox = sandbox.terminate
+
+    def window_that_never_opens(*, timeout: int) -> None:
+        waits_for_the_window.set()
+        stopped.wait(HANG_SECONDS)
+        raise ConflictError("Sandbox has already terminated")
+
+    def stop_from_elsewhere(*, wait: bool = False) -> int | None:
+        stopped.set()
+        return stop_of_the_sandbox(wait=wait)
+
+    monkeypatch.setattr(sandbox, "wait_until_ready", window_that_never_opens)
+    monkeypatch.setattr(sandbox, "terminate", stop_from_elsewhere)
+    monkeypatch.setattr(sandbox, "poll", lambda: None)
+    start = workstation.in_the_background(lambda: up("bert"))
+    assert waits_for_the_window.wait(HANG_SECONDS)
+
+    answer = down("bert")
+
+    assert answer == {"workstation": "bert", "state": "stopped"}
+    failure = start.exception(HANG_SECONDS)
+    assert isinstance(failure, workstation.NothingLeftError)
+    assert str(failure) == (
         "Workstation bert ended before its viewer was ready. "
         "Its output is at https://modal.com/id/sb-1."
     )
@@ -3669,6 +3760,29 @@ def test_start_on_modal_that_is_stopped_while_blender_starts_says_that_it_was_st
     assert isinstance(failure, workstation.StartEndedError)
     assert str(failure) == (
         "The start of workstation bert was stopped. Nothing runs and nothing costs."
+    )
+    assert workstation.running(test_app, "bert") is None
+
+
+@pytest.mark.modal
+def test_start_on_modal_whose_workstation_is_stopped_elsewhere_says_that_it_ended(
+    test_app: str,
+) -> None:
+    start = workstation.in_the_background(
+        lambda: up("bert", test_app, **SMALL, idle=timedelta(minutes=2))
+    )
+    while workstation.running(test_app, "bert") is None and not start.done():
+        time.sleep(0.2)
+
+    stopped = down("bert", test_app)
+
+    assert stopped == {"workstation": "bert", "state": "stopped"}
+    failure = start.exception(180)
+    assert isinstance(failure, workstation.NothingLeftError)
+    assert re.fullmatch(
+        r"Workstation bert ended before its viewer was ready\. "
+        r"Its output is at https://modal\.com/\S+\.",
+        str(failure),
     )
     assert workstation.running(test_app, "bert") is None
 
