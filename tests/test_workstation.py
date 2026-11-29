@@ -2750,6 +2750,46 @@ def test_up_that_is_told_to_end_does_not_say_that_nothing_runs_when_modal_does_n
     )
 
 
+@pytest.mark.parametrize(
+    ("the_second_stop_is_answered", "left"),
+    [(False, MAY_STILL_RUN), (True, WAS_STOPPED)],
+    ids=["nor the stop after it", "the stop after it is answered"],
+)
+def test_up_that_is_told_to_end_names_no_window_when_modal_does_not_answer_its_stop(
+    workspace: WorkspaceStandIn,
+    monkeypatch: pytest.MonkeyPatch,
+    the_second_stop_is_answered: bool,
+    left: str,
+) -> None:
+    sandbox = SandboxStandIn()
+    workspace.new_sandbox = lambda: sandbox
+    ended = threading.Event()
+    stop_of_the_sandbox = sandbox.terminate
+    stops: list[bool] = []
+
+    def stopped_from_outside(*, timeout: int) -> None:
+        ended.set()
+        raise ConflictError("Sandbox has already terminated")
+
+    def stop_that_is_not_answered_at_first(*, wait: bool = False) -> int | None:
+        stops.append(wait)
+        if len(stops) == 1 or not the_second_stop_is_answered:
+            workspace.silence.over.wait(HANG_SECONDS)
+        return stop_of_the_sandbox(wait=wait)
+
+    monkeypatch.setattr(sandbox, "wait_until_ready", stopped_from_outside)
+    monkeypatch.setattr(sandbox, "terminate", stop_that_is_not_answered_at_first)
+
+    with pytest.raises(WorkstationError) as failure:
+        up("bert", ended=ended)
+
+    assert str(failure.value) == (
+        "Modal did not answer within 0.3 seconds when the end of the workstation "
+        f"was waited for. {left}"
+    )
+    assert "window" not in str(failure.value)
+
+
 def test_up_that_is_told_to_end_as_its_wait_for_a_machine_is_cancelled_says_that_it_was_stopped(
     workspace: WorkspaceStandIn,
 ) -> None:
