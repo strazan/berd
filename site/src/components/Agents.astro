@@ -1,0 +1,266 @@
+---
+import { Image } from 'astro:assets';
+import shelf from '../assets/media/charging-shelf.jpg';
+import SectionHead from './SectionHead.astro';
+
+const tools = [
+  { name: 'look', does: 'See the scene: its viewport, or a quick render.' },
+  { name: 'run_python', does: 'Run Python in Blender, with bpy at hand.' },
+  { name: 'save_snapshot', does: 'Save a packed copy of the open scene.' },
+  { name: 'submit_render', does: 'Start a render job. Answers at once.' },
+  { name: 'job_status', does: 'How far a job is. Waits 30 seconds at most.' },
+  { name: 'fetch_preview_frame', does: 'One rendered frame, as an image the model sees.' },
+  { name: 'fetch_video', does: 'The link to the video of a job that is done.' },
+  { name: 'cancel_job', does: 'Stop a job.' },
+  { name: 'start_workstation', does: 'Start a Blender on Modal.' },
+  { name: 'stop_workstation', does: 'Stop it.' },
+];
+
+const facts = [
+  {
+    title: 'A Modal token is enough',
+    text: 'An agent on a bare cloud machine needs no Blender, no screen and no browser, and no command asks anything at the terminal.',
+  },
+  {
+    title: 'No tool waits for a render',
+    text: 'A submit answers with the job id, and the job goes on in the background, also after the client has closed the server.',
+  },
+  {
+    title: 'Small in the context',
+    text: 'The definitions of all ten tools together are 5,070 characters. A test fails when they grow past 5,100.',
+  },
+  {
+    title: 'Marked for approval',
+    text: 'Tools that only read are marked read-only. <code>run_python</code> is marked destructive, so a client that asks before such a tool runs keeps asking.',
+  },
+];
+
+const code = [
+  'import bpy',
+  '',
+  'bpy.data.objects["Cube"].location.z = 2.5',
+  'result = {"z": bpy.data.objects["Cube"].location.z}',
+];
+---
+
+<section class="section agents wrap" id="agents">
+  <SectionHead index="04" name="Agents" title="Ten tools for the agent beside you.">
+    <p class="lede">
+      <code>berd mcp</code> serves the same operations to an AI client as tools, so a client without
+      a shell can render too. <code>berd setup</code> registers it with Cursor, Claude Desktop and
+      Claude Code, and installs the skills that teach an agent which tool to call when.
+    </p>
+  </SectionHead>
+
+  <div class="agents__grid">
+    <ol class="agents__tools" data-reveal>
+      {tools.map((tool, index) => (
+        <li>
+          <span class="agents__index">{String(index + 1).padStart(2, '0')}</span>
+          <code>{tool.name}</code>
+          <span class="agents__does">{tool.does}</span>
+        </li>
+      ))}
+    </ol>
+
+    <ul class="agents__facts">
+      {facts.map((fact, index) => (
+        <li data-reveal style={`--i:${index}`}>
+          <h3>{fact.title}</h3>
+          <p set:html={fact.text} />
+        </li>
+      ))}
+    </ul>
+  </div>
+
+  <div class="agents__python">
+    <div class="agents__code on-ink" data-reveal>
+      <p class="agents__code-bar">run_python</p>
+      <div class="agents__code-body">
+        {code.map((line) => (
+          <p>{line === '' ? ' ' : line}</p>
+        ))}
+        <p class="agents__return">{'→ {"result": {"z": 2.5}}'}</p>
+      </div>
+      <p class="agents__code-note">
+        What the code puts in <code>result</code> comes back to the agent. It can do whatever
+        Blender's Python can.
+      </p>
+    </div>
+    <figure class="agents__shelf" data-reveal style="--i:1">
+      <Image
+        src={shelf}
+        alt="A plywood charging shelf with batteries and chargers, rendered in Blender"
+        widths={[480, 800, 1200, 1600]}
+        sizes="(min-width: 64rem) 46vw, 94vw"
+        quality={72}
+      />
+      <figcaption class="fine">
+        A scene can be written as Python. This charging shelf was built in Blender by a script, from
+        one reference picture, and rendered with Cycles.
+      </figcaption>
+    </figure>
+  </div>
+</section>
+
+<style>
+  .agents__grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: clamp(2rem, 5vw, 5rem);
+    align-items: start;
+  }
+
+  .agents__tools {
+    border-top: 2px solid var(--ink);
+  }
+
+  .agents__tools li {
+    display: grid;
+    grid-template-columns: 2.25rem minmax(0, 1fr);
+    gap: 0.125rem 0.5rem;
+    align-items: baseline;
+    padding-block: 0.8rem;
+    border-bottom: 1px solid var(--line);
+    transition:
+      background-color 0.2s var(--ease),
+      padding 0.2s var(--ease);
+  }
+
+  .agents__tools li:hover {
+    background: var(--ink);
+    color: var(--paper);
+    padding-inline: 0.75rem;
+  }
+
+  .agents__index {
+    font-family: var(--mono);
+    font-variation-settings: normal;
+    font-size: 0.6875rem;
+    color: var(--muted);
+  }
+
+  .agents__tools code {
+    padding: 0;
+    background: none;
+    font-size: clamp(1rem, 1.5vw, 1.25rem);
+    font-weight: 600;
+  }
+
+  .agents__does {
+    grid-column: 2;
+    color: var(--muted);
+  }
+
+  .agents__tools li:hover .agents__index,
+  .agents__tools li:hover .agents__does {
+    color: var(--muted-on-ink);
+  }
+
+  .agents__facts {
+    display: grid;
+    gap: 1.75rem;
+  }
+
+  .agents__facts li {
+    padding-top: 1rem;
+    border-top: 1px solid var(--line);
+  }
+
+  .agents__facts h3 {
+    font-size: clamp(1.5rem, 2.2vw, 2rem);
+    font-weight: 800;
+    font-stretch: 75%;
+    font-variation-settings: 'opsz' 48;
+    letter-spacing: -0.02em;
+    line-height: 1;
+  }
+
+  .agents__facts p {
+    margin-top: 0.5rem;
+    color: var(--muted);
+    max-width: 30em;
+    text-wrap: pretty;
+  }
+
+  .agents__python {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: clamp(1.5rem, 3vw, 3rem);
+    align-items: end;
+    margin-top: clamp(3rem, 7vw, 6.5rem);
+  }
+
+  .agents__code {
+    border-radius: calc(var(--radius) * 2);
+    background: var(--ink);
+    color: var(--paper);
+    overflow: hidden;
+  }
+
+  .agents__code-bar {
+    padding: 0.75rem 1.125rem;
+    border-bottom: 1px solid var(--ink-line);
+    font-family: var(--mono);
+    font-variation-settings: normal;
+    font-size: 0.6875rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted-on-ink);
+  }
+
+  .agents__code-body {
+    padding: clamp(1rem, 2vw, 1.5rem) 1.125rem;
+    font-family: var(--mono);
+    font-variation-settings: normal;
+    font-size: clamp(0.71875rem, 1.05vw, 0.875rem);
+    line-height: 1.7;
+    overflow-x: auto;
+  }
+
+  .agents__code-body p {
+    white-space: pre;
+  }
+
+  .agents__return {
+    margin-top: 0.75rem;
+    color: var(--hot);
+  }
+
+  .agents__code-note {
+    padding: 0.875rem 1.125rem 1.125rem;
+    border-top: 1px solid var(--ink-line);
+    color: var(--muted-on-ink);
+    font-size: 0.9375rem;
+    text-wrap: pretty;
+  }
+
+  .agents__shelf {
+    display: grid;
+    gap: 0.75rem;
+  }
+
+  .agents__shelf :global(img) {
+    width: 100%;
+    filter: brightness(1.04);
+    mix-blend-mode: multiply;
+  }
+
+  @media (min-width: 64rem) {
+    .agents__grid {
+      grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+    }
+
+    .agents__tools li {
+      grid-template-columns: 2.25rem minmax(11rem, 16rem) minmax(0, 1fr);
+    }
+
+    .agents__does {
+      grid-column: auto;
+    }
+
+    .agents__python {
+      grid-template-columns: minmax(0, 6fr) minmax(0, 6fr);
+    }
+  }
+</style>
