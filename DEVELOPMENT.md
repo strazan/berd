@@ -938,8 +938,32 @@ Modal does not always have a machine with a GPU at once. For a sandbox with a GP
 - **Over the whole run,** five of six stops that reached a workstation in about its first second took 30.7 to 35.9 s. Two of them were billed 31 and 30 s of the 2 cores.
 - **`bcloud up`** answered in 11.0 s with nothing on stderr.
 - **Nothing was left after any of the 12 starts that were ended,** at once and in 105 looks over the 7 minutes after.
-- **Known, found in that run with the tests' stand-in and not on Modal:** a start that was told to end still names Blender's window in one case. Modal says that the sandbox has not ended, `answer_of` stops it under its own limit of 60 seconds, and Modal does not answer that stop in time. That is a `NoAnswerError`, and `started_now` gives the sentence of a stopped start only to a `NothingLeftError`. The start fails with "Modal did not answer within 60 seconds when the workstation was to be stopped, because Blender did not open its window.", followed by what is left, which is true. The longest stop on Modal took 35.9 s. Changed since: the words about Blender's window are for a wait that ran out, so this start says that Modal did not answer when the end of the workstation was waited for.
+- **Known, found in that run with the tests' stand-in and not on Modal:** a start that was told to end still names Blender's window in one case. Modal says that the sandbox has not ended, `answer_of` stops it under its own limit of 60 seconds, and Modal does not answer that stop in time. That is a `NoAnswerError`, and `started_now` gives the sentence of a stopped start only to a `NothingLeftError`. The start fails with "Modal did not answer within 60 seconds when the workstation was to be stopped, because Blender did not open its window.", followed by what is left, which is true. The longest stop on Modal had taken 35.9 s by then. Changed since: the words about Blender's window are for a wait that ran out, so this start says that Modal did not answer when the end of the workstation was waited for.
 - **Not shown on Modal:** a stop that Modal does not answer; the tool's answer that the workstation may still start; and `bcloud down` from another shell while `bcloud up` waits for Blender's window, which this change does not touch.
+
+**On Modal, on 29 Nov 2026 from 01:28 to 01:48 UTC,** with `bcloud` from the head of the change that keeps the sentence about Blender's window for a wait that ran out: the nine tests marked `modal` that start a workstation, four starts of `bcloud up` with a `bcloud down` from another shell, four starts of the tool with a stop, and one start of `bcloud up`. No GPU.
+
+- **`bcloud down` from another shell, 1 s and 4 s into `bcloud up`, each twice.** The two ran as two processes, each in a session of its own. `bcloud down` printed `stopped` four times of four, and `bcloud up` wrote one line and exited 1: `bcloud up: Workstation d1a-132f ended before its viewer was ready. Its output is at https://modal.com/id/sb-….` None named Blender's window.
+
+  | `bcloud down` sent | It printed `stopped` after | The line of `bcloud up` came, after the `bcloud down` was sent |
+  | --- | --- | --- |
+  | 1 s in | 31.90 s | 31.78 s |
+  | 1 s in | 36.07 s | 35.94 s |
+  | 4 s in | 1.62 s | 1.50 s |
+  | 4 s in | 3.20 s | 3.08 s |
+
+  - **"Ended" was true each time.** Asked 0.4 s after the line, Modal said that the sandbox the line names had ended, with status 137, and no look after the line listed it.
+  - **The line and the `stopped` came together:** the line was 0.11 to 0.13 s ahead of the end of the `bcloud down` process.
+  - **Both stops at 1 s took Modal's half minute,** and were billed 30 and 31 s of the 2 cores.
+  - **No `bcloud down` said `not running`:** Modal had the workstation under its name by 1.2 s into each `bcloud up`.
+- **The tool, `stop_workstation` 1.0 s and 4.0 s into `start_workstation`,** timed and over stdio, four pairs: `stopped` each time, after 0.71, 4.19, 31.06 and 5.43 s, and the stopped start said that it was stopped, four of four. In the timed rows the start waited under "the end of the workstation was waited for", where the run before read "the workstation was to be stopped, because Blender did not open its window".
+- **The new test passed** in 31.1 s, 30.57 s of them its stop.
+- **`bcloud up`** answered in 11.5 s with nothing on stderr.
+- **Nothing was left after any of the 15 starts that ended before an answer,** at once and in 150 looks over the 7 minutes after.
+- **Two of the nine tests failed at the first run and passed at a second try.** Neither is in what the change touches, and what each said was true. Modal started both workstations late, in the run's first three minutes; why is not known. A start usually has its screen up 2 to 3 s after it is asked for.
+  - **`test_start_on_modal_that_is_ended_before_modal_has_its_workstation_may_still_run`** failed in the `down` at its end, after 60.02 s: "Modal did not answer within 60 seconds when workstation bert was to be stopped. It may still run and cost: run `bcloud down --name bert` again." The workstation's screen wrote its first line about 26 s after the `down` began: it started after it was told to stop, and Modal had not said that it ended 60 s after the request. It is the first stop of these runs that Modal did not confirm within 60 s. The same stop took 30.52 s at the second try.
+  - **`test_workstation_on_modal_that_nobody_can_name_any_more_ends_on_its_own`** failed in its `up`: "Workstation ws-11e61940 ended before its viewer was ready." The screen wrote its first line 19 s after the test began, Blender wrote nothing in the 20 s after that, and Modal ended the sandbox with status 0. That fits the test's own limit of 20 seconds without use running out before Blender had its window. A start slower than 20 s cannot pass this test, on this change or before it.
+- **Not shown on Modal:** a window that does not open within 120 seconds; a wait for the end that Modal does not answer, inside a start; and a `bcloud down` that comes before Modal has the workstation and says `not running`.
 
 ## Storage
 
