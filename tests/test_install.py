@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from blendercloud import blender_executable
-from blendercloud.backends.modal_app import source_fingerprint
-from blendercloud.core.azure_storage import AzureBlobStorage
-from blendercloud.core.blender_lock import pinned_blenders, pinned_version
+from berd import blender_executable
+from berd.backends.modal_app import source_fingerprint
+from berd.core.azure_storage import AzureBlobStorage
+from berd.core.blender_lock import pinned_blenders, pinned_version
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 INSTALL_SECONDS = 300
@@ -19,7 +19,7 @@ PROGRAM_SECONDS = 60
 CONTAINER_URL = "https://studio.blob.core.windows.net/alice"
 INSTALL_THE_EXTRA = (
     "Azure Blob storage needs the Azure packages, and the module 'azure' is not "
-    "installed. Install blendercloud with its azure extra, as blendercloud[azure]. "
+    "installed. Install berd with its azure extra, as berd[azure]. "
     "From a checkout: uv tool install '.[azure]'\n"
 )
 LIST_WHAT_IS_INSTALLED = """
@@ -32,10 +32,10 @@ IMPORT_EVERY_MODULE = """
 import importlib
 import pkgutil
 
-import blendercloud
+import berd
 
-RUN_INSIDE_BLENDER = "blendercloud.blender_scripts."
-for module in pkgutil.walk_packages(blendercloud.__path__, "blendercloud."):
+RUN_INSIDE_BLENDER = "berd.blender_scripts."
+for module in pkgutil.walk_packages(berd.__path__, "berd."):
     if not module.name.startswith(RUN_INSIDE_BLENDER):
         importlib.import_module(module.name)
         print(module.name)
@@ -44,7 +44,7 @@ READ_THE_BLENDER_LOCK = """
 import json
 from dataclasses import asdict
 
-from blendercloud.core.blender_lock import pinned_blenders, pinned_version
+from berd.core.blender_lock import pinned_blenders, pinned_version
 
 pinned = [asdict(blender) for blender in pinned_blenders("linux-x86_64")]
 print(json.dumps({"version": pinned_version(), "linux-x86_64": pinned}))
@@ -57,7 +57,7 @@ print(modal.__version__)
 MAKE_AN_AZURE_BLOB_STORAGE = """
 import sys
 
-from blendercloud.core.azure_storage import AzureBlobStorage, AzurePackagesMissingError
+from berd.core.azure_storage import AzureBlobStorage, AzurePackagesMissingError
 
 try:
     AzureBlobStorage(sys.argv[1])
@@ -68,7 +68,7 @@ UNPICKLE_AN_AZURE_BLOB_STORAGE = """
 import pickle
 import sys
 
-from blendercloud.core.azure_storage import AzurePackagesMissingError
+from berd.core.azure_storage import AzurePackagesMissingError
 
 try:
     pickle.loads(bytes.fromhex(sys.argv[1]))
@@ -88,7 +88,7 @@ def plain_install(uv: str, tmp_path_factory: pytest.TempPathFactory) -> Path:
             "--no-dev",
             "--no-editable",
             "--refresh-package",
-            "blendercloud",
+            "berd",
         ],
         cwd=REPOSITORY,
         env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(environment)},
@@ -137,7 +137,7 @@ def test_plain_install_has_the_modal_client_and_no_azure_package(
         answer_of(plain_install, LIST_WHAT_IS_INSTALLED, cwd=tmp_path)
     )
 
-    assert {"blendercloud", "modal"} <= set(installed)
+    assert {"berd", "modal"} <= set(installed)
     assert [name for name in installed if name.startswith("azure")] == []
 
 
@@ -147,13 +147,13 @@ def test_every_module_of_a_plain_install_imports(
     imported = answer_of(plain_install, IMPORT_EVERY_MODULE, cwd=tmp_path).split()
 
     assert {
-        "blendercloud.cli",
-        "blendercloud.core.azure_storage",
-        "blendercloud.worker.cli",
+        "berd.cli",
+        "berd.core.azure_storage",
+        "berd.worker.cli",
     } <= set(imported)
 
 
-@pytest.mark.parametrize("command", ["bcloud", "bcloud-worker"])
+@pytest.mark.parametrize("command", ["berd", "berd-worker"])
 def test_command_of_a_plain_install_starts(
     plain_install: Path, tmp_path: Path, command: str
 ) -> None:
@@ -173,7 +173,7 @@ def test_plain_install_tells_the_version_and_source_of_the_checkout_it_was_built
     plain_install: Path, tmp_path: Path
 ) -> None:
     completed = subprocess.run(
-        [plain_install / "bcloud", "--version"],
+        [plain_install / "berd", "--version"],
         cwd=tmp_path,
         capture_output=True,
         text=True,
@@ -182,7 +182,7 @@ def test_plain_install_tells_the_version_and_source_of_the_checkout_it_was_built
 
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout == (
-        f"bcloud {version('blendercloud')} (source {source_fingerprint()})\n"
+        f"berd {version('berd')} (source {source_fingerprint()})\n"
     )
 
 
@@ -207,11 +207,11 @@ def test_plain_install_finds_its_pins_and_the_blender_they_installed(
     installed = blender_executable.installed_blender()
     if installed is None:
         pytest.fail(
-            "The pinned Blender is not installed. Run `uv run bcloud blender install`."
+            "The pinned Blender is not installed. Run `uv run berd blender install`."
         )
 
     completed = subprocess.run(
-        [plain_install / "bcloud", "blender", "install"],
+        [plain_install / "berd", "blender", "install"],
         cwd=tmp_path,
         env={
             name: value
@@ -245,7 +245,7 @@ def test_modal_client_of_a_plain_install_imports_without_a_token(
 def test_package_requires_one_exact_version_of_the_modal_client() -> None:
     required = [
         requirement
-        for requirement in requires("blendercloud")
+        for requirement in requires("berd")
         if requirement.startswith("modal")
     ]
 

@@ -15,7 +15,7 @@ from unittest.mock import MagicMock
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-PREVIEW_SOURCE = REPO_ROOT / "src" / "blendercloud" / "blender_scripts" / "preview.py"
+PREVIEW_SOURCE = REPO_ROOT / "src" / "berd" / "blender_scripts" / "preview.py"
 WARM_UP_SCRIPT = PREVIEW_SOURCE.with_name("warm_gpu.py")
 BLENDER_SCRIPTS = Path(__file__).resolve().parent / "blender_scripts"
 RECORDING_WARM_UP = BLENDER_SCRIPTS / "recording_warm_up.py"
@@ -24,7 +24,7 @@ LISTED_GPU_BACKEND = "LISTED_GPU_BACKEND"
 JPEG_MAGIC = b"\xff\xd8\xff"
 PREVIOUS_PREVIEW = b"previous preview"
 FAST = {"samples": 1, "percent": 10}
-STATE_FOLDER = Path("blendercloud") / "gpu-warm-up"
+STATE_FOLDER = Path("berd") / "gpu-warm-up"
 LIMIT_SECONDS = 0.5
 MOTION_BLUR = "scene.render.use_motion_blur = True"
 # A state file as PR #26 wrote it on an Apple M5 Max, before kernel sets were told apart.

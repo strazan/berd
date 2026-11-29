@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from blendercloud.core.job import (
+from berd.core.job import (
     NO_GPU,
     SET_TO_THE_GPU,
     Chunk,
@@ -28,11 +28,11 @@ from blendercloud.core.job import (
     rendered_on,
     spec_key,
 )
-from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.modal_storage import MountOnlyStorage
-from blendercloud.core.storage import Storage, StoredObject
-from blendercloud.worker.png import png_size
-from blendercloud.worker.render_chunk import (
+from berd.core.local_storage import LocalFolderStorage
+from berd.core.modal_storage import MountOnlyStorage
+from berd.core.storage import Storage, StoredObject
+from berd.worker.png import png_size
+from berd.worker.render_chunk import (
     BLENDER_STARTS,
     FIRST_FRAME_STORED,
     JOB_READ,
@@ -83,7 +83,7 @@ image = Path(sys.argv[-2]) / "1.png"
 image.parent.mkdir()
 image.write_bytes(bytes.fromhex("{ONE_PIXEL_PNG.hex()}"))
 rendered = {{"frame": 1, "path": str(image), "scene_device": None}}
-print("blendercloud-frame " + json.dumps(rendered), flush=True)
+print("berd-frame " + json.dumps(rendered), flush=True)
 deadline = time.monotonic() + {STAND_IN_PATIENCE_SECONDS}
 while time.monotonic() < deadline:
     if Path(os.environ["{STORED_FRAME_VARIABLE}"]).is_file():
@@ -110,7 +110,7 @@ for index, frame in enumerate(frames):
     rendered = {{{{
         "frame": int(frame), "path": str(image), "scene_device": {{scene_device!r}}
     }}}}
-    print("blendercloud-frame " + json.dumps(rendered), flush=True)
+    print("berd-frame " + json.dumps(rendered), flush=True)
 """
 MAC_ON_THE_CPU = """\
 00:00.438  cycles           | Added device "Apple M5 Max (GPU - 32 cores)" with id "METAL_Apple M5 Max (GPU - 32 cores)".
@@ -153,11 +153,11 @@ ON_CUDA = """\
 NO_DEVICE_REPORTED = "00:02.811  cycles           | Total render time: 2.46766\n"
 DRAWN_BY_THE_CARD = """\
 00:08.680  render           | Saved: '/tmp/frames/1.png'
-blendercloud-device {"type": "OPENGL", "name": "NVIDIA RTX PRO 6000 Blackwell Server Edition/PCIe/SSE2"}
+berd-device {"type": "OPENGL", "name": "NVIDIA RTX PRO 6000 Blackwell Server Edition/PCIe/SSE2"}
 """
 DRAWN_IN_SOFTWARE = """\
 00:16.412  render           | Saved: '/tmp/frames/1.png'
-blendercloud-device {"type": "CPU", "name": "llvmpipe (LLVM 19.1.7, 256 bits)"}
+berd-device {"type": "CPU", "name": "llvmpipe (LLVM 19.1.7, 256 bits)"}
 """
 CARD_THAT_DRAWS = Device(
     "OPENGL", "NVIDIA RTX PRO 6000 Blackwell Server Edition/PCIe/SSE2"
@@ -171,7 +171,7 @@ import json
 for frame, log in enumerate({[MAC_ON_METAL, MAC_ON_THE_CPU]!r}, start=1):
     print(log, end="")
     rendered = {{"frame": frame, "path": f"{{frame}}.png", "scene_device": "GPU"}}
-    print("blendercloud-frame " + json.dumps(rendered), flush=True)
+    print("berd-frame " + json.dumps(rendered), flush=True)
 """
 
 
@@ -181,7 +181,7 @@ import json
 for frame, log in enumerate({[DRAWN_BY_THE_CARD, DRAWN_IN_SOFTWARE]!r}, start=1):
     print(log, end="")
     rendered = {{"frame": frame, "path": f"{{frame}}.png", "scene_device": None}}
-    print("blendercloud-frame " + json.dumps(rendered), flush=True)
+    print("berd-frame " + json.dumps(rendered), flush=True)
 """
 
 
@@ -210,7 +210,7 @@ for index, frame in enumerate(frames):
     if frame != os.environ.get("{NO_IMAGE_VARIABLE}"):
         image.write_bytes(bytes.fromhex("{ONE_PIXEL_PNG.hex()}"))
     rendered = {{"frame": int(frame), "path": str(image), "scene_device": None}}
-    print("blendercloud-frame " + json.dumps(rendered), flush=True)
+    print("berd-frame " + json.dumps(rendered), flush=True)
 Path(os.environ["{ALL_WRITTEN_VARIABLE}"]).touch()
 """
 HOLDS_WHAT_WAITED_SECONDS = 0.3

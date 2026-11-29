@@ -7,14 +7,14 @@ from typing import Any
 
 import pytest
 
-from blendercloud.backends import modal_app, modal_deploy
-from blendercloud.backends.base import job_status
-from blendercloud.backends.job_process import open_job
-from blendercloud.backends.modal_jobs import NotEnded, Unreadable
-from blendercloud.cli import main
-from blendercloud.core.job import JobSpec, JobState
-from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.modal_storage import ModalVolumeStorage
+from berd.backends import modal_app, modal_deploy
+from berd.backends.base import job_status
+from berd.backends.job_process import open_job
+from berd.backends.modal_jobs import NotEnded, Unreadable
+from berd.cli import main
+from berd.core.job import JobSpec, JobState
+from berd.core.local_storage import LocalFolderStorage
+from berd.core.modal_storage import ModalVolumeStorage
 
 SPEC = JobSpec(
     snapshot_id="launch-20261127",
@@ -23,7 +23,7 @@ SPEC = JobSpec(
     frame_end=4,
     frame_rate=24,
 )
-DEPLOYED = {"app": "blendercloud", "job_process": "run_job", "workers": {}}
+DEPLOYED = {"app": "berd", "job_process": "run_job", "workers": {}}
 HANG_SECONDS = 20
 
 
@@ -59,10 +59,10 @@ def test_deploy_with_jobs_not_ended_refuses_names_them_and_the_flag(
     assert status == 1
     assert captured.out == ""
     assert captured.err == (
-        "bcloud deploy: 2 jobs have not ended on the app blendercloud on Modal: "
+        "berd deploy: 2 jobs have not ended on the app berd on Modal: "
         "0a1b2c3d4e5f, 5f4e3d2c1b0a. A deploy stops every job on the app. Wait "
         "until they have ended, or stop them and deploy with "
-        "`bcloud deploy --stop-jobs`.\n"
+        "`berd deploy --stop-jobs`.\n"
     )
     assert done == []
 
@@ -165,8 +165,8 @@ def test_deploy_that_gets_no_answer_about_the_jobs_deploys_nothing_and_says_so(
     captured = capsys.readouterr()
     assert status == 1
     assert captured.err == (
-        "bcloud deploy: Modal did not answer in time about the jobs on the app "
-        "blendercloud: no answer within 0.2 seconds. Nothing was deployed. "
+        "berd deploy: Modal did not answer in time about the jobs on the app "
+        "berd: no answer within 0.2 seconds. Nothing was deployed. "
         "Try again.\n"
     )
     assert done == []
@@ -204,10 +204,10 @@ def test_deploy_whose_stop_of_a_job_modal_never_answers_deploys_nothing_and_name
     assert status == 1
     assert captured.out == ""
     assert captured.err == (
-        "bcloud deploy: Modal did not answer within 0.3 seconds when job "
+        "berd deploy: Modal did not answer within 0.3 seconds when job "
         "5f4e3d2c1b0a was to be stopped, so it may still render. Nothing was "
         "deployed. These jobs were stopped and stay cancelled: 0a1b2c3d4e5f. "
-        "Run `bcloud deploy --stop-jobs` again.\n"
+        "Run `berd deploy --stop-jobs` again.\n"
     )
     assert done == [("stop", "0a1b2c3d4e5f")]
 
@@ -233,9 +233,9 @@ def test_deploy_whose_stop_of_the_first_job_modal_never_answers_names_no_stopped
 
     assert status == 1
     assert capsys.readouterr().err == (
-        "bcloud deploy: Modal did not answer within 0.3 seconds when job "
+        "berd deploy: Modal did not answer within 0.3 seconds when job "
         "0a1b2c3d4e5f was to be stopped, so it may still render. Nothing was "
-        "deployed. Run `bcloud deploy --stop-jobs` again.\n"
+        "deployed. Run `berd deploy --stop-jobs` again.\n"
     )
     assert done == []
 
@@ -262,10 +262,10 @@ def test_deploy_that_modal_never_answers_after_the_jobs_were_stopped_names_them(
     assert status == 1
     assert captured.out == ""
     assert captured.err == (
-        "bcloud deploy: Modal did not answer within 0.3 seconds when the app "
-        "blendercloud was deployed. Until a deploy has ended, the app on Modal may "
+        "berd deploy: Modal did not answer within 0.3 seconds when the app "
+        "berd was deployed. Until a deploy has ended, the app on Modal may "
         "be the one from before. These jobs were stopped and stay cancelled: "
-        "0a1b2c3d4e5f, 5f4e3d2c1b0a. Run `bcloud deploy --stop-jobs` again.\n"
+        "0a1b2c3d4e5f, 5f4e3d2c1b0a. Run `berd deploy --stop-jobs` again.\n"
     )
     assert done == [("stop", "0a1b2c3d4e5f"), ("stop", "5f4e3d2c1b0a")]
 
@@ -288,7 +288,7 @@ def test_stop_of_a_job_that_modal_refuses_is_told_as_modal_said_it_and_deploys_n
 
     assert status == 1
     assert capsys.readouterr().err == (
-        "bcloud deploy: Job 0a1b2c3d4e5f is cancelled, and its call was not stopped.\n"
+        "berd deploy: Job 0a1b2c3d4e5f is cancelled, and its call was not stopped.\n"
     )
     assert done == []
 
@@ -323,12 +323,12 @@ def test_deploy_names_a_job_whose_storage_cannot_be_read_with_its_storage_and_th
     assert status == 1
     assert captured.out == ""
     assert captured.err == (
-        "bcloud deploy: 1 job has not ended on the app blendercloud on Modal: "
-        "0a1b2c3d4e5f. Job 5f4e3d2c1b0a is in the register of the app blendercloud "
+        "berd deploy: 1 job has not ended on the app berd on Modal: "
+        "0a1b2c3d4e5f. Job 5f4e3d2c1b0a is in the register of the app berd "
         "on Modal, and its storage modal://renders cannot be read, so the job may "
         "still render: User sigge does not have read access to volume vo-1. A "
         "deploy stops every job on the app. Wait until they have ended, or stop "
-        "them and deploy with `bcloud deploy --stop-jobs`, which stops the app to "
+        "them and deploy with `berd deploy --stop-jobs`, which stops the app to "
         "end a job whose storage it cannot read.\n"
     )
     assert done == []
@@ -410,9 +410,9 @@ def test_stop_of_the_app_that_modal_never_answers_deploys_nothing_and_says_so(
     captured = capsys.readouterr()
     assert status == 1
     assert captured.err == (
-        "bcloud deploy: Modal did not answer within 0.2 seconds when the app "
-        "blendercloud was to be stopped to end 5f4e3d2c1b0a, so they may still "
+        "berd deploy: Modal did not answer within 0.2 seconds when the app "
+        "berd was to be stopped to end 5f4e3d2c1b0a, so they may still "
         "render. Nothing was deployed. These jobs were stopped and stay cancelled: "
-        "0a1b2c3d4e5f. Run `bcloud deploy --stop-jobs` again.\n"
+        "0a1b2c3d4e5f. Run `berd deploy --stop-jobs` again.\n"
     )
     assert done == [("stop", "0a1b2c3d4e5f")]

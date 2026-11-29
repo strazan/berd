@@ -18,29 +18,29 @@ from mcp.client.stdio import stdio_client
 from mcp.types import CallToolResult, ImageContent, TextContent
 from PIL import Image
 
-from blendercloud import operations
-from blendercloud.backends.job_process import closed_key, open_key
-from blendercloud.backends.local import (
+from berd import operations
+from berd.backends.job_process import closed_key, open_key
+from berd.backends.local import (
     BLENDER_VARIABLE,
     FFMPEG_VARIABLE,
     NO_GPU_TO_GIVE_HERE,
     LocalBackend,
 )
-from blendercloud.core.job import JobSpec, cancel_key, frame_key, spec_key, video_key
-from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
-from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.snapshot import (
+from berd.core.job import JobSpec, cancel_key, frame_key, spec_key, video_key
+from berd.core.live_blender import PORT_VARIABLE, LiveBlender
+from berd.core.local_storage import LocalFolderStorage
+from berd.core.snapshot import (
     Manifest,
     PackedFile,
     manifest_key,
     read_manifest,
     scene_key,
 )
-from blendercloud.core.storage import Storage
-from blendercloud.core.storage_setting import STORAGE_VARIABLE
-from blendercloud.operations import MAX_WAIT_SECONDS
+from berd.core.storage import Storage
+from berd.core.storage_setting import STORAGE_VARIABLE
+from berd.operations import MAX_WAIT_SECONDS
 
-BCLOUD = Path(sys.executable).with_name("bcloud")
+BERD = Path(sys.executable).with_name("berd")
 WAIT_SECONDS = 120
 AT_ONCE_SECONDS = 0.5
 LATER_SECONDS = 0.3
@@ -89,7 +89,7 @@ def in_session[T](
 ) -> T:
     async def connect() -> T:
         server = StdioServerParameters(
-            command=str(BCLOUD),
+            command=str(BERD),
             args=["mcp"],
             env={**settings, PORT_VARIABLE: str(port)},
         )
@@ -464,14 +464,14 @@ def test_snapshot_says_when_no_blender_is_listening(
         (
             BLENDER_VARIABLE,
             "Blender was not found as 'MISSING'. "
-            "Set BLENDERCLOUD_BLENDER to the Blender executable. Without that "
-            "setting, bcloud takes the Blender that `bcloud blender install` "
+            "Set BERD_BLENDER to the Blender executable. Without that "
+            "setting, berd takes the Blender that `berd blender install` "
             "installs.",
         ),
         (
             FFMPEG_VARIABLE,
             "ffmpeg was not found as 'MISSING'. "
-            "Install ffmpeg, or set BLENDERCLOUD_FFMPEG to its executable.",
+            "Install ffmpeg, or set BERD_FFMPEG to its executable.",
         ),
     ],
     ids=["no-blender", "no-ffmpeg"],
@@ -524,7 +524,7 @@ def test_submit_render_with_a_gpu_of_a_job_that_would_render_here_starts_no_job(
     assert keys(storage) == before
 
 
-def test_submit_without_a_blender_setting_takes_the_blender_that_bcloud_installed(
+def test_submit_without_a_blender_setting_takes_the_blender_that_berd_installed(
     storage: Storage,
     settings: Settings,
     scene_file: Path,

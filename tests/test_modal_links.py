@@ -3,9 +3,9 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from blendercloud.backends.modal_links import serve_links
-from blendercloud.core.modal_storage import ModalStorageError, signature
-from blendercloud.core.storage import ObjectNotFoundError
+from berd.backends.modal_links import serve_links
+from berd.core.modal_storage import ModalStorageError, signature
+from berd.core.storage import ObjectNotFoundError
 
 VOLUME = "renders"
 VIDEO = "jobs/a/video/render.mp4"

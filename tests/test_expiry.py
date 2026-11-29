@@ -8,19 +8,19 @@ from pathlib import Path
 import modal
 import pytest
 
-from blendercloud.backends import expiry
-from blendercloud.backends.expiry import expire
-from blendercloud.backends.modal_app import EXPIRY, SWEEP
-from blendercloud.backends.modal_expiry import (
+from berd.backends import expiry
+from berd.backends.expiry import expire
+from berd.backends.modal_app import EXPIRY, SWEEP
+from berd.backends.modal_expiry import (
     EXPIRY_STARTED,
     expire_storages,
     start_expiry_if_due,
     storages_named,
 )
-from blendercloud.backends.modal_schedule import sweep_then_expiry
-from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.modal_storage import ModalVolumeStorage
-from blendercloud.core.storage import ObjectNotFoundError, StoredObject
+from berd.backends.modal_schedule import sweep_then_expiry
+from berd.core.local_storage import LocalFolderStorage
+from berd.core.modal_storage import ModalVolumeStorage
+from berd.core.storage import ObjectNotFoundError, StoredObject
 
 KEEP = timedelta(days=30)
 DAY = 24 * 60 * 60

@@ -1,0 +1,12 @@
+# Fast previews in Blender
+
+When working in Blender through MCP:
+
+- To check layout or geometry, call `look` with mode "viewport".
+- To check lighting or materials, call `look` with mode "render".
+- Never run a full-resolution or full-sample render to check your own work.
+- Final frames are rendered with `submit_render`, only when the user asks for them.
+
+`look` is a tool of the `berd` MCP server. It returns an image of the scene that is open in Blender and changes nothing in that scene. Mode "viewport" shows the 3D viewport and needs a Blender with a window. Mode "render" is a quick render through the scene camera.
+
+If there is no `look` tool, tell the user that the `berd` MCP server is not connected. Do not fall back to a full render.

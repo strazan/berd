@@ -5,10 +5,10 @@ from typing import get_args
 
 import pytest
 
-from blendercloud.core.look import Mode
-from blendercloud.mcp_server import server
+from berd.core.look import Mode
+from berd.mcp_server import server
 
-AGENT_DIR = Path(__file__).resolve().parent.parent / "src" / "blendercloud" / "agent"
+AGENT_DIR = Path(__file__).resolve().parent.parent / "src" / "berd" / "agent"
 RULE = AGENT_DIR / "fast-preview.md"
 
 

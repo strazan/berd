@@ -9,13 +9,13 @@ from modal._utils.async_utils import synchronizer
 from modal.exception import InvalidError, NotFoundError
 from modal.volume import _VolumeMountOptions
 
-from blendercloud.backends.job_process import open_job
-from blendercloud.backends.modal_app import take_over_the_kernels_of_the_job
-from blendercloud.core import modal_storage, storage_setting
-from blendercloud.core.job import JobSpec, frame_key, video_key
-from blendercloud.core.local_storage import STAGING_DIRECTORY, LocalFolderStorage
-from blendercloud.core.modal_sign_in import NO_TOKEN
-from blendercloud.core.modal_storage import (
+from berd.backends.job_process import open_job
+from berd.backends.modal_app import take_over_the_kernels_of_the_job
+from berd.core import modal_storage, storage_setting
+from berd.core.job import JobSpec, frame_key, video_key
+from berd.core.local_storage import STAGING_DIRECTORY, LocalFolderStorage
+from berd.core.modal_sign_in import NO_TOKEN
+from berd.core.modal_storage import (
     ModalStorageError,
     ModalVolumeStorage,
     MountedVolumeStorage,
@@ -27,16 +27,16 @@ from blendercloud.core.modal_storage import (
     volume_to_hand_on,
     volumes_to_mount,
 )
-from blendercloud.core.storage import (
+from berd.core.storage import (
     InvalidKeyError,
     ObjectExistsError,
     ObjectNotFoundError,
     StoredObject,
 )
-from blendercloud.core.storage_setting import on_its_mount, on_its_mount_alone
-from blendercloud.worker.kernel_caches import NONE_IN_STORAGE, KernelCaches, pack
-from blendercloud.worker.render_chunk import render_chunk, scene_key
-from blendercloud.worker.stitch import stitch
+from berd.core.storage_setting import on_its_mount, on_its_mount_alone
+from berd.worker.kernel_caches import NONE_IN_STORAGE, KernelCaches, pack
+from berd.worker.render_chunk import render_chunk, scene_key
+from berd.worker.stitch import stitch
 
 COMMIT = "commit"
 RELOAD = "reload"

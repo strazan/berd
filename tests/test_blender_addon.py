@@ -13,20 +13,20 @@ from pathlib import Path
 
 import pytest
 
-from blendercloud import blender_addon
-from blendercloud.blender_addon import AddonError, State
-from blendercloud.cli import main
-from blendercloud.core.live_blender import (
+from berd import blender_addon
+from berd.blender_addon import AddonError, State
+from berd.cli import main
+from berd.core.live_blender import (
     PORT_VARIABLE,
     BlenderUnreachableError,
     LiveBlender,
 )
-from blendercloud.core.look import look
+from berd.core.look import look
 
 START_SECONDS = 120
 BLENDER_SECONDS = 120
 JPEG_MAGIC = b"\xff\xd8\xff"
-MODULE = "bl_ext.user_default.blendercloud"
+MODULE = "bl_ext.user_default.berd"
 ADDON_FILES = ["__init__.py", "blender_manifest.toml", "python_socket.py"]
 SWITCH_OFF = f"""
 import addon_utils
@@ -77,7 +77,7 @@ def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture
 def addon_folder(settings: Path) -> Path:
-    return settings / "extensions" / "user_default" / "blendercloud"
+    return settings / "extensions" / "user_default" / "berd"
 
 
 def addon(blender: Path) -> int:
@@ -181,7 +181,7 @@ def test_second_run_changes_no_file_and_says_so(
     assert files_under(settings) == before
 
 
-def test_blender_with_a_window_answers_bcloud_until_the_addon_is_switched_off(
+def test_blender_with_a_window_answers_berd_until_the_addon_is_switched_off(
     blender: Path,
     blender_with_a_window: list[str | Path],
     settings: Path,
@@ -229,12 +229,12 @@ def test_blender_that_finds_its_port_taken_answers_once_the_port_is_free(
     with socket.create_server(("127.0.0.1", 0)) as another_blender:
         port = another_blender.getsockname()[1]
         with open_blender(blender_with_a_window, port, log):
-            wait_until_it_says(log, "the port for bcloud is taken")
+            wait_until_it_says(log, "the port for berd is taken")
             another_blender.close()
 
             wait_until_it_answers(LiveBlender(port=port), log)
 
-    assert log.read_text().count("the port for bcloud is taken") == 1
+    assert log.read_text().count("the port for berd is taken") == 1
 
 
 @pytest.mark.parametrize("damage", ["changed", "switched off", "deleted"])
@@ -246,7 +246,7 @@ def test_addon_that_is_no_longer_whole_is_put_back(
 ) -> None:
     addon(blender)
     if damage == "changed":
-        (addon_folder / "python_socket.py").write_text("an older bcloud wrote this")
+        (addon_folder / "python_socket.py").write_text("an older berd wrote this")
     elif damage == "switched off":
         run_in_blender(blender, SWITCH_OFF)
     else:
@@ -264,7 +264,7 @@ def test_addon_that_is_no_longer_whole_is_put_back(
 def test_blender_accepts_the_package_as_an_extension(
     blender: Path, settings: Path, tmp_path: Path
 ) -> None:
-    package = tmp_path / "blendercloud.zip"
+    package = tmp_path / "berd.zip"
     package.write_bytes(blender_addon.archive(blender_addon.shipped()))
 
     validated = subprocess.run(
@@ -298,7 +298,7 @@ def test_addon_has_the_release_of_the_package_as_its_version(
     assert f'\nversion = "{addon_version}"\n' in manifest
 
 
-def test_addon_command_takes_the_blender_bcloud_renders_with(
+def test_addon_command_takes_the_blender_berd_renders_with(
     blender: Path,
     addon_folder: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -322,8 +322,8 @@ def test_blender_that_is_not_there_is_named_with_the_way_to_get_one(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == (
-        f"bcloud blender addon: Blender was not found as '{missing}'. "
-        "`bcloud blender install` installs one, and --blender names another.\n"
+        f"berd blender addon: Blender was not found as '{missing}'. "
+        "`berd blender install` installs one, and --blender names another.\n"
     )
 
 
@@ -354,7 +354,7 @@ def test_blender_that_does_not_take_the_addon_fails_the_command_with_what_it_sai
 
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert captured.err == f"bcloud blender addon: {reason.format(blender=blender)}"
+    assert captured.err == f"berd blender addon: {reason.format(blender=blender)}"
 
 
 def test_blender_that_does_not_end_is_given_up_on(

@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from blendercloud.core.job import (
+from berd.core.job import (
     MAX_FRAME,
     NO_GPU,
     SET_TO_THE_GPU,

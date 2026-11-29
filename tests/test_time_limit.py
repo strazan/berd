@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from blendercloud.core.time_limit import (
+from berd.core.time_limit import (
     SHUTDOWN_WITH_WORK_LEFT,
     Moving,
     TookTooLongError,

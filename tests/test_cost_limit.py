@@ -1,6 +1,6 @@
 import pytest
 
-from blendercloud.backends.cost_limit import (
+from berd.backends.cost_limit import (
     LEFT_ALONE_SECONDS,
     STOPPED_SECONDS,
     CostMeter,
@@ -8,8 +8,8 @@ from blendercloud.backends.cost_limit import (
     dollars,
     outside_chunks,
 )
-from blendercloud.backends.job_process import JobFailedError
-from blendercloud.backends.modal_prices import (
+from berd.backends.job_process import JobFailedError
+from berd.backends.modal_prices import (
     BROAD_REGION_TIMES,
     CPU_CORE_SECOND,
     GPU_SECOND,
@@ -96,7 +96,7 @@ def test_meter_stops_the_job_when_the_limit_is_reached_and_says_how_to_raise_it(
     assert str(stopped.value) == (
         "The job reached its cost limit of $0.50, and its workers were stopped. "
         "To render the whole job, submit the snapshot again with a higher limit: "
-        "`bcloud submit --max-cost`, or BLENDERCLOUD_MAX_COST."
+        "`berd submit --max-cost`, or BERD_MAX_COST."
     )
 
 
@@ -199,9 +199,9 @@ def test_limit_that_the_start_and_stay_of_the_workers_use_up_is_refused_with_the
     assert str(refused.value) == (
         "The cost limit of $0.50 is not above what is held of it for the start and "
         "the stay of the job's 2 workers, $0.60, so no worker was started. Submit "
-        "the snapshot again with a higher limit or fewer workers: `bcloud submit "
-        "--max-cost` and `--max-workers`, or BLENDERCLOUD_MAX_COST and "
-        "BLENDERCLOUD_MAX_WORKERS."
+        "the snapshot again with a higher limit or fewer workers: `berd submit "
+        "--max-cost` and `--max-workers`, or BERD_MAX_COST and "
+        "BERD_MAX_WORKERS."
     )
 
 

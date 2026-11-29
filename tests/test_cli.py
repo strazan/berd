@@ -18,16 +18,16 @@ from urllib.parse import unquote, urlparse
 import pytest
 from PIL import Image
 
-from blendercloud import cli, operations, workstation_blender
-from blendercloud.backends.job_process import closed_key, open_key
-from blendercloud.backends.local import (
+from berd import cli, operations, workstation_blender
+from berd.backends.job_process import closed_key, open_key
+from berd.backends.local import (
     BLENDER_VARIABLE,
     FFMPEG_VARIABLE,
     NO_GPU_TO_GIVE_HERE,
 )
-from blendercloud.backends.modal_app import SOURCE_TAG, VERSION_TAG, stamp
-from blendercloud.cli import main
-from blendercloud.core.job import (
+from berd.backends.modal_app import SOURCE_TAG, VERSION_TAG, stamp
+from berd.cli import main
+from berd.core.job import (
     NO_GPU,
     Chunk,
     Device,
@@ -41,22 +41,22 @@ from blendercloud.core.job import (
     video_key,
     video_seconds,
 )
-from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
-from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.modal_storage import ModalVolumeStorage
-from blendercloud.core.snapshot import (
+from berd.core.live_blender import PORT_VARIABLE, LiveBlender
+from berd.core.local_storage import LocalFolderStorage
+from berd.core.modal_storage import ModalVolumeStorage
+from berd.core.snapshot import (
     Manifest,
     PackedFile,
     manifest_key,
     read_manifest,
     scene_key,
 )
-from blendercloud.core.storage import Storage
-from blendercloud.core.storage_setting import STORAGE_VARIABLE
-from blendercloud.workstation import WORKSTATION_VARIABLE
+from berd.core.storage import Storage
+from berd.core.storage_setting import STORAGE_VARIABLE
+from berd.workstation import WORKSTATION_VARIABLE
 
-BCLOUD = Path(sys.executable).with_name("bcloud")
-BCLOUD_TIMEOUT_SECONDS = 120
+BERD = Path(sys.executable).with_name("berd")
+BERD_TIMEOUT_SECONDS = 120
 WAIT_SECONDS = 120
 MAX_MEAN_CHANNEL_ERROR = 6
 LATER_SECONDS = 0.3
@@ -101,7 +101,7 @@ import bpy
 bpy.data.images.load({path!r}).use_fake_user = True
 """
 
-Bcloud = Callable[..., tuple[int, str, str]]
+Berd = Callable[..., tuple[int, str, str]]
 
 
 def frame_image(size: tuple[int, int] = (16, 16)) -> bytes:
@@ -175,7 +175,7 @@ def storage(storage_root: Path) -> Storage:
 
 
 @pytest.fixture
-def bcloud(capsys: pytest.CaptureFixture[str]) -> Bcloud:
+def berd(capsys: pytest.CaptureFixture[str]) -> Berd:
     def run(*arguments: object) -> tuple[int, str, str]:
         exit_status = main([str(argument) for argument in arguments])
         captured = capsys.readouterr()
@@ -193,14 +193,14 @@ def open_scene(
     return scratch_blender
 
 
-def test_bcloud_without_a_command_exits_with_its_usage(
+def test_berd_without_a_command_exits_with_its_usage(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     with pytest.raises(SystemExit) as exit_:
         main([])
 
     assert exit_.value.code == 2
-    assert "usage: bcloud" in capsys.readouterr().err
+    assert "usage: berd" in capsys.readouterr().err
 
 
 def test_version_is_the_one_the_app_on_modal_is_stamped_with(
@@ -211,9 +211,9 @@ def test_version_is_the_one_the_app_on_modal_is_stamped_with(
 
     stamped = stamp()
     assert exit_.value.code == 0
-    assert version("blendercloud").partition("+")[0] == stamped[VERSION_TAG]
+    assert version("berd").partition("+")[0] == stamped[VERSION_TAG]
     assert capsys.readouterr().out == (
-        f"bcloud {version('blendercloud')} (source {stamped[SOURCE_TAG]})\n"
+        f"berd {version('berd')} (source {stamped[SOURCE_TAG]})\n"
     )
 
 
@@ -226,7 +226,7 @@ def test_version_is_asked_without_a_command_and_named_in_the_help(
     with pytest.raises(SystemExit):
         main(["--help"])
 
-    assert asked_with_a_command.startswith("bcloud ")
+    assert asked_with_a_command.startswith("berd ")
     assert "--version" in capsys.readouterr().out
 
 
@@ -242,7 +242,7 @@ def test_help_of_a_command_that_takes_a_blender_says_which_one(
     assert said.index(f"${WORKSTATION_VARIABLE} names") < said.index(
         "open on this machine with an MCP add-on"
     )
-    assert "else the workstation that bcloud up started on this machine" in said
+    assert "else the workstation that berd up started on this machine" in said
 
 
 def test_help_names_the_mcp_command(capsys: pytest.CaptureFixture[str]) -> None:
@@ -298,12 +298,12 @@ def blender_here(live_blender: LiveBlender, monkeypatch: pytest.MonkeyPatch) -> 
 
 @pytest.mark.usefixtures("blender_here")
 def test_look_command_writes_a_render_of_the_scene_to_a_file_and_prints_its_path(
-    bcloud: Bcloud, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    berd: Berd, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
 
-    exit_status, out, err = bcloud("look")
-    _, again, _ = bcloud("look")
+    exit_status, out, err = berd("look")
+    _, again, _ = berd("look")
 
     looked, looked_again = json.loads(out), json.loads(again)
     image = Path(looked["image"])
@@ -312,7 +312,7 @@ def test_look_command_writes_a_render_of_the_scene_to_a_file_and_prints_its_path
     assert looked["mode"] == "render"
     assert looked["seconds"] > 0
     assert image.is_absolute()
-    assert image.parent == tmp_path / "blendercloud-looks"
+    assert image.parent == tmp_path / "berd-looks"
     assert re.fullmatch(r"render-\d{8}-\d{6}-\d{6}\.jpg", image.name)
     assert image.read_bytes().startswith(JPEG_MAGIC)
     assert looked_again["image"] != looked["image"]
@@ -320,12 +320,12 @@ def test_look_command_writes_a_render_of_the_scene_to_a_file_and_prints_its_path
 
 @pytest.mark.usefixtures("blender_here")
 def test_look_command_writes_the_image_where_it_is_told(
-    bcloud: Bcloud, tmp_path: Path
+    berd: Berd, tmp_path: Path
 ) -> None:
     output = tmp_path / "seen" / "now.jpg"
     output.parent.mkdir()
 
-    exit_status, out, _ = bcloud("look", "--mode", "render", "--output", output)
+    exit_status, out, _ = berd("look", "--mode", "render", "--output", output)
 
     assert exit_status == 0
     assert json.loads(out)["image"] == str(output)
@@ -334,13 +334,13 @@ def test_look_command_writes_the_image_where_it_is_told(
 
 @pytest.mark.usefixtures("blender_here")
 def test_look_command_passes_on_what_blender_says_about_a_mode(
-    bcloud: Bcloud,
+    berd: Berd,
 ) -> None:
-    exit_status, out, err = bcloud("look", "--mode", "viewport")
+    exit_status, out, err = berd("look", "--mode", "viewport")
 
     assert (exit_status, out) == (1, "")
     assert err == (
-        "bcloud look: RuntimeError: This Blender runs without a window and has no "
+        "berd look: RuntimeError: This Blender runs without a window and has no "
         "viewport.\n"
     )
 
@@ -359,16 +359,16 @@ CHANGE_AND_TELL = """
 import bpy
 
 scene = bpy.context.scene
-scene["set by bcloud python"] = 17
-result = {"set": scene["set by bcloud python"], "scene": scene.name}
-del scene["set by bcloud python"]
+scene["set by berd python"] = 17
+result = {"set": scene["set by berd python"], "scene": scene.name}
+del scene["set by berd python"]
 """
 
 
 @pytest.mark.usefixtures("blender_here")
 @pytest.mark.parametrize("way", ["-c", "file", "standard input"])
 def test_python_command_runs_the_code_in_blender_and_prints_its_result(
-    bcloud: Bcloud, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, way: str
+    berd: Berd, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, way: str
 ) -> None:
     script = tmp_path / "change.py"
     script.write_text(CHANGE_AND_TELL)
@@ -379,7 +379,7 @@ def test_python_command_runs_the_code_in_blender_and_prints_its_result(
         "standard input": ["-"],
     }[way]
 
-    exit_status, out, err = bcloud("python", *arguments)
+    exit_status, out, err = berd("python", *arguments)
 
     assert (exit_status, err) == (0, "")
     assert json.loads(out) == {"result": {"set": 17, "scene": "Scene"}}
@@ -387,40 +387,40 @@ def test_python_command_runs_the_code_in_blender_and_prints_its_result(
 
 @pytest.mark.usefixtures("blender_here")
 def test_python_command_prints_the_traceback_of_code_that_fails_and_exits_1(
-    bcloud: Bcloud,
+    berd: Berd,
 ) -> None:
-    exit_status, out, err = bcloud("python", "-c", "x = 1\nx / 0")
+    exit_status, out, err = berd("python", "-c", "x = 1\nx / 0")
 
     assert (exit_status, out) == (1, "")
-    assert err.startswith("bcloud python: Traceback (most recent call last)")
+    assert err.startswith("berd python: Traceback (most recent call last)")
     assert "line 2" in err
     assert err.endswith("ZeroDivisionError: division by zero\n")
 
 
 @pytest.mark.parametrize("arguments", [[], ["change.py", "-c", "result = {}"]])
 def test_python_command_wants_the_code_once(
-    bcloud: Bcloud, monkeypatch: pytest.MonkeyPatch, arguments: list[str]
+    berd: Berd, monkeypatch: pytest.MonkeyPatch, arguments: list[str]
 ) -> None:
     monkeypatch.setattr(
         operations, "run_python", lambda code: pytest.fail("It ran something.")
     )
 
-    exit_status, out, err = bcloud("python", *arguments)
+    exit_status, out, err = berd("python", *arguments)
 
     assert (exit_status, out) == (1, "")
     assert err == (
-        "bcloud python: Give the Python once: as a file, as - to read it from the "
+        "berd python: Give the Python once: as a file, as - to read it from the "
         "standard input, or after -c.\n"
     )
 
 
 def test_python_command_says_when_its_file_is_not_there(
-    bcloud: Bcloud, tmp_path: Path
+    berd: Berd, tmp_path: Path
 ) -> None:
-    exit_status, out, err = bcloud("python", tmp_path / "no.py")
+    exit_status, out, err = berd("python", tmp_path / "no.py")
 
     assert (exit_status, out) == (1, "")
-    assert err.startswith("bcloud python: ")
+    assert err.startswith("berd python: ")
     assert "no.py" in err
     assert err.count("\n") == 1
 
@@ -429,7 +429,7 @@ def test_python_command_says_when_its_file_is_not_there(
     "command", [["look"], ["python", "-c", "result = {}"], ["snapshot"]]
 )
 def test_command_without_a_blender_on_the_machine_names_the_command_that_starts_one(
-    bcloud: Bcloud,
+    berd: Berd,
     storage_root: Path,
     unused_port: int,
     monkeypatch: pytest.MonkeyPatch,
@@ -438,14 +438,14 @@ def test_command_without_a_blender_on_the_machine_names_the_command_that_starts_
     monkeypatch.setenv(PORT_VARIABLE, str(unused_port))
     monkeypatch.delenv(WORKSTATION_VARIABLE, raising=False)
 
-    exit_status, out, err = bcloud(*command)
+    exit_status, out, err = berd(*command)
 
     assert (exit_status, out) == (1, "")
     assert err.startswith(
-        f"bcloud {command[0]}: No Blender is listening on 127.0.0.1:{unused_port}."
+        f"berd {command[0]}: No Blender is listening on 127.0.0.1:{unused_port}."
     )
     assert err.endswith(
-        " On a machine with no Blender to open, `bcloud up` starts one on Modal, "
+        " On a machine with no Blender to open, `berd up` starts one on Modal, "
         "which costs money while it runs.\n"
     )
     assert err.count("\n") == 1
@@ -455,7 +455,7 @@ def test_command_without_a_blender_on_the_machine_names_the_command_that_starts_
     "command", [["look"], ["python", "-c", "result = {}"], ["snapshot"]]
 )
 def test_command_whose_workstation_has_ended_says_how_to_start_it_and_what_is_gone(
-    bcloud: Bcloud,
+    berd: Berd,
     storage_root: Path,
     monkeypatch: pytest.MonkeyPatch,
     command: list[str],
@@ -466,12 +466,12 @@ def test_command_whose_workstation_has_ended_says_how_to_start_it_and_what_is_go
         cli, "chosen_storage", lambda setting: ModalVolumeStorage("scenes")
     )
 
-    exit_status, out, err = bcloud(*command)
+    exit_status, out, err = berd(*command)
 
     assert (exit_status, out) == (1, "")
     assert err == (
-        f"bcloud {command[0]}: No workstation named bert is running. Start it with "
-        "`bcloud up --name bert`. It then has Blender's default scene, or the file "
+        f"berd {command[0]}: No workstation named bert is running. Start it with "
+        "`berd up --name bert`. It then has Blender's default scene, or the file "
         "after --scene: what was open in the workstation is gone.\n"
     )
 
@@ -495,30 +495,30 @@ def test_open_scene_goes_from_snapshot_to_a_playable_video_through_the_verbs(
         FFMPEG_VARIABLE: str(ffmpeg),
     }
 
-    def bcloud(*arguments: object) -> dict[str, Any]:
+    def berd(*arguments: object) -> dict[str, Any]:
         completed = subprocess.run(
-            [BCLOUD, *map(str, arguments)],
+            [BERD, *map(str, arguments)],
             env=environment,
             capture_output=True,
             text=True,
-            timeout=BCLOUD_TIMEOUT_SECONDS,
+            timeout=BERD_TIMEOUT_SECONDS,
         )
         assert completed.returncode == 0, completed.stderr
         return json.loads(completed.stdout)
 
-    snapshot = bcloud("snapshot")
-    job = bcloud("submit", snapshot["snapshot_id"])
+    snapshot = berd("snapshot")
+    job = berd("submit", snapshot["snapshot_id"])
     job_id = job["job_id"]
     try:
-        seen = [bcloud("status", job_id)]
+        seen = [berd("status", job_id)]
         deadline = time.monotonic() + WAIT_SECONDS
         while seen[-1]["state"] in ("rendering", "stitching"):
             assert time.monotonic() < deadline, seen[-1]
-            seen.append(bcloud("status", job_id))
-        preview = bcloud("preview", job_id, "--frame", 12, "--output", tmp_path / "12")
-        video = bcloud("video", job_id)
+            seen.append(berd("status", job_id))
+        preview = berd("preview", job_id, "--frame", 12, "--output", tmp_path / "12")
+        video = berd("video", job_id)
     finally:
-        bcloud("cancel", job_id)
+        berd("cancel", job_id)
         wait_until(
             lambda: closed_key(job_id) in keys(storage, job_id), "the job has ended"
         )
@@ -595,18 +595,18 @@ def test_open_scene_goes_from_snapshot_to_a_playable_video_through_the_verbs(
 
 
 def test_scene_that_is_not_ready_is_not_saved_unless_forced(
-    open_scene: LiveBlender, storage: Storage, bcloud: Bcloud
+    open_scene: LiveBlender, storage: Storage, berd: Berd
 ) -> None:
     open_scene.run(ADD_CLOTH)
 
-    refused = bcloud("snapshot")
+    refused = berd("snapshot")
     stored_when_refused = list(storage.list())
-    exit_status, forced, _ = bcloud("snapshot", "--force")
+    exit_status, forced, _ = berd("snapshot", "--force")
 
     assert refused == (
         1,
         "",
-        "bcloud snapshot: The scene is not ready to render on a worker.\n"
+        "berd snapshot: The scene is not ready to render on a worker.\n"
         "error: Simulations need a bake that is stored in the scene file: "
         "Cube: Cloth is not baked.\n"
         "Fix the scene, or save the snapshot as it is with --force.\n",
@@ -622,7 +622,7 @@ def test_files_from_outside_the_project_folder_are_named_only_when_it_is_given(
     open_scene: LiveBlender,
     scene_file: Path,
     storage: Storage,
-    bcloud: Bcloud,
+    berd: Berd,
     tmp_path: Path,
 ) -> None:
     download = tmp_path / "downloads" / "sky.png"
@@ -630,8 +630,8 @@ def test_files_from_outside_the_project_folder_are_named_only_when_it_is_given(
     download.write_bytes(frame_image())
     open_scene.run(USE_IMAGE.format(path=str(download)))
 
-    _, without_project, _ = bcloud("snapshot")
-    _, with_project, _ = bcloud("snapshot", "--project", scene_file.parent)
+    _, without_project, _ = berd("snapshot")
+    _, with_project, _ = berd("snapshot", "--project", scene_file.parent)
 
     assert json.loads(without_project)["findings"] == []
     assert json.loads(with_project)["findings"] == [
@@ -649,27 +649,27 @@ def test_files_from_outside_the_project_folder_are_named_only_when_it_is_given(
 
 def test_snapshot_without_a_blender_to_talk_to_exits_1_and_says_how_to_start_one(
     storage: Storage,
-    bcloud: Bcloud,
+    berd: Berd,
     unused_port: int,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(PORT_VARIABLE, str(unused_port))
 
-    exit_status, out, error = bcloud("snapshot")
+    exit_status, out, error = berd("snapshot")
 
     assert (exit_status, out) == (1, "")
     assert error.startswith(
-        f"bcloud snapshot: No Blender is listening on 127.0.0.1:{unused_port}."
+        f"berd snapshot: No Blender is listening on 127.0.0.1:{unused_port}."
     )
     assert list(storage.list()) == []
 
 
 def test_status_reads_the_job_from_the_storage_folder_of_the_variable(
-    storage: Storage, bcloud: Bcloud
+    storage: Storage, berd: Berd
 ) -> None:
     store_job(storage, frames=(3, 4))
 
-    exit_status, out, error = bcloud("status", JOB_ID)
+    exit_status, out, error = berd("status", JOB_ID)
 
     assert (exit_status, error) == (0, "")
     assert progress(json.loads(out)) == {
@@ -682,7 +682,7 @@ def test_status_reads_the_job_from_the_storage_folder_of_the_variable(
 
 
 def test_status_prints_what_each_range_of_frames_rendered_on(
-    storage: Storage, bcloud: Bcloud
+    storage: Storage, berd: Berd
 ) -> None:
     store_job(storage, frames=(3, 4, 5, 6, 7))
     on_the_gpu = device_record("GPU", [Device("OPTIX", "NVIDIA RTX PRO 6000")])
@@ -691,7 +691,7 @@ def test_status_prints_what_each_range_of_frames_rendered_on(
     storage.put(device_record_key(JOB_ID, Chunk(5, 6), on_the_gpu), on_the_gpu)
     storage.put(device_record_key(JOB_ID, Chunk(7, 8), on_the_cpu), on_the_cpu)
 
-    exit_status, out, error = bcloud("status", JOB_ID)
+    exit_status, out, error = berd("status", JOB_ID)
 
     assert (exit_status, error) == (0, "")
     assert json.loads(out)["rendered_on"] == [
@@ -713,7 +713,7 @@ def test_status_prints_what_each_range_of_frames_rendered_on(
 
 
 def test_status_prints_how_long_the_job_has_run_and_about_how_long_the_rest_takes(
-    storage: Storage, storage_root: Path, bcloud: Bcloud
+    storage: Storage, storage_root: Path, berd: Berd
 ) -> None:
     store_job(storage, frames=(3, 4))
     now = datetime.now(UTC)
@@ -725,7 +725,7 @@ def test_status_prints_how_long_the_job_has_run_and_about_how_long_the_rest_take
         written = (now - timedelta(seconds=seconds_ago)).timestamp()
         os.utime(storage_root / key, (written, written))
 
-    _, out, _ = bcloud("status", JOB_ID)
+    _, out, _ = berd("status", JOB_ID)
 
     printed = json.loads(out)
     assert 100 <= printed["seconds_running"] <= 100 + SOON_SECONDS
@@ -734,16 +734,16 @@ def test_status_prints_how_long_the_job_has_run_and_about_how_long_the_rest_take
 
 
 def test_status_waits_for_another_state_only_when_it_is_asked_to(
-    storage: Storage, bcloud: Bcloud
+    storage: Storage, berd: Berd
 ) -> None:
     store_job(storage, frames=(3, 4))
     cancelled = threading.Timer(LATER_SECONDS, storage.put, (cancel_key(JOB_ID), b""))
 
     started = time.monotonic()
-    _, at_once, _ = bcloud("status", JOB_ID)
+    _, at_once, _ = berd("status", JOB_ID)
     answered = time.monotonic()
     cancelled.start()
-    exit_status, waited, error = bcloud("status", JOB_ID, "--wait", 30)
+    exit_status, waited, error = berd("status", JOB_ID, "--wait", 30)
     changed = time.monotonic()
     cancelled.join()
 
@@ -771,7 +771,7 @@ def test_wait_that_status_does_not_take_is_refused_with_the_range_it_takes(
 
     assert stopped.value.code == 2
     assert capsys.readouterr().err.endswith(
-        f"bcloud status: error: argument --wait: {wait!r} is not a wait "
+        f"berd status: error: argument --wait: {wait!r} is not a wait "
         "from 0 to 30 seconds\n"
     )
 
@@ -805,7 +805,7 @@ def test_limit_that_submit_does_not_take_is_refused(
 
     assert stopped.value.code == 2
     assert capsys.readouterr().err.endswith(
-        f"bcloud submit: error: argument {option}: {value!r} is not a number of {kind}\n"
+        f"berd submit: error: argument {option}: {value!r} is not a number of {kind}\n"
     )
     assert list(storage.list()) == []
 
@@ -832,35 +832,35 @@ def test_limits_of_submit_go_to_the_backend_that_renders_the_job(
 
 
 def test_storage_option_names_another_folder_than_the_variable(
-    storage: Storage, bcloud: Bcloud, tmp_path: Path
+    storage: Storage, berd: Berd, tmp_path: Path
 ) -> None:
     store_job(LocalFolderStorage(tmp_path / "elsewhere"), frames=(3,))
 
-    exit_status, out, _ = bcloud("status", JOB_ID, "--storage", tmp_path / "elsewhere")
+    exit_status, out, _ = berd("status", JOB_ID, "--storage", tmp_path / "elsewhere")
 
     assert exit_status == 0
     assert json.loads(out)["frames_done"] == 1
-    assert bcloud("status", JOB_ID)[0] == 1
+    assert berd("status", JOB_ID)[0] == 1
 
 
 def test_storage_is_a_folder_in_the_home_directory_when_nothing_names_one(
-    bcloud: Bcloud, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    berd: Berd, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv(STORAGE_VARIABLE, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
-    store_job(LocalFolderStorage(tmp_path / "blendercloud"))
+    store_job(LocalFolderStorage(tmp_path / "berd"))
 
-    assert bcloud("status", JOB_ID)[0] == 0
+    assert berd("status", JOB_ID)[0] == 0
 
 
 @pytest.mark.parametrize("verb", ["status", "preview", "video", "cancel"])
 def test_verb_for_a_job_that_is_not_in_storage_exits_1_and_says_so(
-    storage: Storage, bcloud: Bcloud, verb: str
+    storage: Storage, berd: Berd, verb: str
 ) -> None:
-    assert bcloud(verb, JOB_ID) == (
+    assert berd(verb, JOB_ID) == (
         1,
         "",
-        f"bcloud {verb}: There is no job {JOB_ID}.\n",
+        f"berd {verb}: There is no job {JOB_ID}.\n",
     )
 
 
@@ -873,7 +873,7 @@ def test_verb_for_a_job_that_is_not_in_storage_exits_1_and_says_so(
 )
 def test_submit_without_blender_or_ffmpeg_exits_1_and_starts_no_job(
     storage: Storage,
-    bcloud: Bcloud,
+    berd: Berd,
     blender: Path,
     blender_version: str,
     ffmpeg: Path,
@@ -887,42 +887,42 @@ def test_submit_without_blender_or_ffmpeg_exits_1_and_starts_no_job(
     missing = str(tmp_path / "missing")
     store_snapshot(storage, blender_version)
 
-    exit_status, out, error = bcloud(
+    exit_status, out, error = berd(
         "submit", SNAPSHOT_ID, *(tool.replace("MISSING", missing) for tool in tools)
     )
 
     assert (exit_status, out) == (1, "")
-    assert error.startswith("bcloud submit: " + message.replace("MISSING", missing))
+    assert error.startswith("berd submit: " + message.replace("MISSING", missing))
     assert storage.list("jobs/") == []
 
 
 def test_submit_with_a_gpu_of_a_job_that_would_render_here_exits_1_and_starts_no_job(
-    storage: Storage, bcloud: Bcloud, blender_version: str
+    storage: Storage, berd: Berd, blender_version: str
 ) -> None:
     store_snapshot(storage, blender_version)
 
-    exit_status, out, error = bcloud("submit", SNAPSHOT_ID, "--gpu")
+    exit_status, out, error = berd("submit", SNAPSHOT_ID, "--gpu")
 
     assert (exit_status, out) == (1, "")
-    assert error == f"bcloud submit: {NO_GPU_TO_GIVE_HERE}\n"
+    assert error == f"berd submit: {NO_GPU_TO_GIVE_HERE}\n"
     assert error.count("\n") == 1
     assert storage.list("jobs/") == []
 
 
 def test_status_prints_the_gpu_of_a_job_that_has_one_and_null_for_one_without(
-    storage: Storage, bcloud: Bcloud
+    storage: Storage, berd: Berd
 ) -> None:
     storage.put(spec_key(JOB_ID), replace(SPEC, gpu="RTX-PRO-6000").to_json().encode())
-    with_a_gpu = json.loads(bcloud("status", JOB_ID)[1])
+    with_a_gpu = json.loads(berd("status", JOB_ID)[1])
     store_job(storage)
-    without = json.loads(bcloud("status", JOB_ID)[1])
+    without = json.loads(berd("status", JOB_ID)[1])
 
     assert (with_a_gpu["gpu"], without["gpu"]) == ("RTX-PRO-6000", None)
 
 
-def test_submit_without_a_blender_setting_takes_the_blender_that_bcloud_installed(
+def test_submit_without_a_blender_setting_takes_the_blender_that_berd_installed(
     storage: Storage,
-    bcloud: Bcloud,
+    berd: Berd,
     blender_version: str,
     ffmpeg: Path,
     installed_stand_in: tuple[Path, Path],
@@ -934,30 +934,30 @@ def test_submit_without_a_blender_setting_takes_the_blender_that_bcloud_installe
     monkeypatch.setenv(FFMPEG_VARIABLE, str(ffmpeg))
     store_snapshot(storage, blender_version)
 
-    exit_status, out, error = bcloud("submit", SNAPSHOT_ID)
+    exit_status, out, error = berd("submit", SNAPSHOT_ID)
 
     assert (exit_status, out) == (1, "")
     assert error.startswith(
-        f"bcloud submit: {installed} is Blender 4.2.1, "
+        f"berd submit: {installed} is Blender 4.2.1, "
         f"and the snapshot was saved with Blender {blender_version}."
     )
     assert storage.list("jobs/") == []
 
 
 def test_submit_of_a_snapshot_that_is_not_in_storage_exits_1(
-    storage: Storage, bcloud: Bcloud
+    storage: Storage, berd: Berd
 ) -> None:
-    assert bcloud("submit", SNAPSHOT_ID) == (
+    assert berd("submit", SNAPSHOT_ID) == (
         1,
         "",
-        f"bcloud submit: There is no snapshot {SNAPSHOT_ID}. "
+        f"berd submit: There is no snapshot {SNAPSHOT_ID}. "
         "Save a snapshot of the scene first.\n",
     )
 
 
 def test_preview_is_written_to_the_temporary_directory_unless_a_file_is_named(
     storage: Storage,
-    bcloud: Bcloud,
+    berd: Berd,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -966,13 +966,13 @@ def test_preview_is_written_to_the_temporary_directory_unless_a_file_is_named(
     store_job(storage, frames=(3, 4))
     storage.put(frame_key(JOB_ID, 7), frame_image((2048, 1024)))
 
-    _, by_default, _ = bcloud("preview", JOB_ID)
-    _, named, _ = bcloud(
+    _, by_default, _ = berd("preview", JOB_ID)
+    _, named, _ = berd(
         "preview", JOB_ID, "--frame", 7, "--size", 512, "--output", tmp_path / "small"
     )
 
     default_image = (
-        tmp_path / "temporary" / "blendercloud-previews" / f"{JOB_ID}_frame_0007.jpg"
+        tmp_path / "temporary" / "berd-previews" / f"{JOB_ID}_frame_0007.jpg"
     )
     assert json.loads(by_default) == {
         "job_id": JOB_ID,
@@ -994,12 +994,12 @@ def test_preview_is_written_to_the_temporary_directory_unless_a_file_is_named(
 
 
 def test_video_prints_a_link_that_lasts_as_long_as_asked(
-    storage: Storage, storage_root: Path, bcloud: Bcloud
+    storage: Storage, storage_root: Path, berd: Berd
 ) -> None:
     store_job(storage)
     storage.put(video_key(JOB_ID), b"the video")
 
-    exit_status, out, _ = bcloud("video", JOB_ID, "--expires-in", 5)
+    exit_status, out, _ = berd("video", JOB_ID, "--expires-in", 5)
 
     video = json.loads(out)
     lifetime = datetime.fromisoformat(video["expires_at"]) - datetime.now(UTC)
@@ -1010,43 +1010,43 @@ def test_video_prints_a_link_that_lasts_as_long_as_asked(
 
 
 def test_video_of_a_job_that_is_still_rendering_exits_1_and_says_how_far_it_is(
-    storage: Storage, bcloud: Bcloud
+    storage: Storage, berd: Berd
 ) -> None:
     store_job(storage, frames=(3, 4))
 
-    assert bcloud("video", JOB_ID) == (
+    assert berd("video", JOB_ID) == (
         1,
         "",
-        f"bcloud video: Job {JOB_ID} has no video: "
+        f"berd video: Job {JOB_ID} has no video: "
         "it is rendering, 2 of 8 frames are done.\n",
     )
 
 
 def test_video_of_a_cancelled_job_exits_1_also_when_a_video_is_in_storage(
-    storage: Storage, bcloud: Bcloud
+    storage: Storage, berd: Berd
 ) -> None:
     store_job(storage, frames=tuple(SPEC.frames))
     storage.put(video_key(JOB_ID), b"video")
     storage.put(cancel_key(JOB_ID), b"")
 
-    assert bcloud("video", JOB_ID) == (
+    assert berd("video", JOB_ID) == (
         1,
         "",
-        f"bcloud video: Job {JOB_ID} has no video: "
+        f"berd video: Job {JOB_ID} has no video: "
         "it was cancelled after 8 of 8 frames.\n",
     )
-    assert json.loads(bcloud("status", JOB_ID)[1])["state"] == "cancelled"
+    assert json.loads(berd("status", JOB_ID)[1])["state"] == "cancelled"
 
 
 def test_cancel_of_a_done_job_prints_it_as_done_and_marks_nothing(
-    storage: Storage, bcloud: Bcloud
+    storage: Storage, berd: Berd
 ) -> None:
     store_job(storage, frames=tuple(SPEC.frames))
     storage.put(open_key(JOB_ID), b"")
     storage.put(video_key(JOB_ID), b"video")
     before = keys(storage, JOB_ID)
 
-    exit_status, out, _ = bcloud("cancel", JOB_ID)
+    exit_status, out, _ = berd("cancel", JOB_ID)
 
     assert exit_status == 0
     assert progress(json.loads(out)) == {
@@ -1060,12 +1060,12 @@ def test_cancel_of_a_done_job_prints_it_as_done_and_marks_nothing(
 
 
 def test_cancel_marks_the_job_as_cancelled_and_prints_its_state(
-    storage: Storage, bcloud: Bcloud
+    storage: Storage, berd: Berd
 ) -> None:
     store_job(storage, frames=(3,))
     storage.put(open_key(JOB_ID), b"")
 
-    exit_status, out, _ = bcloud("cancel", JOB_ID)
+    exit_status, out, _ = berd("cancel", JOB_ID)
 
     assert exit_status == 0
     assert progress(json.loads(out)) == {
@@ -1103,5 +1103,5 @@ def test_command_line_that_is_not_understood_exits_2(
         main(arguments)
 
     assert stopped.value.code == 2
-    assert "usage: bcloud" in capsys.readouterr().err
+    assert "usage: berd" in capsys.readouterr().err
     assert list(storage.list()) == []

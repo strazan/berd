@@ -14,20 +14,20 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import TextContent
 from PIL import Image
 
-from blendercloud import cli, mcp_server, operations, workstation, workstation_tools
-from blendercloud.backends.job_estimate import above_the_limit
-from blendercloud.backends.local import (
+from berd import cli, mcp_server, operations, workstation, workstation_tools
+from berd.backends.job_estimate import above_the_limit
+from berd.backends.local import (
     BLENDER_VARIABLE,
     FFMPEG_VARIABLE,
     LocalBackend,
 )
-from blendercloud.backends.modal_backend import (
+from berd.backends.modal_backend import (
     MAX_COST_VARIABLE,
     MAX_WORKERS_VARIABLE,
     START_MINUTES_VARIABLE,
 )
-from blendercloud.connect import BlenderHost, servers_on
-from blendercloud.core.job import (
+from berd.connect import BlenderHost, servers_on
+from berd.core.job import (
     Estimate,
     JobSpec,
     JobState,
@@ -36,16 +36,16 @@ from blendercloud.core.job import (
     spec_key,
     video_key,
 )
-from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
-from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.look import Look, Mode
-from blendercloud.core.snapshot import Manifest, PackedFile, manifest_key
-from blendercloud.core.storage_setting import STORAGE_VARIABLE
-from blendercloud.modal_token import VARIABLES as MODAL_TOKEN_VARIABLES
-from blendercloud.operations import MAX_WAIT_SECONDS, OperationError
-from blendercloud.workstation import WorkstationError
+from berd.core.live_blender import PORT_VARIABLE, LiveBlender
+from berd.core.local_storage import LocalFolderStorage
+from berd.core.look import Look, Mode
+from berd.core.snapshot import Manifest, PackedFile, manifest_key
+from berd.core.storage_setting import STORAGE_VARIABLE
+from berd.modal_token import VARIABLES as MODAL_TOKEN_VARIABLES
+from berd.operations import MAX_WAIT_SECONDS, OperationError
+from berd.workstation import WorkstationError
 
-AGENT_DIR = Path(__file__).resolve().parent.parent / "src" / "blendercloud" / "agent"
+AGENT_DIR = Path(__file__).resolve().parent.parent / "src" / "berd" / "agent"
 SKILL = AGENT_DIR / "render-flow" / "SKILL.md"
 WAITING_FOR_A_MACHINE = "waiting_for_a_machine"
 NEVER_STARTED = "| The workstation never started |"
@@ -76,7 +76,7 @@ import bpy
 scene = bpy.context.scene
 result = {"now": [scene.frame_start, scene.frame_end, scene.render.resolution_percentage]}
 """
-HOST = BlenderHost("host", "user", 22, None, "bcloud", "blender-mcp")
+HOST = BlenderHost("host", "user", 22, None, "berd", "blender-mcp")
 COLUMNS = ["Step", "Tool", "Arguments", "Command", "Returns"]
 CODE = re.compile(r"`([^`]+)`")
 ARGUMENT = re.compile(r"`(\w+)`( \(optional\))?")
@@ -138,7 +138,7 @@ STARTED = {
     "drawn_by": {"type": "CPU", "name": "llvmpipe (LLVM 19.1.7, 256 bits)"},
     "renders_on": [{"type": "CPU", "name": "AMD EPYC 9R14"}],
     "note": None,
-    "stop": "bcloud down --name ws-3f9a1c0b",
+    "stop": "berd down --name ws-3f9a1c0b",
     "scene": {
         "file": "/root/scenes/3f9a1c0b/scene.blend",
         "missing_files": [],
@@ -316,14 +316,14 @@ def test_skill_has_a_step_for_every_tool_of_the_server_with_its_arguments() -> N
     assert SERVER.findall(skill()[1]) == [mcp_server.server.name]
 
 
-def test_skill_has_a_step_for_every_command_of_bcloud_that_is_not_about_setup() -> None:
+def test_skill_has_a_step_for_every_command_of_berd_that_is_not_about_setup() -> None:
     commands = set(commands_of(cli.command_line())) - COMMANDS_THAT_ARE_NO_STEP
 
     named = [arguments_of(step.command)[0] for step in steps() if step.command]
     assert sorted(named) == sorted(commands)
 
 
-def test_every_command_line_in_the_skill_is_one_bcloud_understands() -> None:
+def test_every_command_line_in_the_skill_is_one_berd_understands() -> None:
     parser = cli.command_line()
     commands = commands_in(skill()[1])
 
@@ -464,7 +464,7 @@ def test_readme_gives_the_short_job_as_the_skill_does() -> None:
 def test_skill_deploys_before_the_first_job_in_the_step_that_submits() -> None:
     [step] = STEP_THAT_SUBMITS.findall(skill()[1])
 
-    assert step.index("`bcloud deploy`") < step.index("before you submit")
+    assert step.index("`berd deploy`") < step.index("before you submit")
 
 
 def test_skill_names_every_state_a_job_can_be_in() -> None:
@@ -480,7 +480,7 @@ def test_skill_asks_job_status_for_the_longest_wait_and_no_longer() -> None:
 
 
 @pytest.mark.usefixtures("finished_job")
-def test_skill_names_nothing_that_bcloud_does_not_have(
+def test_skill_names_nothing_that_berd_does_not_have(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     body = skill()[1]

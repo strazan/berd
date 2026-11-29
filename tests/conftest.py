@@ -27,29 +27,29 @@ from azure.core.credentials import AccessToken
 from modal.exception import NotFoundError
 from modal.volume import FileEntryType
 
-from blendercloud import blender_executable, blender_scripts, workstation
-from blendercloud.backends import modal_app
-from blendercloud.backends.modal_app import APP_NAME
-from blendercloud.backends.modal_expiry import STORAGES
-from blendercloud.backends.modal_registers import registers_of
-from blendercloud.backends.modal_sweep import REGISTER
-from blendercloud.core import azure_storage, modal_storage
-from blendercloud.core.azure_storage import AzureBlobStorage
-from blendercloud.core.blender_lock import pinned_version
-from blendercloud.core.live_blender import (
+from berd import blender_executable, blender_scripts, workstation
+from berd.backends import modal_app
+from berd.backends.modal_app import APP_NAME
+from berd.backends.modal_expiry import STORAGES
+from berd.backends.modal_registers import registers_of
+from berd.backends.modal_sweep import REGISTER
+from berd.core import azure_storage, modal_storage
+from berd.core.azure_storage import AzureBlobStorage
+from berd.core.blender_lock import pinned_version
+from berd.core.live_blender import (
     HELLO,
     PORT_VARIABLE,
     BlenderUnreachableError,
     LiveBlender,
 )
-from blendercloud.core.local_storage import STAGING_DIRECTORY, LocalFolderStorage
-from blendercloud.core.modal_storage import ModalVolumeStorage, MountedVolumeStorage
-from blendercloud.core.storage import ObjectNotFoundError, Storage
-from blendercloud.core.storage_setting import storage_named
-from blendercloud.core.wire_formats import OFFICIAL
-from blendercloud.workstation_blender import use_workstation
+from berd.core.local_storage import STAGING_DIRECTORY, LocalFolderStorage
+from berd.core.modal_storage import ModalVolumeStorage, MountedVolumeStorage
+from berd.core.storage import ObjectNotFoundError, Storage
+from berd.core.storage_setting import storage_named
+from berd.core.wire_formats import OFFICIAL
+from berd.workstation_blender import use_workstation
 
-BLENDER_OVERRIDE_VARIABLE = "BLENDERCLOUD_BLENDER"
+BLENDER_OVERRIDE_VARIABLE = "BERD_BLENDER"
 BLENDER_TIMEOUT_SECONDS = 120
 BLENDER_SCRIPTS = Path(__file__).resolve().parent / "blender_scripts"
 NO_GPU_OF_THIS_MACHINE = BLENDER_SCRIPTS / "no_gpu_of_this_machine"
@@ -118,7 +118,7 @@ TOKEN_CLAIMS = {
     "oid": "11111111-1111-1111-1111-111111111111",
     "tid": "00000000-0000-0000-0000-000000000000",
 }
-CLOUD_ACCOUNT_VARIABLE = "BLENDERCLOUD_TEST_AZURE_ACCOUNT"
+CLOUD_ACCOUNT_VARIABLE = "BERD_TEST_AZURE_ACCOUNT"
 FOLDER = "folder"
 MODAL_MARKER = "modal"
 MODAL_TOKEN_VARIABLES = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
@@ -127,7 +127,7 @@ NOT_RUN_FOR_MODAL = pytest.StashKey[list[str]]()
 MODAL_TEST_SECONDS = 300
 MODAL_VOLUME = "modal"
 MOUNTED_VOLUME = "mounted-volume"
-MODAL_TEST_NAME = "blendercloud-test-"
+MODAL_TEST_NAME = "berd-test-"
 MODAL_LEFTOVER_AFTER = timedelta(hours=1)
 MODAL_CONFIG_VARIABLE = "MODAL_CONFIG_PATH"
 NO_MODAL_CONFIG = "/no-such-folder/modal.toml"
@@ -299,7 +299,7 @@ def blender() -> Path:
     if executable is None or not executable.is_file():
         pytest.fail(
             f"No Blender at {executable or blender_executable.install_root()}. "
-            "Run `uv run bcloud blender install` "
+            "Run `uv run berd blender install` "
             f"or point {BLENDER_OVERRIDE_VARIABLE} at a Blender executable."
         )
     return executable
@@ -696,7 +696,7 @@ def refuse_to_sign_in() -> None:
 def machine_name_file(
     tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> Path:
-    kept = tmp_path_factory.mktemp("data-folder") / "blendercloud" / "workstation-name"
+    kept = tmp_path_factory.mktemp("data-folder") / "berd" / "workstation-name"
     monkeypatch.setattr(workstation, "name_file", lambda: kept)
     return kept
 

@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from blendercloud.core.wire_formats import ANSWER_MARKER, COMMUNITY, OFFICIAL
+from berd.core.wire_formats import ANSWER_MARKER, COMMUNITY, OFFICIAL
 
 PRINTED_ANSWER = f'\n{ANSWER_MARKER}{{"status": "ok", "result": {{"n": 1}}}}\n'
 

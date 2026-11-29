@@ -17,17 +17,17 @@ import pytest
 from modal.exception import NotFoundError
 from PIL import Image
 
-from blendercloud import operations
-from blendercloud.backends.base import job_status
-from blendercloud.backends.job_process import (
+from berd import operations
+from berd.backends.base import job_status
+from berd.backends.job_process import (
     CANCEL,
     RESULT,
     claim_key,
     closed_key,
 )
-from blendercloud.backends.local import LocalBackend
-from blendercloud.core import modal_storage
-from blendercloud.core.job import (
+from berd.backends.local import LocalBackend
+from berd.core import modal_storage
+from berd.core.job import (
     JobSpec,
     JobState,
     JobStatus,
@@ -35,8 +35,8 @@ from blendercloud.core.job import (
     job_prefix,
     video_key,
 )
-from blendercloud.core.modal_sign_in import NO_TOKEN, TOKEN_REFUSED
-from blendercloud.core.modal_storage import (
+from berd.core.modal_sign_in import NO_TOKEN, TOKEN_REFUSED
+from berd.core.modal_storage import (
     LINKS_FUNCTION,
     SIGNING_KEY,
     LinkLifetimeError,
@@ -46,13 +46,13 @@ from blendercloud.core.modal_storage import (
     remove_staged,
     signature,
 )
-from blendercloud.core.storage import (
+from berd.core.storage import (
     InvalidKeyError,
     ObjectExistsError,
     ObjectNotFoundError,
     StoredObject,
 )
-from blendercloud.worker.render_chunk import scene_key
+from berd.worker.render_chunk import scene_key
 
 LINK_LIFETIME = timedelta(minutes=5)
 LONGEST_LINK_LIFETIME = timedelta(hours=24)
@@ -81,7 +81,7 @@ for frame in frames:
     image = Path(output) / f"{{frame}}.png"
     image.write_bytes(bytes.fromhex("{png}"))
     report = {{"frame": int(frame), "path": str(image), "scene_device": None}}
-    print("blendercloud-frame " + json.dumps(report), flush=True)
+    print("berd-frame " + json.dumps(report), flush=True)
 """
 NEVER_FINISHES = """#!{python}
 import os
@@ -95,9 +95,9 @@ WITHOUT_A_TOKEN = """
 import sys
 from pathlib import Path
 
-from blendercloud.cli import main
-from blendercloud.core.modal_storage import ModalStorageError
-from blendercloud.core.storage_setting import storage_named
+from berd.cli import main
+from berd.core.modal_storage import ModalStorageError
+from berd.core.storage_setting import storage_named
 
 storage = storage_named("modal://renders")
 source = Path(sys.argv[1])
@@ -364,7 +364,7 @@ def test_without_a_token_each_operation_and_a_command_say_how_to_give_one(
     )
 
     assert completed.stdout.splitlines() == [NO_TOKEN] * 7
-    assert completed.stderr == f"bcloud status: {NO_TOKEN}\n"
+    assert completed.stderr == f"berd status: {NO_TOKEN}\n"
     assert completed.returncode == 1
     assert sorted(path.name for path in tmp_path.iterdir()) == ["source.bin"]
 
@@ -384,7 +384,7 @@ def test_token_that_modal_does_not_know_is_told_in_one_line(tmp_path: Path) -> N
         timeout=WAIT_SECONDS,
     )
 
-    refused = f"bcloud status: {TOKEN_REFUSED} Modal said: Token not found"
+    refused = f"berd status: {TOKEN_REFUSED} Modal said: Token not found"
     assert completed.stderr.startswith(refused)
     assert completed.stderr.count("\n") == 1
     assert completed.returncode == 1
@@ -901,7 +901,7 @@ def test_link_says_to_deploy_the_app_when_the_workspace_has_none_that_serves_lin
     assert str(refused.value) == (
         f"The Modal app {storage.volume}-no-app serves the links of a storage in a "
         "Modal Volume, and this workspace has no such app, or one from before it "
-        "served links. Deploy it: bcloud deploy"
+        "served links. Deploy it: berd deploy"
     )
     assert not exists(modal.Dict.from_name(storage.volume))
     assert LINKS_FUNCTION == "links"

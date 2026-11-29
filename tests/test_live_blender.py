@@ -7,14 +7,14 @@ from contextlib import AbstractContextManager
 
 import pytest
 
-from blendercloud.core.live_blender import (
+from berd.core.live_blender import (
     DEFAULT_PORT,
     PORT_VARIABLE,
     BlenderError,
     BlenderUnreachableError,
     LiveBlender,
 )
-from blendercloud.core.wire_formats import COMMUNITY, OFFICIAL
+from berd.core.wire_formats import COMMUNITY, OFFICIAL
 
 OK = b'{"status": "ok", "result": {}}\0'
 ADDONS = ["live_blender", "community_blender"]

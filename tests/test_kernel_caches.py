@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.storage import Storage
-from blendercloud.worker.kernel_caches import (
+from berd.core.local_storage import LocalFolderStorage
+from berd.core.storage import Storage
+from berd.worker.kernel_caches import (
     HELD_ALREADY,
     NONE_IN_STORAGE,
     NOT_CHANGED,

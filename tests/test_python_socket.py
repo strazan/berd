@@ -7,13 +7,13 @@ from typing import Any
 
 import pytest
 
-from blendercloud import blender_scripts
-from blendercloud.core.live_blender import (
+from berd import blender_scripts
+from berd.core.live_blender import (
     BlenderError,
     LiveBlender,
 )
-from blendercloud.core.look import look
-from blendercloud.core.wire_formats import OFFICIAL
+from berd.core.look import look
+from berd.core.wire_formats import OFFICIAL
 
 SCRIPT = Path(blender_scripts.__file__).with_name("python_socket.py")
 START_SECONDS = 120

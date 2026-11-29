@@ -10,17 +10,17 @@ import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 from modal.exception import AuthError, ConflictError, InvalidError
 
-from blendercloud import (
+from berd import (
     mcp_server,
     workstation,
     workstation_blender,
     workstation_tools,
 )
-from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
-from blendercloud.core.modal_sign_in import NO_TOKEN, token_found
-from blendercloud.core.storage_setting import STORAGE_VARIABLE
-from blendercloud.operations import OperationError
-from blendercloud.workstation import (
+from berd.core.live_blender import PORT_VARIABLE, LiveBlender
+from berd.core.modal_sign_in import NO_TOKEN, token_found
+from berd.core.storage_setting import STORAGE_VARIABLE
+from berd.operations import OperationError
+from berd.workstation import (
     APP_NAME,
     WORKSTATION_VARIABLE,
     MayStillRunError,
@@ -28,7 +28,7 @@ from blendercloud.workstation import (
     WorkstationError,
     default_name,
 )
-from blendercloud.workstation_blender import (
+from berd.workstation_blender import (
     WorkstationBlender,
     chosen_blender,
     use_workstation,
@@ -88,7 +88,7 @@ class Modal:
             "gpu": self.given[name],
             "dollars_per_hour": 3.16 if self.given[name] else 0.38,
             "dollars_per_hour_every_core_busy": 3.91 if self.given[name] else 2.65,
-            "stop": f"bcloud down --name {name}",
+            "stop": f"berd down --name {name}",
         }
         return before_the_answer(answer) if before_the_answer else answer
 
@@ -161,7 +161,7 @@ def test_start_starts_the_workstation_of_this_machine_and_the_tools_then_use_it(
         "gpu": None,
         "dollars_per_hour": 0.38,
         "dollars_per_hour_every_core_busy": 2.65,
-        "stop": f"the tool stop_workstation, or `bcloud down --name {name}` in a shell",
+        "stop": f"the tool stop_workstation, or `berd down --name {name}` in a shell",
     }
     assert modal_here.scenes == []
     assert modal_here.gpus == [None]
@@ -357,7 +357,7 @@ def test_start_that_takes_long_answers_in_time_that_it_is_starting_and_what_it_c
         "dollars_per_hour": 0.38,
         "dollars_per_hour_every_core_busy": 2.65,
         "waiting_for_a_machine": None,
-        "stop": f"the tool stop_workstation, or `bcloud down --name {name}` in a shell",
+        "stop": f"the tool stop_workstation, or `berd down --name {name}` in a shell",
         "next": "Call start_workstation again: the start is still under way.",
     }
     assert chosen_blender() == LiveBlender(port=9001)
@@ -608,7 +608,7 @@ def test_stop_during_a_start_that_does_not_end_in_time_says_that_it_may_still_ru
         "yet, so the workstation may still start or run."
     )
     assert answer["stop"] == (
-        f"the tool stop_workstation, or `bcloud down --name {name}` in a shell"
+        f"the tool stop_workstation, or `berd down --name {name}` in a shell"
     )
     assert modal_here.downs == [name]
     assert workstation_tools.UNDER_WAY.ended[name].is_set()
@@ -670,7 +670,7 @@ def test_stop_of_a_start_that_ends_with_a_workstation_that_may_still_run_says_so
         "dollars_per_hour": 3.16 if gpu else 0.38,
         "dollars_per_hour_every_core_busy": 3.91 if gpu else 2.65,
         "waiting_for_a_machine": None,
-        "stop": f"the tool stop_workstation, or `bcloud down --name {name}` in a shell",
+        "stop": f"the tool stop_workstation, or `berd down --name {name}` in a shell",
         "next": (
             "Call stop_workstation again in a minute: the start has ended, but "
             "Modal has not said that its workstation was stopped, so the "
@@ -869,7 +869,7 @@ def test_tool_whose_workstation_has_ended_says_that_its_scene_is_gone(
 
     assert str(failure.value) == (
         f"Error executing tool {tool}: No workstation named {default_name()} is "
-        f"running. Start it with `bcloud up --name {default_name()}`. The tool "
+        f"running. Start it with `berd up --name {default_name()}`. The tool "
         "start_workstation starts it again, with Blender's default scene: what was "
         "open in it is gone."
     )

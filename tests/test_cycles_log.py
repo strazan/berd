@@ -1,7 +1,7 @@
 import pytest
 
-from blendercloud.core.job import Device
-from blendercloud.worker.cycles_log import path_tracing_device
+from berd.core.job import Device
+from berd.worker.cycles_log import path_tracing_device
 
 CONTINUED = "                            | "
 LINUX_CPU = (

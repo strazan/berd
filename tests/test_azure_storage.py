@@ -14,16 +14,16 @@ import pytest
 from azure.core.exceptions import ResourceNotFoundError
 from PIL import Image
 
-from blendercloud.backends.base import job_status
-from blendercloud.backends.job_process import (
+from berd.backends.base import job_status
+from berd.backends.job_process import (
     CANCEL,
     RESULT,
     claim_key,
     closed_key,
 )
-from blendercloud.backends.local import LocalBackend
-from blendercloud.core.azure_storage import AzureBlobStorage, split_container_url
-from blendercloud.core.job import (
+from berd.backends.local import LocalBackend
+from berd.core.azure_storage import AzureBlobStorage, split_container_url
+from berd.core.job import (
     JobSpec,
     JobState,
     JobStatus,
@@ -31,8 +31,8 @@ from blendercloud.core.job import (
     job_prefix,
     video_key,
 )
-from blendercloud.core.storage import ObjectNotFoundError
-from blendercloud.worker.render_chunk import scene_key
+from berd.core.storage import ObjectNotFoundError
+from berd.worker.render_chunk import scene_key
 
 LINK_LIFETIME = timedelta(minutes=5)
 LONGEST_LINK_LIFETIME = timedelta(hours=24)
@@ -62,7 +62,7 @@ for frame in frames:
     image = Path(output) / f"{{frame}}.png"
     image.write_bytes(bytes.fromhex("{png}"))
     report = {{"frame": int(frame), "path": str(image), "scene_device": None}}
-    print("blendercloud-frame " + json.dumps(report), flush=True)
+    print("berd-frame " + json.dumps(report), flush=True)
 """
 NEVER_FINISHES = """#!{python}
 import os
@@ -382,7 +382,7 @@ def test_address_of_a_container_is_the_address_of_the_account_and_a_name(
         "https://studio.blob.core.windows.net/alice/",
         "https://studio.blob.core.windows.net/alice?sv=2026-10-06&sig=secret",
         "https://studio.blob.core.windows.net/alice#frames",
-        "file:///home/alice/blendercloud",
+        "file:///home/alice/berd",
         "ftp://studio.blob.core.windows.net/alice",
         "https:///alice",
     ],

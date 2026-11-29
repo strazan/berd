@@ -14,22 +14,22 @@ from mcp.server.fastmcp.exceptions import ToolError
 from modal.exception import ConflictError
 from modal.volume import FileEntry, FileEntryType
 
-from blendercloud import mcp_server, operations
-from blendercloud.cli import main
-from blendercloud.core import modal_storage, snapshot
-from blendercloud.core.job import JobSpec, frame_key, spec_key, video_key
-from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
-from blendercloud.core.modal_storage import (
+from berd import mcp_server, operations
+from berd.cli import main
+from berd.core import modal_storage, snapshot
+from berd.core.job import JobSpec, frame_key, spec_key, video_key
+from berd.core.live_blender import PORT_VARIABLE, LiveBlender
+from berd.core.modal_storage import (
     ModalStorageError,
     ModalVolumeStorage,
     NoAnswerError,
     StillReadByAnUpload,
 )
-from blendercloud.core.snapshot import Manifest, manifest_key
-from blendercloud.core.storage import ObjectExistsError
-from blendercloud.core.storage_setting import STORAGE_VARIABLE
-from blendercloud.core.time_limit import TookTooLongError, within
-from blendercloud.operations import OperationError
+from berd.core.snapshot import Manifest, manifest_key
+from berd.core.storage import ObjectExistsError
+from berd.core.storage_setting import STORAGE_VARIABLE
+from berd.core.time_limit import TookTooLongError, within
+from berd.operations import OperationError
 
 PATIENCE = 0.3
 SECOND_TRY = 0.1
@@ -672,7 +672,7 @@ def test_command_whose_storage_modal_never_answers_fails_with_one_line(
     assert status == 1
     printed = capsys.readouterr()
     assert printed.out == ""
-    assert printed.err == f"bcloud {command[0]}: {NO_ANSWER} {what} {TRY_AGAIN}\n"
+    assert printed.err == f"berd {command[0]}: {NO_ANSWER} {what} {TRY_AGAIN}\n"
 
 
 @pytest.mark.parametrize(
@@ -739,7 +739,7 @@ def test_snapshot_whose_storage_modal_never_answers_stores_nothing_and_can_be_sa
     printed = capsys.readouterr()
     assert printed.out == ""
     assert re.fullmatch(
-        f"bcloud snapshot: {NO_ANSWER} {what} {re.escape(TRY_AGAIN)} "
+        f"berd snapshot: {NO_ANSWER} {what} {re.escape(TRY_AGAIN)} "
         f"{re.escape(SAVE_AGAIN)}\n",
         printed.err,
     )
@@ -764,7 +764,7 @@ def test_snapshot_whose_manifest_modal_never_takes_removes_the_scene_it_had_stor
 
     assert status == 1
     assert re.fullmatch(
-        f"bcloud snapshot: {NO_ANSWER} '{OF_A_SNAPSHOT}manifest.json' was written to "
+        f"berd snapshot: {NO_ANSWER} '{OF_A_SNAPSHOT}manifest.json' was written to "
         f"{re.escape(TRY_AGAIN)} {re.escape(SAVE_AGAIN)}\n",
         capsys.readouterr().err,
     )

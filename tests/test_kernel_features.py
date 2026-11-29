@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SOURCE = REPO_ROOT / "src" / "blendercloud" / "blender_scripts" / "kernel_features.py"
+SOURCE = REPO_ROOT / "src" / "berd" / "blender_scripts" / "kernel_features.py"
 SCENARIO = Path(__file__).resolve().parent / "blender_scripts"
 SCENARIO /= "kernel_features_scenario.py"
 MARKER = "kernel-features-of "

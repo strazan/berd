@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from blendercloud.backends.base import job_status
-from blendercloud.backends.job_estimate import (
+from berd.backends.base import job_status
+from berd.backends.job_estimate import (
     TEST_FRAMES,
     above_the_limit,
     estimate_from,
@@ -17,8 +17,8 @@ from blendercloud.backends.job_estimate import (
     start_of_a_chunk,
     start_of_a_later_chunk,
 )
-from blendercloud.backends.job_process import open_job
-from blendercloud.core.job import (
+from berd.backends.job_process import open_job
+from berd.core.job import (
     VIDEO_SECONDS,
     VIDEO_SECONDS_A_FRAME,
     Chunk,
@@ -29,7 +29,7 @@ from blendercloud.core.job import (
     frame_times_key,
     video_seconds,
 )
-from blendercloud.core.local_storage import LocalFolderStorage
+from berd.core.local_storage import LocalFolderStorage
 
 SPEC = JobSpec(
     snapshot_id="launch-20261127",
@@ -277,7 +277,7 @@ def test_estimate_above_the_limit_says_what_the_job_would_cost_and_how_to_go_on(
         "The first 3 frames took 10 seconds each. At that rate the whole job costs "
         "about $3.17, which is above its cost limit of $1.00, so the job was "
         "stopped. To render the whole job, submit the snapshot again with a "
-        "higher limit: `bcloud submit --max-cost`, or BLENDERCLOUD_MAX_COST."
+        "higher limit: `berd submit --max-cost`, or BERD_MAX_COST."
     )
 
 
@@ -360,7 +360,7 @@ def test_estimate_keeps_what_was_left_when_it_was_written_and_reads_more_than_it
         "left": 758.4,
     }
     assert Estimate.from_json(estimate.to_json()).left == 758.4
-    with_more = json.dumps(json.loads(estimate.to_json()) | {"of_a_later_bcloud": 1})
+    with_more = json.dumps(json.loads(estimate.to_json()) | {"of_a_later_berd": 1})
     assert Estimate.from_json(with_more) == estimate
     assert Estimate.from_json(with_more).left == 758.4
 

@@ -4,7 +4,7 @@ import pytest
 from modal._utils import grpc_utils
 from modal.exception import ResourceExhaustedError
 
-from blendercloud.backends.modal_rate_limit import (
+from berd.backends.modal_rate_limit import (
     LOG_OF_MODALS_CLIENT,
     trying_again_when_made_too_fast,
 )

@@ -4,8 +4,8 @@ import modal
 import pytest
 from modal.exception import InvalidError, NotFoundError, PermissionDeniedError
 
-from blendercloud.backends.job_process import cancel_job, closed_key, open_job
-from blendercloud.backends.modal_jobs import (
+from berd.backends.job_process import cancel_job, closed_key, open_job
+from berd.backends.modal_jobs import (
     NotEnded,
     Unreadable,
     jobs_not_ended,
@@ -13,11 +13,11 @@ from blendercloud.backends.modal_jobs import (
     not_ended_on,
     stops_them,
 )
-from blendercloud.backends.modal_sweep import volume_is_gone
-from blendercloud.core.job import JobSpec
-from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.modal_storage import ModalVolumeStorage
-from blendercloud.core.storage import Storage
+from berd.backends.modal_sweep import volume_is_gone
+from berd.core.job import JobSpec
+from berd.core.local_storage import LocalFolderStorage
+from berd.core.modal_storage import ModalVolumeStorage
+from berd.core.storage import Storage
 
 READ_REFUSED = "User sigge does not have read access to volume vo-1."
 
@@ -169,7 +169,7 @@ def test_error_that_modal_wrote_on_several_lines_is_told_on_one(tmp_path: Path) 
         "characters, dashes, periods, and underscores, must be shorter than 64 "
         "characters, and cannot conflict with App ID strings."
     )
-    assert "\n" not in not_ended_on("blendercloud", not_ended)
+    assert "\n" not in not_ended_on("berd", not_ended)
 
 
 def test_storage_is_named_as_its_setting_where_it_has_one(tmp_path: Path) -> None:
@@ -225,10 +225,10 @@ def test_only_a_modal_volume_that_modal_does_not_find_is_gone(
 @pytest.mark.parametrize(
     ("job_ids", "sentence"),
     [
-        (["a1"], "1 job has not ended on the app blendercloud on Modal: a1."),
+        (["a1"], "1 job has not ended on the app berd on Modal: a1."),
         (
             ["a1", "b2"],
-            "2 jobs have not ended on the app blendercloud on Modal: a1, b2.",
+            "2 jobs have not ended on the app berd on Modal: a1, b2.",
         ),
     ],
     ids=["one", "two"],
@@ -238,9 +238,9 @@ def test_sentence_about_jobs_not_ended_names_them(
 ) -> None:
     not_ended = NotEnded(dict.fromkeys(job_ids, storage))
 
-    assert not_ended_on("blendercloud", not_ended) == sentence
-    assert stops_them(not_ended, "run `bcloud deploy --stop-jobs`") == (
-        "run `bcloud deploy --stop-jobs`."
+    assert not_ended_on("berd", not_ended) == sentence
+    assert stops_them(not_ended, "run `berd deploy --stop-jobs`") == (
+        "run `berd deploy --stop-jobs`."
     )
 
 
@@ -249,14 +249,14 @@ def test_sentence_about_a_job_that_cannot_be_read_names_its_storage_and_the_reas
 ) -> None:
     unreadable = {"c3": Unreadable(ModalVolumeStorage("renders"), READ_REFUSED)}
 
-    assert not_ended_on("blendercloud", NotEnded({"a1": storage}, unreadable)) == (
-        "1 job has not ended on the app blendercloud on Modal: a1. Job c3 is in the "
-        "register of the app blendercloud on Modal, and its storage modal://renders "
+    assert not_ended_on("berd", NotEnded({"a1": storage}, unreadable)) == (
+        "1 job has not ended on the app berd on Modal: a1. Job c3 is in the "
+        "register of the app berd on Modal, and its storage modal://renders "
         "cannot be read, so the job may still render: User sigge does not have read "
         "access to volume vo-1."
     )
-    assert not_ended_on("blendercloud", NotEnded({}, unreadable)).startswith("Job c3 ")
-    assert stops_them(NotEnded({}, unreadable), "run `bcloud deploy --stop-jobs`") == (
-        "run `bcloud deploy --stop-jobs`, which stops the app to end a job whose "
+    assert not_ended_on("berd", NotEnded({}, unreadable)).startswith("Job c3 ")
+    assert stops_them(NotEnded({}, unreadable), "run `berd deploy --stop-jobs`") == (
+        "run `berd deploy --stop-jobs`, which stops the app to end a job whose "
         "storage it cannot read."
     )

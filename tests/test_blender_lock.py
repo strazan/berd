@@ -2,8 +2,8 @@ import re
 
 import pytest
 
-from blendercloud.core import blender_lock
-from blendercloud.core.blender_lock import (
+from berd.core import blender_lock
+from berd.core.blender_lock import (
     PinnedBlender,
     pinned_blenders,
     pinned_version,

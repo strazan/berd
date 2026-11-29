@@ -8,12 +8,12 @@ from typing import Any
 
 import pytest
 
-from blendercloud.core.live_blender import BlenderError, LiveBlender
-from blendercloud.core.look import look
+from berd.core.live_blender import BlenderError, LiveBlender
+from berd.core.look import look
 
 JPEG_MAGIC = b"\xff\xd8\xff"
 MAX_VIEWPORT_SIZE = 1024
-SCRIPTS = files("blendercloud.blender_scripts")
+SCRIPTS = files("berd.blender_scripts")
 VIEWPORT_SOURCE = SCRIPTS.joinpath("viewport.py").read_text()
 PREVIEW_SOURCE = SCRIPTS.joinpath("preview.py").read_text()
 WARM_UP_SCRIPT = Path(str(SCRIPTS.joinpath("warm_gpu.py")))

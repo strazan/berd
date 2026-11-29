@@ -9,7 +9,7 @@ import bpy
 WARM_UP_SCRIPT = (
     Path(__file__).resolve().parents[2]
     / "src"
-    / "blendercloud"
+    / "berd"
     / "blender_scripts"
     / "warm_gpu.py"
 )

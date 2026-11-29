@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from blendercloud import ai_clients, skills
-from blendercloud.cli import main
+from berd import ai_clients, skills
+from berd.cli import main
 
-AGENT_DIR = Path(__file__).resolve().parent.parent / "src" / "blendercloud" / "agent"
+AGENT_DIR = Path(__file__).resolve().parent.parent / "src" / "berd" / "agent"
 REPOSITORY = Path(__file__).resolve().parent.parent
 SKILLS = ["fast-preview", "render-flow"]
 RULE = "fast-preview"
@@ -21,25 +21,25 @@ NOT_FOR_CLAUDE_CODE = (
 )
 RULE_NEEDS_A_PROJECT = (
     "Cursor reads rules from a project folder only. "
-    "For the fast-preview rule in a project: bcloud skills --project FOLDER\n"
+    "For the fast-preview rule in a project: berd skills --project FOLDER\n"
 )
 UPLOAD = (
     "Claude Desktop reads no folder. "
-    "Upload the zip files in {home}/blendercloud-skills under Customize, Skills.\n"
+    "Upload the zip files in {home}/berd-skills under Customize, Skills.\n"
 )
 NO_CLAUDE_DESKTOP = (
     "No Claude Desktop was found on this machine: the zip files in "
-    "{home}/blendercloud-skills are for one that is installed later.\n"
+    "{home}/berd-skills are for one that is installed later.\n"
 )
 KEPT_ONE = (
-    "bcloud skills: 1 file was kept, because bcloud did not write what is in there "
+    "berd skills: 1 file was kept, because berd did not write what is in there "
     "now. --force replaces what was kept.\n"
 )
 KEPT_FOUR = KEPT_ONE.replace("1 file was", "4 files were")
 NOTES_OF_A_DESIGNER = b"\nIn this studio, always render at 4K.\n"
 BUILD_SECONDS = 120
 
-Bcloud = Callable[..., tuple[int, str, str]]
+Berd = Callable[..., tuple[int, str, str]]
 
 
 def shipped(name: str) -> bytes:
@@ -51,11 +51,11 @@ def skill_files(home: Path, client: str) -> list[Path]:
 
 
 def zip_files(home: Path) -> list[Path]:
-    return [home / "blendercloud-skills" / f"{skill}.zip" for skill in SKILLS]
+    return [home / "berd-skills" / f"{skill}.zip" for skill in SKILLS]
 
 
 def record(home: Path) -> Path:
-    return home / ".config" / "blendercloud" / "skills.json"
+    return home / ".config" / "berd" / "skills.json"
 
 
 def lines(outcome: str, *paths: Path) -> str:
@@ -82,7 +82,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture
-def bcloud(capsys: pytest.CaptureFixture[str]) -> Bcloud:
+def berd(capsys: pytest.CaptureFixture[str]) -> Berd:
     def run(*arguments: object) -> tuple[int, str, str]:
         exit_status = main([str(argument) for argument in arguments])
         captured = capsys.readouterr()
@@ -101,9 +101,9 @@ def earlier_version(tmp_path: Path) -> Path:
 
 
 def test_skills_go_to_cursor_as_folders_and_to_claude_desktop_as_zip_files(
-    home: Path, bcloud: Bcloud
+    home: Path, berd: Berd
 ) -> None:
-    exit_status, out, err = bcloud("skills")
+    exit_status, out, err = berd("skills")
 
     cursor, zips = skill_files(home, ".cursor"), zip_files(home)
     assert (exit_status, err) == (0, "")
@@ -133,7 +133,7 @@ def claude_app(home: Path, platform: str) -> None:
     (home / "Applications" / "Claude.app").mkdir(parents=True)
 
 
-def entry_that_bcloud_setup_wrote(home: Path, platform: str) -> None:
+def entry_that_berd_setup_wrote(home: Path, platform: str) -> None:
     config = ai_clients.claude_desktop_config(home, platform)
     config.parent.mkdir(parents=True)
     config.write_text('{"mcpServers": {}}')
@@ -150,7 +150,7 @@ def entry_that_bcloud_setup_wrote(home: Path, platform: str) -> None:
 )
 def test_machine_with_claude_desktop_is_told_to_upload_the_zip_files(
     home: Path,
-    bcloud: Bcloud,
+    berd: Berd,
     monkeypatch: pytest.MonkeyPatch,
     there: Callable[[Path, str], None],
     platform: str,
@@ -158,7 +158,7 @@ def test_machine_with_claude_desktop_is_told_to_upload_the_zip_files(
     monkeypatch.setattr(sys, "platform", platform)
     there(home, platform)
 
-    exit_status, out, err = bcloud("skills")
+    exit_status, out, err = berd("skills")
 
     assert (exit_status, err) == (0, "")
     assert out.endswith(RULE_NEEDS_A_PROJECT + UPLOAD.format(home=home))
@@ -168,14 +168,14 @@ def test_machine_with_claude_desktop_is_told_to_upload_the_zip_files(
 @pytest.mark.parametrize(
     ("there", "platform"),
     [
-        (entry_that_bcloud_setup_wrote, "linux"),
-        (entry_that_bcloud_setup_wrote, "darwin"),
+        (entry_that_berd_setup_wrote, "linux"),
+        (entry_that_berd_setup_wrote, "darwin"),
         (claude_app, "linux"),
     ],
 )
 def test_machine_without_claude_desktop_is_not_told_to_upload_anything(
     home: Path,
-    bcloud: Bcloud,
+    berd: Berd,
     monkeypatch: pytest.MonkeyPatch,
     there: Callable[[Path, str], None],
     platform: str,
@@ -183,7 +183,7 @@ def test_machine_without_claude_desktop_is_not_told_to_upload_anything(
     monkeypatch.setattr(sys, "platform", platform)
     there(home, platform)
 
-    exit_status, out, err = bcloud("skills")
+    exit_status, out, err = berd("skills")
 
     assert (exit_status, err) == (0, "")
     assert out.endswith(RULE_NEEDS_A_PROJECT + NO_CLAUDE_DESKTOP.format(home=home))
@@ -192,27 +192,25 @@ def test_machine_without_claude_desktop_is_not_told_to_upload_anything(
 
 
 @pytest.mark.parametrize(
-    "there", [None, settings_of_claude_desktop, entry_that_bcloud_setup_wrote]
+    "there", [None, settings_of_claude_desktop, entry_that_berd_setup_wrote]
 )
-def test_bcloud_skills_finds_claude_desktop_where_bcloud_setup_does(
+def test_berd_skills_finds_claude_desktop_where_berd_setup_does(
     home: Path,
-    bcloud: Bcloud,
+    berd: Berd,
     there: Callable[[Path, str], None] | None,
 ) -> None:
     if there:
         there(home, sys.platform)
     found_by_setup = ai_clients.has_claude_desktop(home, sys.platform)
 
-    _, out, _ = bcloud("skills")
+    _, out, _ = berd("skills")
 
     assert ("Upload the zip files" in out) == found_by_setup
     assert ("No Claude Desktop was found" in out) != found_by_setup
 
 
-def test_every_skill_folder_of_the_package_is_installed(
-    home: Path, bcloud: Bcloud
-) -> None:
-    bcloud("skills")
+def test_every_skill_folder_of_the_package_is_installed(home: Path, berd: Berd) -> None:
+    berd("skills")
 
     installed = sorted(path.name for path in (home / ".cursor" / "skills").iterdir())
     assert installed == sorted(
@@ -223,7 +221,7 @@ def test_every_skill_folder_of_the_package_is_installed(
 
 @pytest.mark.parametrize("sign", ["claude on PATH", "a .claude folder"])
 def test_claude_code_gets_the_skills_and_the_rule_when_it_is_on_the_machine(
-    home: Path, bcloud: Bcloud, tmp_path: Path, sign: str
+    home: Path, berd: Berd, tmp_path: Path, sign: str
 ) -> None:
     if sign == "claude on PATH":
         claude = tmp_path / "tools" / "claude"
@@ -232,7 +230,7 @@ def test_claude_code_gets_the_skills_and_the_rule_when_it_is_on_the_machine(
     else:
         (home / ".claude").mkdir()
 
-    exit_status, out, err = bcloud("skills")
+    exit_status, out, err = berd("skills")
 
     claude_code = skill_files(home, ".claude")
     rule = home / ".claude" / "rules" / f"{RULE}.md"
@@ -255,13 +253,13 @@ def test_claude_code_gets_the_skills_and_the_rule_when_it_is_on_the_machine(
 
 
 def test_project_gets_the_rule_as_a_cursor_rule(
-    home: Path, bcloud: Bcloud, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    home: Path, berd: Berd, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     for project in ("launch", "teaser"):
         (tmp_path / "scenes" / project).mkdir(parents=True)
     monkeypatch.chdir(tmp_path / "scenes")
 
-    exit_status, out, _ = bcloud(
+    exit_status, out, _ = berd(
         "skills", "--project", "launch", "--project", tmp_path / "scenes" / "teaser"
     )
 
@@ -276,13 +274,13 @@ def test_project_gets_the_rule_as_a_cursor_rule(
     assert not (home / ".cursor" / "rules").exists()
 
 
-def test_second_run_changes_no_file(home: Path, bcloud: Bcloud, tmp_path: Path) -> None:
+def test_second_run_changes_no_file(home: Path, berd: Berd, tmp_path: Path) -> None:
     (home / ".claude").mkdir()
     (tmp_path / "launch").mkdir()
-    bcloud("skills", "--project", tmp_path / "launch")
+    berd("skills", "--project", tmp_path / "launch")
     after_first_run = tree(tmp_path)
 
-    exit_status, out, err = bcloud("skills", "--project", tmp_path / "launch")
+    exit_status, out, err = berd("skills", "--project", tmp_path / "launch")
 
     assert (exit_status, err) == (0, "")
     assert tree(tmp_path) == after_first_run
@@ -301,17 +299,17 @@ def test_second_run_changes_no_file(home: Path, bcloud: Bcloud, tmp_path: Path) 
 
 
 def test_file_the_designer_changed_is_kept_until_the_designer_says_to_replace_it(
-    home: Path, bcloud: Bcloud
+    home: Path, berd: Berd
 ) -> None:
     fast_preview, render_flow = skill_files(home, ".cursor")
-    bcloud("skills")
+    berd("skills")
     render_flow.write_bytes(render_flow.read_bytes() + NOTES_OF_A_DESIGNER)
     changed = tree(home)
 
-    kept = bcloud("skills")
+    kept = berd("skills")
     after_kept = tree(home)
-    replaced = bcloud("skills", "--force")
-    afterwards = bcloud("skills")
+    replaced = berd("skills", "--force")
+    afterwards = berd("skills")
 
     assert kept[0] == 1
     assert kept[1].startswith(
@@ -326,8 +324,8 @@ def test_file_the_designer_changed_is_kept_until_the_designer_says_to_replace_it
     assert lines("Unchanged", fast_preview, render_flow) in afterwards[1]
 
 
-def test_file_that_bcloud_did_not_write_is_kept_and_the_others_are_installed(
-    home: Path, bcloud: Bcloud
+def test_file_that_berd_did_not_write_is_kept_and_the_others_are_installed(
+    home: Path, berd: Berd
 ) -> None:
     fast_preview, render_flow = skill_files(home, ".cursor")
     fast_preview.parent.mkdir(parents=True)
@@ -335,7 +333,7 @@ def test_file_that_bcloud_did_not_write_is_kept_and_the_others_are_installed(
     render_flow.parent.mkdir(parents=True)
     render_flow.write_bytes(shipped("render-flow/SKILL.md"))
 
-    exit_status, out, err = bcloud("skills")
+    exit_status, out, err = berd("skills")
 
     assert (exit_status, err) == (1, KEPT_ONE)
     assert out.startswith(
@@ -349,8 +347,8 @@ def test_file_that_bcloud_did_not_write_is_kept_and_the_others_are_installed(
     assert str(fast_preview) not in json.loads(record(home).read_text())
 
 
-def test_file_bcloud_wrote_is_updated_when_bcloud_ships_a_new_version(
-    home: Path, bcloud: Bcloud, earlier_version: Path, monkeypatch: pytest.MonkeyPatch
+def test_file_berd_wrote_is_updated_when_berd_ships_a_new_version(
+    home: Path, berd: Berd, earlier_version: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (home / ".claude").mkdir()
     every_file = [
@@ -362,11 +360,11 @@ def test_file_bcloud_wrote_is_updated_when_bcloud_ships_a_new_version(
     ]
     with monkeypatch.context() as patch:
         patch.setattr(skills, "shipped", lambda: earlier_version)
-        bcloud("skills")
+        berd("skills")
     earlier = (home / ".cursor" / "skills" / "render-flow" / "SKILL.md").read_bytes()
     (home / ".claude" / "rules" / f"{RULE}.md").chmod(0o600)
 
-    exit_status, out, err = bcloud("skills")
+    exit_status, out, err = berd("skills")
 
     assert earlier == shipped("render-flow/SKILL.md") + (
         b"\nA line of an earlier version.\n"
@@ -383,16 +381,16 @@ def test_file_bcloud_wrote_is_updated_when_bcloud_ships_a_new_version(
         assert unpacked.read("render-flow/SKILL.md") == shipped("render-flow/SKILL.md")
 
 
-def test_change_of_the_designer_survives_a_new_version_of_bcloud(
-    home: Path, bcloud: Bcloud, earlier_version: Path, monkeypatch: pytest.MonkeyPatch
+def test_change_of_the_designer_survives_a_new_version_of_berd(
+    home: Path, berd: Berd, earlier_version: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fast_preview, render_flow = skill_files(home, ".cursor")
     with monkeypatch.context() as patch:
         patch.setattr(skills, "shipped", lambda: earlier_version)
-        bcloud("skills")
+        berd("skills")
     render_flow.write_bytes(render_flow.read_bytes() + NOTES_OF_A_DESIGNER)
 
-    exit_status, out, err = bcloud("skills")
+    exit_status, out, err = berd("skills")
 
     assert (exit_status, err) == (1, KEPT_ONE)
     assert out.startswith(lines("Updated", fast_preview) + lines("Kept", render_flow))
@@ -400,16 +398,16 @@ def test_change_of_the_designer_survives_a_new_version_of_bcloud(
 
 
 def test_file_that_was_copied_by_hand_is_taken_over_when_it_is_the_shipped_one(
-    home: Path, bcloud: Bcloud, earlier_version: Path, monkeypatch: pytest.MonkeyPatch
+    home: Path, berd: Berd, earlier_version: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     render_flow = skill_files(home, ".cursor")[1]
     render_flow.parent.mkdir(parents=True)
     shutil.copy(earlier_version / "render-flow" / "SKILL.md", render_flow)
     with monkeypatch.context() as patch:
         patch.setattr(skills, "shipped", lambda: earlier_version)
-        _, by_hand, _ = bcloud("skills")
+        _, by_hand, _ = berd("skills")
 
-    exit_status, out, _ = bcloud("skills")
+    exit_status, out, _ = berd("skills")
 
     assert lines("Unchanged", render_flow) in by_hand
     assert exit_status == 0
@@ -438,7 +436,7 @@ def test_zip_file_is_the_same_whenever_and_wherever_it_is_made(
 
 
 def test_skill_with_more_files_than_one_is_installed_whole(
-    home: Path, bcloud: Bcloud, earlier_version: Path, monkeypatch: pytest.MonkeyPatch
+    home: Path, berd: Berd, earlier_version: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (earlier_version / "render-flow" / "scripts").mkdir()
     (earlier_version / "render-flow" / "scripts" / "wait.py").write_text("print()\n")
@@ -447,7 +445,7 @@ def test_skill_with_more_files_than_one_is_installed_whole(
     (earlier_version / "notes" / "TODO.md").write_text("No skill.\n")
     monkeypatch.setattr(skills, "shipped", lambda: earlier_version)
 
-    bcloud("skills")
+    berd("skills")
 
     installed = home / ".cursor" / "skills" / "render-flow"
     assert sorted(path.name for path in installed.parent.iterdir()) == SKILLS
@@ -466,7 +464,7 @@ def test_skill_with_more_files_than_one_is_installed_whole(
 
 
 def test_file_behind_a_link_is_replaced_and_the_link_stays(
-    home: Path, bcloud: Bcloud, tmp_path: Path
+    home: Path, berd: Berd, tmp_path: Path
 ) -> None:
     render_flow = skill_files(home, ".cursor")[1]
     kept_elsewhere = tmp_path / "dotfiles" / "render-flow.md"
@@ -475,7 +473,7 @@ def test_file_behind_a_link_is_replaced_and_the_link_stays(
     render_flow.parent.mkdir(parents=True)
     render_flow.symlink_to(kept_elsewhere)
 
-    exit_status, out, _ = bcloud("skills", "--force")
+    exit_status, out, _ = berd("skills", "--force")
 
     assert exit_status == 0
     assert lines("Replaced", render_flow) in out
@@ -483,33 +481,31 @@ def test_file_behind_a_link_is_replaced_and_the_link_stays(
     assert kept_elsewhere.read_bytes() == shipped("render-flow/SKILL.md")
 
 
-def test_nothing_is_written_when_a_file_cannot_be_read(
-    home: Path, bcloud: Bcloud
-) -> None:
+def test_nothing_is_written_when_a_file_cannot_be_read(home: Path, berd: Berd) -> None:
     skill_files(home, ".cursor")[1].mkdir(parents=True)
 
-    exit_status, out, err = bcloud("skills")
+    exit_status, out, err = berd("skills")
 
     assert (exit_status, out) == (1, "")
-    assert err.startswith("bcloud skills: ")
+    assert err.startswith("berd skills: ")
     assert str(skill_files(home, ".cursor")[1]) in err
     assert tree(home) == {}
 
 
 @pytest.mark.parametrize("damaged", ["not the record", "[]", '{"a file": 5}'])
-def test_record_that_cannot_be_read_makes_bcloud_keep_what_differs(
+def test_record_that_cannot_be_read_makes_berd_keep_what_differs(
     home: Path,
-    bcloud: Bcloud,
+    berd: Berd,
     earlier_version: Path,
     monkeypatch: pytest.MonkeyPatch,
     damaged: str,
 ) -> None:
     with monkeypatch.context() as patch:
         patch.setattr(skills, "shipped", lambda: earlier_version)
-        bcloud("skills")
+        berd("skills")
     record(home).write_text(damaged)
 
-    exit_status, out, err = bcloud("skills")
+    exit_status, out, err = berd("skills")
 
     assert (exit_status, err) == (1, KEPT_FOUR)
     assert out.startswith(
@@ -543,9 +539,9 @@ def test_package_that_is_built_holds_the_rule_and_the_skills(
     [wheel] = tmp_path.glob("*.whl")
     with zipfile.ZipFile(wheel) as built:
         packed = {
-            name.removeprefix("blendercloud/agent/"): built.read(name)
+            name.removeprefix("berd/agent/"): built.read(name)
             for name in built.namelist()
-            if name.startswith("blendercloud/agent/") and not name.endswith("/")
+            if name.startswith("berd/agent/") and not name.endswith("/")
         }
     assert packed == {
         str(path.relative_to(AGENT_DIR)): path.read_bytes()

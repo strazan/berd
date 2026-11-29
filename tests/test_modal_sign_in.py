@@ -7,20 +7,20 @@ import modal
 import pytest
 from modal.exception import AuthError
 
-from blendercloud import mcp_server, setup, workstation_blender
-from blendercloud.cli import main
-from blendercloud.core.modal_sign_in import (
+from berd import mcp_server, setup, workstation_blender
+from berd.cli import main
+from berd.core.modal_sign_in import (
     NO_TOKEN,
     TOKEN_REFUSED,
     no_token,
     not_signed_in,
     token_found,
 )
-from blendercloud.core.modal_storage import ModalStorageError
-from blendercloud.core.snapshot import SnapshotError
-from blendercloud.core.storage_setting import STORAGE_VARIABLE, storage_named
-from blendercloud.operations import OperationError
-from blendercloud.workstation import WORKSTATION_VARIABLE
+from berd.core.modal_storage import ModalStorageError
+from berd.core.snapshot import SnapshotError
+from berd.core.storage_setting import STORAGE_VARIABLE, storage_named
+from berd.operations import OperationError
+from berd.workstation import WORKSTATION_VARIABLE
 
 WHAT_MODAL_SAYS_WITHOUT_A_TOKEN = (
     "Token missing. Could not authenticate client. If you have token credentials, "
@@ -28,8 +28,8 @@ WHAT_MODAL_SAYS_WITHOUT_A_TOKEN = (
     "register an account at modal.com, then run `modal token new`."
 )
 HOW_TO_GIVE_ONE = (
-    "`bcloud setup` in a terminal signs in to Modal with the browser. An agent sets "
-    "MODAL_TOKEN_ID and MODAL_TOKEN_SECRET and runs `bcloud setup --store-token`, "
+    "`berd setup` in a terminal signs in to Modal with the browser. An agent sets "
+    "MODAL_TOKEN_ID and MODAL_TOKEN_SECRET and runs `berd setup --store-token`, "
     "which stores the token in Modal's config; an AI client that is running then "
     "has to start its server again."
 )
@@ -60,7 +60,7 @@ def test_without_a_token_one_line_says_what_to_provide_and_how() -> None:
     assert line == NO_TOKEN
     assert line == (
         "No Modal token was found: MODAL_TOKEN_ID and MODAL_TOKEN_SECRET are not "
-        "both set in the environment bcloud was started with, and Modal's config "
+        "both set in the environment berd was started with, and Modal's config "
         f"holds none. {HOW_TO_GIVE_ONE}"
     )
     assert "\n" not in line
@@ -82,10 +82,10 @@ def test_with_one_of_the_two_variables_the_line_names_the_one_that_is_missing(
     line = not_signed_in(AuthError(WHAT_MODAL_SAYS_WITHOUT_A_TOKEN))
 
     assert line == (
-        f"No Modal token was found: {there} is set in the environment bcloud was "
+        f"No Modal token was found: {there} is set in the environment berd was "
         f"started with and {missing} is not, and Modal's config holds none. Set "
-        f"{missing} as well and run `bcloud setup --store-token`, or unset {there} "
-        "and run `bcloud setup` in a terminal to sign in to Modal with the browser. "
+        f"{missing} as well and run `berd setup --store-token`, or unset {there} "
+        "and run `berd setup` in a terminal to sign in to Modal with the browser. "
         "An AI client that is running then has to start its server again."
     )
     assert value not in line
@@ -106,9 +106,9 @@ def test_variable_that_is_set_and_empty_is_named_as_set_and_empty_with_the_way_o
     line = not_signed_in(AuthError(WHAT_MODAL_SAYS_WITHOUT_A_TOKEN))
 
     assert line == (
-        f"No Modal token was found: {name} is set in the environment bcloud was "
+        f"No Modal token was found: {name} is set in the environment berd was "
         f"started with and is empty. Give {name} a value, or unset it; "
-        "`bcloud setup` then says whether Modal is set up. An AI client that is "
+        "`berd setup` then says whether Modal is set up. An AI client that is "
         "running then has to start its server again."
     )
     assert "not set" not in line
@@ -124,7 +124,7 @@ def test_empty_variable_beside_one_with_a_value_is_the_one_that_is_named(
 
     assert line.startswith(
         "No Modal token was found: MODAL_TOKEN_SECRET is set in the environment "
-        "bcloud was started with and is empty. Give MODAL_TOKEN_SECRET a value, or "
+        "berd was started with and is empty. Give MODAL_TOKEN_SECRET a value, or "
         "unset it; "
     )
     assert "ak-of-this-machine" not in line
@@ -140,8 +140,8 @@ def test_both_variables_set_and_empty_are_named_in_one_line_and_not_as_not_set(
 
     assert line == (
         "No Modal token was found: MODAL_TOKEN_ID and MODAL_TOKEN_SECRET are set in "
-        "the environment bcloud was started with and are empty. Give them values, "
-        "or unset them; `bcloud setup` then says whether Modal is set up. An AI "
+        "the environment berd was started with and are empty. Give them values, "
+        "or unset them; `berd setup` then says whether Modal is set up. An AI "
         "client that is running then has to start its server again."
     )
     assert "\n" not in line
@@ -170,7 +170,7 @@ def test_empty_variable_is_said_to_hide_the_token_that_modals_config_holds(
     line = not_signed_in(AuthError(WHAT_MODAL_SAYS_WITHOUT_A_TOKEN))
 
     assert line.startswith(
-        f"No Modal token was found: {named} set in the environment bcloud was "
+        f"No Modal token was found: {named} set in the environment berd was "
         f"started with and {named.split()[-1]} empty, which hides the token in "
         "Modal's config. Give "
     )
@@ -203,7 +203,7 @@ def test_tool_that_uses_a_named_workstation_names_the_empty_variable(
         asyncio.run(tool())
 
     assert str(refused.value).startswith(
-        "No Modal token was found: MODAL_TOKEN_ID is set in the environment bcloud "
+        "No Modal token was found: MODAL_TOKEN_ID is set in the environment berd "
         "was started with and is empty. "
     )
 
@@ -221,7 +221,7 @@ def test_setup_names_the_variable_that_is_missing_with_the_same_sentence(
         assert (part.name, part.state) == ("Modal", "missing")
         assert part.detail == (
             "No Modal token was found: MODAL_TOKEN_ID is set in the environment "
-            "bcloud was started with and MODAL_TOKEN_SECRET is not, and Modal's "
+            "berd was started with and MODAL_TOKEN_SECRET is not, and Modal's "
             "config holds none. Set MODAL_TOKEN_SECRET as well and run "
             f"{setup.STORE_STEP}, or unset MODAL_TOKEN_ID and run `{setup.COMMAND}` "
             "in a terminal to sign in to Modal with the browser."
@@ -252,7 +252,7 @@ def test_token_that_modal_refuses_is_told_with_what_modal_said_in_one_line(
     line = not_signed_in(AuthError("Token not found\nin this workspace"))
 
     assert line == (
-        f"Modal refuses the Modal token bcloud found. {HOW_TO_GIVE_ONE} "
+        f"Modal refuses the Modal token berd found. {HOW_TO_GIVE_ONE} "
         "Modal said: Token not found in this workspace"
     )
     assert line.startswith(TOKEN_REFUSED)
@@ -331,5 +331,5 @@ def test_command_that_uses_a_named_workstation_says_the_line_without_a_token(
     captured = capsys.readouterr()
     assert status == 1
     assert captured.out == ""
-    assert captured.err == f"bcloud {command[0]}: {NO_TOKEN}\n"
+    assert captured.err == f"berd {command[0]}: {NO_TOKEN}\n"
     assert list(tmp_path.iterdir()) == []

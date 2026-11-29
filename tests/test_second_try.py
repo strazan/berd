@@ -6,12 +6,12 @@ from typing import Any
 
 import pytest
 
-from blendercloud.backends import chunk_calls, chunk_start, modal_containers, second_try
-from blendercloud.backends.modal_app import render_on_workers
-from blendercloud.backends.modal_regions import SECOND_TRY_SECONDS, WORKER_REGIONS
-from blendercloud.backends.second_try import ChunkOut, SecondTry
-from blendercloud.core.job import JobSpec
-from blendercloud.core.local_storage import LocalFolderStorage
+from berd.backends import chunk_calls, chunk_start, modal_containers, second_try
+from berd.backends.modal_app import render_on_workers
+from berd.backends.modal_regions import SECOND_TRY_SECONDS, WORKER_REGIONS
+from berd.backends.second_try import ChunkOut, SecondTry
+from berd.core.job import JobSpec
+from berd.core.local_storage import LocalFolderStorage
 
 SPEC = JobSpec(
     snapshot_id="launch-20261127",
@@ -344,7 +344,7 @@ def rendered(
 
 
 def lines_of(written: str) -> list[str]:
-    start = re.compile(r"\S+ bcloud job job-a: ")
+    start = re.compile(r"\S+ berd job job-a: ")
     return [start.sub("", line) for line in written.splitlines() if start.match(line)]
 
 

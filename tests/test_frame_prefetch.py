@@ -3,14 +3,14 @@ from pathlib import Path
 
 import pytest
 
-from blendercloud.backends.frame_prefetch import (
+from berd.backends.frame_prefetch import (
     FETCH_EVERY_SECONDS,
     frames_fetched_as_they_come,
 )
-from blendercloud.core.job import JobSpec, frame_key, frame_name
-from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.storage import StoredObject
-from blendercloud.worker.stitch import FetchedFrames
+from berd.core.job import JobSpec, frame_key, frame_name
+from berd.core.local_storage import LocalFolderStorage
+from berd.core.storage import StoredObject
+from berd.worker.stitch import FetchedFrames
 
 from .test_stitch import gray
 

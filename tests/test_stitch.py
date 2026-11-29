@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from blendercloud.core.job import (
+from berd.core.job import (
     MAX_FRAME,
     JobError,
     JobSpec,
@@ -24,9 +24,9 @@ from blendercloud.core.job import (
     status_from_keys,
     video_key,
 )
-from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.storage import Storage
-from blendercloud.worker.stitch import (
+from berd.core.local_storage import LocalFolderStorage
+from berd.core.storage import Storage
+from berd.worker.stitch import (
     FETCHED_AT_ONCE,
     FRAME_PATTERN,
     FetchedFrames,

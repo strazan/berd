@@ -17,12 +17,12 @@ from urllib.parse import unquote, urlparse
 import pytest
 from PIL import Image
 
-from blendercloud import operations
-from blendercloud.backends import local
-from blendercloud.backends.base import CannotRunJobError
-from blendercloud.backends.job_process import closed_key, open_key
-from blendercloud.backends.local import LocalBackend
-from blendercloud.core.job import (
+from berd import operations
+from berd.backends import local
+from berd.backends.base import CannotRunJobError
+from berd.backends.job_process import closed_key, open_key
+from berd.backends.local import LocalBackend
+from berd.core.job import (
     NO_GPU,
     Chunk,
     Device,
@@ -43,18 +43,18 @@ from blendercloud.core.job import (
     video_key,
     video_seconds,
 )
-from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
-from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.snapshot import (
+from berd.core.live_blender import PORT_VARIABLE, LiveBlender
+from berd.core.local_storage import LocalFolderStorage
+from berd.core.snapshot import (
     Manifest,
     PackedFile,
     manifest_key,
     read_manifest,
     scene_key,
 )
-from blendercloud.core.storage import Storage, StoredObject
-from blendercloud.operations import MAX_WAIT_SECONDS, OperationError
-from blendercloud.worker.stitch import MAX_FRAME_RATE_DENOMINATOR
+from berd.core.storage import Storage, StoredObject
+from berd.operations import MAX_WAIT_SECONDS, OperationError
+from berd.worker.stitch import MAX_FRAME_RATE_DENOMINATOR
 
 JOB_ID = "5c07d2e9a1b4"
 MANIFEST = Manifest(
@@ -560,8 +560,8 @@ def test_operations_name_no_backend_but_the_interface_of_one() -> None:
         for alias in node.names
     }
 
-    assert {name for name in imported if name.startswith("blendercloud.backends")} == {
-        "blendercloud.backends.base"
+    assert {name for name in imported if name.startswith("berd.backends")} == {
+        "berd.backends.base"
     }
 
 

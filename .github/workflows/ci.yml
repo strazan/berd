@@ -57,7 +57,7 @@ jobs:
           sudo apt-get install --yes --no-install-recommends \
             tigervnc-standalone-server tigervnc-tools xprintidle \
             libglu1-mesa libxtst6 libxv1
-          uv run python -c "from blendercloud.workstation import fetch_virtualgl; print(fetch_virtualgl())" | sudo sh
+          uv run python -c "from berd.workstation import fetch_virtualgl; print(fetch_virtualgl())" | sudo sh
       - name: Install Azurite, the storage emulator the Azure Blob storage tests start
         run: |
           node --version
@@ -65,9 +65,9 @@ jobs:
       - name: Cache the pinned Blender
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: ~/.local/share/blendercloud/blender
-          key: blender-${{ hashFiles('src/blendercloud/locks/versions.toml') }}
-      - run: uv run bcloud blender install
+          path: ~/.local/share/berd/blender
+          key: blender-${{ hashFiles('src/berd/locks/versions.toml') }}
+      - run: uv run berd blender install
       - name: Run the tests. Those that need Modal run only when the repository has both secrets, and are named as not run otherwise
         run: uv run pytest
         env:

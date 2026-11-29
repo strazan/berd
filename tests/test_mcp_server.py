@@ -17,13 +17,13 @@ from mcp.client.stdio import stdio_client
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult, ImageContent, Implementation, TextContent
 
-from blendercloud import mcp_server, operations, workstation_tools
-from blendercloud.core.job import JobStatus
-from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
-from blendercloud.core.storage_setting import STORAGE_VARIABLE
-from blendercloud.operations import OperationError
+from berd import mcp_server, operations, workstation_tools
+from berd.core.job import JobStatus
+from berd.core.live_blender import PORT_VARIABLE, LiveBlender
+from berd.core.storage_setting import STORAGE_VARIABLE
+from berd.operations import OperationError
 
-BCLOUD = Path(sys.executable).with_name("bcloud")
+BERD = Path(sys.executable).with_name("berd")
 MAX_DEFINITION_CHARACTERS = 800
 MAX_CHARACTERS_OF_ALL_DEFINITIONS = 5100
 PING_SECONDS = 5
@@ -57,7 +57,7 @@ result = {"objects": sorted(found.name for found in bpy.data.objects)}
 REFUSE_TO_LISTEN = """
 import socket
 
-from blendercloud.cli import main
+from berd.cli import main
 
 
 def refuse(*arguments):
@@ -78,7 +78,7 @@ Service = Callable[[Callable[[socket.socket], None]], AbstractContextManager[int
 def in_session[T](
     port: int,
     action: Callable[[ClientSession], Awaitable[T]],
-    command: tuple[str, ...] = (str(BCLOUD), "mcp"),
+    command: tuple[str, ...] = (str(BERD), "mcp"),
 ) -> T:
     async def connect() -> T:
         server = StdioServerParameters(
@@ -134,7 +134,7 @@ def error_in(result: CallToolResult) -> str:
 
 def server_info() -> Implementation:
     async def connect() -> Implementation:
-        server = StdioServerParameters(command=str(BCLOUD), args=["mcp"])
+        server = StdioServerParameters(command=str(BERD), args=["mcp"])
         async with (
             stdio_client(server) as (read, write),
             ClientSession(read, write) as session,
@@ -144,10 +144,10 @@ def server_info() -> Implementation:
     return asyncio.run(connect())
 
 
-def test_server_tells_the_version_of_blendercloud_not_of_the_mcp_sdk() -> None:
+def test_server_tells_the_version_of_berd_not_of_the_mcp_sdk() -> None:
     told = server_info()
 
-    assert (told.name, told.version) == ("blendercloud", version("blendercloud"))
+    assert (told.name, told.version) == ("berd", version("berd"))
     assert told.version != version("mcp")
 
 
