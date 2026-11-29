@@ -6,7 +6,7 @@ export interface Release {
 }
 
 export const release: Release = {
-  released: false,
+  released: true,
   installMac: 'brew install strazan/tap/berd',
   installAgent: 'uv tool install berd',
   repoUrl: 'https://github.com/strazan/blendercloud',
