@@ -907,7 +907,8 @@ Modal does not always have a machine with a GPU at once. For a sandbox with a GP
 
   - **The half minute is Modal's `wait`,** on both sides: the stop's took 30.754 s and the start's own 30.715 s. Both requests to stop came back in under 0.02 s. No call of bcloud's waited for anything else.
   - **The workstation ran meanwhile.** Its sandbox wrote Xvnc's first line, and Blender's 4.8 s into its own start. The 60.9 core-seconds are 30.5 s of its 2 cores.
-  - **The second and the third start made the same calls at the same moments.** `create` came back at 0.59 and 0.54 s, and the request to stop went out at 1.02 and 1.015 s. One had Modal's word after half a second, the other after half a minute. Nothing on bcloud's side tells them apart, and why Modal differs is not known.
+  - **The second and the third start made the same calls at the same moments,** within 0.05 s of each other. `create` came back at 0.59 and 0.54 s, and the request to stop went out at 1.02 and 1.015 s. One had Modal's word after half a second, the other after half a minute. Nothing on bcloud's side tells them apart, and why Modal differs is not known.
+  - **Not known for a workstation with a GPU:** no stop was sent to one in its first second.
   - **Over this run and the one before:** of 8 stops that reached a sandbox in its first second, 5 took 30.8 to 34.9 s and 3 took 0.2 to 1.4 s.
   - **Where the sentence about Blender's window came from, in the same rows:** `wait_until_ready` failed with `ConflictError: Sandbox has already terminated` the moment the request to stop went out, and `poll` said 0.002 s later that the sandbox had not ended.
   - **In the first of the four the stop came while `create` was under way,** 0.14 s before Modal answered it. The stop found nothing under the name; the start stopped the sandbox it was then given in 0.09 s, and nothing ever ran.
