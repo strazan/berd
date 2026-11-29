@@ -10,7 +10,7 @@ interface Props {
   lines: Line[];
 }
 
-const { id, verb, subject, heard = 'It is told', lines } = Astro.props;
+const { id, verb, subject, heard = 'Agent reads', lines } = Astro.props;
 const first = lines[0]?.n ?? 0;
 const last = lines.at(-1)?.n ?? 0;
 const range = `lines ${String(first)} to ${String(last)}`;
@@ -21,7 +21,7 @@ const range = `lines ${String(first)} to ${String(last)}`;
     class="pair__flip"
     type="checkbox"
     id={`flip-${id}`}
-    aria-label={`Show what the agent is told about ${subject}`}
+    aria-label={`Show what the agent reads about ${subject}`}
   />
   <div class="pair__side pair__human">
     <label class="pair__tab" for={`flip-${id}`}>

@@ -34,7 +34,7 @@ const plateSizes = '(min-width: 64rem) 46vw, 86vw';
   <header class="heads">
     <div class="heads__human">
       <span class="wordmark">berd</span>
-      <span class="heads__to">To you</span>
+      <span class="heads__to">For you</span>
       {!release.released && <span class="status">Not released yet</span>}
       <div class="heads__switch" data-switch hidden>
         <button type="button" data-face="human" aria-pressed="true">
@@ -46,7 +46,7 @@ const plateSizes = '(min-width: 64rem) 46vw, 86vw';
       </div>
     </div>
     <div class="heads__agent">
-      <span class="heads__to">To your agent</span>
+      <span class="heads__to">For your agent</span>
       <a class="heads__file" href={twin}>
         {site.twin}
       </a>
@@ -55,16 +55,16 @@ const plateSizes = '(min-width: 64rem) 46vw, 86vw';
   </header>
 
   <main>
-    <Pair id="top" verb="To you" subject="what berd is" heard="To your agent" lines={told('top')}>
+    <Pair id="top" verb="For you" subject="what berd is" heard="For your agent" lines={told('top')}>
       <h1 class="display display--hero">
         Scene in. <em>Video out.</em>
       </h1>
       <p class="lede">
-        berd renders your Blender scene on cloud GPUs on Modal. An agent installs it and drives it,
-        so this page has two readers. The lime side shows you what happens. The blue side tells your
-        agent what to do.
+        berd renders Blender scenes into videos on Modal, on GPU workers when a job asks for them.
+        An AI agent runs it, through ten MCP tools or the same commands in a shell. This side shows
+        what it does and what was measured. The blue side is the brief the agent reads.
       </p>
-      <p class="part">Your part is one step: give the blue side to your agent.</p>
+      <p class="part">To use it, give the brief to your agent.</p>
       <Handover size={size} />
     </Pair>
 
@@ -103,19 +103,18 @@ const plateSizes = '(min-width: 64rem) 46vw, 86vw';
         <div>
           <dt>10 min</dt>
           <dd>
-            Without use, and it ends by itself. It ends 8 hours after its start at the latest.
+            With nothing using it, a workstation ends by itself. It ends 8 hours after its start at
+            the latest.
           </dd>
         </div>
       </dl>
     </Pair>
-
-    <Pair id="part" verb="You give" subject="one key" lines={told('part')}>
+    <Pair id="part" verb="You provide" subject="a Modal token" lines={told('part')}>
       <h2 class="display">
-        You hand over <em>one key.</em>
+        It needs <em>one Modal token.</em>
       </h2>
       <p class="lede">
-        A Modal token. berd runs in your own Modal workspace, and what runs there is billed to that
-        workspace.
+        berd runs in your own Modal workspace, and what runs there is billed to that workspace.
       </p>
       <div class="card">
         {!release.released && (
@@ -153,10 +152,9 @@ const plateSizes = '(min-width: 64rem) 46vw, 86vw';
         changes is backed up first.
       </p>
     </Pair>
-
-    <Pair id="tools" verb="You see" subject="a scene it wrote" lines={told('tools')}>
+    <Pair id="tools" verb="You see" subject="a scene built by a script" lines={told('tools')}>
       <h2 class="display">
-        It can <em>write</em> the scene, too.
+        Ten tools <em>over MCP.</em>
       </h2>
       <figure class="plate">
         <Image
@@ -188,24 +186,22 @@ const plateSizes = '(min-width: 64rem) 46vw, 86vw';
         </div>
       </dl>
     </Pair>
-
-    <Pair id="job" verb="You see" subject="one job" lines={told('job')}>
+    <Pair id="job" verb="You see" subject="one measured job" lines={told('job')}>
       <h2 class="display">
-        Forty-eight frames, <em>one link.</em>
+        48 frames, <em>48.1 seconds.</em>
       </h2>
       <Replay />
       <p class="fine">
         <b>Fig. 3</b> One job, replayed {SPEED} times faster than it ran on Modal on 27 November
         2026. The frames are the job's own and the times come from its measured steps. Which of the
         two workers took which chunk is assumed. The step marked on the blue side is where an agent
-        that follows the brief would be at that moment: that match is ours, not measured. Point at a
-        frame to look at it.
+        that follows the brief would be at that moment: that mapping is an assumption, not a
+        measurement. Point at a frame to look at it.
       </p>
     </Pair>
-
-    <Pair id="limits" verb="You get" subject="an end built in" lines={told('limits')}>
+    <Pair id="limits" verb="You see" subject="the limits" lines={told('limits')}>
       <h2 class="display">
-        It stops <em>itself.</em>
+        Jobs and workstations <em>stop themselves.</em>
       </h2>
       <dl class="figs">
         <div>
@@ -215,7 +211,7 @@ const plateSizes = '(min-width: 64rem) 46vw, 86vw';
         <div>
           <dt>3</dt>
           <dd>
-            Frames, and a job works out what the whole scene costs. Above the limit, it stops itself
+            Frames, from which a job works out what the whole scene costs. Above the limit, it stops
             there, for the cost of those frames.
           </dd>
         </div>
@@ -236,10 +232,9 @@ const plateSizes = '(min-width: 64rem) 46vw, 86vw';
         </div>
       </dl>
     </Pair>
-
-    <Pair id="bill" verb="You see" subject="the bill" lines={told('bill')}>
+    <Pair id="bill" verb="You see" subject="the measurements" lines={told('bill')}>
       <h2 class="display">
-        Measured, <em>not promised.</em>
+        Measured on Modal, <em>November 2026.</em>
       </h2>
       <figure class="plate plate--small">
         <Image
@@ -293,15 +288,14 @@ const plateSizes = '(min-width: 64rem) 46vw, 86vw';
         Not measured: an EEVEE scene with more in it than the one Blender starts with.
       </p>
     </Pair>
-
-    <Pair id="end" verb="You get" subject="a link" lines={told('end')}>
+    <Pair id="end" verb="You do" subject="the next step" lines={told('end')}>
       <h2 class="display display--end">
-        Now <em>hand it over.</em>
+        Give the brief <em>to your agent.</em>
       </h2>
       <p class="lede">
         {release.released
-          ? `The blue side is ${String(count.lines)} lines, and it is everything berd asks an agent to know.`
-          : `The blue side is ${String(count.lines)} lines, and it is everything berd asks an agent to know. berd is not released yet, and the brief says so to the agent: the install lines in it are planned and do not work today.`}
+          ? `The brief tells the agent to install berd, to ask you for a Modal token, and to report back with the link to the video.`
+          : `The brief tells the agent to install berd, to ask you for a Modal token, and to report back with the link to the video. berd is not released yet, and the brief says so to the agent: the install lines in it are planned and do not work today.`}
       </p>
       <Handover size={size} />
     </Pair>

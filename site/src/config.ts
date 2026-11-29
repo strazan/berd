@@ -13,8 +13,8 @@ export const release: Release = {
 };
 
 export const site = {
-  title: 'berd: Blender scenes rendered on Modal, shown to you and briefed to your agent',
+  title: 'berd: Blender scenes rendered into videos on Modal',
   description:
-    'berd renders Blender scenes into videos on Modal. One page for two readers: one side shows you what happens, the other is the brief your AI agent reads.',
+    'berd renders Blender scenes into videos on Modal. An AI agent runs it, through ten MCP tools or the same commands in a shell. The page shows what was measured, next to the brief the agent reads.',
   twin: 'llms.txt',
 };

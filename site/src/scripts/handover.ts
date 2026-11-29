@@ -1,5 +1,5 @@
 const DONE_MS = 5000;
-const DONE_LABEL = 'Copied. Paste it to your agent.';
+const DONE_LABEL = 'Copied. Paste it into your agent.';
 const FAILED_LABEL = 'Not copied. Open /llms.txt instead.';
 
 function briefText(): string {
