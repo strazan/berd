@@ -1,0 +1,104 @@
+---
+import { release } from '../config';
+
+const machines = [
+  {
+    who: 'On a designer’s Mac',
+    install: release.installMac,
+    setup: 'berd setup',
+    does: 'Signs in to Modal in the browser, installs the pinned Blender where there is none, and registers the MCP server with Cursor, Claude Desktop and Claude Code.',
+  },
+  {
+    who: 'On an agent’s machine',
+    install: release.installAgent,
+    setup: 'berd setup --store-token',
+    does: 'With a Modal token in MODAL_TOKEN_ID and MODAL_TOKEN_SECRET: stores it in Modal’s config, registers the MCP server and installs the skills.',
+  },
+];
+---
+
+<section class="chat pane" aria-label="The agent">
+  <header class="pane__head">
+    <p class="pane__title">
+      <span class="label">Agent</span>
+      <span class="pane__meta">runs berd in its shell, or as ten MCP tools</span>
+    </p>
+    <button class="chat__reset" type="button" data-reset>
+      Start over
+    </button>
+  </header>
+
+  <div class="chat__log" data-log role="log" aria-live="polite" tabindex="0"></div>
+
+  <div class="composer">
+    <div class="chips" data-chips aria-label="Things to ask"></div>
+    <form class="ask" data-ask autocomplete="off">
+      <label class="sr" for="ask-input">
+        Ask the agent
+      </label>
+      <input
+        id="ask-input"
+        name="ask"
+        type="text"
+        placeholder="Or type: render, workstation, limit, install"
+        enterkeyhint="send"
+        data-ask-input
+      />
+      <button type="submit" aria-label="Send">
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+          <path
+            d="M8 13V3M3.5 7.5 8 3l4.5 4.5"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          ></path>
+        </svg>
+      </button>
+    </form>
+  </div>
+
+  <template data-install-template>
+    <article class="install" data-released={release.released ? 'true' : 'false'}>
+      {!release.released && (
+        <p class="install__state">
+          <b>Not released yet.</b> These are the install lines planned for the first release. They
+          do not work today.
+        </p>
+      )}
+      {machines.map((machine) => (
+        <div class="install__machine">
+          <p class="install__who">{machine.who}</p>
+          <p class="install__line">
+            <span aria-hidden="true">$</span>
+            <code>{machine.install}</code>
+            {release.released ? (
+              <button type="button" data-copy={machine.install}>
+                Copy
+              </button>
+            ) : (
+              <i>planned</i>
+            )}
+          </p>
+          <div class="install__more">
+            <p class="install__line">
+              <span aria-hidden="true">$</span>
+              <code>{machine.setup}</code>
+            </p>
+            <p class="install__does">{machine.does}</p>
+          </div>
+        </div>
+      ))}
+      <p class="install__foot">
+        {release.released ? (
+          <>
+            The code is in <a href={release.repoUrl}>the repository</a>.
+          </>
+        ) : (
+          'The repository is private.'
+        )}
+      </p>
+    </article>
+  </template>
+</section>

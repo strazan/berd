@@ -1,0 +1,160 @@
+---
+import { Image } from 'astro:assets';
+import jobVideo from '../assets/media/job.mp4?url';
+import jobPoster from '../assets/media/job-poster.jpg';
+import stationChange from '../assets/media/workstation-change.jpg';
+import stationUp from '../assets/media/workstation-up.jpg';
+import { gpuJob, ids } from '../data/runs';
+
+const faces = ['top', 'bottom', 'east', 'west', 'north', 'south'];
+const tabs = [
+  { key: 'scene', label: 'Scene' },
+  { key: 'frame', label: 'Frames' },
+  { key: 'video', label: 'Video' },
+  { key: 'station', label: 'Workstation' },
+];
+const stillSizes = '(min-width: 62rem) 66vw, 100vw';
+---
+
+<section class="view pane" data-view="scene" aria-label="The scene">
+  <header class="pane__head">
+    <p class="pane__title">
+      <span class="label" data-view-title>
+        Your scene
+      </span>
+      <span class="pane__meta" data-view-meta>
+        EEVEE · {gpuJob.width} × {gpuJob.height} · {gpuJob.frameRate} fps
+      </span>
+    </p>
+    <div class="tabs" role="group" aria-label="What the viewport shows">
+      {tabs.map((tab) => (
+        <button
+          type="button"
+          data-tab={tab.key}
+          aria-pressed={tab.key === 'scene' ? 'true' : 'false'}
+          hidden={tab.key !== 'scene'}
+        >
+          {tab.label}
+        </button>
+      ))}
+    </div>
+  </header>
+
+  <div class="view__body">
+    <div class="stage" data-panel="scene" data-stage>
+      <div class="stage__space">
+        <div class="world" data-world>
+          <div class="floor"></div>
+          <div class="axis axis--x"></div>
+          <div class="axis axis--y"></div>
+          <div class="glow"></div>
+          <div class="shade" data-shade></div>
+          <div class="cube" data-cube>
+            {faces.map((face) => (
+              <div class={`face face--${face}`} data-face={face} />
+            ))}
+          </div>
+        </div>
+      </div>
+      <div class="stage__camera" aria-hidden="true">
+        <span>
+          Camera · {gpuJob.width} × {gpuJob.height}
+        </span>
+      </div>
+      <svg class="gizmo" viewBox="-29 -29 58 58" aria-hidden="true" data-gizmo>
+        {['x', 'y', 'z'].map((axis) => (
+          <g data-axis={axis}>
+            <line x1="0" y1="0" x2="0" y2="0" />
+            <circle r="6.5" stroke="none" />
+            <text>{axis.toUpperCase()}</text>
+          </g>
+        ))}
+      </svg>
+      <div class="stage__scan" aria-hidden="true"></div>
+      <p class="view__note">
+        <b>Staged viewport.</b> <span>This page draws it, not Blender.</span> Drag to look around.
+      </p>
+    </div>
+
+    <div class="reel" data-panel="frame video" hidden>
+      <video
+        data-video
+        src={jobVideo}
+        poster={jobPoster.src}
+        width="960"
+        height="540"
+        muted
+        loop
+        playsinline
+        preload="auto"
+      ></video>
+      <p class="view__note" data-reel-note></p>
+    </div>
+
+    <div class="station" data-panel="station" data-still="up" hidden>
+      <div class="station__window">
+        <div class="station__tab" aria-hidden="true">
+          <span class="station__lights">
+            <i></i>
+            <i></i>
+            <i></i>
+          </span>
+          <span class="station__address">
+            <b>viewer</b> · {ids.workstation} · the link and its password are not shown
+          </span>
+        </div>
+        <div class="station__screen">
+          <Image
+            class="station__still station__still--up"
+            src={stationUp}
+            alt="Blender's window in a browser tab, right after berd up: the scene Blender starts with, a grey cube"
+            widths={[960, 1440, 1920]}
+            sizes={stillSizes}
+            format="webp"
+            quality={80}
+            loading="lazy"
+          />
+          <Image
+            class="station__still station__still--change"
+            src={stationChange}
+            alt="The same window after an agent changed the scene with Python: the cube is smaller and orange, and a blue monkey head stands beside it"
+            widths={[960, 1440, 1920]}
+            sizes={stillSizes}
+            format="webp"
+            quality={80}
+            loading="lazy"
+          />
+          <div class="station__boot" data-boot>
+            <span class="spinner" aria-hidden="true"></span>
+            <span>Blender opens its window on Modal</span>
+          </div>
+        </div>
+      </div>
+      <p class="view__note" data-station-note></p>
+    </div>
+  </div>
+
+  <footer class="transport" data-transport>
+    <button class="transport__play" type="button" data-play aria-label="Pause the scene">
+      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+        <path class="icon-pause" d="M4 3h3v10H4zM9 3h3v10H9z" fill="currentColor"></path>
+        <path class="icon-play" d="M4 2.5v11l9-5.5z" fill="currentColor"></path>
+      </svg>
+    </button>
+    <input
+      class="transport__scrub"
+      type="range"
+      min="1"
+      max={gpuJob.frames}
+      value="1"
+      step="1"
+      data-scrub
+      aria-label="Frame of the scene"
+    />
+    <p class="transport__frame">
+      <span>Frame</span>
+      <b data-frame-now>1</b>
+      <span>/ {gpuJob.frames}</span>
+    </p>
+  </footer>
+</section>

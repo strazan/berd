@@ -1,42 +1,26 @@
 ---
-import Agents from '../components/Agents.astro';
-import Flow from '../components/Flow.astro';
-import Footer from '../components/Footer.astro';
-import Header from '../components/Header.astro';
-import Hero from '../components/Hero.astro';
-import Install from '../components/Install.astro';
-import Limits from '../components/Limits.astro';
-import Measured from '../components/Measured.astro';
-import Timeline from '../components/Timeline.astro';
-import Workstation from '../components/Workstation.astro';
+import About from '../components/About.astro';
+import Chat from '../components/Chat.astro';
+import Dock from '../components/Dock.astro';
+import TopBar from '../components/TopBar.astro';
+import Transcript from '../components/Transcript.astro';
+import Viewport from '../components/Viewport.astro';
 import Base from '../layouts/Base.astro';
-
-const keys = [
-  { id: 'top', name: 'Top' },
-  { id: 'measured', name: 'Measured' },
-  { id: 'render', name: 'Render' },
-  { id: 'live', name: 'Live view' },
-  { id: 'agents', name: 'Agents' },
-  { id: 'limits', name: 'Limits' },
-  { id: 'install', name: 'Install' },
-];
 ---
 
 <Base>
-  <Header />
-  <main id="main">
-    <Hero />
-    <Measured />
-    <Flow />
-    <Workstation />
-    <Agents />
-    <Limits />
-    <Install />
-  </main>
-  <Footer />
-  <Timeline keys={keys} />
+  <div class="app" data-app data-busy="false">
+    <TopBar />
+    <main class="work" id="main">
+      <Viewport />
+      <Dock />
+      <Chat />
+    </main>
+  </div>
+  <About />
+  <Transcript />
 </Base>
 
 <script>
-  import '../scripts/reveal';
+  import '../scripts/app';
 </script>

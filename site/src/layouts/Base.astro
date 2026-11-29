@@ -1,11 +1,13 @@
 ---
-import displayFont from '@fontsource-variable/bricolage-grotesque/files/bricolage-grotesque-latin-standard-normal.woff2?url';
+import sansFont from '@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url';
 import monoFont from '@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2?url';
 import { release, site } from '../config';
-import '../styles/global.css';
+import '../styles/base.css';
+import '../styles/workspace.css';
+import '../styles/chat.css';
 
 const fontFaces = `
-@font-face{font-family:'Bricolage Grotesque';font-style:normal;font-display:swap;font-weight:200 800;font-stretch:75% 100%;src:url(${displayFont}) format('woff2')}
+@font-face{font-family:'Geist';font-style:normal;font-display:swap;font-weight:100 900;src:url(${sansFont}) format('woff2')}
 @font-face{font-family:'Geist Mono';font-style:normal;font-display:swap;font-weight:100 900;src:url(${monoFont}) format('woff2')}
 `;
 ---
@@ -14,14 +16,14 @@ const fontFaces = `
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>{site.title}</title>
     <meta name="description" content={site.description} />
     {!release.released && <meta name="robots" content="noindex, nofollow" />}
-    <meta name="theme-color" content="#f1eee6" />
-    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#08090b" />
+    <meta name="color-scheme" content="dark" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="preload" href={displayFont} as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href={sansFont} as="font" type="font/woff2" crossorigin />
     <link rel="preload" href={monoFont} as="font" type="font/woff2" crossorigin />
     <style is:inline set:html={fontFaces} />
     <script is:inline>
@@ -29,9 +31,6 @@ const fontFaces = `
     </script>
   </head>
   <body>
-    <a class="skip" href="#main">
-      Skip to the page
-    </a>
     <slot />
   </body>
 </html>

@@ -1,0 +1,151 @@
+---
+import { getImage } from 'astro:assets';
+import jobFrames from '../assets/media/job-frames.png';
+import { gpuJob, ids, longJob, workstation } from '../data/runs';
+
+const sprite = await getImage({ src: jobFrames, width: 960, format: 'webp', quality: 72 });
+const frames = Array.from({ length: gpuJob.frames }, (_, index) => {
+  const column = index % gpuJob.columns;
+  const row = Math.floor(index / gpuJob.columns);
+  return {
+    number: index + 1,
+    x: `${(column / (gpuJob.columns - 1)) * 100}%`,
+    y: `${(row / (gpuJob.rows - 1)) * 100}%`,
+  };
+});
+const workers = Array.from({ length: gpuJob.workers }, (_, index) => index + 1);
+const longNote = `Staged with measured figures: ${longJob.secondsAFrame} s a frame and the estimate of $${longJob.estimatedCost} are of one CPU worker on Modal, ${longJob.date}. The limit of $${longJob.maxCost.toFixed(2)} is this page's.`;
+---
+
+<section class="dock pane" data-dock="idle" aria-label="What runs on Modal">
+  <div class="dock__panel dock__idle" data-dock-panel="idle">
+    <span class="label">Modal · your workspace</span>
+    <span class="dock__quiet">Nothing runs. Nothing costs.</span>
+  </div>
+
+  <div class="dock__panel" data-dock-panel="job" hidden>
+    <div class="dock__head">
+      <span class="label">
+        Job <b>{ids.job}</b>
+      </span>
+      <span class="state" data-job-state>
+        submit sent
+      </span>
+      <span class="dock__frames">
+        <b data-job-done>0</b> / {gpuJob.frames}
+        <i> frames</i>
+      </span>
+      <span class="dock__pace">
+        seconds since the submit, <span data-pace></span>
+      </span>
+      <span class="dock__clock" title="Seconds since the submit, as measured">
+        <b data-job-clock>0.0</b> s
+      </span>
+    </div>
+    <div class="workers">
+      {workers.map((worker) => (
+        <div class="worker" data-worker={worker - 1} data-kind="off">
+          <span class="worker__name">
+            GPU {worker} <i>{gpuJob.gpuName}</i>
+          </span>
+          <span class="worker__text" data-worker-text>
+            not started
+          </span>
+          <span class="worker__bar">
+            <i data-worker-bar />
+          </span>
+        </div>
+      ))}
+    </div>
+    <div class="film" data-film style={`--sprite: url(${sprite.src})`}>
+      {frames.map((frame) => (
+        <button
+          type="button"
+          class="film__cell"
+          data-frame={frame.number}
+          style={`--x: ${frame.x}; --y: ${frame.y}`}
+          aria-label={`Frame ${frame.number}`}
+          disabled
+        />
+      ))}
+    </div>
+    <p class="dock__foot" data-job-foot>
+      The frames are the job's own. Which worker took which chunk, and the moment of each frame
+      between the measured steps, are worked out.
+    </p>
+  </div>
+
+  <div class="dock__panel" data-dock-panel="long" hidden>
+    <div class="dock__head">
+      <span class="label">
+        Job <b>{ids.longJob}</b>
+      </span>
+      <span class="state" data-long-state>
+        submit sent
+      </span>
+      <span class="dock__frames">
+        <b data-long-done>0</b> / {longJob.frames}
+        <i> frames</i>
+      </span>
+      <span class="dock__pace">
+        seconds of rendering, <span data-pace></span>
+      </span>
+      <span class="dock__clock" title="Seconds of rendering, at the measured pace">
+        <b data-long-clock>0.0</b> s
+      </span>
+    </div>
+    <div class="workers workers--one">
+      <div class="worker" data-long-worker data-kind="off">
+        <span class="worker__name">
+          CPU <i>one worker, no GPU</i>
+        </span>
+        <span class="worker__text" data-long-text>
+          not started
+        </span>
+        <span class="worker__bar">
+          <i data-long-bar></i>
+        </span>
+      </div>
+    </div>
+    <div class="gauge" data-gauge data-tripped="false">
+      <div class="gauge__scale">
+        <i class="gauge__fill" data-gauge-fill></i>
+        <span class="gauge__mark gauge__mark--limit" style={`--at: ${longJob.maxCost * 100}%`}>
+          <b>limit ${longJob.maxCost.toFixed(2)}</b>
+        </span>
+        <span class="gauge__mark gauge__mark--default" style="--at: 100%">
+          <b>default ${longJob.defaultMaxCost}</b>
+        </span>
+      </div>
+      <p class="gauge__read">
+        <span>estimated_cost</span>
+        <b data-gauge-value>none yet</b>
+      </p>
+    </div>
+    <p class="dock__foot">{longNote}</p>
+  </div>
+
+  <div class="dock__panel" data-dock-panel="station" hidden>
+    <div class="dock__head">
+      <span class="label">
+        Workstation <b>{ids.workstation}</b>
+      </span>
+      <span class="state" data-station-state>
+        starting
+      </span>
+      <span class="dock__frames">${workstation.dollarsPerHour} an hour at rest</span>
+      <span class="dock__clock dock__clock--idle" title="Minutes with nothing connected">
+        <b data-station-idle>0:00</b> idle
+      </span>
+    </div>
+    <div class="idle">
+      <span class="idle__bar">
+        <i data-station-bar></i>
+      </span>
+      <span class="idle__text" data-station-text>
+        It ends by itself when nothing has been connected to it for {workstation.idleMinutes}{' '}
+        minutes, and {workstation.endsAfterHours} hours after its start at the latest.
+      </span>
+    </div>
+  </div>
+</section>

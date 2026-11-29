@@ -1,26 +1,9 @@
----
-interface Props {
-  size?: string;
-}
-
-const { size = '0.82em' } = Astro.props;
----
-
-<svg
-  class="mark"
-  viewBox="0 0 20 20"
-  aria-hidden="true"
-  focusable="false"
-  style={`width:${size};height:${size}`}
->
-  <rect x="0" y="0" width="9" height="9" rx="1.5" fill="currentColor"></rect>
-  <rect x="11" y="0" width="9" height="9" rx="1.5" fill="currentColor"></rect>
-  <rect x="0" y="11" width="9" height="9" rx="1.5" fill="currentColor"></rect>
-  <rect x="11" y="11" width="9" height="9" rx="1.5" fill="var(--hot)"></rect>
+<svg class="mark" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+  <path
+    d="M12 2.6 20.2 7.3v9.4L12 21.4 3.8 16.7V7.3z M4.1 7.5 12 12l7.9-4.5 M12 12v9.2"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.7"
+    stroke-linejoin="round"
+  ></path>
 </svg>
-
-<style>
-  .mark {
-    flex: none;
-  }
-</style>

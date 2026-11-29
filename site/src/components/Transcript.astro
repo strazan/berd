@@ -1,0 +1,60 @@
+---
+import { release } from '../config';
+import { gpuJob, longJob, workstation } from '../data/runs';
+
+const longText = `A job works out what the whole scene costs from its first three frames and stops itself when that is above its limit. Measured on ${longJob.date}: ${longJob.frames} frames at ${longJob.secondsAFrame} s a frame on one CPU worker were estimated at $${longJob.estimatedCost}. The limit is $1 unless a job is given another.`;
+const stationText = ` starts a Blender with a window on Modal and answered after ${workstation.upSeconds} s. It costs $${workstation.dollarsPerHour} an hour at rest and ends by itself when nothing has been connected to it for ${workstation.idleMinutes} minutes.`;
+---
+
+<noscript>
+  <main class="plain">
+    <h1>berd</h1>
+    <p>
+      berd renders Blender scenes into videos on cloud GPUs on Modal, driven from a shell or by an
+      AI client. This page is a workspace you drive yourself, and it needs JavaScript. Without it,
+      here is what the replay shows. Every figure was measured on Modal.
+    </p>
+    <h2>A job on cloud GPUs, {gpuJob.date}</h2>
+    <ol>
+      <li>
+        <code>berd snapshot</code> saves a packed copy of the open scene.
+      </li>
+      <li>
+        <code>berd submit &lt;snapshot id&gt; --gpu --max-workers 2 --max-cost 0.15</code> answers
+        after
+        {gpuJob.submitAnswers} s.
+      </li>
+      <li>
+        Two workers with an RTX PRO 6000 have their first chunks after {gpuJob.firstChunks} s.
+      </li>
+      <li>
+        All {gpuJob.frames} frames are stored after {gpuJob.allStored} s.
+      </li>
+      <li>The link of the video is there {gpuJob.link} s after the submit.</li>
+      <li>
+        Modal billed ${gpuJob.billed} for the job, with {gpuJob.gpuSeconds} s of GPU.
+      </li>
+    </ol>
+    <h2>A job that is too big</h2>
+    <p>{longText}</p>
+    <h2>A workstation</h2>
+    <p>
+      <code>berd up</code>
+      {stationText}
+    </p>
+    <h2>Install</h2>
+    {!release.released && (
+      <p>
+        <strong>Not released yet.</strong> These are the install lines planned for the first
+        release. They do not work today.
+      </p>
+    )}
+    <p>
+      On a designer's Mac: <code>{release.installMac}</code>, then <code>berd setup</code>.
+    </p>
+    <p>
+      On an agent's machine: <code>{release.installAgent}</code>, then
+      <code>berd setup --store-token</code>.
+    </p>
+  </main>
+</noscript>

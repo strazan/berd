@@ -1,0 +1,45 @@
+---
+import { release } from '../config';
+import Mark from './Mark.astro';
+
+const speeds = [
+  { value: 1, label: '1×', title: 'In real time' },
+  { value: 4, label: '4×', title: 'Four times faster than it ran' },
+  { value: 12, label: '12×', title: 'Twelve times faster than it ran' },
+];
+---
+
+<header class="bar">
+  <a class="bar__brand" href="/" aria-label="berd">
+    <Mark />
+    <span>berd</span>
+  </a>
+  <button class="bar__replay" type="button" data-about-open>
+    <span class="bar__dot" aria-hidden="true"></span>
+    <span class="bar__replay-long">A replay of measured runs, not a live backend</span>
+    <span class="bar__replay-short">A replay</span>
+    <span class="bar__what">What is real?</span>
+  </button>
+  <div class="bar__right">
+    <div class="speed" role="group" aria-label="Replay speed">
+      <span class="speed__label">Speed</span>
+      {speeds.map((speed) => (
+        <button
+          type="button"
+          data-speed={speed.value}
+          title={speed.title}
+          aria-pressed={speed.value === 4 ? 'true' : 'false'}
+        >
+          {speed.label}
+        </button>
+      ))}
+    </div>
+    {release.released ? (
+      <a class="bar__state bar__state--link" href={release.repoUrl}>
+        Repository
+      </a>
+    ) : (
+      <span class="bar__state">Not released yet</span>
+    )}
+  </div>
+</header>

@@ -1,0 +1,69 @@
+---
+import { gpuJob, longJob, workstation } from '../data/runs';
+
+const groups = [
+  {
+    kind: 'measured',
+    tag: 'measured',
+    title: 'Measured on Modal',
+    items: [
+      `The job on GPU workers, ${gpuJob.date}: ${gpuJob.frames} frames at ${gpuJob.width} × ${gpuJob.height} with EEVEE on ${gpuJob.workers} workers with an RTX PRO 6000. The seconds of its steps, its ${gpuJob.link} s from the submit to the link, the ${gpuJob.gpuSeconds} s of GPU and the $${gpuJob.billed} Modal billed are that job's. So are the frames and the video.`,
+      `The job that is too big, ${longJob.date}: ${longJob.secondsAFrame} s a frame on one CPU worker, and its estimate of $${longJob.estimatedCost} and ${longJob.estimatedMinutes} minutes of a worker for all ${longJob.frames} frames.`,
+      `The workstation, 29 Nov 2026: berd up answered after ${workstation.upSeconds} s, one berd python call took ${workstation.pythonSeconds} s and berd down ${workstation.downSeconds} s. The two pictures of its window are of 27 Nov 2026.`,
+      'A snapshot took 2.2 to 2.5 s on a Mac on 26 Nov 2026, with another scene.',
+    ],
+  },
+  {
+    kind: 'staged',
+    tag: 'staged',
+    title: 'Staged by this page',
+    items: [
+      'The viewport with the turning cube. The page draws it; no Blender runs here.',
+      'The agent and its words. Nothing reads what you type beyond a few keywords.',
+      `The limit of $${longJob.maxCost.toFixed(2)} on the job that is too big. The stop and its sentence are what berd does when an estimate is above a limit.`,
+      'The ids. Two are the examples of the README, the others are made up.',
+      'The ten idle minutes of a workstation, which pass here in three seconds.',
+    ],
+  },
+  {
+    kind: 'worked',
+    tag: 'worked out',
+    title: 'Worked out',
+    items: [
+      'When each frame arrived between the measured steps, and which of the two workers took which chunk.',
+      `What ten idle minutes of a workstation cost: about 6 cents, from $${workstation.dollarsPerHour} an hour.`,
+    ],
+  },
+];
+---
+
+<dialog class="about" data-about aria-labelledby="about-title">
+  <form method="dialog" class="about__inner">
+    <header class="about__head">
+      <h2 id="about-title">What is real here</h2>
+      <button type="submit" aria-label="Close">
+        Close
+      </button>
+    </header>
+    <p class="about__lede">
+      This page replays runs that were measured. It is not a live backend: it calls nothing on
+      Modal, starts nothing and costs nothing. It makes no request to any other host.
+    </p>
+    {groups.map((group) => (
+      <section class="about__group">
+        <h3>
+          <span class={`tag tag--${group.kind}`}>{group.tag}</span>
+          {group.title}
+        </h3>
+        <ul>
+          {group.items.map((item) => (
+            <li>{item}</li>
+          ))}
+        </ul>
+      </section>
+    ))}
+    <p class="about__foot">
+      Not shown anywhere: the links of a workstation, their token and their passwords.
+    </p>
+  </form>
+</dialog>
