@@ -2651,7 +2651,7 @@ def test_up_that_is_told_to_end_does_not_say_that_nothing_runs_when_modal_does_n
 
     monkeypatch.setattr(sandbox, "wait_until_ready", stopped_from_outside)
 
-    with pytest.raises(WorkstationError) as failure:
+    with pytest.raises(workstation.MayStillRunError) as failure:
         up("bert", ended=ended)
 
     assert str(failure.value) == (
