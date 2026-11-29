@@ -288,9 +288,15 @@ html:not(.js) .lane--cpu .stage {
   animation-delay: 0.08s;
 }
 
-.js .wall .cell {
+.is-intro .wall .cell {
   animation: cell-in 0.6s var(--ease) both;
   animation-delay: calc(var(--i) * 11ms + 0.2s);
+}
+
+.js:not(.is-racing) .wall,
+.js:not(.is-racing) .count__n,
+.js:not(.is-racing) .status {
+  visibility: hidden;
 }
 
 @keyframes rise {

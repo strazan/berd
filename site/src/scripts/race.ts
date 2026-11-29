@@ -51,6 +51,7 @@ let cpuDone = false;
 let lastSecond = -1;
 let lastStrip = -1;
 let lastStored = -1;
+let intro = 0;
 
 const pad = (value: number, length = 2) => String(value).padStart(length, '0');
 
@@ -260,6 +261,11 @@ const start = () => {
   }
   announce.textContent = '';
   cpuDone = false;
+  document.documentElement.classList.add('is-intro');
+  window.clearTimeout(intro);
+  intro = window.setTimeout(() => {
+    document.documentElement.classList.remove('is-intro');
+  }, 1500);
   document.dispatchEvent(new CustomEvent('race:start'));
   render();
 };
