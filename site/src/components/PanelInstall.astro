@@ -22,26 +22,6 @@ const ways = [
       </p>
     </div>
   </header>
-  <ul class="ways">
-    {ways.map((way) => (
-      <li class="way">
-        <p class="way__who label">{way.who}</p>
-        <p class="way__line">
-          <span class="cmd">{way.install}</span>
-          {release.released ? (
-            <button class="way__copy label" type="button" data-copy={way.install}>
-              Copy
-            </button>
-          ) : (
-            <span class="way__tag label">Planned</span>
-          )}
-        </p>
-        <p class="way__line">
-          <span class="cmd">{way.setup}</span>
-        </p>
-      </li>
-    ))}
-  </ul>
   {release.released ? (
     <p class="text">
       The code is in <a href={release.repoUrl}>the repository</a>.
@@ -51,6 +31,24 @@ const ways = [
       <b>They do not work today.</b> These are the lines planned for the first release.
     </p>
   )}
+  <ul class="ways">
+    {ways.map((way) => (
+      <li class="way">
+        <p class="way__head">
+          <span class="way__who label">{way.who}</span>
+          {release.released ? (
+            <button class="way__copy label" type="button" data-copy={way.install}>
+              Copy
+            </button>
+          ) : (
+            <span class="way__tag label">Planned</span>
+          )}
+        </p>
+        <p class="cmd">{way.install}</p>
+        <p class="cmd">{way.setup}</p>
+      </li>
+    ))}
+  </ul>
 </Panel>
 
 <style>
@@ -78,7 +76,7 @@ const ways = [
 
   .way {
     display: grid;
-    gap: 0.45rem;
+    gap: 0.4rem;
     min-width: 0;
     padding: clamp(0.65rem, 3cqh, 1.05rem) clamp(0.7rem, 1.2vw, 1.1rem);
     background: var(--bg-2);
@@ -86,20 +84,19 @@ const ways = [
     border-radius: 4px;
   }
 
-  .way__who {
-    margin-bottom: 0.15rem;
-    color: var(--dim);
-  }
-
-  .way__line {
+  .way__head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 0.6rem;
     min-width: 0;
+    min-height: 1.4rem;
+    margin-bottom: 0.1rem;
   }
 
-  .way__line .cmd {
+  .way__who {
+    color: var(--dim);
+    white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
@@ -124,15 +121,7 @@ const ways = [
     color: var(--go);
   }
 
-  @container (max-height: 13.5rem) {
-    .way__who,
-    .install__top .figure,
-    .install__top .figure__note {
-      display: none;
-    }
-  }
-
-  @media (max-width: 47.99rem) {
+  @container (max-width: 34rem) {
     .ways {
       grid-template-columns: minmax(0, 1fr);
       gap: 0.4rem;
@@ -141,6 +130,19 @@ const ways = [
     .way {
       gap: 0.2rem;
       padding: 0.45rem 0.6rem;
+    }
+  }
+
+  @container (max-height: 17.5rem) {
+    .install__top .figure,
+    .install__top .figure__note {
+      display: none;
+    }
+  }
+
+  @container (max-height: 13.5rem) {
+    .way__head {
+      display: none;
     }
   }
 </style>
