@@ -108,17 +108,17 @@ const ticks = [0, 10, 20, 30, 40];
         </dl>
       </div>
       <p class="job__status" data-job-status aria-live="off">
-        berd video prints the link
+        From the submit to the link of the video
       </p>
 
       <dl class="job__result">
         <div>
-          <dt>48.1 s</dt>
-          <dd>from the submit to the link of the video</dd>
-        </div>
-        <div>
           <dt>$0.067</dt>
           <dd>billed by Modal for the job</dd>
+        </div>
+        <div>
+          <dt>72 s</dt>
+          <dd>of GPU in that bill</dd>
         </div>
       </dl>
     </div>
@@ -160,8 +160,9 @@ const ticks = [0, 10, 20, 30, 40];
   </div>
 
   <p class="job__caption fine">
-    One job, replayed {SPEED} times faster than it ran on Modal on 27 November 2026. The frames and
-    the times are the job's own; which of the two workers took which chunk is assumed.
+    One job, replayed {SPEED} times faster than it ran on Modal on 27 November 2026. The frames are
+    the job's own and the times come from its measured steps; which of the two workers took which
+    chunk is assumed. Point at a frame to look at it.
   </p>
 </section>
 
@@ -682,8 +683,18 @@ const ticks = [0, 10, 20, 30, 40];
       display: none;
     }
 
+    .job__tick:nth-last-child(3) {
+      display: none;
+    }
+
     .job__lane {
       grid-template-columns: 2.5rem minmax(0, 1fr);
+    }
+  }
+
+  @media (max-width: 40rem) {
+    .job__segment b {
+      display: none;
     }
   }
 

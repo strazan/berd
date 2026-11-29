@@ -239,6 +239,18 @@ const ways = [
     text-wrap: pretty;
   }
 
+  @media (max-width: 40rem) {
+    .install__line {
+      flex-wrap: wrap;
+      row-gap: 0.375rem;
+    }
+
+    .install__line code {
+      flex: 1 0 0;
+      min-width: min-content;
+    }
+  }
+
   @media (min-width: 64rem) {
     .install__head {
       grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);

@@ -46,12 +46,12 @@ const steps: Step[] = [
   },
 ];
 
-const TYPE_MS = 26;
-const PAUSE_MS = 240;
-const READ_MS = 820;
-const LINE_MS = 45;
+const TYPE_MS = 20;
+const PAUSE_MS = 180;
+const READ_MS = 560;
+const LINE_MS = 40;
 
-let clock = 500;
+let clock = 350;
 const timed = steps.map((step) => {
   const start = clock;
   const type = step.command.length * TYPE_MS;

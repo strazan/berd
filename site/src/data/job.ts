@@ -21,7 +21,7 @@ export const events: JobEvent[] = [
   { at: 19.9, state: 'rendering', text: 'Blender has started: the first frame is stored' },
   { at: 41.2, state: 'stitching', text: 'All 48 frames are stored' },
   { at: 44.0, state: 'done', text: 'The video is stored' },
-  { at: 48.1, state: 'done', text: 'berd video prints the link' },
+  { at: 48.1, state: 'done', text: 'From the submit to the link of the video' },
 ];
 
 export interface ChunkRun {
