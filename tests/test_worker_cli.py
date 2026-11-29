@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from blendercloud.core.job import (
+from berd.core.job import (
     JobSpec,
     JobState,
     JobStatus,
@@ -19,17 +19,17 @@ from blendercloud.core.job import (
     status_from_keys,
     video_key,
 )
-from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.snapshot import files_key
-from blendercloud.core.storage import Storage
-from blendercloud.worker import cli
-from blendercloud.worker.cli import BLENDER_VARIABLE, STORAGE_VARIABLE, main
-from blendercloud.worker.render_chunk import scene_key
+from berd.core.local_storage import LocalFolderStorage
+from berd.core.snapshot import files_key
+from berd.core.storage import Storage
+from berd.worker import cli
+from berd.worker.cli import BLENDER_VARIABLE, STORAGE_VARIABLE, main
+from berd.worker.render_chunk import scene_key
 
 JOB_ID = "3f9a1c0b77e2"
 SNAPSHOT_ID = "launch-20261125"
 NO_BLENDER = "blender-must-not-start"
-WORKER = Path(sys.executable).with_name("bcloud-worker")
+WORKER = Path(sys.executable).with_name("berd-worker")
 WORKER_TIMEOUT_SECONDS = 300
 MAX_MEAN_CHANNEL_ERROR = 6
 
@@ -132,7 +132,7 @@ def test_stitch_that_cannot_use_the_frames_exits_1_and_says_why(
 
     assert exit_status == 1
     assert capsys.readouterr().err == (
-        "bcloud-worker: 4 of 4 frames are missing: 1, 2, 3, 4\n"
+        "berd-worker: 4 of 4 frames are missing: 1, 2, 3, 4\n"
     )
     assert status(storage).state == JobState.FAILED
 
@@ -149,7 +149,7 @@ def test_stitch_of_a_cancelled_job_exits_1_and_writes_no_video(
     assert exit_status == 1
     assert capsys.readouterr() == (
         "",
-        f"bcloud-worker: Job {JOB_ID} is cancelled, and a cancelled job gets no video\n",
+        f"berd-worker: Job {JOB_ID} is cancelled, and a cancelled job gets no video\n",
     )
     assert status(storage) == JobStatus(JobState.CANCELLED, 4, 4)
 
@@ -247,7 +247,7 @@ def test_job_that_cannot_run_exits_1_and_says_why(
     assert exit_status == 1
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert captured.err.startswith("bcloud-worker: ")
+    assert captured.err.startswith("berd-worker: ")
     assert message in captured.err
 
 
@@ -268,7 +268,7 @@ def test_chunk_of_a_cancelled_job_exits_1_and_renders_nothing(
     assert exit_status == 1
     assert capsys.readouterr() == (
         "",
-        f"bcloud-worker: Job {JOB_ID} is cancelled, "
+        f"berd-worker: Job {JOB_ID} is cancelled, "
         "and a cancelled job renders no frames\n",
     )
     assert status(storage) == JobStatus(JobState.CANCELLED, 0, 4)
@@ -290,7 +290,7 @@ def test_snapshot_whose_files_cannot_be_unpacked_exits_1_and_says_why(
 
     assert exit_status == 1
     assert capsys.readouterr().err.startswith(
-        f"bcloud-worker: The files of snapshot {SNAPSHOT_ID} cannot be unpacked"
+        f"berd-worker: The files of snapshot {SNAPSHOT_ID} cannot be unpacked"
     )
     assert status(storage) == JobStatus(JobState.RENDERING, 0, 4)
 

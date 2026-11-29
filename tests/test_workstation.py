@@ -38,11 +38,11 @@ from modal.exception import (
     ResourceExhaustedError,
 )
 
-from blendercloud import workstation, workstation_tools
-from blendercloud.backends import modal_app, modal_rate_limit
-from blendercloud.backends.chunk_start import DEFAULT_START_MINUTES
-from blendercloud.backends.modal_app import BLENDER, WORKER_PLATFORM
-from blendercloud.backends.modal_prices import (
+from berd import workstation, workstation_tools
+from berd.backends import modal_app, modal_rate_limit
+from berd.backends.chunk_start import DEFAULT_START_MINUTES
+from berd.backends.modal_app import BLENDER, WORKER_PLATFORM
+from berd.backends.modal_prices import (
     CORES_ABOVE_THE_REQUEST,
     GPU_SANDBOX_CPU_CORE_HOUR,
     GPU_SANDBOX_MEMORY_GIB_HOUR,
@@ -50,16 +50,16 @@ from blendercloud.backends.modal_prices import (
     SANDBOX_CPU_CORE_HOUR,
     SANDBOX_MEMORY_GIB_HOUR,
 )
-from blendercloud.cli import main
-from blendercloud.core.blender_lock import pinned_blenders
-from blendercloud.core.live_blender import LiveBlender
-from blendercloud.core.modal_sign_in import NO_TOKEN, token_found
-from blendercloud.core.storage_setting import STORAGE_VARIABLE
-from blendercloud.core.time_limit import (
+from berd.cli import main
+from berd.core.blender_lock import pinned_blenders
+from berd.core.live_blender import LiveBlender
+from berd.core.modal_sign_in import NO_TOKEN, token_found
+from berd.core.storage_setting import STORAGE_VARIABLE
+from berd.core.time_limit import (
     NOT_ABOUT_WORK_LEFT_BEHIND,
     SHUTDOWN_WITH_WORK_LEFT,
 )
-from blendercloud.workstation import (
+from berd.workstation import (
     APP_NAME,
     CPU_CORES,
     DEFAULT_NAME,
@@ -163,7 +163,7 @@ Path(sys.argv[-1]).with_name("splash").write_text(
 COMMAND = """
 import sys
 
-from blendercloud.cli import main
+from berd.cli import main
 
 sys.exit(main(sys.argv[1:]))
 """
@@ -189,7 +189,7 @@ import json
 import sys
 
 sys.path.insert(0, "/root")
-from blendercloud.core.live_blender import LiveBlender
+from berd.core.live_blender import LiveBlender
 
 print(json.dumps(LiveBlender(port=9876).run({OBJECTS_AND_WINDOWS!r})))
 """
@@ -869,7 +869,7 @@ def test_workstation_with_a_gpu_ends_though_who_only_watches_it_moves_the_mouse(
 
 
 @pytest.mark.usefixtures("watched_often")
-def test_workstation_with_a_gpu_runs_on_while_calls_of_bcloud_mark_it_as_used(
+def test_workstation_with_a_gpu_runs_on_while_calls_of_berd_mark_it_as_used(
     start: Start, tmp_path: Path
 ) -> None:
     started = start(
@@ -973,22 +973,22 @@ def test_start_command_in_the_sandbox_uses_the_blender_and_the_package_of_the_im
 
     assert command.splitlines()[-1] == (
         f"exec {BLENDER} --python "
-        "/root/blendercloud/blender_scripts/announce_window.py --python "
-        "/root/blendercloud/blender_scripts/python_socket.py -- "
-        "/run/blendercloud/window"
+        "/root/berd/blender_scripts/announce_window.py --python "
+        "/root/berd/blender_scripts/python_socket.py -- "
+        "/run/berd/window"
     )
     assert "export DISPLAY=:1 BLENDER_MCP_PORT=9876" in command.splitlines()
     assert "localhost:5900 " in command
     assert (
         "Xtigervnc :1 -geometry 1920x1080 -depth 24 -rfbport 5900 -localhost "
-        "-SecurityTypes VncAuth -PasswordFile /run/blendercloud/vnc_passwords "
+        "-SecurityTypes VncAuth -PasswordFile /run/berd/vnc_passwords "
         "-AlwaysShared -FrameRate 30 -nolisten tcp &"
     ) in command.splitlines()
     assert workstation.PICTURES_A_SECOND == 30
     assert Machine() == Machine(
         blender=BLENDER,
-        package="/root/blendercloud",
-        session="/run/blendercloud",
+        package="/root/berd",
+        session="/run/berd",
         display=1,
         screen_port=5900,
         viewer_port=6080,
@@ -1117,13 +1117,13 @@ CONNECT_TOKEN = "connect token"
 TERMINATE = "terminate"
 POLL = "poll"
 COMMANDS_FOR_BERT = (
-    "run `bcloud up --name bert` again for its links, or `bcloud down --name bert` "
+    "run `berd up --name bert` again for its links, or `berd down --name bert` "
     "to stop it."
 )
 BERT_RUNS = f"Workstation bert runs and costs until it ends: {COMMANDS_FOR_BERT}"
 MAY_STILL_RUN = (
     "The workstation may still start or run, and then it costs: stop it with "
-    "`bcloud down --name bert`."
+    "`berd down --name bert`."
 )
 WAS_STOPPED = "The workstation was stopped, so nothing runs and nothing costs."
 STOPPED_AT_CTRL_C = "The start of workstation bert was stopped at Ctrl-C."
@@ -1304,7 +1304,7 @@ def test_up_gives_the_sandbox_its_size_its_lifetime_and_the_time_it_may_idle(
     assert options["memory"] == MEMORY_MIB == 4096
     assert options["timeout"] == LIFETIME.total_seconds() == 8 * 60 * 60
     assert options["idle_timeout"] == IDLE.total_seconds() == 10 * 60
-    assert (DEFAULT_NAME, APP_NAME) == ("workstation", "blendercloud-workstations")
+    assert (DEFAULT_NAME, APP_NAME) == ("workstation", "berd-workstations")
     assert list(workspace.running) == [(APP_NAME, DEFAULT_NAME)]
 
 
@@ -1337,7 +1337,7 @@ def test_up_with_a_volume_mounts_the_folder_of_the_workstation_in_it_and_nothing
 
     ((command, options),) = workspace.created
     assert options["volumes"] == {
-        "/mnt/blendercloud": VolumeStandIn("scenes", True, "/workstations/bert")
+        "/mnt/berd": VolumeStandIn("scenes", True, "/workstations/bert")
     }
     assert command == ("bash", "-c", start_command(LIFETIME, IDLE, volume="scenes"))
     assert started["storage"] is None
@@ -1453,7 +1453,7 @@ def test_up_with_a_gpu_refuses_a_workstation_that_runs_without_one_and_leaves_it
 
     assert str(failure.value) == (
         "Workstation bert runs without a GPU, and a workstation that runs is not "
-        "given one. Stop it with `bcloud down --name bert` and start it again with "
+        "given one. Stop it with `berd down --name bert` and start it again with "
         "a GPU. What is open in it is lost by that: save a snapshot first."
     )
     assert workspace.created == []
@@ -1560,7 +1560,7 @@ def test_up_tells_no_cost_for_a_workstation_that_does_not_say_its_size(
 def test_up_tells_the_command_that_stops_this_workstation(
     workspace: WorkspaceStandIn,
 ) -> None:
-    assert up("agent-1.scene_2")["stop"] == "bcloud down --name agent-1.scene_2"
+    assert up("agent-1.scene_2")["stop"] == "berd down --name agent-1.scene_2"
 
 
 def test_up_tells_the_storage_the_running_workstation_was_started_with(
@@ -1592,9 +1592,7 @@ def test_up_tells_the_links_to_control_and_to_watch_and_when_the_workstation_end
     started = up("bert")
 
     sandbox = workspace.running[APP_NAME, "bert"]
-    assert sandbox.commands == [
-        ("cat", "/run/blendercloud/session.json", "/run/blendercloud/window")
-    ]
+    assert sandbox.commands == [("cat", "/run/berd/session.json", "/run/berd/window")]
     assert sandbox.token_ports == [6080]
     assert started == {
         "workstation": "bert",
@@ -1610,7 +1608,7 @@ def test_up_tells_the_links_to_control_and_to_watch_and_when_the_workstation_end
         "drawn_by": None,
         "renders_on": None,
         "note": None,
-        "stop": "bcloud down --name bert",
+        "stop": "berd down --name bert",
     }
 
 
@@ -1770,7 +1768,7 @@ def test_up_command_ends_in_one_line_when_the_limit_does_not_lift(
     assert captured.out == ""
     assert captured.err.splitlines() == [
         *[TRIES_AGAIN.format(seconds=seconds).rstrip() for seconds in (10, 20, 30)],
-        f"bcloud up: {TOO_FAST}",
+        f"berd up: {TOO_FAST}",
     ]
 
 
@@ -1908,7 +1906,7 @@ def test_up_fails_with_what_the_workstation_said_when_its_session_cannot_be_read
         up()
 
     assert str(failure.value) == (
-        "cat /run/blendercloud/session.json /run/blendercloud/window failed in the "
+        "cat /run/berd/session.json /run/berd/window failed in the "
         f"workstation: cat: no such file {WAS_STOPPED}"
     )
     assert workspace.running[APP_NAME, DEFAULT_NAME].terminated == [True]
@@ -2042,7 +2040,7 @@ def test_up_again_after_a_start_that_modal_did_not_answer_starts_anew(
         (
             TERMINATE,
             "Modal did not answer within 0.3 seconds when workstation bert was to be "
-            "stopped. It may still run and cost: run `bcloud down --name bert` again.",
+            "stopped. It may still run and cost: run `berd down --name bert` again.",
         ),
     ],
 )
@@ -3000,7 +2998,7 @@ def test_up_command_that_gets_no_machine_exits_1_with_the_reason_as_its_last_lin
         "Modal has no machine with an RTX-PRO-6000 for workstation bert yet. The "
         "start waits for one, which costs nothing, and gives up after 0.005 minutes. "
         "Ctrl-C ends it.",
-        "bcloud up: Workstation bert never started: Modal had no machine with an "
+        "berd up: Workstation bert never started: Modal had no machine with an "
         "RTX-PRO-6000 for it within 0.005 minutes, so the start was stopped. Nothing "
         "runs and nothing costs. Try again later, or start it without a GPU.",
     ]
@@ -3020,7 +3018,7 @@ def test_up_command_that_is_stopped_at_ctrl_c_exits_1_with_one_line(
     captured = capsys.readouterr()
     assert status == 1
     assert captured.out == ""
-    assert captured.err == f"bcloud up: {STOPPED_AT_CTRL_C} {NOTHING_RUNS}\n"
+    assert captured.err == f"berd up: {STOPPED_AT_CTRL_C} {NOTHING_RUNS}\n"
     assert sandbox.terminated == [True]
 
 
@@ -3041,7 +3039,7 @@ def test_command_that_modal_never_answers_exits_1_with_one_line(
     assert status == 1
     assert captured.out == ""
     assert captured.err == (
-        f"bcloud {command}: Modal did not answer within 0.3 seconds when workstation "
+        f"berd {command}: Modal did not answer within 0.3 seconds when workstation "
         f"bert was looked for. Nothing was {'started' if command == 'up' else 'stopped'}. "
         "Try again.\n"
     )
@@ -3263,7 +3261,7 @@ def test_up_with_a_storage_that_names_no_volume_exits_1_with_the_reason_on_one_l
     assert status == 1
     assert captured.out == ""
     assert captured.err.startswith(
-        "bcloud up: 'not a volume' is not the name of a Modal Volume"
+        "berd up: 'not a volume' is not the name of a Modal Volume"
     )
     assert captured.err.count("\n") == 1
 
@@ -3372,7 +3370,7 @@ def test_command_says_on_one_line_when_the_name_of_the_machine_cannot_be_kept(
     machine_name_file: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    machine_name_file.parent.parent.joinpath("blendercloud").write_text("a file")
+    machine_name_file.parent.parent.joinpath("berd").write_text("a file")
 
     status = main([command])
 
@@ -3381,11 +3379,11 @@ def test_command_says_on_one_line_when_the_name_of_the_machine_cannot_be_kept(
     assert named == []
     assert captured.out == ""
     assert captured.err.startswith(
-        f"bcloud {command}: The name of this machine's workstation is kept in "
+        f"berd {command}: The name of this machine's workstation is kept in "
         f"{machine_name_file}, and that did not work: "
     )
     assert captured.err.endswith(
-        "Name the workstation with --name or $BLENDERCLOUD_WORKSTATION.\n"
+        "Name the workstation with --name or $BERD_WORKSTATION.\n"
     )
     assert captured.err.count("\n") == 1
 
@@ -3405,7 +3403,7 @@ def test_command_refuses_a_file_that_holds_no_name_and_leaves_it(
     assert status == 1
     assert named == []
     assert capsys.readouterr().err.startswith(
-        f"bcloud up: {machine_name_file} holds {kept!r}, which is not a name of a "
+        f"berd up: {machine_name_file} holds {kept!r}, which is not a name of a "
         "workstation."
     )
     assert machine_name_file.read_text() == kept
@@ -3446,7 +3444,7 @@ def test_command_without_a_modal_token_makes_no_name_and_says_the_one_line_of_th
     assert status == 1
     assert named == []
     assert captured.out == ""
-    assert captured.err == f"bcloud {command[0]}: {NO_TOKEN}\n"
+    assert captured.err == f"berd {command[0]}: {NO_TOKEN}\n"
     assert not machine_name_file.exists()
     assert not machine_name_file.parent.exists()
 
@@ -3484,8 +3482,8 @@ def test_token_line_names_the_variable_that_is_set_alone(
 
     told = capsys.readouterr().err
     assert told.startswith(
-        "bcloud up: No Modal token was found: MODAL_TOKEN_ID is set in the "
-        "environment bcloud was started with and MODAL_TOKEN_SECRET is not"
+        "berd up: No Modal token was found: MODAL_TOKEN_ID is set in the "
+        "environment berd was started with and MODAL_TOKEN_SECRET is not"
     )
     assert told.count("\n") == 1
     assert not machine_name_file.exists()
@@ -3567,7 +3565,7 @@ def test_command_that_fails_exits_1_with_the_reason_on_one_line(
     assert status == 1
     assert captured.out == ""
     assert captured.err == (
-        f"bcloud {command}: Workstation bert ended before its viewer was ready.\n"
+        f"berd {command}: Workstation bert ended before its viewer was ready.\n"
     )
 
 
@@ -3588,7 +3586,7 @@ def test_command_that_modal_refuses_exits_1_with_what_modal_said_on_one_line(
     assert status == 1
     assert captured.out == ""
     assert captured.err == (
-        f"bcloud {command}: Invalid Sandbox name: 'sb-1'. "
+        f"berd {command}: Invalid Sandbox name: 'sb-1'. "
         "Names cannot conflict with App ID strings.\n"
     )
 
@@ -3618,7 +3616,7 @@ def test_command_without_a_modal_token_exits_1_and_names_the_variables_to_set(
 
     assert completed.returncode == 1
     assert completed.stdout == ""
-    assert completed.stderr == f"bcloud {command}: {NO_TOKEN}\n"
+    assert completed.stderr == f"berd {command}: {NO_TOKEN}\n"
     assert not list((tmp_path / "data").rglob("workstation-name"))
     assert not list(tmp_path.rglob("workstation-name"))
 
@@ -3639,7 +3637,7 @@ def answer_of(link: str, with_token: bool = True) -> int:
 
 @pytest.fixture
 def test_app() -> Iterator[str]:
-    name = f"blendercloud-test-{uuid.uuid4().hex[:12]}"
+    name = f"berd-test-{uuid.uuid4().hex[:12]}"
     try:
         yield name
     finally:
@@ -3665,7 +3663,7 @@ def test_workstation_on_modal_shows_its_viewer_to_who_has_the_link_until_it_is_s
     assert started["dollars_per_hour_every_core_busy"] == 2.37
     assert started["drawn_by"]["type"] == again["drawn_by"]["type"] == "CPU"
     assert [device["type"] for device in started["renders_on"]] == ["CPU"]
-    assert started["stop"] == "bcloud down --name bert"
+    assert started["stop"] == "berd down --name bert"
     app = modal.App.lookup(test_app)
     assert [found.object_id for found in modal.Sandbox.list(app_id=app.app_id)] == [
         sandbox.object_id
@@ -3773,7 +3771,7 @@ def test_start_on_modal_that_is_ended_before_modal_has_its_workstation_may_still
 
     assert str(failure.value) == (
         "The start of workstation bert was stopped. The workstation may still "
-        "start or run, and then it costs: stop it with `bcloud down --name bert`."
+        "start or run, and then it costs: stop it with `berd down --name bert`."
     )
     assert found_meanwhile is None
     assert stopped == {"workstation": "bert", "state": "stopped"}

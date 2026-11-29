@@ -13,7 +13,7 @@ from typing import Any, NamedTuple
 
 import pytest
 
-from blendercloud import preview_page
+from berd import preview_page
 
 TIMEOUT_SECONDS = 5
 SHOWS_WITHIN_SECONDS = 1
@@ -247,7 +247,7 @@ def test_main_exits_with_a_message_when_the_port_is_taken(
 
 def test_module_serves_the_page_at_the_url_it_prints(folder: Path) -> None:
     with subprocess.Popen(
-        [sys.executable, "-m", "blendercloud.preview_page", folder, "--port", "0"],
+        [sys.executable, "-m", "berd.preview_page", folder, "--port", "0"],
         stdout=subprocess.PIPE,
         text=True,
     ) as process:

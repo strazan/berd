@@ -32,7 +32,7 @@ from modal.exception import (
 )
 from modal.volume import _VolumeMountOptions
 
-from blendercloud.backends import (
+from berd.backends import (
     chunk_calls,
     chunk_start,
     job_process,
@@ -42,26 +42,26 @@ from blendercloud.backends import (
     modal_deploy,
     modal_rate_limit,
 )
-from blendercloud.backends.base import job_status
-from blendercloud.backends.chunk_start import (
+from berd.backends.base import job_status
+from berd.backends.chunk_start import (
     container_of,
     mark_called,
     mark_started,
     started_chunks,
 )
-from blendercloud.backends.cost_limit import (
+from berd.backends.cost_limit import (
     LEFT_ALONE_SECONDS,
     STOPPED_SECONDS,
     about,
     outside_chunks,
 )
-from blendercloud.backends.job_estimate import (
+from berd.backends.job_estimate import (
     first_frame_times,
     keep_frame_times,
     longest_write,
     start_of_a_later_chunk,
 )
-from blendercloud.backends.job_process import (
+from berd.backends.job_process import (
     CANCEL,
     RESULT,
     JobCancelledError,
@@ -72,7 +72,7 @@ from blendercloud.backends.job_process import (
     open_job,
     run_job,
 )
-from blendercloud.backends.modal_app import (
+from berd.backends.modal_app import (
     APP_NAME,
     ATTEMPTS,
     CALLS_NOT_MARKED,
@@ -110,17 +110,17 @@ from blendercloud.backends.modal_app import (
     worker_of_a_job,
     worker_second,
 )
-from blendercloud.backends.modal_call import WATCH_SECONDS, EndWatch, call_key
-from blendercloud.backends.modal_containers import calls_to_list
-from blendercloud.backends.modal_jobs import NotEnded
-from blendercloud.backends.modal_regions import JOB_REGION, regions_of_workers
-from blendercloud.backends.modal_registers import APP_TAG
-from blendercloud.backends.modal_sweep import STOPPED_ON_MODAL
-from blendercloud.backends.modal_sweep import sweep as sweep_jobs
-from blendercloud.cli import main
-from blendercloud.core import modal_storage, storage_setting
-from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
-from blendercloud.core.job import (
+from berd.backends.modal_call import WATCH_SECONDS, EndWatch, call_key
+from berd.backends.modal_containers import calls_to_list
+from berd.backends.modal_jobs import NotEnded
+from berd.backends.modal_regions import JOB_REGION, regions_of_workers
+from berd.backends.modal_registers import APP_TAG
+from berd.backends.modal_sweep import STOPPED_ON_MODAL
+from berd.backends.modal_sweep import sweep as sweep_jobs
+from berd.cli import main
+from berd.core import modal_storage, storage_setting
+from berd.core.blender_lock import PinnedBlender, pinned_blenders
+from berd.core.job import (
     Chunk,
     Estimate,
     JobError,
@@ -141,9 +141,9 @@ from blendercloud.core.job import (
     started_key,
     video_key,
 )
-from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.modal_sign_in import NO_TOKEN
-from blendercloud.core.modal_storage import (
+from berd.core.local_storage import LocalFolderStorage
+from berd.core.modal_sign_in import NO_TOKEN
+from berd.core.modal_storage import (
     LINKS_FUNCTION,
     ModalStorageError,
     ModalVolumeStorage,
@@ -152,16 +152,16 @@ from blendercloud.core.modal_storage import (
     volume_named,
     volume_to_hand_on,
 )
-from blendercloud.core.snapshot import Manifest, PackedFile, manifest_key
-from blendercloud.core.storage import Storage, StoredObject
-from blendercloud.worker.kernel_caches import (
+from berd.core.snapshot import Manifest, PackedFile, manifest_key
+from berd.core.storage import Storage, StoredObject
+from berd.worker.kernel_caches import (
     NONE_IN_STORAGE,
     NOT_CHANGED,
     kept_key,
     kernels_key,
     pack,
 )
-from blendercloud.worker.render_chunk import RenderError, render_chunk, scene_key
+from berd.worker.render_chunk import RenderError, render_chunk, scene_key
 
 from .test_stitch import png
 
@@ -218,14 +218,14 @@ def recorded(app, *arguments, **settings):
 
 modal.App.function = recorded
 
-from blendercloud.backends import modal_app
+from berd.backends import modal_app
 
 print(json.dumps(cut_off, default=lambda schedule: str(schedule.proto_message)))
 """
 DEPLOY = """
 import sys
 
-from blendercloud.cli import main
+from berd.cli import main
 
 sys.exit(main(["deploy"]))
 """
@@ -1082,10 +1082,10 @@ def test_worker_reads_the_kernel_caches_and_the_snapshot_from_the_folder_of_its_
 
 def test_driver_keeps_its_caches_where_the_image_tells_it_and_in_its_home() -> None:
     assert modal_app.folders_of_the_driver() == {
-        "optix": Path("/var/cache/blendercloud/kernels/optix"),
+        "optix": Path("/var/cache/berd/kernels/optix"),
         "compute": Path.home() / ".nv" / "ComputeCache",
     }
-    assert modal_app.OPTIX_CACHE == "/var/cache/blendercloud/kernels/optix"
+    assert modal_app.OPTIX_CACHE == "/var/cache/berd/kernels/optix"
 
 
 class KeepsKernels(WorkerStandIn):
@@ -2403,7 +2403,7 @@ def test_job_process_writes_the_id_of_its_own_call_before_it_hands_out_a_chunk(
 
 
 def lines_of(written: str, job_id: str) -> list[str]:
-    start = re.compile(rf"\S+ bcloud job {job_id}: ")
+    start = re.compile(rf"\S+ berd job {job_id}: ")
     return [start.sub("", line) for line in written.splitlines() if start.match(line)]
 
 
@@ -3309,7 +3309,7 @@ def test_worker_and_job_process_import_only_what_their_images_have(
     beyond_modal = {
         name
         for name in with_the_app - with_modal_alone
-        if name in installed and name != "blendercloud"
+        if name in installed and name != "berd"
     }
 
     assert beyond_modal == set(REQUIREMENTS) == {"zstandard"}
@@ -3436,7 +3436,7 @@ def test_deploy_command_ends_in_one_line_when_the_limit_does_not_lift(
     assert status == 1
     assert captured.out == ""
     assert captured.err.splitlines()[-1] == (
-        "bcloud deploy: App create rate limit exceeded. Please wait and retry."
+        "berd deploy: App create rate limit exceeded. Please wait and retry."
     )
     assert len(captured.err.splitlines()) == 4
 
@@ -3461,11 +3461,11 @@ def test_deploy_puts_the_app_under_the_given_name_and_tells_what_is_in_it(
 
     assert done == [
         ("deploy", "render-farm", "recreate"),
-        ("stamp", {**modal_app.stamp(), "blendercloud-app": "render-farm"}),
+        ("stamp", {**modal_app.stamp(), "berd-app": "render-farm"}),
     ]
     assert deployed == {
         "app": "render-farm",
-        "version": version("blendercloud"),
+        "version": version("berd"),
         "job_process": "run_job",
         "links": "https://render-farm.example",
         "workers": {
@@ -3474,18 +3474,18 @@ def test_deploy_puts_the_app_under_the_given_name_and_tells_what_is_in_it(
         },
     }
     assert JOB_PROCESS == "run_job"
-    assert APP_NAME == "blendercloud"
+    assert APP_NAME == "berd"
 
 
 def test_stamp_of_the_app_is_the_version_of_the_package_and_the_blenders_it_renders_with(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert modal_app.stamp() == {
-        "blendercloud-version": version("blendercloud"),
+        "berd-version": version("berd"),
         "blender-versions": "_".join(
             sorted(blender.version for blender in pinned_blenders(WORKER_PLATFORM))
         ),
-        "blendercloud-source": modal_app.source_fingerprint(),
+        "berd-source": modal_app.source_fingerprint(),
     }
 
     monkeypatch.setattr(modal_app, "version", lambda package: "0.2.0rc1+checkout.7")
@@ -3494,9 +3494,9 @@ def test_stamp_of_the_app_is_the_version_of_the_package_and_the_blenders_it_rend
     stamped = modal_app.stamp()
 
     assert stamped == {
-        "blendercloud-version": "0.2.0rc1",
+        "berd-version": "0.2.0rc1",
         "blender-versions": "5.2.5_5.3.0",
-        "blendercloud-source": modal_app.source_fingerprint(),
+        "berd-source": modal_app.source_fingerprint(),
     }
     assert all(
         TAG_MODAL_TAKES.fullmatch(text) for tag in stamped.items() for text in tag
@@ -3710,7 +3710,7 @@ def test_deploy_that_modal_refuses_exits_1_with_what_modal_said(
     captured = capsys.readouterr()
     assert status == 1
     assert captured.out == ""
-    assert captured.err == "bcloud deploy: Image build for im-1 failed.\n"
+    assert captured.err == "berd deploy: Image build for im-1 failed.\n"
 
 
 def test_deploy_over_the_limit_of_scheduled_functions_says_so_and_what_to_do_in_one_line(
@@ -3739,9 +3739,7 @@ def test_deploy_over_the_limit_of_scheduled_functions_says_so_and_what_to_do_in_
     assert captured.out == ""
     assert (
         captured.err
-        == "bcloud deploy: "
-        + str(refused.value).replace("render-farm", APP_NAME)
-        + "\n"
+        == "berd deploy: " + str(refused.value).replace("render-farm", APP_NAME) + "\n"
     )
 
 
@@ -3780,9 +3778,9 @@ def test_deploy_that_modal_never_answers_exits_1_in_time_and_says_to_deploy_agai
     assert status == 1
     assert captured.out == ""
     assert captured.err == (
-        "bcloud deploy: Modal did not answer within 0.3 seconds when the app "
-        "blendercloud was deployed. Until a deploy has ended, the app on Modal may "
-        "be the one from before. Run `bcloud deploy` again.\n"
+        "berd deploy: Modal did not answer within 0.3 seconds when the app "
+        "berd was deployed. Until a deploy has ended, the app on Modal may "
+        "be the one from before. Run `berd deploy` again.\n"
     )
 
 
@@ -3806,7 +3804,7 @@ def test_deploy_without_a_modal_token_exits_1_and_names_the_variables_to_set(
 
     assert completed.returncode == 1
     assert completed.stdout == ""
-    assert completed.stderr == f"bcloud deploy: {NO_TOKEN}\n"
+    assert completed.stderr == f"berd deploy: {NO_TOKEN}\n"
 
 
 @pytest.mark.modal
@@ -3822,7 +3820,7 @@ def test_deploy_leaves_the_job_process_and_a_worker_for_each_pinned_blender(
     links = modal.Function.from_name(deployed_app, LINKS_FUNCTION).get_web_url()
     assert deployed == {
         "app": deployed_app,
-        "version": version("blendercloud"),
+        "version": version("berd"),
         "job_process": JOB_PROCESS,
         "links": links,
         "workers": {
@@ -3895,9 +3893,9 @@ def test_job_process_a_test_starts_is_asked_for_in_the_region_the_backend_asks_f
 
     monkeypatch.setattr(modal.Function, "from_name", from_name)
 
-    job_process_of("blendercloud-test-0123456789ab", storage if mounted else None)
+    job_process_of("berd-test-0123456789ab", storage if mounted else None)
 
-    assert looked_up == [("blendercloud-test-0123456789ab", "run_job")]
+    assert looked_up == [("berd-test-0123456789ab", "run_job")]
     assert JOB_REGION == "us-east"
     assert [asked["region"] for asked in job_process.asked_for] == [JOB_REGION]
     assert [asked.get("volumes") for asked in job_process.asked_for] == [

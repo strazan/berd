@@ -2,16 +2,16 @@ from pathlib import Path
 
 import pytest
 
-from blendercloud.backends.job_process import (
+from berd.backends.job_process import (
     CANCEL,
     RESULT,
     JobCancelledError,
     claim,
     open_job,
 )
-from blendercloud.backends.modal_call import WATCH_SECONDS, EndWatch, call_key
-from blendercloud.core.job import JobSpec
-from blendercloud.core.local_storage import LocalFolderStorage
+from berd.backends.modal_call import WATCH_SECONDS, EndWatch, call_key
+from berd.core.job import JobSpec
+from berd.core.local_storage import LocalFolderStorage
 
 SPEC = JobSpec(
     snapshot_id="launch-20261127",

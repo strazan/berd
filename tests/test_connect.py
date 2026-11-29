@@ -24,14 +24,14 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import CallToolResult, ImageContent
 
-from blendercloud.ai_clients import claude_desktop_config
-from blendercloud.cli import main
-from blendercloud.core.live_blender import PORT_VARIABLE, LiveBlender
+from berd.ai_clients import claude_desktop_config
+from berd.cli import main
+from berd.core.live_blender import PORT_VARIABLE, LiveBlender
 
-BCLOUD = Path(sys.executable).with_name("bcloud")
+BERD = Path(sys.executable).with_name("berd")
 CONNECT_TIMEOUT_SECONDS = 120
 SSHD_START_SECONDS = 10
-INCLUDE = "Include ~/.ssh/blendercloud_config"
+INCLUDE = "Include ~/.ssh/berd_config"
 THEIR_SSH_CONFIG = """ServerAliveInterval 77
 
 Host *
@@ -102,7 +102,7 @@ class Laptop:
 
     @property
     def host_file(self) -> Path:
-        return self.home / ".ssh" / "blendercloud_config"
+        return self.home / ".ssh" / "berd_config"
 
     @property
     def cursor_config(self) -> Path:
@@ -305,11 +305,11 @@ def connect(*arguments: str | Path) -> int:
     return main(["connect", "ws-alice", "--no-check", *map(str, arguments)])
 
 
-def bcloud_connect(
+def berd_connect(
     designer: dict[str, str], *arguments: str | Path
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [BCLOUD, "connect", *arguments],
+        [BERD, "connect", *arguments],
         env=designer,
         capture_output=True,
         text=True,
@@ -429,18 +429,18 @@ def test_an_include_inside_a_section_of_another_host_does_not_count(
 def test_connect_points_cursor_and_claude_desktop_at_the_servers_on_the_host(
     laptop: Laptop,
 ) -> None:
-    assert connect("--bcloud", "/home/bert/bin/bcloud") == 0
+    assert connect("--berd", "/home/bert/bin/berd") == 0
 
     ssh = str(laptop.ssh)
     servers = servers_in(laptop.cursor_config)
     assert servers == {
         "blender": {
             "command": ssh,
-            "args": ["-T", "blender-ws", "/opt/blendercloud/bin/blender-mcp"],
+            "args": ["-T", "blender-ws", "/opt/berd/bin/blender-mcp"],
         },
-        "blendercloud": {
+        "berd": {
             "command": ssh,
-            "args": ["-T", "blender-ws", "/home/bert/bin/bcloud", "mcp"],
+            "args": ["-T", "blender-ws", "/home/bert/bin/berd", "mcp"],
         },
     }
     assert servers_in(laptop.desktop_config) == servers
@@ -520,7 +520,7 @@ def test_other_servers_and_settings_of_a_client_are_kept(laptop: Laptop) -> None
             {
                 "mcpServers": {
                     "github": github,
-                    "blendercloud": {"command": "/old/bcloud", "args": ["mcp"]},
+                    "berd": {"command": "/old/berd", "args": ["mcp"]},
                 },
                 "theme": "dark",
             }
@@ -534,12 +534,12 @@ def test_other_servers_and_settings_of_a_client_are_kept(laptop: Laptop) -> None
     cursor = json.loads(laptop.cursor_config.read_text())
     assert cursor["theme"] == "dark"
     assert cursor["mcpServers"]["github"] == github
-    assert cursor["mcpServers"]["blendercloud"]["args"][:2] == ["-T", "blender-ws"]
-    assert sorted(cursor["mcpServers"]) == ["blender", "blendercloud", "github"]
+    assert cursor["mcpServers"]["berd"]["args"][:2] == ["-T", "blender-ws"]
+    assert sorted(cursor["mcpServers"]) == ["berd", "blender", "github"]
     desktop = json.loads(laptop.desktop_config.read_text())
     assert desktop["preferences"] == {"sidebar": True}
     assert desktop["mcpServers"] == {
-        name: cursor["mcpServers"][name] for name in ("blender", "blendercloud")
+        name: cursor["mcpServers"][name] for name in ("blender", "berd")
     }
 
 
@@ -562,7 +562,7 @@ def test_a_client_configuration_it_cannot_read_stops_connect_before_it_writes(
 
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert f"bcloud connect: {laptop.desktop_config} {reason}" in captured.err
+    assert f"berd connect: {laptop.desktop_config} {reason}" in captured.err
     assert laptop.desktop_config.read_text(encoding="latin-1") == broken
     assert not laptop.ssh_config.parent.exists()
     assert not laptop.cursor_config.exists()
@@ -612,13 +612,13 @@ def test_claude_code_gets_the_same_servers_through_its_own_command(
     assert [call[:-1] if call[1] == "add-json" else call for call in calls] == [
         ["mcp", "remove", "--scope", "user", "blender"],
         ["mcp", "add-json", "--scope", "user", "blender"],
-        ["mcp", "remove", "--scope", "user", "blendercloud"],
-        ["mcp", "add-json", "--scope", "user", "blendercloud"],
+        ["mcp", "remove", "--scope", "user", "berd"],
+        ["mcp", "add-json", "--scope", "user", "berd"],
     ]
     assert json.loads(calls[1][-1]) == servers["blender"]
-    assert json.loads(calls[3][-1]) == servers["blendercloud"]
+    assert json.loads(calls[3][-1]) == servers["berd"]
     assert capsys.readouterr().out.splitlines()[-1] == (
-        "Registered blender and blendercloud with Claude Code"
+        "Registered blender and berd with Claude Code"
     )
 
 
@@ -630,7 +630,7 @@ def test_connect_fails_when_claude_code_refuses_a_server(
     assert connect() == 1
 
     assert capsys.readouterr().err == (
-        f"bcloud connect: {laptop.tools / 'claude'} could not add blender: "
+        f"berd connect: {laptop.tools / 'claude'} could not add blender: "
         "Invalid configuration\n"
     )
 
@@ -646,8 +646,8 @@ def test_connect_fails_when_claude_code_refuses_a_server(
         (["ws-alice", "--identity", "/no/key"], "there is no key file at /no/key"),
         (["ws-alice", "--identity", '/a"b'], "cannot be named in SSH settings"),
         (["ws-alice", "--identity", "/a\\b"], "cannot be named in SSH settings"),
-        (["ws-alice", "--bcloud", "bin/bcloud"], "is not an absolute path"),
-        (["ws-alice", "--bcloud", "~/bin/bcloud"], "is not an absolute path"),
+        (["ws-alice", "--berd", "bin/berd"], "is not an absolute path"),
+        (["ws-alice", "--berd", "~/bin/berd"], "is not an absolute path"),
         (["ws-alice", "--blender-mcp", "/bin/a\nb"], "is not an absolute path"),
         (["-oProxyCommand=id"], "the following arguments are required: address"),
         ([], "the following arguments are required: address"),
@@ -693,11 +693,11 @@ def test_look_runs_over_ssh_with_the_configuration_connect_wrote(
     describe_image: DescribeImage,
     preview_size: list[int],
 ) -> None:
-    completed = bcloud_connect(
+    completed = berd_connect(
         designer,
         *ssh_server.arguments,
-        "--bcloud",
-        BCLOUD,
+        "--berd",
+        BERD,
         "--blender-mcp",
         ssh_server.stock_server,
     )
@@ -710,11 +710,11 @@ def test_look_runs_over_ssh_with_the_configuration_connect_wrote(
             await session.call_tool("look", {"mode": "render"}),
         )
 
-    server = servers_in(laptop.desktop_config)["blendercloud"]
-    assert server == servers_in(laptop.cursor_config)["blendercloud"]
+    server = servers_in(laptop.desktop_config)["berd"]
+    assert server == servers_in(laptop.cursor_config)["berd"]
     tools, result = in_session(server, designer, look)
 
-    answered = f"blendercloud answers over SSH with {len(tools)} tools\n"
+    answered = f"berd answers over SSH with {len(tools)} tools\n"
     assert "look" in tools
     assert answered in completed.stdout
     assert result.isError is False, result.content
@@ -729,11 +729,11 @@ def test_look_runs_over_ssh_with_the_configuration_connect_wrote(
 def test_the_blender_mcp_server_runs_over_ssh_from_a_path_with_a_space(
     laptop: Laptop, designer: dict[str, str], ssh_server: SshServer
 ) -> None:
-    completed = bcloud_connect(
+    completed = berd_connect(
         designer,
         *ssh_server.arguments,
-        "--bcloud",
-        BCLOUD,
+        "--berd",
+        BERD,
         "--blender-mcp",
         ssh_server.stock_server,
     )
@@ -753,11 +753,11 @@ def test_the_blender_mcp_server_runs_over_ssh_from_a_path_with_a_space(
 def test_connect_says_why_a_host_does_not_answer(
     laptop: Laptop, designer: dict[str, str], unused_port: int
 ) -> None:
-    completed = bcloud_connect(designer, "127.0.0.1", "--port", str(unused_port))
+    completed = berd_connect(designer, "127.0.0.1", "--port", str(unused_port))
 
     assert completed.returncode == 1
     assert completed.stderr == (
-        "bcloud connect: blender and blendercloud do not answer over SSH.\n"
+        "berd connect: blender and berd do not answer over SSH.\n"
         f"ssh: connect to host 127.0.0.1 port {unused_port}: Connection refused\n"
         "The connection closed before the server answered.\n"
     )
@@ -769,28 +769,26 @@ def test_connect_says_why_a_host_does_not_answer(
 def test_connect_says_which_server_is_missing_on_the_host(
     designer: dict[str, str], ssh_server: SshServer
 ) -> None:
-    completed = bcloud_connect(
+    completed = berd_connect(
         designer,
         *ssh_server.arguments,
-        "--bcloud",
-        "/nowhere/bcloud",
+        "--berd",
+        "/nowhere/berd",
         "--blender-mcp",
         ssh_server.stock_server,
     )
 
     assert completed.returncode == 1
     assert "blender answers over SSH with 1 tool\n" in completed.stdout
-    assert (
-        "bcloud connect: blendercloud does not answer over SSH.\n" in completed.stderr
-    )
-    assert "/nowhere/bcloud" in completed.stderr
+    assert "berd connect: berd does not answer over SSH.\n" in completed.stderr
+    assert "/nowhere/berd" in completed.stderr
     assert "blender does not answer" not in completed.stderr
 
 
 def test_connect_does_not_reach_the_host_without_the_authorised_key(
     designer: dict[str, str], ssh_server: SshServer
 ) -> None:
-    completed = bcloud_connect(
+    completed = berd_connect(
         designer, *ssh_server.address, "--identity", ssh_server.other_key
     )
 
@@ -804,7 +802,7 @@ def test_the_check_logs_in_without_the_ssh_agent_as_a_client_may(
 ) -> None:
     with_agent = {**designer, "SSH_AUTH_SOCK": str(ssh_agent)}
 
-    completed = bcloud_connect(with_agent, *ssh_server.address)
+    completed = berd_connect(with_agent, *ssh_server.address)
 
     in_a_terminal = subprocess.run(
         [laptop.ssh, "-T", "blender-ws", "echo", "logged in"],

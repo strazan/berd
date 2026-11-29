@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from blendercloud.core.storage import (
+from berd.core.storage import (
     InvalidKeyError,
     ObjectExistsError,
     ObjectNotFoundError,

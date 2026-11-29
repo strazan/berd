@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from blendercloud.backends.chunk_start import (
+from berd.backends.chunk_start import (
     DEFAULT_START_MINUTES,
     LOOK_SECONDS,
     THIS_CONTAINER,
@@ -13,9 +13,9 @@ from blendercloud.backends.chunk_start import (
     never_started,
     started_chunks,
 )
-from blendercloud.backends.job_process import JobFailedError
-from blendercloud.core.job import Chunk, started_key
-from blendercloud.core.local_storage import LocalFolderStorage
+from berd.backends.job_process import JobFailedError
+from berd.core.job import Chunk, started_key
+from berd.core.local_storage import LocalFolderStorage
 
 FIRST, SECOND = Chunk(1, 8), Chunk(9, 16)
 
@@ -135,7 +135,7 @@ def test_chunk_that_no_worker_took_within_the_limit_fails_the_job_and_is_named()
             "The worker for frames 9 to 16 never started: no worker took the chunk "
             "within 10 minutes of its call, so the job was stopped. Submit the snapshot "
             "again. If other jobs filled the workers, let a chunk wait longer: "
-            "`bcloud submit --start-minutes`, or BLENDERCLOUD_START_MINUTES."
+            "`berd submit --start-minutes`, or BERD_START_MINUTES."
         )
     )
 

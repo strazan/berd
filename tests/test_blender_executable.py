@@ -13,9 +13,9 @@ from typing import Any
 import certifi
 import pytest
 
-from blendercloud import blender_executable
-from blendercloud.backends.modal_app import BLENDER_LIBRARIES
-from blendercloud.blender_executable import (
+from berd import blender_executable
+from berd.backends.modal_app import BLENDER_LIBRARIES
+from berd.blender_executable import (
     BLENDER_VARIABLE,
     LINUX_LIBRARIES,
     Format,
@@ -24,8 +24,8 @@ from blendercloud.blender_executable import (
     executable_of,
     why_it_cannot_draw,
 )
-from blendercloud.cli import main
-from blendercloud.core.blender_lock import PinnedBlender, pinned_blenders
+from berd.cli import main
+from berd.core.blender_lock import PinnedBlender, pinned_blenders
 
 WRONG_SHA256 = "0" * 64
 VERSION = "5.2.5"
@@ -124,7 +124,7 @@ sys.exit("ditto: no space left on device")
 """
 
 MakeArchive = Callable[..., Path]
-Bcloud = Callable[..., tuple[int, str, str]]
+Berd = Callable[..., tuple[int, str, str]]
 
 
 def build_of(archive: Path, *urls: str, sha256: str | None = None) -> PinnedBlender:
@@ -176,7 +176,7 @@ def disk_image(make_archive: MakeArchive) -> Path:
 
 @pytest.fixture
 def root(tmp_path: Path) -> Path:
-    return tmp_path / "data" / "blendercloud" / "blender"
+    return tmp_path / "data" / "berd" / "blender"
 
 
 @pytest.fixture
@@ -199,7 +199,7 @@ def mac_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture
-def bcloud(capsys: pytest.CaptureFixture[str]) -> Bcloud:
+def berd(capsys: pytest.CaptureFixture[str]) -> Berd:
     def run(*arguments: str) -> tuple[int, str, str]:
         exit_status = main(list(arguments))
         captured = capsys.readouterr()
@@ -257,8 +257,8 @@ def test_platform_without_a_pinned_build_is_told_to_bring_its_own_blender(
         blender_executable.pinned_build()
 
     assert str(refused.value) == (
-        "blendercloud pins no Blender build for sunos5-sparc. Install Blender "
-        "5.2.5 yourself and set BLENDERCLOUD_BLENDER to its executable."
+        "berd pins no Blender build for sunos5-sparc. Install Blender "
+        "5.2.5 yourself and set BERD_BLENDER to its executable."
     )
 
 
@@ -273,8 +273,8 @@ def test_blender_is_installed_under_the_data_folder_of_the_user(
     monkeypatch.delenv("XDG_DATA_HOME")
     unset = blender_executable.install_root()
 
-    assert named == tmp_path / "data" / "blendercloud" / "blender"
-    assert empty == tmp_path / "home" / ".local" / "share" / "blendercloud" / "blender"
+    assert named == tmp_path / "data" / "berd" / "blender"
+    assert empty == tmp_path / "home" / ".local" / "share" / "berd" / "blender"
     assert unset == empty
 
 
@@ -451,7 +451,7 @@ def test_archive_that_escapes_its_folder_is_not_unpacked(
     tmp_path: Path,
     data_home: Path,
     root: Path,
-    bcloud: Bcloud,
+    berd: Berd,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     (tmp_path / "outside").write_text("escaped")
@@ -460,11 +460,11 @@ def test_archive_that_escapes_its_folder_is_not_unpacked(
         tar.add(tmp_path / "outside", arcname="../../outside")
     pin(monkeypatch, build_of(archive))
 
-    exit_status, out, said = bcloud("blender", "install")
+    exit_status, out, said = berd("blender", "install")
 
     assert (exit_status, out) == (1, "")
     assert said.splitlines()[-1].startswith(
-        "bcloud blender install: '../../outside' would be extracted to "
+        "berd blender install: '../../outside' would be extracted to "
     )
     assert list(root.iterdir()) == []
     assert not (root.parent / "outside").exists()
@@ -585,21 +585,21 @@ def test_command_says_when_the_variable_names_another_blender(
     archive: Path,
     data_home: Path,
     root: Path,
-    bcloud: Bcloud,
+    berd: Berd,
     monkeypatch: pytest.MonkeyPatch,
     run: str,
 ) -> None:
     pin(monkeypatch, build_of(archive))
     monkeypatch.setenv(BLENDER_VARIABLE, "/opt/blender/blender")
     if run == "second":
-        bcloud("blender", "install")
+        berd("blender", "install")
 
-    exit_status, out, said = bcloud("blender", "install")
+    exit_status, out, said = berd("blender", "install")
 
     assert exit_status == 0
     assert json.loads(out)["blender"] == str(root / FOLDER / "blender")
     assert said.splitlines()[-1] == (
-        "BLENDERCLOUD_BLENDER is set to /opt/blender/blender, so bcloud renders "
+        "BERD_BLENDER is set to /opt/blender/blender, so berd renders "
         "with that one and not with the one installed here."
     )
 
@@ -608,26 +608,26 @@ def test_command_says_nothing_when_the_variable_names_the_installed_blender(
     archive: Path,
     data_home: Path,
     root: Path,
-    bcloud: Bcloud,
+    berd: Berd,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pin(monkeypatch, build_of(archive))
     monkeypatch.setenv(BLENDER_VARIABLE, str(root / FOLDER / "blender"))
-    bcloud("blender", "install")
+    berd("blender", "install")
 
-    assert bcloud("blender", "install")[2] == ""
+    assert berd("blender", "install")[2] == ""
 
 
 def test_command_installs_the_pinned_blender_and_prints_where_it_is(
     archive: Path,
     data_home: Path,
     root: Path,
-    bcloud: Bcloud,
+    berd: Berd,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pin(monkeypatch, build_of(archive))
 
-    exit_status, out, said = bcloud("blender", "install")
+    exit_status, out, said = berd("blender", "install")
 
     assert exit_status == 0
     assert json.loads(out) == {
@@ -642,14 +642,14 @@ def test_command_run_again_downloads_nothing_and_prints_the_same_blender(
     archive: Path,
     data_home: Path,
     root: Path,
-    bcloud: Bcloud,
+    berd: Berd,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pin(monkeypatch, build_of(archive))
-    bcloud("blender", "install")
+    berd("blender", "install")
     pin(monkeypatch, build_of(archive, "file:///nowhere"))
 
-    exit_status, out, said = bcloud("blender", "install")
+    exit_status, out, said = berd("blender", "install")
 
     assert (exit_status, said) == (0, "")
     assert json.loads(out) == {
@@ -678,7 +678,7 @@ def test_command_exits_1_when_the_installed_blender_does_not_start(
     make_archive: MakeArchive,
     data_home: Path,
     root: Path,
-    bcloud: Bcloud,
+    berd: Berd,
     monkeypatch: pytest.MonkeyPatch,
     script: str,
     said_by_blender: str,
@@ -686,11 +686,11 @@ def test_command_exits_1_when_the_installed_blender_does_not_start(
     pin(monkeypatch, build_of(make_archive(f"{FOLDER}.tar.xz", script=script)))
     blender = root / FOLDER / "blender"
 
-    first = bcloud("blender", "install")
-    second = bcloud("blender", "install")
+    first = berd("blender", "install")
+    second = berd("blender", "install")
 
     reason = (
-        f"bcloud blender install: Blender {VERSION} is in place as {blender}, "
+        f"berd blender install: Blender {VERSION} is in place as {blender}, "
         f"but it does not start:\n{said_by_blender.format(blender=blender)}"
         f"{LIBRARIES if sys.platform == 'linux' else ''}\n"
     )
@@ -703,31 +703,31 @@ def test_command_exits_1_when_no_source_delivers_the_pinned_archive(
     archive: Path,
     data_home: Path,
     root: Path,
-    bcloud: Bcloud,
+    berd: Berd,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pin(monkeypatch, build_of(archive, sha256=WRONG_SHA256))
 
-    exit_status, out, said = bcloud("blender", "install")
+    exit_status, out, said = berd("blender", "install")
 
     assert (exit_status, out) == (1, "")
     assert said.endswith(
-        f"bcloud blender install: No source delivered {archive.name} with SHA256 "
+        f"berd blender install: No source delivered {archive.name} with SHA256 "
         f"{WRONG_SHA256}. The lines above say what each one did.\n"
     )
     assert blender_executable.installed_blender() is None
 
 
 def test_command_exits_1_on_a_platform_without_a_pinned_build(
-    data_home: Path, bcloud: Bcloud, monkeypatch: pytest.MonkeyPatch
+    data_home: Path, berd: Berd, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(blender_executable, "this_platform", lambda: "sunos5-sparc")
 
-    exit_status, out, said = bcloud("blender", "install")
+    exit_status, out, said = berd("blender", "install")
 
     assert (exit_status, out) == (1, "")
     assert said.startswith(
-        "bcloud blender install: blendercloud pins no Blender build for sunos5-sparc"
+        "berd blender install: berd pins no Blender build for sunos5-sparc"
     )
     assert not data_home.exists()
 

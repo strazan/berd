@@ -22,7 +22,7 @@ import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 from modal.exception import AuthError, NotFoundError
 
-from blendercloud import (
+from berd import (
     cli,
     in_workstation,
     mcp_server,
@@ -31,25 +31,25 @@ from blendercloud import (
     workstation,
     workstation_blender,
 )
-from blendercloud.cli import main
-from blendercloud.core.job import Chunk, JobSpec, frame_key, spec_key
-from blendercloud.core.live_blender import (
+from berd.cli import main
+from berd.core.job import Chunk, JobSpec, frame_key, spec_key
+from berd.core.live_blender import (
     PORT_VARIABLE,
     BlenderError,
     BlenderUnreachableError,
     LiveBlender,
 )
-from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.look import look
-from blendercloud.core.modal_storage import ModalVolumeStorage
-from blendercloud.core.snapshot import (
+from berd.core.local_storage import LocalFolderStorage
+from berd.core.look import look
+from berd.core.modal_storage import ModalVolumeStorage
+from berd.core.snapshot import (
     Finding,
     PreflightError,
     SnapshotError,
     read_manifest,
 )
-from blendercloud.core.storage import InvalidKeyError, StoredObject
-from blendercloud.scene_files import (
+from berd.core.storage import InvalidKeyError, StoredObject
+from berd.scene_files import (
     Folder,
     Sent,
     Where,
@@ -58,14 +58,14 @@ from blendercloud.scene_files import (
     path_in,
     to_send,
 )
-from blendercloud.worker.render_chunk import RENDER_SCRIPT, render_chunk
-from blendercloud.workstation import (
+from berd.worker.render_chunk import RENDER_SCRIPT, render_chunk
+from berd.workstation import (
     APP_NAME,
     SANDBOX,
     WORKSTATION_VARIABLE,
     WorkstationError,
 )
-from blendercloud.workstation_blender import (
+from berd.workstation_blender import (
     WorkstationBlender,
     chosen_blender,
     use_workstation,
@@ -142,14 +142,14 @@ OUTPUT_OF_THE_COMMAND = "output of the command"
 COPY_OF_THE_FILE = "copy of the file"
 NO_ANSWER = "Modal did not answer within 0.3 seconds when"
 UNLESS_A_PROJECT_IS_NAMED = (
-    "unless the folder of the project is named: --project of `bcloud up`, project "
+    "unless the folder of the project is named: --project of `berd up`, project "
     "of the tool start_workstation."
 )
 
 
 def asked_in_the_workstation(port: int, code: str) -> dict[str, Any]:
     completed = subprocess.run(
-        [sys.executable, "-m", "blendercloud.in_workstation", "run"],
+        [sys.executable, "-m", "berd.in_workstation", "run"],
         input=code,
         cwd=SOURCE,
         env={**os.environ, PORT_VARIABLE: str(port)},
@@ -178,7 +178,7 @@ def test_command_run_in_a_workstation_that_watches_its_use_marks_it_as_used(
     before = time.time()
 
     completed = subprocess.run(
-        [sys.executable, "-m", "blendercloud.in_workstation", "run"],
+        [sys.executable, "-m", "berd.in_workstation", "run"],
         input="result = {}",
         cwd=SOURCE,
         env={
@@ -220,7 +220,7 @@ def test_command_in_a_workstation_that_watches_no_use_makes_no_marker(
     in_workstation.mark_the_workstation_as_used()
 
     assert list(tmp_path.iterdir()) == []
-    assert in_workstation.USED_VARIABLE == "BLENDERCLOUD_WORKSTATION_USED"
+    assert in_workstation.USED_VARIABLE == "BERD_WORKSTATION_USED"
 
 
 def test_code_given_to_the_side_in_the_workstation_runs_in_the_blender_on_its_port(
@@ -484,7 +484,7 @@ def test_snapshot_command_whose_workstation_modal_never_answers_exits_1_with_one
     assert status == 1
     assert captured.out == ""
     assert captured.err == (
-        f"bcloud snapshot: {ASKED_OF_A_WORKSTATION['save_snapshot'][1]}\n"
+        f"berd snapshot: {ASKED_OF_A_WORKSTATION['save_snapshot'][1]}\n"
     )
 
 
@@ -507,7 +507,7 @@ def test_code_runs_in_the_blender_of_the_workstation_through_a_command_in_its_sa
 
     assert answer == {"sum": 2}
     [(command, options)] = sandbox.asked
-    assert command == ("python", "-m", "blendercloud.in_workstation", "run")
+    assert command == ("python", "-m", "berd.in_workstation", "run")
     assert options == {
         "workdir": "/root",
         "env": {
@@ -553,7 +553,7 @@ def test_workstation_that_does_not_run_is_unreachable_and_the_error_says_how_to_
 
     assert str(failure.value) == (
         "No workstation named agent-1 is running. "
-        "Start it with `bcloud up --name agent-1`."
+        "Start it with `berd up --name agent-1`."
     )
 
 
@@ -610,7 +610,7 @@ def test_file_the_workstation_does_not_have_is_an_error_that_names_it(
 def test_scripts_of_the_package_are_named_where_the_sandbox_has_them() -> None:
     assert (
         WorkstationBlender("bert").script("warm_gpu.py")
-        == "/root/blendercloud/blender_scripts/warm_gpu.py"
+        == "/root/berd/blender_scripts/warm_gpu.py"
     )
 
 
@@ -837,7 +837,7 @@ def test_command_in_a_shell_finds_the_workstation_of_this_machine_by_itself(
     assert workstation_of_this_machine_runs.asked[0][0][:3] == (
         "python",
         "-m",
-        "blendercloud.in_workstation",
+        "berd.in_workstation",
     )
 
 
@@ -1936,7 +1936,7 @@ def test_up_command_starts_no_workstation_for_a_project_without_a_scene(
     assert status == 1
     assert captured.out == ""
     assert captured.err == (
-        f"bcloud up: {film} was named as the folder of a project, and no scene file "
+        f"berd up: {film} was named as the folder of a project, and no scene file "
         "of that project to open. No workstation was started.\n"
     )
 
@@ -1957,7 +1957,7 @@ def test_up_command_starts_no_workstation_for_a_scene_outside_the_project_it_nam
     assert status == 1
     assert captured.out == ""
     assert captured.err == (
-        f"bcloud up: {scene_with_a_monkey} is not in the project folder {film}. The "
+        f"berd up: {scene_with_a_monkey} is not in the project folder {film}. The "
         "project folder is the folder the scene file is in, or a folder above that "
         "one. No workstation was started.\n"
     )
@@ -1998,7 +1998,7 @@ def test_up_command_starts_no_workstation_for_a_scene_that_is_no_file(
     assert status == 1
     assert captured.out == ""
     assert captured.err == (
-        f"bcloud up: {scene} is not a file on this machine, so there is no scene "
+        f"berd up: {scene} is not a file on this machine, so there is no scene "
         "to open. No workstation was started.\n"
     )
 
@@ -2129,7 +2129,7 @@ def test_snapshot_of_a_workstation_is_asked_of_the_side_in_its_sandbox(
     )
 
     [(command, options)] = sandbox.asked
-    assert command == ("python", "-m", "blendercloud.in_workstation", "snapshot")
+    assert command == ("python", "-m", "berd.in_workstation", "snapshot")
     assert options == {
         "workdir": "/root",
         "env": {
@@ -2146,8 +2146,8 @@ def test_snapshot_of_a_workstation_is_asked_of_the_side_in_its_sandbox(
         "force": True,
     }
     assert (SANDBOX.storage, SANDBOX.session_file) == (
-        "/mnt/blendercloud",
-        "/run/blendercloud/session.json",
+        "/mnt/berd",
+        "/run/berd/session.json",
     )
 
 
@@ -2214,7 +2214,7 @@ def test_workstation_that_mounts_another_volume_saves_nothing_and_names_both(
 
     assert str(failure.value) == (
         "Workstation bert saves its snapshots in modal://scenes, and this command "
-        "stores in modal://other. Set BLENDERCLOUD_STORAGE to modal://scenes."
+        "stores in modal://other. Set BERD_STORAGE to modal://scenes."
     )
     assert keys_of(volume) == []
     assert not list(Path(workstation_blender.SANDBOX.storage).iterdir())
@@ -2230,8 +2230,8 @@ def test_workstation_that_was_started_without_a_volume_says_how_to_get_one(
 
     assert str(failure.value) == (
         "Workstation bert was started without a storage in a Modal Volume, so it "
-        "has nowhere to save a snapshot. Stop it with `bcloud down --name bert` "
-        "and start it again with BLENDERCLOUD_STORAGE=modal://scenes. What is "
+        "has nowhere to save a snapshot. Stop it with `berd down --name bert` "
+        "and start it again with BERD_STORAGE=modal://scenes. What is "
         "open in it is lost by that."
     )
     assert keys_of(volume) == []
@@ -2248,8 +2248,8 @@ def test_snapshot_of_a_workstation_goes_into_no_storage_but_a_modal_volume(
 
     assert str(failure.value) == (
         "A snapshot of workstation bert is saved in a Modal Volume, which the "
-        "workstation mounts. Set BLENDERCLOUD_STORAGE to modal://<volume> for "
-        "`bcloud up` and for this command."
+        "workstation mounts. Set BERD_STORAGE to modal://<volume> for "
+        "`berd up` and for this command."
     )
     assert sandbox.asked == []
 
@@ -2366,7 +2366,7 @@ def test_snapshot_command_says_on_one_line_what_went_wrong_in_the_workstation(
     captured = capsys.readouterr()
     assert status == 1
     assert captured.out == ""
-    assert captured.err == "bcloud snapshot: Workstation bert could not snapshot: \n"
+    assert captured.err == "berd snapshot: Workstation bert could not snapshot: \n"
 
 
 def test_save_snapshot_of_the_server_tells_what_the_check_in_the_workstation_found(
@@ -2394,7 +2394,7 @@ def test_save_snapshot_of_the_server_tells_what_the_check_in_the_workstation_fou
 
 @pytest.fixture
 def test_app() -> Iterator[str]:
-    name = f"blendercloud-test-{uuid.uuid4().hex[:12]}"
+    name = f"berd-test-{uuid.uuid4().hex[:12]}"
     try:
         yield name
     finally:

@@ -8,8 +8,8 @@ from typing import BinaryIO
 
 import pytest
 
-from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.storage import (
+from berd.core.local_storage import LocalFolderStorage
+from berd.core.storage import (
     InvalidKeyError,
     ObjectExistsError,
     StoredObject,

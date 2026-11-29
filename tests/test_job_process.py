@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from blendercloud.backends.base import job_status
-from blendercloud.backends.job_process import (
+from berd.backends.base import job_status
+from berd.backends.job_process import (
     CANCEL,
     RESULT,
     Cancel,
@@ -20,7 +20,7 @@ from blendercloud.backends.job_process import (
     run_job,
     stitch_staged,
 )
-from blendercloud.core.job import (
+from berd.core.job import (
     JobError,
     JobSpec,
     JobState,
@@ -30,9 +30,9 @@ from blendercloud.core.job import (
     spec_key,
     video_key,
 )
-from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.storage import ObjectNotFoundError, StoredObject
-from blendercloud.worker.stitch import StitchError
+from berd.core.local_storage import LocalFolderStorage
+from berd.core.storage import ObjectNotFoundError, StoredObject
+from berd.worker.stitch import StitchError
 
 NO_FFMPEG = "ffmpeg-must-not-start"
 SPEC = JobSpec(

@@ -152,7 +152,7 @@ wheels = [
 ]
 
 [[package]]
-name = "blendercloud"
+name = "berd"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
@@ -173,7 +173,7 @@ azure = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "blendercloud", extra = ["azure"] },
+    { name = "berd", extra = ["azure"] },
     { name = "cryptography" },
     { name = "pytest" },
     { name = "ruff" },
@@ -195,7 +195,7 @@ provides-extras = ["azure"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "blendercloud", extras = ["azure"] },
+    { name = "berd", extras = ["azure"] },
     { name = "cryptography", specifier = ">=50.0.2" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "ruff", specifier = ">=0.17.6" },

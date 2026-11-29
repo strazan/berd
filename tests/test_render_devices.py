@@ -8,8 +8,8 @@ from typing import Any
 
 import pytest
 
-from blendercloud.blender_executable import why_it_cannot_draw
-from blendercloud.core.job import (
+from berd.blender_executable import why_it_cannot_draw
+from berd.core.job import (
     NO_GPU,
     Chunk,
     JobSpec,
@@ -19,10 +19,10 @@ from blendercloud.core.job import (
     rendered_on,
     spec_key,
 )
-from blendercloud.core.job import Device as RecordedDevice
-from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.storage import Storage
-from blendercloud.worker.render_chunk import (
+from berd.core.job import Device as RecordedDevice
+from berd.core.local_storage import LocalFolderStorage
+from berd.core.storage import Storage
+from berd.worker.render_chunk import (
     RENDER_SCRIPT,
     RenderError,
     render_chunk,
@@ -33,7 +33,7 @@ JOB_ID = "3f9a1c0b77e2"
 SNAPSHOT_ID = "launch-20261125"
 BLENDER_TIMEOUT_SECONDS = 120
 FAKED_DEVICES = Path(__file__).resolve().parent / "blender_scripts" / "faked_devices"
-MACHINE_VARIABLE = "BLENDERCLOUD_TEST_MACHINE"
+MACHINE_VARIABLE = "BERD_TEST_MACHINE"
 METAL_GPU = ("Metal GPU of the tests", "METAL", "METAL_GPU of the tests")
 OPTIX_GPU = ("NVIDIA GPU of the tests", "OPTIX", "CUDA_GPU of the tests_OptiX")
 CUDA_GPU = ("NVIDIA GPU of the tests", "CUDA", "CUDA_GPU of the tests")

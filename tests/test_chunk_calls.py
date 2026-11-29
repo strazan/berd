@@ -2,8 +2,8 @@ from collections.abc import Callable
 
 import pytest
 
-from blendercloud.backends.chunk_calls import POLL_SECONDS, results_of
-from blendercloud.core.job import Chunk
+from berd.backends.chunk_calls import POLL_SECONDS, results_of
+from berd.core.job import Chunk
 
 CHUNKS = [Chunk(1, 2), Chunk(3, 4), Chunk(5, 6), Chunk(7, 8), Chunk(9, 10)]
 

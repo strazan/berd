@@ -9,8 +9,8 @@ from pathlib import Path
 import modal
 import pytest
 
-from blendercloud.backends.modal_expiry import STORAGES, storages_named
-from blendercloud.backends.modal_sweep import REGISTER, register_named
+from berd.backends.modal_expiry import STORAGES, storages_named
+from berd.backends.modal_sweep import REGISTER, register_named
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 THIS_FILE = Path(__file__).relative_to(REPOSITORY).as_posix()
@@ -21,14 +21,14 @@ TAKES_TOO_LONG = f"{THIS_FILE}::test_modal_test_takes_as_long_as_it_is_told_to"
 SETUP_TAKES_TOO_LONG = f"{THIS_FILE}::test_setup_of_a_modal_test_takes_as_long_as_told"
 NOT_RUN = "NOT RUN: 1 test that needs Modal"
 PYTEST_SECONDS = 120
-SECONDS_TO_TAKE_VARIABLE = "BLENDERCLOUD_TEST_SECONDS_TO_TAKE"
-LEFT_BEHIND_VARIABLE = "BLENDERCLOUD_TEST_LEFT_BEHIND"
+SECONDS_TO_TAKE_VARIABLE = "BERD_TEST_SECONDS_TO_TAKE"
+LEFT_BEHIND_VARIABLE = "BERD_TEST_LEFT_BEHIND"
 ANY_TOKEN = {"MODAL_TOKEN_ID": "ak-any", "MODAL_TOKEN_SECRET": "as-any"}
 WRITES_INTO_THE_REGISTERS = (
     f"{THIS_FILE}::test_modal_test_writes_into_the_registers_it_opens_by_their_names"
 )
-OPENED_VARIABLE = "BLENDERCLOUD_TEST_OPENED_REGISTERS"
-TEST_NAME = "blendercloud-test-"
+OPENED_VARIABLE = "BERD_TEST_OPENED_REGISTERS"
+TEST_NAME = "berd-test-"
 NOT_OUTCOMES = ("warning", "warnings", "deselected")
 
 
@@ -292,4 +292,4 @@ def test_registers_a_test_without_the_marker_would_open_keep_their_names(
     register_named()
     storages_named()
 
-    assert opened == ["blendercloud-jobs", "blendercloud-storages"]
+    assert opened == ["berd-jobs", "berd-storages"]

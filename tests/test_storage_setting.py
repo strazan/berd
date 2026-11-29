@@ -7,17 +7,17 @@ from typing import get_protocol_members
 
 import pytest
 
-from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.modal_storage import ModalVolumeStorage
-from blendercloud.core.storage import Storage
-from blendercloud.core.storage_setting import (
+from berd.core.local_storage import LocalFolderStorage
+from berd.core.modal_storage import ModalVolumeStorage
+from berd.core.storage import Storage
+from berd.core.storage_setting import (
     DEFAULT_MODAL_VOLUME,
     STORAGE_VARIABLE,
     chosen_storage,
     storage_named,
 )
 
-PACKAGE = Path(__file__).resolve().parent.parent / "src" / "blendercloud"
+PACKAGE = Path(__file__).resolve().parent.parent / "src" / "berd"
 PROGRAM_SECONDS = 60
 TOKEN_VARIABLES = {"MODAL_TOKEN_ID": "ak-made-up", "MODAL_TOKEN_SECRET": "as-made-up"}
 TOKEN_FILE = """
@@ -27,7 +27,7 @@ token_secret = "as-made-up"
 active = true
 """
 SHOW_THE_CHOSEN_STORAGE = """
-from blendercloud.core.storage_setting import chosen_storage
+from berd.core.storage_setting import chosen_storage
 
 storage = chosen_storage()
 print(type(storage).__name__, getattr(storage, "volume", ""))
@@ -59,7 +59,7 @@ def test_storage_is_the_named_folder_then_the_variable_then_a_folder_at_home(
         path.relative_to(tmp_path).as_posix()
         for path in tmp_path.rglob("*")
         if path.is_file()
-    ) == ["home/blendercloud/default", "home/from-variable/variable", "named/named"]
+    ) == ["home/berd/default", "home/from-variable/variable", "named/named"]
 
 
 def test_setting_names_a_folder_and_a_tilde_at_its_start_is_the_home_directory(
@@ -90,15 +90,15 @@ def test_setting_that_starts_with_modal_names_a_modal_volume(
         assert isinstance(storage_named(folder), LocalFolderStorage)
 
 
-def test_modal_token_and_no_setting_gives_the_modal_volume_named_blendercloud(
+def test_modal_token_and_no_setting_gives_the_modal_volume_named_berd(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv(STORAGE_VARIABLE, raising=False)
     for name, value in TOKEN_VARIABLES.items():
         monkeypatch.setenv(name, value)
 
-    assert DEFAULT_MODAL_VOLUME == "blendercloud"
-    assert chosen_storage() == ModalVolumeStorage("blendercloud")
+    assert DEFAULT_MODAL_VOLUME == "berd"
+    assert chosen_storage() == ModalVolumeStorage("berd")
     assert is_folder(chosen_storage(tmp_path / "named"), tmp_path / "named")
     monkeypatch.setenv(STORAGE_VARIABLE, str(tmp_path / "from-variable"))
     assert is_folder(chosen_storage(), tmp_path / "from-variable")
@@ -123,13 +123,13 @@ def test_half_a_modal_token_or_an_empty_one_leaves_the_folder_at_home(
     for name, value in token.items():
         monkeypatch.setenv(name, value)
 
-    assert is_folder(chosen_storage(), tmp_path / "blendercloud")
+    assert is_folder(chosen_storage(), tmp_path / "berd")
 
 
 @pytest.mark.parametrize(
     ("token_file", "storage"),
     [
-        (TOKEN_FILE, "ModalVolumeStorage blendercloud"),
+        (TOKEN_FILE, "ModalVolumeStorage berd"),
         (None, "LocalFolderStorage"),
     ],
     ids=["token of modal token new", "no token"],
@@ -155,7 +155,7 @@ def test_token_that_modal_keeps_in_its_file_counts_as_a_token(
 
     assert completed.stderr == ""
     assert completed.stdout.strip() == storage
-    written = tmp_path / "blendercloud" / "written-through-the-storage"
+    written = tmp_path / "berd" / "written-through-the-storage"
     assert written.is_file() == (token_file is None)
 
 

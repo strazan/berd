@@ -4,19 +4,19 @@ from typing import get_protocol_members
 
 import pytest
 
-from blendercloud.backends.backend_choice import backend_for
-from blendercloud.backends.base import RenderBackend
-from blendercloud.backends.local import (
+from berd.backends.backend_choice import backend_for
+from berd.backends.base import RenderBackend
+from berd.backends.local import (
     BLENDER_VARIABLE,
     FFMPEG_VARIABLE,
     LocalBackend,
     local_backend,
 )
-from blendercloud.backends.modal_backend import ModalBackend, modal_backend
-from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.modal_storage import ModalVolumeStorage
+from berd.backends.modal_backend import ModalBackend, modal_backend
+from berd.core.local_storage import LocalFolderStorage
+from berd.core.modal_storage import ModalVolumeStorage
 
-PACKAGE = Path(__file__).resolve().parent.parent / "src" / "blendercloud"
+PACKAGE = Path(__file__).resolve().parent.parent / "src" / "berd"
 MAKERS_OF_A_BACKEND = {local_backend.__name__, modal_backend.__name__}
 
 

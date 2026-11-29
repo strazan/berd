@@ -1,8 +1,8 @@
 import pytest
 
-from blendercloud.backends import modal_app
-from blendercloud.backends.modal_expiry import EXPIRY_STARTED
-from blendercloud.backends.modal_registers import (
+from berd.backends import modal_app
+from berd.backends.modal_expiry import EXPIRY_STARTED
+from berd.backends.modal_registers import (
     APP_TAG,
     UnnamedAppError,
     named_by,
@@ -16,30 +16,28 @@ def must_not_be_asked() -> tuple[str, str]:
 
 
 def test_app_that_renders_for_users_has_the_two_registers_of_the_workspace() -> None:
-    assert registers_of("blendercloud") == (
-        "blendercloud-jobs",
-        "blendercloud-storages",
+    assert registers_of("berd") == (
+        "berd-jobs",
+        "berd-storages",
     )
 
 
 def test_app_under_another_name_has_registers_of_its_own() -> None:
-    assert registers_of("blendercloud-test-0a1b2c3d4e5f") == (
-        "blendercloud-test-0a1b2c3d4e5f-jobs",
-        "blendercloud-test-0a1b2c3d4e5f-storages",
+    assert registers_of("berd-test-0a1b2c3d4e5f") == (
+        "berd-test-0a1b2c3d4e5f-jobs",
+        "berd-test-0a1b2c3d4e5f-storages",
     )
     assert registers_of("render-farm") == ("render-farm-jobs", "render-farm-storages")
 
 
 def test_app_is_named_by_the_stamp_its_deploy_gave_it() -> None:
-    assert named_by({APP_TAG: "render-farm", "blendercloud-version": "0.1.0"}) == (
+    assert named_by({APP_TAG: "render-farm", "berd-version": "0.1.0"}) == (
         "render-farm"
     )
-    assert APP_TAG == "blendercloud-app"
+    assert APP_TAG == "berd-app"
 
 
-@pytest.mark.parametrize(
-    "stamp", [{}, {"blendercloud-version": "0.1.0"}, {APP_TAG: ""}]
-)
+@pytest.mark.parametrize("stamp", [{}, {"berd-version": "0.1.0"}, {APP_TAG: ""}])
 def test_app_without_a_stamp_that_names_it_says_so_and_what_to_do(
     stamp: dict[str, str],
 ) -> None:
@@ -49,7 +47,7 @@ def test_app_without_a_stamp_that_names_it_says_so_and_what_to_do(
     assert str(unnamed.value) == (
         "This app on Modal has no stamp that names it, so it cannot tell which "
         "registers are its own, and it left every register alone. Deploy the app "
-        "again: bcloud deploy"
+        "again: berd deploy"
     )
 
 
@@ -99,11 +97,11 @@ class OnModal:
 @pytest.mark.parametrize(
     ("name", "jobs", "storages"),
     [
-        ("blendercloud", "blendercloud-jobs", "blendercloud-storages"),
+        ("berd", "berd-jobs", "berd-storages"),
         (
-            "blendercloud-test-0a1b",
-            "blendercloud-test-0a1b-jobs",
-            "blendercloud-test-0a1b-storages",
+            "berd-test-0a1b",
+            "berd-test-0a1b-jobs",
+            "berd-test-0a1b-storages",
         ),
     ],
     ids=["the app of the users", "an app of a test"],
@@ -124,10 +122,10 @@ def test_sweep_that_modal_runs_on_schedule_opens_the_registers_of_its_own_app_on
 def test_expiry_started_without_a_register_opens_the_storages_of_its_own_app(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    on_modal = OnModal(monkeypatch, {APP_TAG: "blendercloud-test-0a1b"})
+    on_modal = OnModal(monkeypatch, {APP_TAG: "berd-test-0a1b"})
 
     assert on_modal.expire() == {}
-    assert on_modal.opened == ["blendercloud-test-0a1b-storages"]
+    assert on_modal.opened == ["berd-test-0a1b-storages"]
 
 
 def test_sweep_given_its_registers_asks_modal_nothing_about_its_app(
@@ -145,7 +143,7 @@ def test_sweep_given_its_registers_asks_modal_nothing_about_its_app(
 def test_app_that_cannot_tell_its_name_opens_no_register_on_schedule(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    on_modal = OnModal(monkeypatch, {"blendercloud-version": "0.1.0"})
+    on_modal = OnModal(monkeypatch, {"berd-version": "0.1.0"})
 
     with pytest.raises(UnnamedAppError):
         on_modal.sweep()

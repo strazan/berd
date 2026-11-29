@@ -1,0 +1,543 @@
+import argparse
+import json
+import math
+import sys
+import tempfile
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime, timedelta
+from functools import partial
+from importlib.metadata import version
+from pathlib import Path
+from typing import Any, get_args
+
+import modal
+from modal.exception import AuthError
+
+from berd import (
+    blender_addon,
+    blender_executable,
+    connect,
+    mcp_server,
+    operations,
+    setup,
+    skills,
+    workstation,
+)
+from berd.backends import modal_deploy
+from berd.backends.backend_choice import backend_for
+from berd.backends.chunk_start import DEFAULT_START_MINUTES
+from berd.backends.local import BLENDER_VARIABLE, FFMPEG_VARIABLE
+from berd.backends.modal_app import PACKAGE, source_fingerprint
+from berd.backends.modal_backend import (
+    DEFAULT_MAX_COST,
+    DEFAULT_MAX_WORKERS,
+    JOB_GPU,
+    KEEP_DAYS_VARIABLE,
+    MAX_COST_VARIABLE,
+    MAX_WORKERS_VARIABLE,
+    START_MINUTES_VARIABLE,
+)
+from berd.backends.modal_expiry import DEFAULT_KEEP_DAYS
+from berd.core.job import JobError, frame_name
+from berd.core.live_blender import BlenderError
+from berd.core.look import Mode
+from berd.core.modal_sign_in import not_signed_in
+from berd.core.snapshot import PreflightError, SnapshotError
+from berd.core.storage import InvalidKeyError, ObjectNotFoundError
+from berd.core.storage_setting import (
+    DEFAULT_MODAL_VOLUME,
+    DEFAULT_STORAGE_FOLDER,
+    STORAGE_VARIABLE,
+    chosen_storage,
+)
+from berd.operations import (
+    DEFAULT_LINK_LIFETIME,
+    DEFAULT_PREVIEW_SIZE,
+    MAX_WAIT_SECONDS,
+    PREVIEW_SIZES,
+    WAITS,
+    OperationError,
+)
+from berd.workstation import (
+    WORKSTATION_VARIABLE,
+    WorkstationError,
+    workstation_name,
+)
+from berd.workstation_blender import open_scene, use_workstation
+
+PREVIEW_FOLDER = "berd-previews"
+LOOK_FOLDER = "berd-looks"
+STANDARD_INPUT = "-"
+WHICH_BLENDER = (
+    f" The Blender is the workstation ${WORKSTATION_VARIABLE} names, else the one "
+    "that is open on this machine with an MCP add-on, else the workstation that "
+    "berd up started on this machine, while it runs."
+)
+NO_BLENDER_ON_THIS_MACHINE = (
+    " On a machine with no Blender to open, `berd up` starts one on Modal, which "
+    "costs money while it runs."
+)
+NO_WORKSTATION_ANY_MORE = (
+    " It then has Blender's default scene, or the file after --scene: what was "
+    "open in the workstation is gone."
+)
+WHERE_A_JOB_RENDERS = (
+    " The storage decides where the job renders: on Modal when it is a Modal "
+    "Volume, on this machine when it is a folder. A machine with a Modal token "
+    "and no storage setting renders on Modal, also when it has a Blender of its "
+    f"own; to render on this machine there, name a folder with --storage or "
+    f"${STORAGE_VARIABLE}. On Modal, --blender, --ffmpeg and their variables are "
+    "not used."
+)
+
+Verb = Callable[[argparse.Namespace], dict[str, Any]]
+
+
+def serve_mcp(options: argparse.Namespace) -> int:
+    if options.workstation:
+        use_workstation(options.workstation, for_good=True)
+    mcp_server.run()
+    return 0
+
+
+with_a_way_to_a_blender = operations.naming_a_way_to_a_blender(
+    NO_BLENDER_ON_THIS_MACHINE, NO_WORKSTATION_ANY_MORE
+)
+
+
+@with_a_way_to_a_blender
+def look(options: argparse.Namespace) -> dict[str, Any]:
+    found = operations.look(options.mode)
+    image = options.output
+    if image is None:
+        folder = Path(tempfile.gettempdir()) / LOOK_FOLDER
+        folder.mkdir(parents=True, exist_ok=True)
+        image = folder / f"{options.mode}-{datetime.now(UTC):%Y%m%d-%H%M%S-%f}.jpg"
+    image.write_bytes(found.image)
+    return {
+        "image": str(image.absolute()),
+        "mode": options.mode,
+        "seconds": round(found.seconds, 2),
+    }
+
+
+def code_of(options: argparse.Namespace) -> str:
+    if (options.code is None) == (options.file is None):
+        raise OperationError(
+            "Give the Python once: as a file, as - to read it from the standard "
+            "input, or after -c."
+        )
+    if options.code is not None:
+        return options.code
+    if options.file == STANDARD_INPUT:
+        return sys.stdin.read()
+    return Path(options.file).read_text()
+
+
+@with_a_way_to_a_blender
+def python(options: argparse.Namespace) -> dict[str, Any]:
+    return operations.run_python(code_of(options))
+
+
+@with_a_way_to_a_blender
+def snapshot(options: argparse.Namespace) -> dict[str, Any]:
+    storage = chosen_storage(options.storage)
+    try:
+        return operations.snapshot(
+            storage, project=options.project, force=options.force
+        )
+    except PreflightError as error:
+        raise operations.not_ready(
+            error, "Fix the scene, or save the snapshot as it is with --force."
+        ) from error
+
+
+def submit(options: argparse.Namespace) -> dict[str, Any]:
+    storage = chosen_storage(options.storage)
+    backend = backend_for(
+        storage,
+        options.blender,
+        options.ffmpeg,
+        options.max_workers,
+        options.max_cost,
+        options.keep_days,
+        options.start_minutes,
+        options.gpu,
+    )
+    return operations.submit(storage, backend, options.snapshot)
+
+
+def status(options: argparse.Namespace) -> dict[str, Any]:
+    storage = chosen_storage(options.storage)
+    return operations.status(storage, options.job, options.wait)
+
+
+def cancel(options: argparse.Namespace) -> dict[str, Any]:
+    storage = chosen_storage(options.storage)
+    return operations.cancel(backend_for(storage), options.job)
+
+
+def preview(options: argparse.Namespace) -> dict[str, Any]:
+    storage = chosen_storage(options.storage)
+    found = operations.fetch_preview(storage, options.job, options.frame, options.size)
+    image = options.output
+    if image is None:
+        folder = Path(tempfile.gettempdir()) / PREVIEW_FOLDER
+        folder.mkdir(parents=True, exist_ok=True)
+        name = Path(frame_name(found.frame)).with_suffix(".jpg")
+        image = folder / f"{found.job_id}_{name}"
+    image.write_bytes(found.image)
+    return {
+        "job_id": found.job_id,
+        "frame": found.frame,
+        "image": str(image.absolute()),
+        "width": found.width,
+        "height": found.height,
+    }
+
+
+def video(options: argparse.Namespace) -> dict[str, Any]:
+    storage = chosen_storage(options.storage)
+    return operations.fetch_video(storage, options.job, options.expires_in)
+
+
+def report(name: str, verb: Verb, options: argparse.Namespace) -> int:
+    try:
+        result = verb(options)
+    except AuthError as error:
+        print(f"berd {name}: {not_signed_in(error)}", file=sys.stderr)
+        return 1
+    except (
+        OperationError,
+        JobError,
+        SnapshotError,
+        BlenderError,
+        InvalidKeyError,
+        ObjectNotFoundError,
+        OSError,
+        WorkstationError,
+        modal.exception.Error,
+    ) as error:
+        print(f"berd {name}: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def preview_size(value: str) -> int:
+    if not value.isdecimal() or int(value) not in PREVIEW_SIZES:
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is not a size from {PREVIEW_SIZES[0]} to {PREVIEW_SIZES[-1]}"
+        )
+    return int(value)
+
+
+def wait(value: str) -> int:
+    if not value.isdecimal() or int(value) not in WAITS:
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is not a wait from {WAITS[0]} to {MAX_WAIT_SECONDS} seconds"
+        )
+    return int(value)
+
+
+def minutes(value: str) -> timedelta:
+    if not value.isdecimal() or int(value) < 1:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a number of minutes")
+    return timedelta(minutes=int(value))
+
+
+def workers(value: str) -> int:
+    if not value.isdecimal() or int(value) < 1:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a number of workers")
+    return int(value)
+
+
+def dollars(value: str) -> float:
+    try:
+        amount = float(value)
+    except ValueError:
+        amount = 0
+    if not 0 < amount < math.inf:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a number of dollars")
+    return amount
+
+
+def days(value: str) -> int:
+    if not value.isdecimal() or int(value) < 1:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a number of days")
+    return int(value)
+
+
+def minutes_to_wait(value: str) -> float:
+    try:
+        amount = float(value)
+    except ValueError:
+        amount = 0
+    if not 0 < amount < math.inf:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a number of minutes")
+    return amount
+
+
+def add_scene_commands(commands: Any) -> None:
+    command = commands.add_parser(
+        "look",
+        help="write an image of the scene that is open in Blender to a file",
+        description=(
+            "Write an image of the scene that is open in Blender to a JPEG file "
+            "and print its path. Changes nothing in the scene. With --mode "
+            "viewport the image is the 3D viewport as it is drawn now, which "
+            "needs a Blender with a window. With --mode render it is a preview "
+            "render through the scene camera with Cycles, at half resolution and "
+            f"few samples.{WHICH_BLENDER}"
+        ),
+    )
+    command.add_argument(
+        "--mode",
+        choices=get_args(Mode),
+        default="render",
+        help="what the image shows (default: render)",
+    )
+    command.add_argument(
+        "--output",
+        type=Path,
+        metavar="FILE",
+        help=f"where to write the image (default: {LOOK_FOLDER}/ in the temporary directory)",
+    )
+    command.set_defaults(run=partial(report, "look", look))
+    command = commands.add_parser(
+        "python",
+        help="run Python in the Blender that is open, to change the scene",
+        description=(
+            "Run Python in the Blender that is open, with bpy, and print as "
+            "result what the code put in the dict result, which must be JSON "
+            "values. The code can do whatever Blender can. An error of the code "
+            f"is printed with its traceback, and the command exits 1.{WHICH_BLENDER}"
+        ),
+    )
+    command.add_argument(
+        "file",
+        nargs="?",
+        metavar="FILE",
+        help=f"file with the Python, or {STANDARD_INPUT} to read it from the standard input",
+    )
+    command.add_argument("-c", dest="code", metavar="CODE", help="the Python itself")
+    command.set_defaults(run=partial(report, "python", python))
+
+
+def add_render_commands(commands: Any) -> None:
+    def add(
+        name: str, verb: Verb, help: str, more: str = ""
+    ) -> argparse.ArgumentParser:
+        command = commands.add_parser(
+            name, help=help, description=f"{help[0].upper()}{help[1:]}.{more}"
+        )
+        command.add_argument(
+            "--storage",
+            metavar="STORAGE",
+            help=(
+                "storage: a folder, or modal://NAME for the Modal Volume NAME "
+                f"(default: ${STORAGE_VARIABLE}, then modal://{DEFAULT_MODAL_VOLUME} "
+                f"if this machine has a Modal token, then ~/{DEFAULT_STORAGE_FOLDER})"
+            ),
+        )
+        command.set_defaults(run=partial(report, name, verb))
+        return command
+
+    command = add(
+        "snapshot",
+        snapshot,
+        "save a packed copy of the scene that is open in Blender to storage",
+        WHICH_BLENDER,
+    )
+    command.add_argument(
+        "--project",
+        type=Path,
+        metavar="FOLDER",
+        help="warn about files the scene uses from outside this folder",
+    )
+    command.add_argument(
+        "--force",
+        action="store_true",
+        help="save the snapshot although the scene is not ready to render",
+    )
+    command = add(
+        "submit", submit, "start rendering a snapshot into a video", WHERE_A_JOB_RENDERS
+    )
+    command.add_argument("snapshot", help="snapshot id")
+    command.add_argument(
+        "--blender",
+        metavar="PATH",
+        help=(
+            "Blender executable, for a job that renders on this machine "
+            f"(default: ${BLENDER_VARIABLE}, then the one berd blender install "
+            "installed, then blender)"
+        ),
+    )
+    command.add_argument(
+        "--ffmpeg",
+        metavar="PATH",
+        help=(
+            "ffmpeg executable, for a job that renders on this machine "
+            f"(default: ${FFMPEG_VARIABLE}, then ffmpeg)"
+        ),
+    )
+    command.add_argument(
+        "--max-workers",
+        type=workers,
+        metavar="N",
+        help=(
+            "most workers that render a job on Modal at once "
+            f"(default: ${MAX_WORKERS_VARIABLE}, then {DEFAULT_MAX_WORKERS})"
+        ),
+    )
+    command.add_argument(
+        "--max-cost",
+        type=dollars,
+        metavar="DOLLARS",
+        help=(
+            "most a job on Modal may cost before it is stopped, in US dollars "
+            f"(default: ${MAX_COST_VARIABLE}, then {DEFAULT_MAX_COST:g})"
+        ),
+    )
+    command.add_argument(
+        "--keep-days",
+        type=days,
+        metavar="DAYS",
+        help=(
+            "days after which Modal removes the jobs of this storage that nothing "
+            f"was written for since (default: ${KEEP_DAYS_VARIABLE}, then "
+            f"{DEFAULT_KEEP_DAYS})"
+        ),
+    )
+    command.add_argument(
+        "--start-minutes",
+        type=minutes_to_wait,
+        metavar="MINUTES",
+        help=(
+            "minutes a chunk of a job on Modal may wait for a worker to start on "
+            f"it before the job is stopped (default: ${START_MINUTES_VARIABLE}, "
+            f"then {DEFAULT_START_MINUTES:g})"
+        ),
+    )
+    command.add_argument(
+        "--gpu",
+        action="store_true",
+        help=(
+            f"render a job on Modal on workers with a GPU, an {JOB_GPU}: for a "
+            "scene that renders with Cycles or EEVEE. It costs more a second and "
+            "far less a frame (default: workers without a GPU)"
+        ),
+    )
+    command = add("status", status, "show how far a job is")
+    command.add_argument("job", help="job id")
+    command.add_argument(
+        "--wait",
+        type=wait,
+        default=0,
+        metavar="SECONDS",
+        help=(
+            "answer when the state or the estimate changes, or after this many "
+            f"seconds with the progress as it is then, {WAITS[0]} to "
+            f"{MAX_WAIT_SECONDS} (default: 0)"
+        ),
+    )
+    command = add(
+        "preview", preview, "write one rendered frame of a job as a small JPEG"
+    )
+    command.add_argument("job", help="job id")
+    command.add_argument(
+        "--frame", type=int, help="frame to show (default: the last one rendered)"
+    )
+    command.add_argument(
+        "--size",
+        type=preview_size,
+        default=DEFAULT_PREVIEW_SIZE,
+        metavar="PIXELS",
+        help=(
+            f"longer side of the image at most, {PREVIEW_SIZES[0]} to "
+            f"{PREVIEW_SIZES[-1]} (default: {DEFAULT_PREVIEW_SIZE})"
+        ),
+    )
+    command.add_argument(
+        "--output",
+        type=Path,
+        metavar="FILE",
+        help=f"where to write the image (default: {PREVIEW_FOLDER}/ in the temporary directory)",
+    )
+    command = add("video", video, "print a link to the finished video of a job")
+    command.add_argument("job", help="job id")
+    command.add_argument(
+        "--expires-in",
+        type=minutes,
+        default=DEFAULT_LINK_LIFETIME,
+        metavar="MINUTES",
+        help=(
+            "minutes the link stays valid "
+            f"(default: {DEFAULT_LINK_LIFETIME // timedelta(minutes=1)})"
+        ),
+    )
+    add("cancel", cancel, "stop a job").add_argument("job", help="job id")
+
+
+class Version(argparse.Action):
+    def __init__(self, option_strings: Sequence[str], dest: str) -> None:
+        super().__init__(
+            option_strings,
+            dest,
+            nargs=0,
+            default=argparse.SUPPRESS,
+            help=(
+                "print the version of berd and the fingerprint of the source it "
+                "was built from, then exit. Two installs with the same fingerprint "
+                "are the same berd"
+            ),
+        )
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: object,
+        option_string: str | None = None,
+    ) -> None:
+        print(f"{parser.prog} {version(PACKAGE)} (source {source_fingerprint()})")
+        parser.exit()
+
+
+def command_line() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="berd",
+        description=(
+            "Render Blender scenes into videos on Modal, driven from an AI client. "
+            "A job on Modal renders on CPUs today: a GPU there is not built yet."
+        ),
+    )
+    parser.add_argument("--version", action=Version)
+    commands = parser.add_subparsers(metavar="command", required=True)
+    setup.add_command(commands)
+    served = commands.add_parser(
+        "mcp", help="serve the tools to an AI client as an MCP server on stdio"
+    )
+    served.add_argument(
+        "--workstation",
+        type=workstation_name,
+        metavar="NAME",
+        help=(
+            "take the Blender of this workstation on Modal instead of a Blender "
+            f"on this machine (default: ${WORKSTATION_VARIABLE})"
+        ),
+    )
+    served.set_defaults(run=serve_mcp)
+    connect.add_command(commands)
+    skills.add_command(commands)
+    blender_addon.add_command(blender_executable.add_command(commands))
+    add_scene_commands(commands)
+    add_render_commands(commands)
+    modal_deploy.add_command(commands)
+    workstation.add_commands(commands, open_scene)
+    return parser
+
+
+def main(arguments: Sequence[str] | None = None) -> int:
+    options = command_line().parse_args(arguments)
+    return options.run(options)

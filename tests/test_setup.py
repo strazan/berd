@@ -29,7 +29,7 @@ from mcp.types import ImageContent
 from modal.exception import AuthError
 from modal_proto import api_pb2
 
-from blendercloud import (
+from berd import (
     ai_clients,
     blender_addon,
     blender_executable,
@@ -37,24 +37,24 @@ from blendercloud import (
     setup,
     workstation,
 )
-from blendercloud.ai_clients import backed_up, claude_desktop_config
-from blendercloud.blender_executable import executable_of, pinned_build
-from blendercloud.cli import main
-from blendercloud.core.blender_lock import PinnedBlender
-from blendercloud.core.live_blender import (
+from berd.ai_clients import backed_up, claude_desktop_config
+from berd.blender_executable import executable_of, pinned_build
+from berd.cli import main
+from berd.core.blender_lock import PinnedBlender
+from berd.core.live_blender import (
     PORT_VARIABLE,
     BlenderUnreachableError,
     LiveBlender,
 )
-from blendercloud.modal_token import NOT_KEPT, OTHER, SAME
-from blendercloud.setup import Kept, Stored, Token
+from berd.modal_token import NOT_KEPT, OTHER, SAME
+from berd.setup import Kept, Stored, Token
 
-BCLOUD = Path(sys.executable).with_name("bcloud")
+BERD = Path(sys.executable).with_name("berd")
 SETUP_SECONDS = 120
 START_SECONDS = 120
 STATES = ("ok", "missing", "unchecked", "skipped")
 VERSION = "5.2.5"
-SERVER = {"command": str(BCLOUD), "args": ["mcp"]}
+SERVER = {"command": str(BERD), "args": ["mcp"]}
 IN_THE_ENVIRONMENT = Token(
     where="the environment (MODAL_TOKEN_ID and MODAL_TOKEN_SECRET)",
     from_environment=True,
@@ -71,13 +71,13 @@ NO_EGL = (
     "Couldn't open libEGL.so.1: libEGL.so.1: cannot open shared object file: "
     "No such file or directory"
 )
-SIGN_IN_FIX = "`bcloud setup` in a terminal signs in to Modal with the browser"
+SIGN_IN_FIX = "`berd setup` in a terminal signs in to Modal with the browser"
 ACCEPTED = (
     "token from the environment (MODAL_TOKEN_ID and MODAL_TOKEN_SECRET), "
     "accepted by Modal."
 )
 MODALS_CONFIG = "/home/alice/.modal.toml"
-STORE_STEP = "`bcloud setup --store-token`"
+STORE_STEP = "`berd setup --store-token`"
 NOT_FOUND = (
     "No {client} was found on this machine: the entry is for one that is "
     "installed later."
@@ -88,8 +88,8 @@ OPEN_BLENDER = (
 )
 OPEN_BLENDER_AND_NO_CLIENT = (
     "Open Blender ({way}). No AI client was found on this machine: one that is "
-    "installed later then {does} In a shell, `bcloud look`, `bcloud python`, "
-    "`bcloud snapshot` and `bcloud submit` do the same."
+    "installed later then {does} In a shell, `berd look`, `berd python`, "
+    "`berd snapshot` and `berd submit` do the same."
 )
 RENDERS = "sees and renders the scene that is open."
 RENDERS_HERE = (
@@ -107,8 +107,8 @@ RENDERS_NO_VIDEO = (
     "machine for ffmpeg."
 )
 FROM_A_SHELL = (
-    "In a shell, `bcloud up` starts the same Blender, and `bcloud look` and "
-    "`bcloud python` see and change its scene: they find the workstation of this "
+    "In a shell, `berd up` starts the same Blender, and `berd look` and "
+    "`berd python` see and change its scene: they find the workstation of this "
     "machine by themselves."
 )
 NO_DISPLAY = (
@@ -119,11 +119,11 @@ NO_DISPLAY = (
 )
 NO_DISPLAY_AND_NO_CLIENT = (
     "This machine has no display, so nobody can open Blender on it, and no AI "
-    "client was found on it. {in_a_shell} the commands of bcloud take a scene to a "
-    "video on Modal, in this order: `bcloud up`, `bcloud look`, `bcloud python`, "
-    "`bcloud snapshot`, `bcloud submit`, `bcloud status`, `bcloud down`, `bcloud "
-    "preview` and `bcloud video`. `bcloud up` starts a Blender on Modal, which costs "
-    "money while it runs; `bcloud down` stops it. The README has each step with what "
+    "client was found on it. {in_a_shell} the commands of berd take a scene to a "
+    "video on Modal, in this order: `berd up`, `berd look`, `berd python`, "
+    "`berd snapshot`, `berd submit`, `berd status`, `berd down`, `berd "
+    "preview` and `berd video`. `berd up` starts a Blender on Modal, which costs "
+    "money while it runs; `berd down` stops it. The README has each step with what "
     'it takes, as step 5 of "An agent with only a Modal token". An AI client that is '
     "installed later does the same with the tool start_workstation; the render-flow "
     "skill says when and how."
@@ -154,9 +154,9 @@ THEIR_CONFIG = {
     "theme": "dark",
     "mcpServers": {
         "notes": {"command": "/usr/local/bin/notes-mcp", "args": []},
-        "blendercloud": {
+        "berd": {
             "command": "/usr/bin/ssh",
-            "args": ["-T", "blender-ws", "/opt/blendercloud/bin/bcloud", "mcp"],
+            "args": ["-T", "blender-ws", "/opt/berd/bin/berd", "mcp"],
         },
     },
 }
@@ -178,7 +178,7 @@ if "--python-expr" in arguments:
         os.abort()
     sys.exit()
 settings = Path(os.environ["BLENDER_USER_RESOURCES"])
-addon = settings / "extensions" / "user_default" / "blendercloud"
+addon = settings / "extensions" / "user_default" / "berd"
 enabled = settings / "enabled"
 with (settings.parent / "blenders-started").open("a") as started:
     print(sys.argv[0], file=started)
@@ -187,7 +187,7 @@ if arguments == ["--version"]:
 elif "--command" in arguments:
     zipfile.ZipFile(arguments[-1]).extractall(addon)
     enabled.touch()
-    print('STATUS Installed "blendercloud"')
+    print('STATUS Installed "berd"')
 else:
     state = {{"enabled": enabled.exists(), "folder": str(addon)}}
     Path(arguments[-1]).write_text(json.dumps(state))
@@ -235,13 +235,13 @@ Path(sys.argv[1]).write_text("signed in")
 sys.exit(int(sys.argv[2]))
 """
 SERVER_THAT_SAYS_WHAT_IT_GOT = f"""#!/bin/sh
-printf '%s\\n' "${{{{ONLY_IN_THE_SHELL:-absent}}}}" "$BLENDERCLOUD_FFMPEG" "$HOME" > '{{seen}}'
-exec '{BCLOUD}' "$@"
+printf '%s\\n' "${{{{ONLY_IN_THE_SHELL:-absent}}}}" "$BERD_FFMPEG" "$HOME" > '{{seen}}'
+exec '{BERD}' "$@"
 """
 SERVER_THAT_LEAVES = f"""#!{sys.executable}
 import sys
 
-sys.exit("bcloud: no module named mcp")
+sys.exit("berd: no module named mcp")
 """
 
 
@@ -295,7 +295,7 @@ class Machine:
         self.cursor_config = self.home / ".cursor" / "mcp.json"
         self.desktop_config = claude_desktop_config(self.home, sys.platform)
         self.claude_code_config = self.home / ".claude.json"
-        self.addon = self.settings / "extensions" / "user_default" / "blendercloud"
+        self.addon = self.settings / "extensions" / "user_default" / "berd"
 
     def tool(self, name: str, script: str) -> Path:
         return program(self.tools / name, script)
@@ -354,7 +354,7 @@ def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machine:
     return Machine(home, tools, settings, faked, program(installed, BLENDER))
 
 
-def bcloud_setup(*options: str) -> int:
+def berd_setup(*options: str) -> int:
     return main(["setup", *options])
 
 
@@ -395,21 +395,21 @@ def cannot_draw(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def backups_of(path: Path) -> list[Path]:
-    return sorted(path.parent.glob(f"{path.name}.before-bcloud-*"))
+    return sorted(path.parent.glob(f"{path.name}.before-berd-*"))
 
 
 def test_setup_with_a_token_in_the_environment_sets_everything_up_and_asks_nothing(
     machine: Machine, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     output = capsys.readouterr().out
     assert machine.modal.sign_ins == 0
     assert machine.modal.stored == 0
-    assert servers_in(machine.cursor_config) == {"blendercloud": SERVER}
-    assert servers_in(machine.desktop_config) == {"blendercloud": SERVER}
+    assert servers_in(machine.cursor_config) == {"berd": SERVER}
+    assert servers_in(machine.desktop_config) == {"berd": SERVER}
     assert (machine.home / ".cursor/skills/render-flow/SKILL.md").is_file()
-    assert (machine.home / "blendercloud-skills/render-flow.zip").is_file()
+    assert (machine.home / "berd-skills/render-flow.zip").is_file()
     installed = {path.name: path.read_bytes() for path in machine.addon.iterdir()}
     assert installed == blender_addon.shipped()
     assert output.startswith(
@@ -425,28 +425,27 @@ def test_setup_with_a_token_in_the_environment_sets_everything_up_and_asks_nothi
         "Modal": ("ok", ONLY_IN_THE_ENVIRONMENT),
         "Blender": ("ok", f"5.2.5, {machine.blender}"),
         "Blender add-on": ("ok", f"enabled, in {machine.addon}"),
-        "MCP server": ("ok", f"{BCLOUD} mcp answers with 10 tools"),
+        "MCP server": ("ok", f"{BERD} mcp answers with 10 tools"),
         "Cursor": (
             "ok",
-            f"blendercloud in {machine.cursor_config}. "
-            f"{NOT_FOUND.format(client='Cursor')}",
+            f"berd in {machine.cursor_config}. {NOT_FOUND.format(client='Cursor')}",
         ),
         "Claude Desktop": (
             "ok",
-            f"blendercloud in {machine.desktop_config}. "
+            f"berd in {machine.desktop_config}. "
             f"{NOT_FOUND.format(client='Claude Desktop')}",
         ),
-        "Claude Code": ("skipped", "no claude on PATH. Once it is there: bcloud setup"),
+        "Claude Code": ("skipped", "no claude on PATH. Once it is there: berd setup"),
         "Skills": (
             "ok",
             "for Cursor. No Claude Desktop was found on this machine: the zip "
-            f"files in {machine.home / 'blendercloud-skills'} are for one that is "
+            f"files in {machine.home / 'berd-skills'} are for one that is "
             "installed later.",
         ),
         "ffmpeg": (
             "skipped",
             "not found. Only a render on this machine needs it. Once it is "
-            "installed: bcloud setup",
+            "installed: berd setup",
         ),
         **DRAWING_ON_THIS_SYSTEM,
     }
@@ -458,12 +457,12 @@ def test_second_run_changes_no_file_and_makes_no_backup(
 ) -> None:
     machine.install_claude()
     machine.tool("ffmpeg", "#!/bin/sh\n")
-    bcloud_setup()
+    berd_setup()
     before = machine.files()
     calls = (machine.tools / "claude-calls").read_text()
     capsys.readouterr()
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     output = capsys.readouterr().out
     assert machine.files() == before
@@ -480,7 +479,7 @@ def test_machine_without_a_token_signs_in_with_modal_when_someone_is_at_a_termin
     machine.modal.terminal = True
     machine.modal.after_sign_in = IN_THE_CONFIG
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     output = capsys.readouterr().out
     assert machine.modal.sign_ins == 1
@@ -497,10 +496,10 @@ def test_machine_without_a_token_signs_in_with_modal_when_someone_is_at_a_termin
 def one_of_the_two(there: str, missing: str) -> tuple[str, str]:
     return (
         "missing",
-        f"No Modal token was found: {there} is set in the environment bcloud was "
+        f"No Modal token was found: {there} is set in the environment berd was "
         f"started with and {missing} is not, and Modal's config holds none. Set "
         f"{missing} as well and run {STORE_STEP}, or unset {there} and run "
-        "`bcloud setup` in a terminal to sign in to Modal with the browser.",
+        "`berd setup` in a terminal to sign in to Modal with the browser.",
     )
 
 
@@ -514,7 +513,7 @@ def test_token_id_alone_starts_no_sign_in_at_a_terminal_and_names_the_two_ways_o
     machine.modal.terminal = True
     machine.modal.after_sign_in = IN_THE_CONFIG
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     output = capsys.readouterr().out
     assert machine.modal.sign_ins == 0
@@ -523,7 +522,7 @@ def test_token_id_alone_starts_no_sign_in_at_a_terminal_and_names_the_two_ways_o
         "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"
     )
     assert "ak-of-half-a-token" not in output
-    assert servers_in(machine.cursor_config) == {"blendercloud": SERVER}
+    assert servers_in(machine.cursor_config) == {"berd": SERVER}
 
 
 def test_token_secret_alone_starts_no_sign_in_at_a_terminal_and_names_the_two_ways_out(
@@ -536,7 +535,7 @@ def test_token_secret_alone_starts_no_sign_in_at_a_terminal_and_names_the_two_wa
     machine.modal.terminal = True
     machine.modal.after_sign_in = IN_THE_CONFIG
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     output = capsys.readouterr().out
     assert machine.modal.sign_ins == 0
@@ -557,7 +556,7 @@ def test_one_variable_of_the_two_without_a_terminal_says_the_same_and_stores_not
     monkeypatch.setenv("MODAL_TOKEN_ID", "ak-of-half-a-token")
     machine.modal.token = NO_TOKEN
 
-    assert bcloud_setup(*options) == 1
+    assert berd_setup(*options) == 1
 
     output = capsys.readouterr().out
     assert (machine.modal.sign_ins, machine.modal.stored) == (0, 0)
@@ -567,14 +566,14 @@ def test_one_variable_of_the_two_without_a_terminal_says_the_same_and_stores_not
 
 
 ONE_EMPTY = (
-    "No Modal token was found: {name} is set in the environment bcloud was started "
-    "with and is empty{hidden}. Give {name} a value, or unset it; `bcloud setup` "
+    "No Modal token was found: {name} is set in the environment berd was started "
+    "with and is empty{hidden}. Give {name} a value, or unset it; `berd setup` "
     "then says whether Modal is set up."
 )
 BOTH_EMPTY = (
     "No Modal token was found: MODAL_TOKEN_ID and MODAL_TOKEN_SECRET are set in the "
-    "environment bcloud was started with and are empty{hidden}. Give them values, or "
-    "unset them; `bcloud setup` then says whether Modal is set up."
+    "environment berd was started with and are empty{hidden}. Give them values, or "
+    "unset them; `berd setup` then says whether Modal is set up."
 )
 HIDDEN = ", which hides the token in Modal's config"
 
@@ -589,7 +588,7 @@ def test_variable_that_is_set_and_empty_is_named_by_setup_as_such_with_the_way_o
     monkeypatch.setenv(name, "")
     machine.modal.token = NO_TOKEN
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     output = capsys.readouterr().out
     assert check_of(output)["Modal"] == (
@@ -597,7 +596,7 @@ def test_variable_that_is_set_and_empty_is_named_by_setup_as_such_with_the_way_o
         ONE_EMPTY.format(name=name, hidden=""),
     )
     assert "No Modal token on this machine" not in output
-    assert servers_in(machine.cursor_config) == {"blendercloud": SERVER}
+    assert servers_in(machine.cursor_config) == {"berd": SERVER}
 
 
 @pytest.mark.parametrize(
@@ -620,7 +619,7 @@ def test_variable_that_is_set_and_empty_starts_no_sign_in_at_a_terminal(
     machine.modal.terminal = True
     machine.modal.after_sign_in = IN_THE_CONFIG
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     output = capsys.readouterr().out
     assert machine.modal.sign_ins == 0
@@ -641,7 +640,7 @@ def test_both_variables_set_and_empty_are_named_by_setup_in_one_line(
     monkeypatch.setenv("MODAL_TOKEN_SECRET", "")
     machine.modal.token = NO_TOKEN
 
-    assert bcloud_setup("--store-token") == 1
+    assert berd_setup("--store-token") == 1
 
     output = capsys.readouterr().out
     assert machine.modal.stored == 0
@@ -654,7 +653,7 @@ def test_without_a_terminal_nobody_is_asked_to_sign_in_and_the_rest_is_set_up(
 ) -> None:
     machine.modal.token = NO_TOKEN
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     output = capsys.readouterr().out
     assert machine.modal.sign_ins == 0
@@ -663,7 +662,7 @@ def test_without_a_terminal_nobody_is_asked_to_sign_in_and_the_rest_is_set_up(
         f"No Modal token on this machine. {SIGN_IN_FIX}. An agent sets "
         f"MODAL_TOKEN_ID and MODAL_TOKEN_SECRET and runs {STORE_STEP}.",
     )
-    assert servers_in(machine.cursor_config) == {"blendercloud": SERVER}
+    assert servers_in(machine.cursor_config) == {"berd": SERVER}
     assert {state for state, _ in check_of(output).values()} == {
         "missing",
         "ok",
@@ -680,7 +679,7 @@ def test_sign_in_that_does_not_finish_leaves_modal_missing(
     machine.modal.token = NO_TOKEN
     machine.modal.terminal = True
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     assert machine.modal.sign_ins == 1
     assert check_of(capsys.readouterr().out)["Modal"][0] == "missing"
@@ -695,7 +694,7 @@ def test_token_in_the_config_that_modal_refuses_is_replaced_by_a_new_sign_in(
     machine.modal.terminal = True
     machine.modal.after_sign_in = IN_THE_CONFIG
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     assert machine.modal.sign_ins == 1
     assert check_of(capsys.readouterr().out)["Modal"][0] == "ok"
@@ -717,7 +716,7 @@ def test_token_that_modal_refuses_is_missing_with_the_way_to_a_new_one(
     machine.modal.token = replace(token, accepted=False, problem="Token not found")
     machine.modal.terminal = token.from_environment
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     assert machine.modal.sign_ins == 0
     assert check_of(capsys.readouterr().out)["Modal"] == (
@@ -734,7 +733,7 @@ def test_token_that_modal_could_not_be_asked_about_is_unchecked_and_fails_nothin
     )
     machine.modal.terminal = True
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     assert machine.modal.sign_ins == 0
     assert check_of(capsys.readouterr().out)["Modal"] == (
@@ -747,7 +746,7 @@ def test_token_that_modal_could_not_be_asked_about_is_unchecked_and_fails_nothin
 def test_store_token_stores_the_token_of_the_environment_and_says_where(
     machine: Machine, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert bcloud_setup("--store-token") == 0
+    assert berd_setup("--store-token") == 0
 
     output = capsys.readouterr().out
     assert machine.modal.stored == 1
@@ -762,10 +761,10 @@ def test_store_token_stores_the_token_of_the_environment_and_says_where(
 def test_store_token_names_the_copy_of_modals_config_it_changed(
     machine: Machine, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    copy = f"{MODALS_CONFIG}.before-bcloud-20261127-160000-000001"
+    copy = f"{MODALS_CONFIG}.before-berd-20261127-160000-000001"
     machine.modal.stores = replace(machine.modal.stores, backup=copy)
 
-    assert bcloud_setup("--store-token") == 0
+    assert berd_setup("--store-token") == 0
 
     assert capsys.readouterr().out.splitlines()[1:3] == [
         f"Backed up {MODALS_CONFIG} as {copy}",
@@ -780,7 +779,7 @@ def test_token_that_modals_config_holds_already_is_ok_and_stored_no_second_time(
     machine.modal.kept = SAME_IN_THE_CONFIG
     machine.modal.stores = Stored(path=MODALS_CONFIG)
 
-    assert bcloud_setup(*options) == 0
+    assert berd_setup(*options) == 0
 
     output = capsys.readouterr().out
     assert machine.modal.stored == len(options)
@@ -794,7 +793,7 @@ def test_another_token_in_modals_config_is_named_with_the_step_that_replaces_it(
 ) -> None:
     machine.modal.kept = Kept(OTHER, MODALS_CONFIG)
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     assert machine.modal.stored == 0
     assert check_of(capsys.readouterr().out)["Modal"] == (
@@ -812,13 +811,13 @@ def test_token_that_could_not_be_stored_is_missing_and_the_rest_is_set_up(
         path=MODALS_CONFIG, problem="[Errno 13] Permission denied"
     )
 
-    assert bcloud_setup("--store-token") == 1
+    assert berd_setup("--store-token") == 1
 
     check = check_of(capsys.readouterr().out)
     assert check["Modal"] == (
         "missing",
         f"{ACCEPTED} It was not stored in Modal's config: [Errno 13] Permission "
-        "denied. Then: bcloud setup --store-token",
+        "denied. Then: berd setup --store-token",
     )
     assert check["Cursor"][0] == "ok"
 
@@ -831,7 +830,7 @@ def test_token_that_could_not_be_stored_is_missing_and_the_rest_is_set_up(
             "missing",
             "token from the environment (MODAL_TOKEN_ID and MODAL_TOKEN_SECRET). "
             "Modal did not say whether it accepts it: No answer. So it was not "
-            "stored in Modal's config. Then: bcloud setup --store-token",
+            "stored in Modal's config. Then: berd setup --store-token",
         ),
         (
             replace(IN_THE_ENVIRONMENT, accepted=False, problem="Token not found"),
@@ -862,7 +861,7 @@ def test_store_token_stores_nothing_but_a_token_of_the_environment_modal_accepts
 ) -> None:
     machine.modal.token = token
 
-    bcloud_setup("--store-token")
+    berd_setup("--store-token")
 
     assert machine.modal.stored == 0
     assert machine.modal.sign_ins == 0
@@ -897,7 +896,7 @@ def test_token_stored_where_a_client_does_not_look_is_missing_with_the_reason(
     machine.modal.stores = Stored(path="/srv/modal.toml", changed=True)
     machine.modal.kept_once_stored = NOT_IN_THE_CONFIG
 
-    assert bcloud_setup("--store-token") == 1
+    assert berd_setup("--store-token") == 1
 
     assert check_of(capsys.readouterr().out)["Modal"] == (
         "missing",
@@ -914,12 +913,12 @@ def test_other_servers_and_settings_of_a_client_stay_and_the_file_is_backed_up(
     machine.cursor_config.write_text(before)
     machine.cursor_config.chmod(0o640)
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     after = json.loads(machine.cursor_config.read_text())
     assert after == {
         "theme": "dark",
-        "mcpServers": {**THEIR_CONFIG["mcpServers"], "blendercloud": SERVER},
+        "mcpServers": {**THEIR_CONFIG["mcpServers"], "berd": SERVER},
     }
     [backup] = backups_of(machine.cursor_config)
     assert backup.read_text() == before
@@ -987,13 +986,13 @@ def test_client_that_is_on_the_machine_is_not_said_to_be_missing_from_it(
     installed(machine, configs["Claude Desktop"].parent.parent)
     other = "Claude Desktop" if client == "Cursor" else "Cursor"
 
-    bcloud_setup()
+    berd_setup()
 
     check = check_of(capsys.readouterr().out)
-    assert check[client] == ("ok", f"blendercloud in {configs[client]}")
+    assert check[client] == ("ok", f"berd in {configs[client]}")
     assert check[other] == (
         "ok",
-        f"blendercloud in {configs[other]}. {NOT_FOUND.format(client=other)}",
+        f"berd in {configs[other]}. {NOT_FOUND.format(client=other)}",
     )
 
 
@@ -1008,10 +1007,10 @@ def test_what_setup_wrote_for_a_client_does_not_make_the_client_one_of_the_machi
     desktop_config = client_configs(machine, platform)["Claude Desktop"]
     desktop_config.parent.mkdir(parents=True)
     desktop_config.write_text(json.dumps(THEIR_CONFIG))
-    bcloud_setup()
+    berd_setup()
     first = check_of(capsys.readouterr().out)
 
-    bcloud_setup()
+    berd_setup()
 
     second = check_of(capsys.readouterr().out)
     assert backups_of(desktop_config) != []
@@ -1023,14 +1022,14 @@ def test_what_setup_wrote_for_a_client_does_not_make_the_client_one_of_the_machi
 def test_zip_files_of_the_skills_are_for_a_claude_desktop_that_is_installed_later(
     machine: Machine, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     assert check_of(capsys.readouterr().out)["Skills"] == (
         "ok",
         "for Cursor. No Claude Desktop was found on this machine: the zip files in "
-        f"{machine.home / 'blendercloud-skills'} are for one that is installed later.",
+        f"{machine.home / 'berd-skills'} are for one that is installed later.",
     )
-    assert (machine.home / "blendercloud-skills/render-flow.zip").is_file()
+    assert (machine.home / "berd-skills/render-flow.zip").is_file()
 
 
 def test_claude_desktop_that_is_on_the_machine_is_told_to_upload_the_zip_files(
@@ -1039,12 +1038,12 @@ def test_claude_desktop_that_is_on_the_machine_is_told_to_upload_the_zip_files(
     settings_of_claude_desktop(machine, machine.desktop_config.parent.parent)
     machine.install_claude()
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     assert check_of(capsys.readouterr().out)["Skills"] == (
         "ok",
         "for Cursor and Claude Code. Claude Desktop takes them as an upload: the "
-        f"zip files in {machine.home / 'blendercloud-skills'}, under Customize, "
+        f"zip files in {machine.home / 'berd-skills'}, under Customize, "
         "Skills",
     )
 
@@ -1058,7 +1057,7 @@ def test_app_of_a_mac_is_no_client_of_a_linux_machine(
     cursor_app(machine, machine.home)
     claude_app(machine, machine.home)
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     check = check_of(capsys.readouterr().out)
     for client in ("Cursor", "Claude Desktop"):
@@ -1095,27 +1094,27 @@ def test_variables_someone_gave_the_server_stay_and_the_two_of_setup_are_set_ane
 ) -> None:
     ffmpeg = machine.tool("ffmpeg", "#!/bin/sh\n")
     theirs = {
-        "BLENDERCLOUD_STORAGE": "/Volumes/renders",
-        "BLENDERCLOUD_BLENDER": "/Applications/Blender 4.5.app/Contents/MacOS/Blender",
-        "BLENDERCLOUD_FFMPEG": "/old/ffmpeg",
+        "BERD_STORAGE": "/Volumes/renders",
+        "BERD_BLENDER": "/Applications/Blender 4.5.app/Contents/MacOS/Blender",
+        "BERD_FFMPEG": "/old/ffmpeg",
     }
     machine.cursor_config.parent.mkdir()
     machine.cursor_config.write_text(
-        json.dumps({"mcpServers": {"blendercloud": {**SERVER, "env": theirs}}})
+        json.dumps({"mcpServers": {"berd": {**SERVER, "env": theirs}}})
     )
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
-    assert servers_in(machine.cursor_config)["blendercloud"] == {
+    assert servers_in(machine.cursor_config)["berd"] == {
         **SERVER,
         "env": {
-            "BLENDERCLOUD_STORAGE": "/Volumes/renders",
-            "BLENDERCLOUD_FFMPEG": str(ffmpeg),
+            "BERD_STORAGE": "/Volumes/renders",
+            "BERD_FFMPEG": str(ffmpeg),
         },
     }
-    assert servers_in(machine.desktop_config)["blendercloud"] == {
+    assert servers_in(machine.desktop_config)["berd"] == {
         **SERVER,
-        "env": {"BLENDERCLOUD_FFMPEG": str(ffmpeg)},
+        "env": {"BERD_FFMPEG": str(ffmpeg)},
     }
 
 
@@ -1132,15 +1131,15 @@ def test_client_configuration_it_cannot_read_stays_as_it_is_and_the_rest_goes_on
     machine.cursor_config.parent.mkdir()
     machine.cursor_config.write_text(broken)
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     state, detail = check_of(capsys.readouterr().out)["Cursor"]
     assert state == "missing"
     assert detail.startswith(f"{machine.cursor_config} {reason}")
-    assert detail.endswith("Repair or remove it, then run bcloud setup again.")
+    assert detail.endswith("Repair or remove it, then run berd setup again.")
     assert machine.cursor_config.read_text() == broken
     assert backups_of(machine.cursor_config) == []
-    assert servers_in(machine.desktop_config) == {"blendercloud": SERVER}
+    assert servers_in(machine.desktop_config) == {"berd": SERVER}
 
 
 @pytest.mark.parametrize("folder_variable", [None, "CLAUDE_CONFIG_DIR"])
@@ -1158,21 +1157,21 @@ def test_claude_code_gets_the_server_through_its_own_command_once(
     config.parent.mkdir(exist_ok=True)
     config.write_text('{"userID": "alice"}')
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
     first = capsys.readouterr().out
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
     second = capsys.readouterr().out
 
     assert [json.loads(line) for line in calls.read_text().splitlines()] == [
-        ["mcp", "remove", "--scope", "user", "blendercloud"],
-        ["mcp", "add-json", "--scope", "user", "blendercloud", json.dumps(SERVER)],
+        ["mcp", "remove", "--scope", "user", "berd"],
+        ["mcp", "add-json", "--scope", "user", "berd", json.dumps(SERVER)],
     ]
     [backup] = backups_of(config)
     assert backup.read_text() == '{"userID": "alice"}'
     assert f"Backed up {config} as {backup}\n" in first
-    assert "Registered blendercloud with Claude Code\n" in first
+    assert "Registered berd with Claude Code\n" in first
     assert f"Unchanged {config}\n" in second
-    assert check_of(second)["Claude Code"] == ("ok", f"blendercloud in {config}")
+    assert check_of(second)["Claude Code"] == ("ok", f"berd in {config}")
     assert check_of(second)["Skills"][1].startswith("for Cursor and Claude Code.")
     assert (machine.home / ".claude/skills/render-flow/SKILL.md").is_file()
 
@@ -1182,12 +1181,12 @@ def test_claude_code_that_refuses_the_server_is_missing_and_the_rest_goes_on(
 ) -> None:
     machine.install_claude(refuses=True)
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     assert check_of(capsys.readouterr().out)["Claude Code"] == (
         "missing",
-        f"{machine.tools / 'claude'} could not add blendercloud: "
-        "Invalid configuration. Then: bcloud setup",
+        f"{machine.tools / 'claude'} could not add berd: "
+        "Invalid configuration. Then: berd setup",
     )
     assert (machine.home / ".cursor/skills/render-flow/SKILL.md").is_file()
 
@@ -1201,14 +1200,14 @@ def test_blender_named_in_the_environment_is_taken_and_named_to_the_server(
     theirs = program(tmp_path / "their blender" / "blender", BLENDER)
     monkeypatch.setenv(blender_executable.BLENDER_VARIABLE, str(theirs))
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     output = capsys.readouterr().out
     assert f"Found Blender 5.2.5: {theirs}\n" in output
     assert set(machine.blenders_started()) == {str(theirs)}
-    assert servers_in(machine.cursor_config)["blendercloud"] == {
+    assert servers_in(machine.cursor_config)["berd"] == {
         **SERVER,
-        "env": {"BLENDERCLOUD_BLENDER": str(theirs)},
+        "env": {"BERD_BLENDER": str(theirs)},
     }
     assert output.endswith(
         f"\n{OPEN_BLENDER_AND_NO_CLIENT.format(way=f"'{theirs}'", does=RENDERS)}\n"
@@ -1223,7 +1222,7 @@ def test_machine_with_no_display_is_told_of_the_blender_on_modal_instead(
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.delenv("DISPLAY")
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     output = capsys.readouterr().out
     assert "Open Blender" not in output
@@ -1241,7 +1240,7 @@ def test_machine_with_no_display_and_no_token_is_told_what_the_token_is_for(
     monkeypatch.delenv("DISPLAY")
     machine.modal.token = NO_TOKEN
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     output = capsys.readouterr().out
     assert "Open Blender" not in output
@@ -1263,7 +1262,7 @@ def test_machine_with_no_display_whose_token_is_there_is_not_told_to_get_one(
     theirs.parent.mkdir(parents=True)
     theirs.write_text("my own render flow")
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     assert capsys.readouterr().out.endswith(
         f"\n\n{NOT_SET_UP.format(names='Skills')}\n"
@@ -1278,7 +1277,7 @@ def test_every_part_that_is_missing_is_named_in_the_last_lines(
     machine.cursor_config.parent.mkdir()
     machine.cursor_config.write_text("{")
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     lines = capsys.readouterr().out.split("\n\n")[2].splitlines()
     assert lines[0] == (
@@ -1297,7 +1296,7 @@ def test_machine_without_a_blender_is_not_told_to_open_one(
     monkeypatch.setattr(blender_executable, "pinned_blenders", lambda platform: [])
     monkeypatch.setattr(blender_executable, "this_platform", lambda: "linux-aarch64")
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     output = capsys.readouterr().out
     assert output.endswith(f"\n\n{NOT_SET_UP.format(names='Blender')}\n")
@@ -1312,13 +1311,13 @@ def test_machine_with_no_display_is_told_of_the_commands_beside_the_tool(
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.delenv("DISPLAY")
     machine.tool("cursor", "#!/bin/sh\n")
-    bcloud_setup()
+    berd_setup()
     last_line = capsys.readouterr().out.splitlines()[-1]
     with pytest.raises(SystemExit):
         main(["--help"])
     commands = capsys.readouterr().out.split("positional arguments:")[1].split()
 
-    named = re.findall(r"`bcloud (\w+)`", last_line)
+    named = re.findall(r"`berd (\w+)`", last_line)
     assert "the tool start_workstation" in last_line
     assert sorted(set(named)) == ["look", "python", "up"]
     assert set(named) <= set(commands)
@@ -1329,11 +1328,11 @@ def test_machine_with_no_display_is_told_of_the_commands_beside_the_tool(
 def test_machine_with_a_display_is_not_told_of_the_commands_of_a_workstation(
     machine: Machine, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     output = capsys.readouterr().out
     assert "\nOpen Blender (" in output
-    assert "bcloud up" not in output
+    assert "berd up" not in output
 
 
 @pytest.mark.parametrize("has_ffmpeg", [False, True])
@@ -1355,7 +1354,7 @@ def test_machine_with_a_token_is_told_that_the_client_renders_with_or_without_ff
     if has_ffmpeg:
         machine.tool("ffmpeg", "#!/bin/sh\n")
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     output = capsys.readouterr().out
     assert check_of(output)["ffmpeg"][0] == ("ok" if has_ffmpeg else "skipped")
@@ -1368,7 +1367,7 @@ def test_machine_without_a_token_that_has_ffmpeg_is_told_it_renders_on_this_mach
     machine.modal.token = NO_TOKEN
     machine.tool("ffmpeg", "#!/bin/sh\n")
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     assert capsys.readouterr().out.endswith(
         f"\n\n{NOT_SET_UP.format(names='Modal')}\n{last_line(machine, RENDERS_HERE)}\n"
@@ -1380,7 +1379,7 @@ def test_machine_without_a_token_and_without_ffmpeg_is_told_that_no_video_render
 ) -> None:
     machine.modal.token = NO_TOKEN
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     output = capsys.readouterr().out
     assert check_of(output)["ffmpeg"][0] == "skipped"
@@ -1405,7 +1404,7 @@ def test_token_that_modal_refuses_promises_no_more_than_no_token_does(
     if has_ffmpeg:
         machine.tool("ffmpeg", "#!/bin/sh\n")
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     assert capsys.readouterr().out.splitlines()[-1] == last_line(machine, does)
 
@@ -1419,7 +1418,7 @@ def test_machine_without_a_token_whose_blender_cannot_draw_is_promised_cycles_al
     machine.tool("ffmpeg", "#!/bin/sh\n")
     cannot_draw(machine, monkeypatch)
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     output = capsys.readouterr().out
     assert check_of(output)["EEVEE"][0] == "skipped"
@@ -1434,7 +1433,7 @@ def test_blender_that_cannot_draw_changes_nothing_where_no_video_renders_anyway(
     machine.modal.token = NO_TOKEN
     cannot_draw(machine, monkeypatch)
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     assert capsys.readouterr().out.splitlines()[-1] == (
         last_line(machine, RENDERS_NO_VIDEO)
@@ -1449,7 +1448,7 @@ def test_blender_that_cannot_draw_changes_nothing_for_a_machine_that_renders_on_
     machine.tool("ffmpeg", "#!/bin/sh\n")
     cannot_draw(machine, monkeypatch)
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     output = capsys.readouterr().out
     assert check_of(output)["EEVEE"][0] == "skipped"
@@ -1462,7 +1461,7 @@ def test_another_part_that_is_missing_leaves_the_promise_of_a_render_as_it_is(
     machine.cursor_config.parent.mkdir()
     machine.cursor_config.write_text("{")
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     assert capsys.readouterr().out.endswith(
         f"\n\n{NOT_SET_UP.format(names='Cursor')}\n{last_line(machine, RENDERS)}\n"
@@ -1504,7 +1503,7 @@ def test_machine_with_a_display_is_told_to_start_only_the_clients_that_were_foun
     for client in found:
         client(machine)
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     assert capsys.readouterr().out.splitlines()[-1] == (
         f"Open Blender ({setup.way_to_open(machine.blender)}) and start {named} "
@@ -1531,7 +1530,7 @@ def test_machine_with_no_display_is_told_to_start_only_the_clients_that_were_fou
     for client in found:
         client(machine)
 
-    bcloud_setup()
+    berd_setup()
 
     assert capsys.readouterr().out.splitlines()[-1] == (
         NO_DISPLAY.format(start=start, clients=named)
@@ -1541,15 +1540,15 @@ def test_machine_with_no_display_is_told_to_start_only_the_clients_that_were_fou
 def test_machine_with_a_display_and_no_client_is_told_what_a_later_one_and_a_shell_do(
     machine: Machine, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     output = capsys.readouterr().out
     assert check_of(output)["Cursor"][1].endswith(NOT_FOUND.format(client="Cursor"))
     assert output.splitlines()[-1] == (
         f"Open Blender ({setup.way_to_open(machine.blender)}). No AI client was "
         "found on this machine: one that is installed later then sees and renders "
-        "the scene that is open. In a shell, `bcloud look`, `bcloud python`, "
-        "`bcloud snapshot` and `bcloud submit` do the same."
+        "the scene that is open. In a shell, `berd look`, `berd python`, "
+        "`berd snapshot` and `berd submit` do the same."
     )
     assert "start" not in output.splitlines()[-1].replace("start_workstation", "")
 
@@ -1571,7 +1570,7 @@ def test_machine_with_no_display_and_no_client_is_told_the_way_through_a_shell(
     no_display(monkeypatch)
     machine.modal.token = token
 
-    bcloud_setup()
+    berd_setup()
 
     last = capsys.readouterr().out.splitlines()[-1]
     assert last == NO_DISPLAY_AND_NO_CLIENT.format(in_a_shell=in_a_shell)
@@ -1585,7 +1584,7 @@ def test_way_through_a_shell_is_the_one_of_step_5_of_the_readme(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     no_display(monkeypatch)
-    bcloud_setup()
+    berd_setup()
     last = capsys.readouterr().out.splitlines()[-1]
     with pytest.raises(SystemExit):
         main(["--help"])
@@ -1597,10 +1596,10 @@ def test_way_through_a_shell_is_the_one_of_step_5_of_the_readme(
     in_the_readme = [
         command
         for row in rows[2:]
-        for command in re.findall(r"`bcloud (\w+)", row.split(" | ")[-1])
+        for command in re.findall(r"`berd (\w+)", row.split(" | ")[-1])
     ]
 
-    named = re.findall(r"`bcloud (\w+)`", last.split(". `bcloud up` starts")[0])
+    named = re.findall(r"`berd (\w+)`", last.split(". `berd up` starts")[0])
     assert named == list(dict.fromkeys(in_the_readme))
     assert set(named) <= set(commands)
     assert f"{heading.strip('# \n')}" in last
@@ -1613,7 +1612,7 @@ def test_client_that_was_found_and_is_not_set_up_is_named_all_the_same(
     machine.cursor_config.parent.mkdir()
     machine.cursor_config.write_text("{")
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     assert capsys.readouterr().out.endswith(
         f"\n\n{NOT_SET_UP.format(names='Cursor')}\n"
@@ -1628,7 +1627,7 @@ def test_what_waits_for_modal_and_ffmpeg_is_said_of_the_clients_that_were_found(
     with_claude_desktop(machine)
     machine.modal.token = NO_TOKEN
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     assert capsys.readouterr().out.splitlines()[-1] == (
         last_line(machine, RENDERS_NO_VIDEO, "Cursor and Claude Desktop")
@@ -1646,7 +1645,7 @@ def test_machine_with_a_display_is_told_to_open_blender(
     monkeypatch.delenv("DISPLAY")
     monkeypatch.setenv(variable, "wayland-0")
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     output = capsys.readouterr().out
     assert "\nOpen Blender (" in output
@@ -1676,15 +1675,15 @@ def test_blender_app_of_a_mac_is_found_and_opened_as_an_app(
     in_the_app = program(app / "Contents" / "MacOS" / "Blender", BLENDER)
     monkeypatch.setattr(sys, "platform", "darwin")
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     output = capsys.readouterr().out
     desktop_config = (
         machine.home / "Library/Application Support/Claude/claude_desktop_config.json"
     )
     assert f"Found Blender 5.2.5: {in_the_app}\n" in output
-    assert servers_in(desktop_config)["blendercloud"]["env"] == {
-        "BLENDERCLOUD_BLENDER": str(in_the_app)
+    assert servers_in(desktop_config)["berd"]["env"] == {
+        "BERD_BLENDER": str(in_the_app)
     }
     assert f"\nOpen Blender (open {app}). No AI client was found" in output
 
@@ -1715,19 +1714,19 @@ def test_machine_with_another_blender_gets_the_pinned_one_beside_it(
     newer = machine.tool("blender", BLENDER.replace("VERSION", "5.3.0"))
     broken = machine.home / "broken" / "blender"
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     captured = capsys.readouterr()
     installed = executable_of(pinned_archive, blender_executable.install_root())
     assert captured.out.splitlines()[1:5] == [
-        f"Passed over {newer}: it is Blender 5.3.0, and bcloud renders with 5.2.5",
+        f"Passed over {newer}: it is Blender 5.3.0, and berd renders with 5.2.5",
         "Installing Blender 5.2.5",
         f"Installed Blender 5.2.5: {installed}",
         f"Installed {machine.addon}",
     ]
     assert f"Downloading {pinned_archive.urls[0]}\n" in captured.err
     assert check_of(captured.out)["Blender"] == ("ok", f"5.2.5, {installed}")
-    assert servers_in(machine.cursor_config) == {"blendercloud": SERVER}
+    assert servers_in(machine.cursor_config) == {"berd": SERVER}
     assert str(newer) in machine.blenders_started()
     assert not broken.exists()
 
@@ -1735,7 +1734,7 @@ def test_machine_with_another_blender_gets_the_pinned_one_beside_it(
 SKIPPED_BLENDER = (
     "skipped",
     "not installed: this machine has no display and renders on Modal. For a "
-    "render on this machine: bcloud blender install",
+    "render on this machine: berd blender install",
 )
 
 
@@ -1743,7 +1742,7 @@ SKIPPED_BLENDER = (
 def only_modal(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> Machine:
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.delenv("DISPLAY")
-    monkeypatch.delenv("BLENDERCLOUD_STORAGE", raising=False)
+    monkeypatch.delenv("BERD_STORAGE", raising=False)
     machine.modal.kept = SAME_IN_THE_CONFIG
     return machine
 
@@ -1775,26 +1774,22 @@ def a_token_no_server_of_a_client_finds(
 def a_storage_folder_in_the_shell(
     machine: Machine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("BLENDERCLOUD_STORAGE", "~/renders")
+    monkeypatch.setenv("BERD_STORAGE", "~/renders")
 
 
 def a_storage_folder_for_the_server_of_cursor(
     machine: Machine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    entry = {**SERVER, "env": {"BLENDERCLOUD_STORAGE": "/srv/renders"}}
+    entry = {**SERVER, "env": {"BERD_STORAGE": "/srv/renders"}}
     machine.cursor_config.parent.mkdir()
-    machine.cursor_config.write_text(
-        json.dumps({"mcpServers": {"blendercloud": entry}})
-    )
+    machine.cursor_config.write_text(json.dumps({"mcpServers": {"berd": entry}}))
 
 
 def a_storage_folder_for_the_server_of_claude_code(
     machine: Machine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    entry = {**SERVER, "env": {"BLENDERCLOUD_STORAGE": "/srv/renders"}}
-    machine.claude_code_config.write_text(
-        json.dumps({"mcpServers": {"blendercloud": entry}})
-    )
+    entry = {**SERVER, "env": {"BERD_STORAGE": "/srv/renders"}}
+    machine.claude_code_config.write_text(json.dumps({"mcpServers": {"berd": entry}}))
 
 
 def a_client_configuration_that_cannot_be_read(
@@ -1809,7 +1804,7 @@ def test_machine_with_no_display_that_renders_on_modal_downloads_no_blender(
     pinned_archive: PinnedBlender,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     captured = capsys.readouterr()
     check = check_of(captured.out)
@@ -1823,7 +1818,7 @@ def test_machine_with_no_display_that_renders_on_modal_downloads_no_blender(
     assert check["Blender"] == SKIPPED_BLENDER
     assert "Blender add-on" not in check
     assert check["MCP server"][0] == "ok"
-    assert servers_in(only_modal.cursor_config) == {"blendercloud": SERVER}
+    assert servers_in(only_modal.cursor_config) == {"berd": SERVER}
     assert captured.out.endswith(
         f"\n\n{NO_DISPLAY_AND_NO_CLIENT.format(in_a_shell='In a shell,')}\n"
     )
@@ -1839,11 +1834,11 @@ def test_token_in_modals_config_and_a_modal_volume_leave_the_blender_out_as_well
 ) -> None:
     only_modal.modal.token = IN_THE_CONFIG
     if storage:
-        monkeypatch.setenv("BLENDERCLOUD_STORAGE", storage)
-    bcloud_setup()
+        monkeypatch.setenv("BERD_STORAGE", storage)
+    berd_setup()
     first = capsys.readouterr()
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     second = capsys.readouterr()
     assert check_of(first.out)["Blender"] == SKIPPED_BLENDER
@@ -1874,7 +1869,7 @@ def test_every_other_machine_still_downloads_the_pinned_blender(
 ) -> None:
     machine_that_uses_a_blender(only_modal, monkeypatch)
 
-    bcloud_setup()
+    berd_setup()
 
     captured = capsys.readouterr()
     check = check_of(captured.out)
@@ -1888,7 +1883,7 @@ def test_every_other_machine_still_downloads_the_pinned_blender(
 def test_pinned_blender_that_is_there_already_is_found_and_gets_its_addon(
     only_modal: Machine, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     output = capsys.readouterr().out
     check = check_of(output)
@@ -1908,7 +1903,7 @@ def test_blender_named_in_the_environment_is_taken_where_none_would_be_downloade
     theirs = program(tmp_path / "their blender" / "blender", BLENDER)
     monkeypatch.setenv(blender_executable.BLENDER_VARIABLE, str(theirs))
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     captured = capsys.readouterr()
     check = check_of(captured.out)
@@ -1926,14 +1921,14 @@ def test_blender_that_does_not_start_is_passed_over(
     broken = program(machine.home / "broken" / "blender", "#!/bin/sh\nexit 127\n")
     monkeypatch.setenv(blender_executable.BLENDER_VARIABLE, str(broken))
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     assert capsys.readouterr().out.splitlines()[1] == (
-        f"Passed over {broken}: it does not start, and bcloud renders with 5.2.5"
+        f"Passed over {broken}: it does not start, and berd renders with 5.2.5"
     )
 
 
-def test_machine_bcloud_pins_no_blender_for_gets_the_rest_and_is_told_what_to_do(
+def test_machine_berd_pins_no_blender_for_gets_the_rest_and_is_told_what_to_do(
     machine: Machine,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -1942,14 +1937,14 @@ def test_machine_bcloud_pins_no_blender_for_gets_the_rest_and_is_told_what_to_do
     monkeypatch.setattr(blender_executable, "pinned_blenders", lambda platform: [])
     monkeypatch.setattr(blender_executable, "this_platform", lambda: "linux-aarch64")
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     check = check_of(capsys.readouterr().out)
     assert check["Blender"] == (
         "missing",
-        "blendercloud pins no Blender build for linux-aarch64. Install Blender "
-        "5.2.5 yourself and set BLENDERCLOUD_BLENDER to its executable. "
-        "Then: bcloud setup",
+        "berd pins no Blender build for linux-aarch64. Install Blender "
+        "5.2.5 yourself and set BERD_BLENDER to its executable. "
+        "Then: berd setup",
     )
     assert "Blender add-on" not in check
     assert check["Cursor"][0] == "ok"
@@ -1961,13 +1956,13 @@ def test_blender_that_does_not_take_the_addon_is_named_with_the_command_for_it(
 ) -> None:
     program(machine.blender, BLENDER_THAT_TAKES_NO_ADDON)
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     check = check_of(capsys.readouterr().out)
     assert check["Blender add-on"] == (
         "missing",
         f"{machine.blender} did not take the add-on. It said:\n"
-        "Blender cannot write its preferences. Fix: bcloud blender addon --blender "
+        "Blender cannot write its preferences. Fix: berd blender addon --blender "
         f"{machine.blender}",
     )
     assert check["Cursor"][0] == "ok"
@@ -1978,11 +1973,11 @@ def test_ffmpeg_of_this_machine_is_named_to_the_server(
 ) -> None:
     ffmpeg = machine.tool("ffmpeg", "#!/bin/sh\n")
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
-    assert servers_in(machine.cursor_config)["blendercloud"] == {
+    assert servers_in(machine.cursor_config)["berd"] == {
         **SERVER,
-        "env": {"BLENDERCLOUD_FFMPEG": str(ffmpeg)},
+        "env": {"BERD_FFMPEG": str(ffmpeg)},
     }
     assert check_of(capsys.readouterr().out)["ffmpeg"] == (
         "ok",
@@ -1997,7 +1992,7 @@ def test_blender_with_nothing_to_draw_with_is_named_with_the_libraries_and_fails
 ) -> None:
     cannot_draw(machine, monkeypatch)
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     check = check_of(capsys.readouterr().out)
     assert check["Blender"] == ("ok", f"5.2.5, {machine.blender}")
@@ -2007,7 +2002,7 @@ def test_blender_with_nothing_to_draw_with_is_named_with_the_libraries_and_fails
         "render with EEVEE or Workbench on this machine needs it. On Debian and "
         "Ubuntu, as root: apt-get install --yes --no-install-recommends libegl1 "
         "libgl1 libice6 libsm6 libx11-6 libxext6 libxfixes3 libxi6 libxkbcommon0 "
-        "libxrender1. Then: bcloud setup",
+        "libxrender1. Then: berd setup",
     )
 
 
@@ -2019,7 +2014,7 @@ def test_drawing_is_tried_as_a_client_that_passes_no_display_on_starts_blender(
     monkeypatch.setattr(sys, "platform", "linux")
     assert os.environ["DISPLAY"] == ":0"
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     passed_on = json.loads(machine.blender.with_name("drew-with").read_text())
     assert check_of(capsys.readouterr().out)["EEVEE"] == ("ok", DRAWS)
@@ -2037,7 +2032,7 @@ def test_another_system_than_linux_is_not_asked_whether_blender_draws(
     in_the_app = program(app / "Contents" / "MacOS" / "Blender", BLENDER)
     monkeypatch.setattr(sys, "platform", "darwin")
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     check = check_of(capsys.readouterr().out)
     assert check["Blender"] == ("ok", f"5.2.5, {in_the_app}")
@@ -2054,7 +2049,7 @@ def test_machine_without_a_blender_has_no_line_about_drawing(
     machine.blender.unlink()
     monkeypatch.setattr(blender_executable, "pinned_blenders", lambda platform: [])
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     assert "EEVEE" not in check_of(capsys.readouterr().out)
 
@@ -2066,15 +2061,15 @@ def test_skill_someone_changed_is_kept_and_named_with_the_command_that_replaces_
     theirs.parent.mkdir(parents=True)
     theirs.write_text("my own render flow")
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     output = capsys.readouterr().out
     assert theirs.read_text() == "my own render flow"
     assert f"Kept {theirs}\n" in output
     assert check_of(output)["Skills"] == (
         "missing",
-        "1 kept as found, because bcloud did not write what is in there now. "
-        "Fix: bcloud skills --force",
+        "1 kept as found, because berd did not write what is in there now. "
+        "Fix: berd skills --force",
     )
 
 
@@ -2083,14 +2078,14 @@ def test_server_that_does_not_answer_is_missing_with_what_it_said(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    silent = machine.tool("bcloud", SERVER_THAT_LEAVES)
-    monkeypatch.setattr(setup, "bcloud_command", lambda: str(silent))
+    silent = machine.tool("berd", SERVER_THAT_LEAVES)
+    monkeypatch.setattr(setup, "berd_command", lambda: str(silent))
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     assert check_of(capsys.readouterr().out)["MCP server"] == (
         "missing",
-        f"{silent} mcp does not answer: bcloud: no module named mcp\n"
+        f"{silent} mcp does not answer: berd: no module named mcp\n"
         "The connection closed before the server answered.",
     )
 
@@ -2102,11 +2097,11 @@ def test_check_starts_the_server_as_a_client_that_passes_no_environment_on(
 ) -> None:
     ffmpeg = machine.tool("ffmpeg", "#!/bin/sh\n")
     seen = machine.tools / "seen"
-    wrapper = machine.tool("bcloud", SERVER_THAT_SAYS_WHAT_IT_GOT.format(seen=seen))
-    monkeypatch.setattr(setup, "bcloud_command", lambda: str(wrapper))
+    wrapper = machine.tool("berd", SERVER_THAT_SAYS_WHAT_IT_GOT.format(seen=seen))
+    monkeypatch.setattr(setup, "berd_command", lambda: str(wrapper))
     monkeypatch.setenv("ONLY_IN_THE_SHELL", "1")
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     assert seen.read_text().splitlines() == ["absent", str(ffmpeg), str(machine.home)]
     assert check_of(capsys.readouterr().out)["MCP server"] == (
@@ -2115,15 +2110,15 @@ def test_check_starts_the_server_as_a_client_that_passes_no_environment_on(
     )
 
 
-def test_bcloud_setup_as_a_program_registers_the_path_it_was_started_by(
+def test_berd_setup_as_a_program_registers_the_path_it_was_started_by(
     machine: Machine, tmp_path: Path
 ) -> None:
-    link = tmp_path / "homebrew" / "bin" / "bcloud"
+    link = tmp_path / "homebrew" / "bin" / "berd"
     link.parent.mkdir(parents=True)
-    link.symlink_to(BCLOUD)
+    link.symlink_to(BERD)
 
     done = subprocess.run(
-        ["./bcloud", "setup"],
+        ["./berd", "setup"],
         cwd=link.parent,
         stdin=subprocess.DEVNULL,
         capture_output=True,
@@ -2135,7 +2130,7 @@ def test_bcloud_setup_as_a_program_registers_the_path_it_was_started_by(
     assert done.stderr == ""
     assert check_of(done.stdout)["Modal"][0] == "missing"
     assert servers_in(machine.cursor_config) == {
-        "blendercloud": {"command": str(link), "args": ["mcp"]}
+        "berd": {"command": str(link), "args": ["mcp"]}
     }
     assert check_of(done.stdout)["MCP server"] == (
         "ok",
@@ -2220,7 +2215,7 @@ def modal_token_program(
     *mode: str, environment: dict[str, str] | None = None
 ) -> dict[str, Any]:
     done = subprocess.run(
-        [sys.executable, "-m", "blendercloud.modal_token", *mode],
+        [sys.executable, "-m", "berd.modal_token", *mode],
         env=environment,
         stdin=subprocess.DEVNULL,
         capture_output=True,
@@ -2265,10 +2260,10 @@ def test_store_token_has_modal_write_the_token_where_every_client_finds_it(
 
     monkeypatch.setattr(subprocess, "run", run_and_note)
 
-    assert bcloud_setup("--store-token") == 0
+    assert berd_setup("--store-token") == 0
 
     shown = capfd.readouterr()
-    assert [sys.executable, "-m", "blendercloud.modal_token", "store"] in started
+    assert [sys.executable, "-m", "berd.modal_token", "store"] in started
     assert not [
         command
         for command in started
@@ -2303,7 +2298,7 @@ def test_store_token_has_modal_write_the_token_where_every_client_finds_it(
 def test_without_store_token_nothing_is_stored_and_the_check_names_the_step(
     machine: Machine, modal_itself: ModalStandIn, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
 
     assert check_of(capsys.readouterr().out)["Modal"] == ("ok", ONLY_IN_THE_ENVIRONMENT)
     assert not (machine.home / ".modal.toml").exists()
@@ -2320,12 +2315,12 @@ def test_second_store_token_changes_nothing(
     machine: Machine, modal_itself: ModalStandIn, capsys: pytest.CaptureFixture[str]
 ) -> None:
     modals_config = machine.home / ".modal.toml"
-    bcloud_setup("--store-token")
+    berd_setup("--store-token")
     before = machine.files()
     capsys.readouterr()
     modal_itself.asked.clear()
 
-    assert bcloud_setup("--store-token") == 0
+    assert berd_setup("--store-token") == 0
 
     output = capsys.readouterr().out
     assert machine.files() == before
@@ -2341,10 +2336,10 @@ def test_modals_config_with_another_token_is_copied_aside_and_keeps_that_token(
     modals_config.write_text(EARLIER_CONFIG)
     modals_config.chmod(0o640)
 
-    assert bcloud_setup() == 0
+    assert berd_setup() == 0
     unasked = check_of(capsys.readouterr().out)["Modal"][1]
     assert modals_config.read_text() == EARLIER_CONFIG
-    assert bcloud_setup("--store-token") == 0
+    assert berd_setup("--store-token") == 0
 
     output = capsys.readouterr().out
     [backup] = backups_of(modals_config)
@@ -2373,7 +2368,7 @@ def test_earlier_token_of_the_same_workspace_is_replaced_and_not_deleted_at_moda
     earlier = EARLIER_CONFIG.replace("[earlier]", "[studio]")
     modals_config.write_text(earlier)
 
-    assert bcloud_setup("--store-token") == 0
+    assert berd_setup("--store-token") == 0
 
     [backup] = backups_of(modals_config)
     assert backup.read_text() == earlier
@@ -2399,7 +2394,7 @@ def test_token_modal_refuses_is_not_stored(
     modals_config = machine.home / ".modal.toml"
     modals_config.write_text(EARLIER_CONFIG)
 
-    assert bcloud_setup("--store-token") == 1
+    assert berd_setup("--store-token") == 1
     stored = modal_token_program("store")
 
     assert check_of(capsys.readouterr().out)["Modal"] == (
@@ -2474,7 +2469,7 @@ def test_config_only_this_shell_knows_of_is_no_place_a_client_finds_the_token_in
     elsewhere = machine.home / "elsewhere.toml"
     monkeypatch.setenv("MODAL_CONFIG_PATH", str(elsewhere))
 
-    assert bcloud_setup("--store-token") == 1
+    assert berd_setup("--store-token") == 1
 
     assert check_of(capsys.readouterr().out)["Modal"] == (
         "missing",
@@ -2495,7 +2490,7 @@ def test_token_state_that_cannot_be_read_counts_as_no_token(
     monkeypatch.setattr(setup, "TOKEN_STATE", [sys.executable, "-c", "print('?')"])
 
     assert setup.token_state() == Token(
-        where=None, problem="bcloud could not look for a Modal token."
+        where=None, problem="berd could not look for a Modal token."
     )
 
 
@@ -2631,7 +2626,7 @@ def test_empty_variable_beside_a_whole_token_in_modals_config_is_not_ok_and_hide
     monkeypatch.setattr(setup, "token_state", lambda: Token(**modal_token.state()))
     machine.modal.terminal = terminal
 
-    assert bcloud_setup() == 1
+    assert berd_setup() == 1
 
     output = capsys.readouterr().out
     assert machine.modal.sign_ins == 0
@@ -2735,8 +2730,8 @@ def test_after_setup_the_server_cursor_starts_sees_and_changes_the_open_blender(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(blender_executable.BLENDER_VARIABLE, str(blender))
-    assert bcloud_setup() == 0
-    server = servers_in(real_blender_settings / ".cursor" / "mcp.json")["blendercloud"]
+    assert berd_setup() == 0
+    server = servers_in(real_blender_settings / ".cursor" / "mcp.json")["berd"]
 
     async def use_the_tools() -> tuple[Any, Any]:
         parameters = StdioServerParameters(
@@ -2763,6 +2758,6 @@ def test_after_setup_the_server_cursor_starts_sees_and_changes_the_open_blender(
     with open_blender(blender_with_a_window, unused_port, tmp_path / "blender.log"):
         moved, seen = asyncio.run(use_the_tools())
 
-    assert server["env"]["BLENDERCLOUD_BLENDER"] == str(blender)
+    assert server["env"]["BERD_BLENDER"] == str(blender)
     assert json.loads(moved.content[0].text) == {"result": {"z": 2.5}}
     assert isinstance(seen.content[0], ImageContent)

@@ -12,10 +12,10 @@ from pathlib import Path
 import pytest
 import zstandard
 
-from blendercloud.core.job import Chunk, JobSpec, frame_key, spec_key
-from blendercloud.core.live_blender import LiveBlender
-from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.snapshot import (
+from berd.core.job import Chunk, JobSpec, frame_key, spec_key
+from berd.core.live_blender import LiveBlender
+from berd.core.local_storage import LocalFolderStorage
+from berd.core.snapshot import (
     Finding,
     Manifest,
     PackedFile,
@@ -31,8 +31,8 @@ from blendercloud.core.snapshot import (
     save_snapshot,
     scene_key,
 )
-from blendercloud.worker.render_chunk import RENDER_SCRIPT, render_chunk
-from blendercloud.worker.stitch import MAX_FRAME_RATE_DENOMINATOR
+from berd.worker.render_chunk import RENDER_SCRIPT, render_chunk
+from berd.worker.stitch import MAX_FRAME_RATE_DENOMINATOR
 
 JOB_ID = "5c07d2e9a1b4"
 BLENDER_TIMEOUT_SECONDS = 120

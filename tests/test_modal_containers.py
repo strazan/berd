@@ -5,9 +5,9 @@ from collections.abc import Callable
 import pytest
 from modal_proto import api_pb2
 
-from blendercloud.backends import modal_containers
-from blendercloud.backends.chunk_calls import ChunkCall
-from blendercloud.backends.modal_containers import (
+from berd.backends import modal_containers
+from berd.backends.chunk_calls import ChunkCall
+from berd.backends.modal_containers import (
     LATER_LOOK_SECONDS,
     LIST_IS_BEHIND_SECONDS,
     LOOK_SECONDS,

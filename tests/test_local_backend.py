@@ -14,9 +14,9 @@ from typing import Any, get_protocol_members
 
 import pytest
 
-from blendercloud.backends import local
-from blendercloud.backends.base import CannotRunJobError, RenderBackend, job_status
-from blendercloud.backends.job_process import (
+from berd.backends import local
+from berd.backends.base import CannotRunJobError, RenderBackend, job_status
+from berd.backends.job_process import (
     CANCEL,
     RESULT,
     claim,
@@ -25,13 +25,13 @@ from blendercloud.backends.job_process import (
     open_job,
     open_key,
 )
-from blendercloud.backends.local import (
+from berd.backends.local import (
     BLENDER_VARIABLE,
     FFMPEG_VARIABLE,
     LocalBackend,
     local_backend,
 )
-from blendercloud.core.job import (
+from berd.core.job import (
     JobError,
     JobSpec,
     JobState,
@@ -43,10 +43,10 @@ from blendercloud.core.job import (
     spec_key,
     video_key,
 )
-from blendercloud.core.local_storage import LocalFolderStorage
-from blendercloud.core.snapshot import Manifest, PackedFile, manifest_key
-from blendercloud.core.storage import ObjectNotFoundError, Storage
-from blendercloud.worker.render_chunk import scene_key
+from berd.core.local_storage import LocalFolderStorage
+from berd.core.snapshot import Manifest, PackedFile, manifest_key
+from berd.core.storage import ObjectNotFoundError, Storage
+from berd.worker.render_chunk import scene_key
 
 SNAPSHOT_ID = "launch-20261125"
 SPEC = JobSpec(
@@ -82,9 +82,9 @@ SUBMIT_AND_EXIT = """
 import sys
 from pathlib import Path
 
-from blendercloud.backends.local import LocalBackend
-from blendercloud.core.job import JobSpec
-from blendercloud.core.local_storage import LocalFolderStorage
+from berd.backends.local import LocalBackend
+from berd.core.job import JobSpec
+from berd.core.local_storage import LocalFolderStorage
 
 root, blender, ffmpeg, spec = sys.argv[1:]
 backend = LocalBackend(LocalFolderStorage(Path(root)), blender=blender, ffmpeg=ffmpeg)
@@ -118,7 +118,7 @@ for frame in frames:
     image = Path(output) / f"{{frame}}.png"
     image.write_bytes(bytes.fromhex("{gray_png(16, 16).hex()}"))
     report = {{"frame": int(frame), "path": str(image), "scene_device": None}}
-    print("blendercloud-frame " + json.dumps(report), flush=True)
+    print("berd-frame " + json.dumps(report), flush=True)
 """
 RECORDS_ITS_START = f"""#!{sys.executable}
 import os
@@ -882,7 +882,7 @@ def test_tools_are_the_named_ones_then_the_variables_then_found_by_name(
     assert by_name.storage is storage
 
 
-def test_blender_that_bcloud_installed_is_taken_before_the_one_on_path(
+def test_blender_that_berd_installed_is_taken_before_the_one_on_path(
     storage: Storage,
     installed_stand_in: tuple[Path, Path],
     monkeypatch: pytest.MonkeyPatch,

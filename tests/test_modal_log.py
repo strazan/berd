@@ -3,11 +3,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from blendercloud.backends.modal_log import of_chunk, region_of_this_container, say
-from blendercloud.core.job import Chunk
+from berd.backends.modal_log import of_chunk, region_of_this_container, say
+from berd.core.job import Chunk
 
 LINE = re.compile(
-    r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+00:00) bcloud job (\S+): (.+)\n"
+    r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+00:00) berd job (\S+): (.+)\n"
 )
 
 

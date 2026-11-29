@@ -6,7 +6,7 @@ import _cycles
 import bpy
 from gpu import platform
 
-MACHINE = json.loads(os.environ["BLENDERCLOUD_TEST_MACHINE"])
+MACHINE = json.loads(os.environ["BERD_TEST_MACHINE"])
 EVERY_BACKEND = (True, True, True, True, True, True)
 CPU = ("CPU of the tests", "CPU", "CPU", False, False, True, False, True)
 asked_for = []

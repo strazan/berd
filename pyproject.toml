@@ -1,5 +1,5 @@
 [project]
-name = "blendercloud"
+name = "berd"
 version = "0.1.0"
 description = "Render Blender scenes into videos on Modal, driven from an AI client"
 readme = "README.md"
@@ -21,12 +21,12 @@ azure = [
 ]
 
 [project.scripts]
-bcloud = "blendercloud.cli:main"
-bcloud-worker = "blendercloud.worker.cli:main"
+berd = "berd.cli:main"
+berd-worker = "berd.worker.cli:main"
 
 [dependency-groups]
 dev = [
-    "blendercloud[azure]",
+    "berd[azure]",
     "cryptography>=50.0.2",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
