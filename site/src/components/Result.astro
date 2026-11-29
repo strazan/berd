@@ -1,0 +1,193 @@
+---
+import { getImage } from 'astro:assets';
+import gpuFrame from '../assets/media/frame-gpu.jpg';
+import jobVideo from '../assets/media/job.mp4?url';
+import { FRAMES, result } from '../data/race';
+
+const poster = await getImage({ src: gpuFrame, width: 960, format: 'webp', quality: 70 });
+const ticks = Array.from({ length: FRAMES }, (_, index) => index);
+---
+
+<div class="result" data-result>
+  <figure class="film">
+    <video
+      class="film__video"
+      data-video
+      muted
+      loop
+      playsinline
+      preload="none"
+      poster={poster.src}
+      width="1920"
+      height="1080"
+      aria-label="The video of the job: 48 frames of twelve monkey heads around a glass ball"
+    >
+      <source src={jobVideo} type="video/mp4" />
+    </video>
+    <div class="film__strip js-only" data-strip aria-hidden="true">
+      {ticks.map(() => (
+        <i />
+      ))}
+    </div>
+    <figcaption class="film__caption">
+      The job’s video: 48 frames, {result.videoSeconds} s. Nothing in this scene moves.
+    </figcaption>
+  </figure>
+  <dl class="facts">
+    <div class="fact">
+      <dt>
+        1<small>min</small> 39.6<small>s</small>
+      </dt>
+      <dd class="label">Submit to the link of the video</dd>
+    </div>
+    <div class="fact">
+      <dt>{result.cost}</dt>
+      <dd class="label">Billed by Modal for the job</dd>
+    </div>
+    <div class="fact fact--gap">
+      <dt>
+        1<small>h</small> 37<small>min</small> 13<small>s</small>
+      </dt>
+      <dd class="label">Sooner than the 8 CPU cores, worked out</dd>
+    </div>
+  </dl>
+</div>
+
+<style>
+  .result {
+    display: grid;
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+    align-items: center;
+    gap: clamp(1rem, 2.4vw, 2.5rem);
+    align-self: center;
+  }
+
+  :global(.js) .result {
+    display: none;
+  }
+
+  :global(.js) .result.is-on {
+    display: grid;
+    animation: result-in 0.9s var(--ease) both;
+  }
+
+  @keyframes result-in {
+    from {
+      opacity: 0;
+      transform: scale(0.97);
+    }
+  }
+
+  .film {
+    min-width: 0;
+  }
+
+  .film__video {
+    width: 100%;
+    height: auto;
+    max-height: calc(100cqh - 3.2rem);
+    object-fit: cover;
+    aspect-ratio: 16 / 9;
+    background: var(--tile);
+    border-radius: 3px;
+    box-shadow:
+      0 0 0 1px rgba(200, 255, 61, 0.5),
+      0 0 4.5rem -1rem rgba(200, 255, 61, 0.35);
+  }
+
+  .film__strip {
+    --at: 0;
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(48, minmax(0, 1fr));
+    gap: 1px;
+    height: 0.4rem;
+    margin-top: 0.5rem;
+  }
+
+  .film__strip i {
+    background: var(--line);
+  }
+
+  .film__strip::after {
+    content: '';
+    position: absolute;
+    top: -2px;
+    bottom: -2px;
+    left: 0;
+    width: calc(100% / 48);
+    background: var(--go);
+    transform: translateX(calc(var(--at) * 100%));
+  }
+
+  .film__caption {
+    margin-top: 0.55rem;
+    font-size: 0.75rem;
+    line-height: 1.35;
+    color: var(--dim);
+  }
+
+  .facts {
+    display: grid;
+    gap: clamp(0.8rem, 4cqh, 1.6rem);
+    min-width: 0;
+  }
+
+  .fact dt {
+    font-stretch: 150%;
+    font-weight: 900;
+    font-size: clamp(1.6rem, min(3.5vw, 15cqh), 3.4rem);
+    line-height: 0.85;
+    letter-spacing: -0.03em;
+    color: var(--go);
+    white-space: nowrap;
+  }
+
+  .fact dt small {
+    margin: 0 0.25em 0 0.1em;
+    font-stretch: 118%;
+    font-weight: 700;
+    font-size: 0.32em;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  .fact--gap dt {
+    font-size: clamp(1.15rem, min(2.5vw, 11cqh), 2.4rem);
+    color: var(--fg);
+  }
+
+  .fact dd {
+    margin-top: 0.6rem;
+    color: var(--dim);
+    line-height: 1.35;
+  }
+
+  @media (max-width: 47.99rem) {
+    .result {
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+      gap: 0.85rem;
+    }
+
+    .film__caption {
+      font-size: 0.625rem;
+    }
+
+    .fact dt {
+      font-size: clamp(1.3rem, 6.4vw, 1.75rem);
+    }
+
+    .fact--gap dt {
+      font-size: clamp(0.95rem, 4.6vw, 1.25rem);
+    }
+
+    .facts {
+      gap: clamp(0.5rem, 3cqh, 0.9rem);
+    }
+
+    .fact dd {
+      margin-top: 0.35rem;
+      font-size: 0.5625rem;
+    }
+  }
+</style>

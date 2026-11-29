@@ -13,7 +13,7 @@ export const release: Release = {
 };
 
 export const site = {
-  title: 'berd: Blender scenes rendered on cloud GPUs, from a CLI or over MCP',
+  title: 'berd: a Blender scene rendered on cloud GPUs while 8 CPU cores are still at it',
   description:
-    'berd renders Blender scenes on cloud GPUs on Modal and gives you a cloud workstation with a live view of the scene. One install, driven from a CLI or over MCP, with one Modal key.',
+    'One render job, started twice when the page opens: on 8 CPU cores, and on GPU workers on Modal through berd. berd is done in 1 minute 39.6 seconds. The CPU needs 1 hour 38 minutes 53 seconds.',
 };

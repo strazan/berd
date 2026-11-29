@@ -1,0 +1,146 @@
+---
+import { release } from '../config';
+import Panel from './Panel.astro';
+
+const ways = [
+  { who: 'On a Mac', install: release.installMac, setup: 'berd setup' },
+  {
+    who: 'On an agent’s machine',
+    install: release.installAgent,
+    setup: 'berd setup --store-token',
+  },
+];
+---
+
+<Panel id="install" title="Install">
+  <header class="panel__top install__top">
+    <p class="figure">1</p>
+    <div class="install__state">
+      {!release.released && <p class="stamp label">Not released yet</p>}
+      <p class="figure__note label">
+        {release.released ? 'Install, then one setup' : 'Install, then one setup, when it is out'}
+      </p>
+    </div>
+  </header>
+  <ul class="ways">
+    {ways.map((way) => (
+      <li class="way">
+        <p class="way__who label">{way.who}</p>
+        <p class="way__line">
+          <span class="cmd">{way.install}</span>
+          {release.released ? (
+            <button class="way__copy label" type="button" data-copy={way.install}>
+              Copy
+            </button>
+          ) : (
+            <span class="way__tag label">Planned</span>
+          )}
+        </p>
+        <p class="way__line">
+          <span class="cmd">{way.setup}</span>
+        </p>
+      </li>
+    ))}
+  </ul>
+  {release.released ? (
+    <p class="text">
+      The code is in <a href={release.repoUrl}>the repository</a>.
+    </p>
+  ) : (
+    <p class="text">
+      <b>They do not work today.</b> These are the lines planned for the first release.
+    </p>
+  )}
+</Panel>
+
+<style>
+  .install__state {
+    display: grid;
+    justify-items: start;
+    gap: 0.55rem;
+    min-width: 0;
+  }
+
+  .stamp {
+    padding: 0.5em 0.85em 0.42em;
+    color: var(--go);
+    border: 1px solid var(--go);
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  .ways {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: clamp(0.5rem, 1vw, 0.9rem);
+    min-width: 0;
+  }
+
+  .way {
+    display: grid;
+    gap: 0.45rem;
+    min-width: 0;
+    padding: clamp(0.65rem, 3cqh, 1.05rem) clamp(0.7rem, 1.2vw, 1.1rem);
+    background: var(--bg-2);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+  }
+
+  .way__who {
+    margin-bottom: 0.15rem;
+    color: var(--dim);
+  }
+
+  .way__line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    min-width: 0;
+  }
+
+  .way__line .cmd {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .way__tag,
+  .way__copy {
+    flex: none;
+    padding: 0.35em 0.65em 0.25em;
+    font-size: 0.5625rem;
+    color: var(--dim);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+  }
+
+  .way__copy {
+    color: var(--go-ink);
+    background: var(--go);
+    border-color: var(--go);
+  }
+
+  .text a {
+    color: var(--go);
+  }
+
+  @container (max-height: 13.5rem) {
+    .way__who,
+    .install__top .figure,
+    .install__top .figure__note {
+      display: none;
+    }
+  }
+
+  @media (max-width: 47.99rem) {
+    .ways {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.4rem;
+    }
+
+    .way {
+      gap: 0.2rem;
+      padding: 0.45rem 0.6rem;
+    }
+  }
+</style>

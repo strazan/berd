@@ -1,0 +1,265 @@
+---
+import { release } from '../config';
+---
+
+<header class="top">
+  <p class="mark">
+    <span class="mark__lanes" aria-hidden="true">
+      <i></i>
+      <i></i>
+    </span>
+    berd
+  </p>
+
+  <div class="race">
+    <p class="clock js-only" aria-hidden="true">
+      <span class="clock__dot"></span>
+      <span data-race-clock>00:00.0</span>
+    </p>
+    <p class="job label">
+      <span class="job__lead">One job, started twice</span>
+      <span>48 frames</span>
+      <span>1920 by 1080</span>
+      <span>Cycles</span>
+      <span>256 samples</span>
+    </p>
+  </div>
+
+  <div class="side">
+    {!release.released && (
+      <a class="pill label" href="#panel-install" data-goto="install">
+        Not released yet
+      </a>
+    )}
+    {release.released && (
+      <a class="pill pill--go label" href="#panel-install" data-goto="install">
+        Install
+      </a>
+    )}
+    <button class="side__button label js-only" type="button" data-open-notes>
+      What is measured
+    </button>
+    <button
+      class="side__again js-only"
+      type="button"
+      data-restart
+      aria-label="Start both again"
+      title="Start both again"
+    >
+      <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+        <path
+          d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M12.2 1.5v2.9H9.3"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.6"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        ></path>
+      </svg>
+    </button>
+  </div>
+</header>
+
+<style>
+  .top {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 1rem;
+    padding: clamp(0.6rem, 1.5vh, 0.95rem) var(--pad);
+  }
+
+  .mark {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    font-stretch: 150%;
+    font-weight: 900;
+    font-size: 1.25rem;
+    line-height: 1;
+    letter-spacing: -0.02em;
+  }
+
+  .mark__lanes {
+    display: grid;
+    gap: 3px;
+    width: 1.15rem;
+  }
+
+  .mark__lanes i {
+    display: block;
+    height: 5px;
+    background: var(--go);
+    border-radius: 1px;
+  }
+
+  .mark__lanes i + i {
+    width: 28%;
+    background: var(--dim);
+  }
+
+  .race {
+    display: grid;
+    justify-items: center;
+    gap: 0.4rem;
+    min-width: 0;
+  }
+
+  .clock {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    font-family: var(--mono);
+    font-stretch: 75%;
+    font-weight: 600;
+    font-size: clamp(1.15rem, 2vw, 1.75rem);
+    line-height: 1;
+    letter-spacing: 0.01em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .clock__dot {
+    width: 0.45em;
+    height: 0.45em;
+    background: var(--go);
+    border-radius: 50%;
+    animation: blink 1s steps(2, jump-none) infinite;
+  }
+
+  @keyframes blink {
+    to {
+      opacity: 0.15;
+    }
+  }
+
+  .job {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.2rem 0.9rem;
+    color: var(--dim);
+    font-size: 0.65625rem;
+    white-space: nowrap;
+  }
+
+  .job span + span::before {
+    content: '';
+    display: inline-block;
+    width: 3px;
+    height: 3px;
+    margin-right: 0.9rem;
+    vertical-align: middle;
+    background: var(--faint);
+    border-radius: 50%;
+  }
+
+  .job__lead {
+    color: var(--fg);
+  }
+
+  .side {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: clamp(0.5rem, 1vw, 1rem);
+    min-width: 0;
+  }
+
+  .pill {
+    padding: 0.55em 0.9em 0.45em;
+    color: var(--go);
+    text-decoration: none;
+    border: 1px solid rgba(200, 255, 61, 0.55);
+    border-radius: 999px;
+    white-space: nowrap;
+    transition:
+      background 0.2s,
+      color 0.2s;
+  }
+
+  .pill:hover,
+  .pill--go {
+    color: var(--go-ink);
+    background: var(--go);
+  }
+
+  .side__button {
+    color: var(--dim);
+    white-space: nowrap;
+    text-decoration: underline;
+    text-decoration-color: var(--faint);
+    text-underline-offset: 0.3em;
+    transition: color 0.2s;
+  }
+
+  .side__button:hover,
+  .side__again:hover {
+    color: var(--fg);
+  }
+
+  .side__again {
+    display: grid;
+    place-items: center;
+    width: 1.9rem;
+    height: 1.9rem;
+    color: var(--dim);
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    transition: color 0.2s;
+  }
+
+  @media (max-width: 74.99rem) {
+    .job span:nth-child(n + 3) {
+      display: none;
+    }
+  }
+
+  @media (max-width: 61.99rem) {
+    .job {
+      display: none;
+    }
+  }
+
+  @media (max-width: 47.99rem) {
+    .top {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      gap: 0.6rem;
+      padding: 0.55rem var(--pad);
+    }
+
+    .mark {
+      font-size: 1.0625rem;
+    }
+
+    .job {
+      display: none;
+    }
+
+    .clock {
+      gap: 0.45rem;
+      font-size: 0.9375rem;
+    }
+
+    .side__button {
+      display: none;
+    }
+
+    .pill {
+      padding: 0.5em 0.7em 0.4em;
+      font-size: 0.5rem;
+    }
+
+    .mark__lanes {
+      display: none;
+    }
+
+    .race {
+      justify-items: start;
+    }
+
+    .side__again {
+      width: 1.7rem;
+      height: 1.7rem;
+    }
+  }
+</style>

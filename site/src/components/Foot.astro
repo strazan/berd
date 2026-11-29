@@ -1,0 +1,86 @@
+---
+---
+
+<footer class="foot">
+  <p class="foot__line foot__line--wide">
+    <b>Left, worked out:</b> 48 frames at the 123.6 s that one frame took on 8 CPU cores.{' '}
+    <b>Right, measured:</b> one job on Modal on 27 November 2026, replayed here second for second.
+  </p>
+  <p class="foot__line foot__line--narrow">
+    <b class="foot__lead">The same job, twice:</b> 48 frames, 1920 by 1080, Cycles, 256 samples.
+    Left worked out, right measured.
+  </p>
+  <button class="foot__more label js-only" type="button" data-open-notes>
+    What is measured
+  </button>
+</footer>
+
+<style>
+  .foot {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1.5rem;
+    padding: clamp(0.5rem, 1.3vh, 0.8rem) var(--pad);
+    color: var(--dim);
+  }
+
+  .foot__line {
+    min-width: 0;
+    font-size: 0.75rem;
+    line-height: 1.4;
+  }
+
+  .foot__line b {
+    font-weight: 600;
+    color: var(--fg);
+  }
+
+  .foot__line--narrow {
+    display: none;
+  }
+
+  .foot__more {
+    flex: none;
+    color: var(--fg);
+    text-decoration: underline;
+    text-decoration-color: var(--faint);
+    text-underline-offset: 0.3em;
+    white-space: nowrap;
+  }
+
+  .foot__more:hover {
+    text-decoration-color: var(--go);
+  }
+
+  @media (max-width: 61.99rem) {
+    .foot__line--wide {
+      display: none;
+    }
+
+    .foot__line--narrow {
+      display: block;
+    }
+  }
+
+  @media (max-width: 47.99rem) {
+    .foot {
+      align-items: center;
+      gap: 0.75rem;
+      padding: 0.5rem var(--pad) 0.6rem;
+    }
+
+    .foot__line {
+      font-size: 0.625rem;
+      line-height: 1.3;
+    }
+
+    .foot__more {
+      font-size: 0.5625rem;
+    }
+
+    .foot__lead {
+      display: none;
+    }
+  }
+</style>

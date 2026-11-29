@@ -1,0 +1,163 @@
+---
+const groups = [
+  {
+    title: 'Measured',
+    items: [
+      'The right side is one job that ran through berd on Modal on 27 November 2026: 48 frames at 1920 by 1080 with Cycles, 256 samples, denoised, on at most 4 GPU workers, each with an RTX PRO 6000.',
+      'It took 99.6 s from the submit to the link of the video, and Modal billed $0.207 for it.',
+      'Its steps appear at the times its log holds, and each frame at the second its file was stored.',
+      'One frame of the same scene with the same settings took 123.6 s on 8 CPU cores: a cloud machine with an Intel Xeon and no graphics card, on 25 November 2026. A second frame took 122.9 s.',
+    ],
+  },
+  {
+    title: 'Worked out',
+    items: [
+      'The left side is 48 frames at 123.6 s each: 1 h 38 min 53 s. No such job was run.',
+      'It counts the rendering only. The 99.6 s on the right also hold the start of four machines, the storing of the frames and the making of the video.',
+      'The sample counter spreads the 256 samples evenly over the 120.0 s that the path tracing of a frame took.',
+    ],
+  },
+  {
+    title: 'To know',
+    items: [
+      'The left machine is not a laptop. A laptop that renders on its own graphics card is faster than the left side.',
+      'It is a small test scene in which nothing moves, so its 48 frames are alike. A real scene takes longer for a frame on both sides.',
+      'The job ran under the earlier name of berd and before its <code>--gpu</code> option, with the GPU set by hand. Today it is <code>berd submit &lt;snapshot&gt; --gpu</code>.',
+      'The tiles on the right show frame 48 of the job. The tiles on the left show a frame of the same scene that a CPU rendered.',
+      'The figures behind How, Stops, Live and Agents are from the README of berd and its measurements.',
+    ],
+  },
+];
+---
+
+<dialog class="notes" data-notes aria-labelledby="notes-title">
+  <div class="notes__head">
+    <h2 class="notes__title" id="notes-title">
+      What is measured
+    </h2>
+    <form method="dialog" class="js-only">
+      <button class="notes__close label" type="submit">
+        Close
+      </button>
+    </form>
+  </div>
+  <div class="notes__groups">
+    {groups.map((group) => (
+      <section class="group">
+        <h3 class="group__title label">{group.title}</h3>
+        <ul class="group__items">
+          {group.items.map((item) => (
+            <li set:html={item} />
+          ))}
+        </ul>
+      </section>
+    ))}
+  </div>
+</dialog>
+
+<script>
+  import '../scripts/notes';
+</script>
+
+<style>
+  .notes {
+    width: min(68rem, calc(100vw - 2rem));
+    max-height: calc(100dvh - 2rem);
+    margin: auto;
+    padding: clamp(1.1rem, 2.5vw, 2.25rem);
+    overflow: auto;
+    color: var(--fg);
+    background: var(--bg-2);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    box-shadow: 0 2rem 6rem rgba(0, 0, 0, 0.6);
+  }
+
+  .notes::backdrop {
+    background: rgba(4, 5, 4, 0.78);
+    backdrop-filter: blur(6px);
+  }
+
+  .notes[open] {
+    animation: notes-in 0.35s var(--ease);
+  }
+
+  @keyframes notes-in {
+    from {
+      opacity: 0;
+      transform: translateY(0.8rem);
+    }
+  }
+
+  .notes__head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: clamp(1rem, 2vw, 1.75rem);
+  }
+
+  .notes__title {
+    font-stretch: 140%;
+    font-weight: 850;
+    font-size: clamp(1.3rem, 2.6vw, 2.2rem);
+    line-height: 1;
+    letter-spacing: -0.01em;
+  }
+
+  .notes__close {
+    padding: 0.55em 0.9em 0.45em;
+    color: var(--go-ink);
+    background: var(--go);
+    border-radius: 999px;
+  }
+
+  .notes__groups {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: clamp(1rem, 2.4vw, 2.5rem);
+  }
+
+  .group__title {
+    padding-bottom: 0.7rem;
+    color: var(--go);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .group__items :global(code) {
+    font-size: 0.8em;
+    color: var(--fg);
+    white-space: nowrap;
+  }
+
+  .group__items li {
+    padding: 0.7rem 0;
+    font-size: 0.875rem;
+    line-height: 1.45;
+    color: var(--cpu);
+    border-bottom: 1px solid var(--line);
+    text-wrap: pretty;
+  }
+
+  :global(html:not(.js)) .notes {
+    position: static;
+    display: block;
+    width: auto;
+    max-height: none;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  @media (max-width: 47.99rem) {
+    .notes__groups {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .group__items li {
+      padding: 0.55rem 0;
+      font-size: 0.8125rem;
+    }
+  }
+</style>

@@ -1,0 +1,119 @@
+---
+import Wall from './Wall.astro';
+---
+
+<section class="lane lane--cpu" aria-labelledby="cpu-name">
+  <header class="lane__head">
+    <h2 class="lane__name" id="cpu-name">
+      8 CPU cores
+    </h2>
+    <p class="lane__sub label">No graphics card</p>
+    <p class="lane__of label">
+      <span>Frames done, </span>of 48
+    </p>
+  </header>
+
+  <div class="count count--cpu">
+    <span class="count__n" data-cpu-count>
+      48
+    </span>
+  </div>
+
+  <p class="status" data-cpu-status>
+    <b>1 h 38 min 53 s</b> for the 48 frames, worked out
+  </p>
+
+  <div class="stage">
+    <Wall side="cpu" />
+  </div>
+
+  <footer class="eta js-only">
+    <p class="eta__at">
+      <span class="label">Done at</span>
+      <strong data-cpu-eta>--:--</strong>
+    </p>
+    <p class="eta__left">
+      <span class="label" data-cpu-left-label>
+        in
+      </span>
+      <span class="eta__span" data-cpu-left>
+        1 h 38 min 53 s
+      </span>
+    </p>
+  </footer>
+</section>
+
+<style>
+  .eta {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 1rem;
+    min-width: 0;
+    padding-top: clamp(0.5rem, 1.4vh, 0.9rem);
+    border-top: 1px solid var(--line);
+  }
+
+  .eta__at,
+  .eta__left {
+    display: flex;
+    align-items: baseline;
+    gap: 0.7rem;
+    min-width: 0;
+    color: var(--dim);
+    white-space: nowrap;
+  }
+
+  .eta__at strong {
+    font-stretch: 150%;
+    font-weight: 800;
+    font-size: clamp(1.6rem, 3.1vw, 2.9rem);
+    line-height: 0.8;
+    letter-spacing: -0.01em;
+    font-variant-numeric: tabular-nums;
+    color: var(--fg);
+  }
+
+  .eta__span {
+    font-family: var(--mono);
+    font-stretch: 75%;
+    font-size: clamp(0.8125rem, 1.15vw, 1.0625rem);
+    font-weight: 500;
+    color: var(--fg);
+  }
+
+  @media (max-width: 47.99rem) {
+    .count {
+      grid-column: 1;
+      grid-row: 2 / 4;
+    }
+
+    .status {
+      grid-column: 2;
+      grid-row: 2;
+      align-self: end;
+    }
+
+    .eta {
+      grid-column: 2;
+      grid-row: 3;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0.1rem;
+      padding-top: 0;
+      border-top: 0;
+    }
+
+    .eta__at strong {
+      font-size: 1.35rem;
+    }
+
+    .eta__span {
+      font-size: 0.75rem;
+    }
+
+    .stage {
+      grid-row: 4;
+    }
+  }
+</style>

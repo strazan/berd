@@ -1,0 +1,196 @@
+---
+import { getImage } from 'astro:assets';
+import cpuFrame from '../assets/media/frame-cpu.jpg';
+import gpuFrame from '../assets/media/frame-gpu.jpg';
+import { FRAMES } from '../data/race';
+
+interface Props {
+  side: 'cpu' | 'berd';
+}
+
+const { side } = Astro.props;
+const thumb = await getImage({
+  src: side === 'cpu' ? cpuFrame : gpuFrame,
+  width: 288,
+  format: 'webp',
+  quality: 62,
+});
+const cells = Array.from({ length: FRAMES }, (_, index) => index + 1);
+const what =
+  side === 'cpu' ? 'The 48 frames on the 8 CPU cores' : 'The 48 frames on the GPU workers of berd';
+---
+
+<ol
+  class={`wall wall--${side}`}
+  data-wall={side}
+  aria-label={what}
+  style={`--thumb:url(${thumb.src})`}
+>
+  {cells.map((frame) => (
+    <li class="cell" data-cell={frame} data-state="stored" style={`--i:${frame - 1}`}>
+      <span class="cell__n">{String(frame).padStart(2, '0')}</span>
+      <span class="cell__gpu" />
+    </li>
+  ))}
+</ol>
+
+<style>
+  .wall {
+    --gap: 3px;
+    display: grid;
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    gap: var(--gap);
+    width: 100%;
+    max-height: 100%;
+    aspect-ratio: 128 / 54;
+    container-type: inline-size;
+  }
+
+  .cell {
+    position: relative;
+    overflow: hidden;
+    min-width: 0;
+    aspect-ratio: 16 / 9;
+    background: var(--tile);
+    border-radius: 2px;
+    isolation: isolate;
+  }
+
+  .cell::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: var(--thumb) center / cover no-repeat;
+    opacity: 0;
+    transform: scale(1.12);
+    transition:
+      opacity 0.5s var(--ease),
+      transform 0.9s var(--ease);
+  }
+
+  .cell::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+
+  .cell__n {
+    position: absolute;
+    left: 0.35em;
+    bottom: 0.3em;
+    font-family: var(--mono);
+    font-stretch: 75%;
+    font-size: clamp(0.4375rem, 1.5cqi, 0.625rem);
+    font-weight: 500;
+    line-height: 1;
+    color: var(--faint);
+    transition: color 0.3s;
+  }
+
+  .cell__gpu {
+    position: absolute;
+    right: 0.35em;
+    top: 0.3em;
+    font-family: var(--mono);
+    font-stretch: 75%;
+    font-size: clamp(0.4375rem, 1.5cqi, 0.625rem);
+    font-weight: 500;
+    line-height: 1;
+    color: var(--go);
+    opacity: 0;
+  }
+
+  .cell[data-state='stored']::before {
+    opacity: 1;
+    transform: none;
+  }
+
+  .cell[data-state='stored'] .cell__n {
+    color: rgba(10, 12, 8, 0.72);
+  }
+
+  .wall--berd .cell[data-state='called'] {
+    box-shadow: inset 0 0 0 1px rgba(200, 255, 61, 0.22);
+  }
+
+  .wall--berd .cell[data-state='working'] {
+    box-shadow: inset 0 0 0 1px rgba(200, 255, 61, 0.6);
+    background:
+      repeating-linear-gradient(-45deg, rgba(200, 255, 61, 0.17) 0 2px, transparent 2px 7px),
+      var(--tile);
+    animation: working 1.3s ease-in-out infinite;
+  }
+
+  .wall--berd .cell[data-state='working'] .cell__n {
+    color: var(--go);
+  }
+
+  .wall--berd .cell[data-state='working'] .cell__gpu {
+    opacity: 0.85;
+  }
+
+  .wall--berd .cell.is-new::after {
+    background: var(--go);
+    opacity: 0;
+    animation: land 0.7s var(--ease);
+  }
+
+  .wall--cpu .cell[data-state='working'] {
+    box-shadow: inset 0 0 0 1px rgba(201, 202, 192, 0.5);
+  }
+
+  .wall--cpu .cell[data-state='working']::after {
+    background: rgba(201, 202, 192, 0.3);
+    transform-origin: bottom;
+    transform: scaleY(var(--p, 0));
+  }
+
+  .wall--cpu .cell[data-state='working'] .cell__n {
+    color: var(--cpu);
+  }
+
+  .wall--cpu .cell.is-new::after {
+    background: var(--fg);
+    opacity: 0;
+    animation: land 1.4s var(--ease);
+  }
+
+  .wall--berd[data-phase='video'] .cell {
+    animation: read 2.4s linear infinite;
+    animation-delay: calc(var(--i) * 0.05s);
+  }
+
+  @keyframes read {
+    0%,
+    12%,
+    100% {
+      filter: none;
+    }
+    4% {
+      filter: brightness(1.35) saturate(1.2);
+    }
+  }
+
+  @keyframes land {
+    from {
+      opacity: 0.95;
+    }
+    to {
+      opacity: 0;
+    }
+  }
+
+  @keyframes working {
+    50% {
+      box-shadow: inset 0 0 0 1px rgba(200, 255, 61, 0.2);
+    }
+  }
+
+  @media (max-width: 47.99rem) {
+    .wall {
+      --gap: 2px;
+    }
+  }
+</style>

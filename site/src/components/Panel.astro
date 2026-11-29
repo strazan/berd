@@ -1,0 +1,19 @@
+---
+interface Props {
+  id: string;
+  title: string;
+}
+
+const { id, title } = Astro.props;
+---
+
+<section
+  class={`panel panel--${id}`}
+  id={`panel-${id}`}
+  data-panel={id}
+  role="tabpanel"
+  aria-labelledby={`tab-${id}`}
+>
+  <h3 class="panel__title label no-js-only">{title}</h3>
+  <slot />
+</section>

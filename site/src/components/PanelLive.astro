@@ -1,0 +1,83 @@
+---
+import { Image } from 'astro:assets';
+import liveView from '../assets/media/live-view.jpg';
+import Panel from './Panel.astro';
+---
+
+<Panel id="live" title="Live">
+  <div class="live">
+    <div class="live__words">
+      <header class="panel__top">
+        <p class="figure">
+          10<small>s</small>
+        </p>
+        <p class="figure__note label">About, for a start</p>
+      </header>
+      <p class="cmd">berd up</p>
+      <p class="lead">Blender on Modal, its window in a browser tab.</p>
+      <p class="text">
+        Five of six starts answered in 8.2 to 10.6 s, one in 41 s. It ends itself after{' '}
+        <b>10 minutes</b> without use, and costs <b>$0.38</b> an hour at rest.
+      </p>
+    </div>
+    <figure class="live__view">
+      <Image
+        src={liveView}
+        alt="Blender’s own window with a scene of many grey cubes, as the browser tab shows it."
+        widths={[420, 840]}
+        sizes="(max-width: 48rem) 45vw, 24vw"
+        quality={60}
+        loading="lazy"
+      />
+      <figcaption class="label">A still of the live view</figcaption>
+    </figure>
+  </div>
+</Panel>
+
+<style>
+  .live {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+    align-items: center;
+    gap: clamp(0.9rem, 2.2vw, 2.25rem);
+    min-width: 0;
+  }
+
+  .live__words {
+    display: grid;
+    gap: clamp(0.55rem, 2.6cqh, 1.1rem);
+    min-width: 0;
+  }
+
+  .live__view {
+    min-width: 0;
+  }
+
+  .live__view img {
+    width: 100%;
+    height: auto;
+    border-radius: 3px;
+    box-shadow: 0 0 0 1px var(--line);
+  }
+
+  .live__view figcaption {
+    margin-top: 0.6rem;
+    color: var(--faint);
+  }
+
+  @media (max-width: 47.99rem) {
+    .live {
+      grid-template-columns: minmax(0, 1fr) 42%;
+      align-items: start;
+      gap: 0.8rem;
+    }
+
+    .live__view {
+      padding-top: 0.2rem;
+    }
+
+    .live__view figcaption {
+      font-size: 0.5625rem;
+    }
+  }
+</style>

@@ -1,0 +1,65 @@
+---
+import Panel from './Panel.astro';
+
+const tools = [
+  'look',
+  'run_python',
+  'save_snapshot',
+  'submit_render',
+  'job_status',
+  'fetch_preview_frame',
+  'fetch_video',
+  'cancel_job',
+  'start_workstation',
+  'stop_workstation',
+];
+---
+
+<Panel id="agents" title="Agents">
+  <header class="panel__top">
+    <p class="figure">10</p>
+    <p class="figure__note label">Tools for the agent beside you, over MCP</p>
+  </header>
+  <ul class="tools">
+    {tools.map((tool) => (
+      <li class="tool">{tool}</li>
+    ))}
+  </ul>
+  <p class="text">
+    A Modal token is enough: no Blender, no screen. No tool waits for a render: a submit answers
+    with the job’s id, and the job goes on.
+  </p>
+</Panel>
+
+<style>
+  .tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    padding-top: clamp(0.6rem, 3cqh, 1.2rem);
+    border-top: 1px solid var(--line);
+  }
+
+  .tool {
+    padding: 0.32em 0.65em;
+    font-family: var(--mono);
+    font-stretch: 75%;
+    font-size: clamp(0.6875rem, 0.9vw, 0.8125rem);
+    line-height: 1.3;
+    color: var(--fg);
+    border: 1px solid var(--line);
+    border-radius: 2px;
+    white-space: nowrap;
+  }
+
+  @media (max-width: 47.99rem) {
+    .tools {
+      gap: 0.25rem;
+    }
+
+    .tool {
+      padding: 0.22em 0.45em;
+      font-size: 0.625rem;
+    }
+  }
+</style>

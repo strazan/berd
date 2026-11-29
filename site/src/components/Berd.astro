@@ -1,0 +1,218 @@
+---
+import '../styles/panel.css';
+import PanelAgents from './PanelAgents.astro';
+import PanelHow from './PanelHow.astro';
+import PanelInstall from './PanelInstall.astro';
+import PanelLive from './PanelLive.astro';
+import PanelStops from './PanelStops.astro';
+import Result from './Result.astro';
+import Wall from './Wall.astro';
+
+const tabs = [
+  { id: 'race', label: 'Race', hold: 13 },
+  { id: 'how', label: 'How', hold: 11 },
+  { id: 'stops', label: 'Stops', hold: 11 },
+  { id: 'live', label: 'Live', hold: 11 },
+  { id: 'agents', label: 'Agents', hold: 11 },
+  { id: 'install', label: 'Install', hold: 0 },
+];
+---
+
+<section class="lane lane--berd" aria-labelledby="berd-name">
+  <header class="lane__head">
+    <h2 class="lane__name" id="berd-name">
+      berd
+    </h2>
+    <p class="lane__sub label">4 GPU workers on Modal</p>
+    <p class="lane__of label">
+      <span>Frames done, </span>of 48
+    </p>
+  </header>
+
+  <div class="count count--berd">
+    <span class="count__n" data-berd-count>
+      48
+    </span>
+  </div>
+
+  <p class="status" data-berd-status>
+    <b>1 min 39.6 s</b> from the submit to the link of the video, measured
+  </p>
+
+  <div class="stage" data-stage>
+    <section
+      class="panel panel--race"
+      id="panel-race"
+      data-panel="race"
+      role="tabpanel"
+      aria-labelledby="tab-race"
+    >
+      <Wall side="berd" />
+      <Result />
+    </section>
+    <PanelHow />
+    <PanelStops />
+    <PanelLive />
+    <PanelAgents />
+    <PanelInstall />
+  </div>
+
+  <nav class="tabs js-only" aria-label="While the CPU renders">
+    <p class="tabs__label label" data-tabs-label>
+      While the CPU renders
+    </p>
+    <div class="tabs__list" role="tablist" aria-label="While the CPU renders" data-tabs>
+      {tabs.map((tab, index) => (
+        <button
+          class="tab"
+          type="button"
+          role="tab"
+          id={`tab-${tab.id}`}
+          aria-controls={`panel-${tab.id}`}
+          aria-selected={index === 0 ? 'true' : 'false'}
+          tabindex={index === 0 ? 0 : -1}
+          data-tab={tab.id}
+          style={`--hold:${tab.hold}s`}
+        >
+          <span class="tab__label">{tab.label}</span>
+          <span class="tab__bar" data-tab-bar />
+        </button>
+      ))}
+    </div>
+  </nav>
+</section>
+
+<script>
+  import '../scripts/panels';
+</script>
+
+<style>
+  .panel--race {
+    align-content: center;
+    overflow: visible;
+  }
+
+  .panel--race > :global(*) {
+    grid-area: 1 / 1;
+  }
+
+  :global(.js) .panel--race.is-done :global(.wall) {
+    display: none;
+  }
+
+  :global(html:not(.js)) .panel--race > :global(*) {
+    grid-area: auto;
+  }
+
+  .tabs {
+    display: grid;
+    gap: 0.55rem;
+    min-width: 0;
+    padding-top: clamp(0.5rem, 1.4vh, 0.9rem);
+    border-top: 1px solid var(--line);
+  }
+
+  .tabs__label {
+    color: var(--dim);
+  }
+
+  .tabs__list {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: clamp(0.25rem, 0.5vw, 0.5rem);
+  }
+
+  .tab {
+    position: relative;
+    display: grid;
+    gap: 0.5rem;
+    padding: 0.2rem 0 0;
+    text-align: left;
+    color: var(--dim);
+    transition: color 0.2s;
+  }
+
+  .tab__label {
+    font-stretch: 122%;
+    font-weight: 740;
+    font-size: clamp(0.6875rem, 0.95vw, 0.875rem);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .tab__bar {
+    position: relative;
+    display: block;
+    height: 3px;
+    overflow: hidden;
+    background: var(--line);
+    border-radius: 2px;
+  }
+
+  .tab__bar::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: var(--go);
+    transform: scaleX(0);
+    transform-origin: left;
+  }
+
+  .tab:hover {
+    color: var(--fg);
+  }
+
+  .tab[aria-selected='true'] {
+    color: var(--go);
+  }
+
+  .tab[aria-selected='true'] .tab__bar::after {
+    transform: none;
+  }
+
+  .tabs__list.is-auto .tab[aria-selected='true'] .tab__bar::after {
+    animation: hold var(--hold) linear both;
+  }
+
+  .tabs__list.is-auto .tab.is-seen .tab__bar::after {
+    transform: none;
+    opacity: 0.35;
+  }
+
+  @media (hover: hover) {
+    .lane--berd:has(.stage:hover, .tabs:hover) .tabs__list.is-auto .tab__bar::after {
+      animation-play-state: paused;
+    }
+  }
+
+  .lane--berd:has(.stage:focus-within) .tabs__list.is-auto .tab__bar::after {
+    animation-play-state: paused;
+  }
+
+  @keyframes hold {
+    from {
+      transform: scaleX(0);
+    }
+    to {
+      transform: scaleX(1);
+    }
+  }
+
+  @media (max-width: 47.99rem) {
+    .tabs {
+      gap: 0.4rem;
+      padding-top: 0.5rem;
+    }
+
+    .tab {
+      gap: 0.35rem;
+      padding: 0.35rem 0 0.15rem;
+    }
+
+    .tab__label {
+      font-size: 0.625rem;
+      letter-spacing: 0.03em;
+    }
+  }
+</style>

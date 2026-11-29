@@ -1,0 +1,78 @@
+---
+import Panel from './Panel.astro';
+
+const commands = [
+  { line: 'berd snapshot', took: '4.7 s', start: false },
+  { line: 'berd submit <snapshot> --gpu', took: '3.4 s', start: true },
+  { line: 'berd status <job> --wait 10', took: 'until done', start: false },
+  { line: 'berd video <job>', took: '2.4 s', start: false },
+];
+---
+
+<Panel id="how" title="How">
+  <header class="panel__top">
+    <p class="figure">4</p>
+    <p class="figure__note label">Commands, from the open scene to a link</p>
+  </header>
+  <ol class="steps">
+    {commands.map((command) => (
+      <li class:list={['step', { 'step--start': command.start }]}>
+        <span class="cmd">{command.line}</span>
+        {command.start && <span class="step__flag label">The race began here</span>}
+        <span class="step__took">{command.took}</span>
+      </li>
+    ))}
+  </ol>
+  <p class="text">
+    The seconds are this job’s own. An agent runs the same four as tools, over <b>MCP</b>.
+  </p>
+</Panel>
+
+<style>
+  .steps {
+    display: grid;
+    border-top: 1px solid var(--line);
+  }
+
+  .step {
+    display: flex;
+    align-items: baseline;
+    gap: 0.9rem;
+    min-width: 0;
+    padding: clamp(0.4rem, 2.2cqh, 0.8rem) 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .step__flag {
+    color: var(--go);
+    white-space: nowrap;
+  }
+
+  .step__took {
+    margin-left: auto;
+    font-family: var(--mono);
+    font-stretch: 75%;
+    font-size: clamp(0.75rem, 0.95vw, 0.875rem);
+    color: var(--dim);
+    white-space: nowrap;
+  }
+
+  .step--start .step__took {
+    color: var(--go);
+  }
+
+  @media (max-width: 47.99rem) {
+    .step {
+      gap: 0.5rem;
+      padding: clamp(0.3rem, 1.8cqh, 0.55rem) 0;
+    }
+
+    .step__flag {
+      display: none;
+    }
+
+    .step__took {
+      font-size: 0.6875rem;
+    }
+  }
+</style>

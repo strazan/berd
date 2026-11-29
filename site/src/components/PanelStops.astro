@@ -1,0 +1,109 @@
+---
+import { result } from '../data/race';
+import Panel from './Panel.astro';
+
+const rules = [
+  {
+    figure: '3',
+    unit: 'frames',
+    text: 'and a job knows what all of them cost. Above its limit, it stops there.',
+  },
+  {
+    figure: '10',
+    unit: 'workers',
+    text: 'at the most. Four, unless you say.',
+  },
+  {
+    figure: '--gpu',
+    unit: '',
+    text: 'No job gets a GPU unless its command asks.',
+  },
+];
+---
+
+<Panel id="stops" title="Stops">
+  <header class="panel__top">
+    <p class="figure">$1</p>
+    <p class="figure__note label">Then a job is stopped</p>
+  </header>
+  <p class="text">
+    A job is stopped when it has cost $1, unless you give it another limit. This one was given{' '}
+    <b>{result.costLimit}</b> and cost <b>{result.cost}</b>.
+  </p>
+  <ul class="rules">
+    {rules.map((rule) => (
+      <li class="rule">
+        <p class="rule__figure">
+          <span class:list={{ rule__flag: rule.unit === '' }}>{rule.figure}</span>
+          {rule.unit && <small>{rule.unit}</small>}
+        </p>
+        <p class="rule__text">{rule.text}</p>
+      </li>
+    ))}
+  </ul>
+</Panel>
+
+<style>
+  .rules {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: clamp(0.7rem, 1.6vw, 1.6rem);
+    padding-top: clamp(0.6rem, 3cqh, 1.2rem);
+    border-top: 1px solid var(--line);
+  }
+
+  .rule__figure {
+    display: flex;
+    align-items: baseline;
+    gap: 0.4em;
+    font-stretch: 140%;
+    font-weight: 850;
+    font-size: clamp(1.1rem, 1.9vw, 1.75rem);
+    line-height: 1;
+    white-space: nowrap;
+  }
+
+  .rule__figure small {
+    font-stretch: 118%;
+    font-weight: 640;
+    font-size: 0.625rem;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--dim);
+  }
+
+  .rule__flag {
+    font-family: var(--mono);
+    font-stretch: 75%;
+    font-weight: 700;
+    font-size: 0.8em;
+    letter-spacing: -0.03em;
+  }
+
+  .rule__text {
+    margin-top: 0.5rem;
+    color: var(--dim);
+    font-size: clamp(0.6875rem, 0.9vw, 0.8125rem);
+    line-height: 1.38;
+  }
+
+  @media (max-width: 47.99rem) {
+    .rules {
+      gap: 0.6rem;
+    }
+
+    .rule__figure {
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+
+    .rule__figure small {
+      font-size: 0.5625rem;
+    }
+
+    .rule__text {
+      margin-top: 0.35rem;
+      font-size: 0.65625rem;
+    }
+  }
+</style>
