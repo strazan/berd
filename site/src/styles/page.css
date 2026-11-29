@@ -763,6 +763,10 @@ html:not(.js) .copy {
     display: none;
   }
 
+  .back__title em {
+    display: block;
+  }
+
   .sheet {
     --gutter: calc(var(--pad) + 1.7rem);
   }
