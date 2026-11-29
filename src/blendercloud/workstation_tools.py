@@ -23,6 +23,7 @@ from blendercloud.workstation import (
     GPU,
     IDLE,
     MEMORY_MIB,
+    MayStillRunError,
     StartEndedError,
     WorkstationError,
     default_name,
@@ -41,6 +42,7 @@ WAIT_SECONDS = 45.0
 STARTING = "starting"
 STARTED = "started"
 STOPPED = "stopped"
+MAY_STILL_RUN = "may still run"
 FAILED = "failed"
 START_TOOL = "start_workstation"
 STOP_TOOL = "stop_workstation"
@@ -119,6 +121,18 @@ def still_starting(name: str, call_again: str, gpu: bool = False) -> dict[str, A
     }
 
 
+def may_still_start(name: str, gpu: bool = False) -> dict[str, Any]:
+    return still_starting(name, STOP_TOOL, gpu) | {
+        "next": (
+            f"Call {STOP_TOOL} again in a minute: the start has ended, but Modal "
+            "has not said that its workstation was stopped, so the workstation may "
+            "still start or run, and then it costs. The next call stops it if it "
+            "is there. One that starts later ends by itself after "
+            f"{idle_minutes()} minutes with nothing connected."
+        )
+    }
+
+
 def outcome_of(
     name: str, start: Future[dict[str, Any]], wait: float
 ) -> dict[str, Any] | None:
@@ -187,6 +201,8 @@ def start(
 def end_of(name: str, start: Future[dict[str, Any]], wait: float) -> str:
     try:
         started = outcome_of(name, start, wait)
+    except MayStillRunError:
+        return MAY_STILL_RUN
     except StartEndedError:
         return STOPPED
     except Exception:
@@ -209,6 +225,8 @@ def stop(wait: float = WAIT_SECONDS) -> dict[str, Any]:
         if stopped["state"] != STOPPED:
             if end == STARTING:
                 return still_starting(name, STOP_TOOL, starts_with_a_gpu)
+            if end == MAY_STILL_RUN:
+                return may_still_start(name, starts_with_a_gpu)
             if end == STOPPED:
                 stopped = {"workstation": name, "state": STOPPED}
             if end == STARTED:

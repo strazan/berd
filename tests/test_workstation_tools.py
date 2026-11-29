@@ -23,6 +23,7 @@ from blendercloud.operations import OperationError
 from blendercloud.workstation import (
     APP_NAME,
     WORKSTATION_VARIABLE,
+    MayStillRunError,
     StartEndedError,
     WorkstationError,
     default_name,
@@ -643,6 +644,79 @@ def test_stop_during_a_start_tells_the_start_to_end_and_says_stopped_once_it_has
     assert modal_here.downs == [name]
     assert workstation_tools.UNDER_WAY.starts == {}
     assert workstation_tools.UNDER_WAY.ended == {}
+
+
+MAY_STILL_RUN = MayStillRunError(
+    "The start was stopped. The workstation may still start or run, and then it costs."
+)
+
+
+@pytest.mark.parametrize("gpu", [False, True])
+def test_stop_of_a_start_that_ends_with_a_workstation_that_may_still_run_says_so(
+    modal_here: Modal, gpu: bool
+) -> None:
+    modal_here.may_start.clear()
+    modal_here.refuses = MAY_STILL_RUN
+    workstation_tools.start(gpu=gpu, wait=NO_WAIT)
+    threading.Timer(0.2, modal_here.may_start.set).start()
+    name = default_name()
+
+    answer = workstation_tools.stop(wait=LONG)
+
+    assert answer == {
+        "workstation": name,
+        "state": "starting",
+        "gpu": "RTX-PRO-6000" if gpu else None,
+        "dollars_per_hour": 3.16 if gpu else 0.38,
+        "dollars_per_hour_every_core_busy": 3.91 if gpu else 2.65,
+        "waiting_for_a_machine": None,
+        "stop": f"the tool stop_workstation, or `bcloud down --name {name}` in a shell",
+        "next": (
+            "Call stop_workstation again in a minute: the start has ended, but "
+            "Modal has not said that its workstation was stopped, so the "
+            "workstation may still start or run, and then it costs. The next call "
+            "stops it if it is there. One that starts later ends by itself after "
+            "10 minutes with nothing connected."
+        ),
+    }
+    assert modal_here.downs == [name]
+    assert workstation_tools.UNDER_WAY.starts == {}
+
+
+def test_stop_after_a_start_that_may_have_left_its_workstation_stops_it_once_it_is_there(
+    modal_here: Modal,
+) -> None:
+    modal_here.may_start.clear()
+    modal_here.refuses = MAY_STILL_RUN
+    workstation_tools.start(wait=NO_WAIT)
+    modal_here.may_start.set()
+    name = default_name()
+    first = workstation_tools.stop(wait=LONG)
+    modal_here.running.add(name)
+
+    second = workstation_tools.stop(wait=LONG)
+    third = workstation_tools.stop(wait=LONG)
+
+    assert first["state"] == "starting"
+    assert second == {"workstation": name, "state": "stopped"}
+    assert third == {"workstation": name, "state": "not running"}
+    assert modal_here.downs == [name, name, name]
+
+
+def test_stop_that_stopped_the_workstation_says_so_though_the_start_says_it_may_run(
+    modal_here: Modal,
+) -> None:
+    modal_here.may_start.clear()
+    modal_here.refuses = MAY_STILL_RUN
+    workstation_tools.start(wait=NO_WAIT)
+    name = default_name()
+    modal_here.running.add(name)
+    threading.Timer(0.2, modal_here.may_start.set).start()
+
+    stopped = workstation_tools.stop(wait=LONG)
+
+    assert stopped == {"workstation": name, "state": "stopped"}
+    assert modal_here.downs == [name]
 
 
 def test_start_hands_the_start_what_tells_it_to_end(modal_here: Modal) -> None:

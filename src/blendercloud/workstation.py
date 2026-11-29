@@ -121,6 +121,10 @@ class StartEndedError(WorkstationError):
     pass
 
 
+class MayStillRunError(WorkstationError):
+    pass
+
+
 class Left(Enum):
     NOTHING_MADE = "nothing was made"
     STOPPED = "what was made is stopped"
@@ -548,7 +552,7 @@ def made_by(
         return under_way.result()
     if isinstance(error, AlreadyExistsError | StartEndedError):
         return None
-    return looked_for(app_name, name)
+    return within(MACHINE_CHECK_SECONDS, partial(running, app_name, name))
 
 
 def left_at_modal(app_name: str, name: str, begun: Begun) -> Left:
@@ -577,16 +581,16 @@ def ended_before_its_answer(
     nothing_runs = "Nothing runs and nothing costs."
     if isinstance(error, KeyboardInterrupt | StartEndedError):
         by_ctrl_c = " at Ctrl-C" if isinstance(error, KeyboardInterrupt) else ""
-        return StartEndedError(
-            f"The start of workstation {name} was stopped{by_ctrl_c}. "
-            f"{may_run if left is Left.MAY_RUN else nothing_runs}"
-        )
+        stopped = f"The start of workstation {name} was stopped{by_ctrl_c}."
+        if left is Left.MAY_RUN:
+            return MayStillRunError(f"{stopped} {may_run}")
+        return StartEndedError(f"{stopped} {nothing_runs}")
     if isinstance(error, NoMachineError):
         if left is Left.MAY_RUN:
-            return WorkstationError(f"{error} {may_run}")
+            return MayStillRunError(f"{error} {may_run}")
         return never_started(name, gpu)
     if left is Left.MAY_RUN:
-        return WorkstationError(f"{one_line(error)} {may_run}")
+        return MayStillRunError(f"{one_line(error)} {may_run}")
     if left is Left.STOPPED:
         return WorkstationError(
             f"{one_line(error)} The workstation was stopped, so nothing runs and "
