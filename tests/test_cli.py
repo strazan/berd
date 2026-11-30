@@ -1139,6 +1139,19 @@ def test_help_of_submit_says_what_frames_a_job_renders(
     ) in help_text
 
 
+def test_help_of_submit_says_that_the_name_of_a_card_can_have_spaces(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        main(["submit", "--help"])
+
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert (
+        'A name can have spaces for its hyphens, in quotes: "RTX PRO 6000". '
+        "RTX-PRO-6000 when none is named (default: workers without a GPU)"
+    ) in help_text
+
+
 @pytest.mark.parametrize(
     ("arguments", "taken_for_a_card"),
     [
