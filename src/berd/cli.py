@@ -501,8 +501,9 @@ def add_render_commands(commands: Any) -> None:
             "render a job on Modal on workers with a GPU: for a scene that "
             "renders with Cycles or EEVEE. It costs more a second and far less a "
             f"frame. CARDS is {offered()}, or several in the order the job is to "
-            f"ask for them, as {IN_ORDER}: a chunk whose card does not come "
-            f"within a minute is called again with the next. {DEFAULT_GPU} when "
+            f"ask for them, as {IN_ORDER}: a chunk whose card does not come is "
+            "called with the next as well, after 20 seconds or after a minute. "
+            f"{DEFAULT_GPU} when "
             "none is named (default: workers without a GPU)"
         ),
     )

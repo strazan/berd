@@ -37,7 +37,9 @@ scene at 2048 by 1536 with OptiX, on one container for each card:
 A job can name several, in the order it is to ask for them:
 `RTX-PRO-6000,L40S,A10`. Each chunk is called with the first card. One that no
 container has taken after `NEXT_CARD_SECONDS` is called again with the next,
-and a worker that is free takes its next chunk with the card it has.
+and a worker that is free takes its next chunk with the card it has. Where
+more chunks wait for a card than workers have come with it, that is after
+`NEXT_CARD_SOONER_SECONDS`.
 
 - **Why the job process does this itself.** Modal takes a list of cards for a
   function where it is declared, and not for one job: `with_options`, which
@@ -50,6 +52,16 @@ and a worker that is free takes its next chunk with the card it has.
   2026. When Modal was short of a card, it came after 164 seconds, after 4 to
   18 minutes, or not within the minute or more it was asked for. A minute is
   past the first and before the second.
+- **Why 20 seconds where the card is not coming.** A card Modal had to give
+  at once came within 20 seconds of its call in the jobs of 30 November 2026:
+  fifty RTX PRO 6000 after 3 to 11 seconds, 48 after 11 to 12, A10 after 4 to
+  20. So when more chunks still wait for a card then than workers have come
+  with it, most of them wait for a card that comes late or not at all, and a
+  job of fifty workers that waited the minute for an L40S was a minute slower
+  than on the next card alone. Where as many workers came as chunks wait, or
+  more, those workers take the waiting chunks when their own are done, and a
+  slower card would be ended before it stored a frame: such chunks wait the
+  minute.
 - **What the next card costs in time.** A frame on the L40S takes 1.4 times
   as long, so a chunk that waits more than four tenths of its own length for
   the faster card is done sooner on the slower one.
@@ -64,6 +76,7 @@ DEFAULT_GPU = "RTX-PRO-6000"
 BETWEEN_CARDS = ","
 IN_ORDER = BETWEEN_CARDS.join(OFFERED_GPUS)
 NEXT_CARD_SECONDS = 60.0
+NEXT_CARD_SOONER_SECONDS = 20.0
 
 
 def offered() -> str:
