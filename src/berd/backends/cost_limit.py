@@ -6,6 +6,7 @@ from berd.backends.job_process import JobFailedError
 
 STOPPED_SECONDS = 15.0
 LEFT_ALONE_SECONDS = 30.0
+TAKEN_LATE_SECONDS = LEFT_ALONE_SECONDS + 10.0
 RAISE_THE_LIMIT = (
     "To render the whole job, submit the snapshot again with a higher limit: "
     "`berd submit --max-cost`, or BERD_MAX_COST."
@@ -159,6 +160,16 @@ class CostMeter:
         more = LEFT_ALONE_SECONDS - self.seconds_outside
         if more > 0:
             self.spent += containers * more * self.price(worker_second)
+
+    def took_a_cancelled_call(self, containers: int) -> None:
+        """Counts containers that took a call after it was cancelled.
+
+        Such a container renders nothing of the job, so it is no worker in the
+        count and no work of the job. It is counted as a container that nobody
+        stops, and 10 seconds at work before Modal ends its call, at
+        `worker_second`.
+        """
+        self.spent += containers * TAKEN_LATE_SECONDS * self.worker_second
 
     def has_spent(self, share: float) -> bool:
         """Whether this share of the limit is spent. Of no limit, none ever is."""

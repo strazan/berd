@@ -8,6 +8,8 @@ from modal_proto import api_pb2
 from berd.backends import modal_containers
 from berd.backends.chunk_calls import ChunkCall
 from berd.backends.modal_containers import (
+    ASK_AGAIN_SECONDS,
+    ASKS_AGAIN,
     LATER_LOOK_SECONDS,
     LIST_IS_BEHIND_SECONDS,
     LOOK_SECONDS,
@@ -710,4 +712,199 @@ def test_list_that_modal_refuses_is_not_asked_for_again_until_a_call_has_ended()
         job.look_later()
 
     assert asked == ["the list"] * 2
+    assert job.stopped == []
+
+
+def test_container_that_takes_a_withdrawn_call_is_stopped_when_modal_is_asked_again() -> (
+    None
+):
+    job = Job(chunks=3)
+    job.goes_out(FIRST, to="ta-1")
+    job.goes_out(SECOND)
+    job.workers.withdrawn(SECOND)
+    job.listed_by_modal[SECOND] = {"ta-2"}
+
+    job.now += ASK_AGAIN_SECONDS - 1
+    job.workers.look_for_those_taken_late()
+    assert job.stopped == [] and job.workers.taken_late() == set()
+
+    job.now += 1
+    job.workers.look_for_those_taken_late()
+
+    assert ASK_AGAIN_SECONDS == 20
+    assert job.stopped == ["ta-2"]
+    assert job.told == ["the worker container ta-2 has no chunk left and is stopped"]
+    assert job.workers.taken_late() == {SECOND}
+    assert job.workers.taken_late() == set()
+
+
+def test_container_that_takes_a_call_modal_named_none_for_when_it_was_taken_back_is_stopped() -> (
+    None
+):
+    job = Job(chunks=3)
+    job.goes_out(FIRST, to="ta-1")
+    job.goes_out(SECOND)
+    job.goes_out(THIRD, to="ta-3")
+    job.workers.taken_back([SECOND, THIRD])
+    assert job.stopped == ["ta-3"]
+    job.listed_by_modal[SECOND] = {"ta-2"}
+
+    job.now += ASK_AGAIN_SECONDS
+    job.workers.look_for_those_taken_late()
+
+    assert job.stopped == ["ta-3", "ta-2"]
+    assert job.workers.taken_late() == {SECOND}
+
+
+def test_withdrawn_call_stays_a_call_of_the_job_whose_container_is_stopped_at_the_end() -> (
+    None
+):
+    job = Job(chunks=2)
+    job.goes_out(FIRST, to="ta-1")
+    job.goes_out(SECOND)
+    job.workers.withdrawn(SECOND)
+    job.goes_out(THIRD, to="ta-3")
+    job.listed_by_modal[SECOND] = {"ta-2"}
+
+    job.ends(FIRST)
+    job.look_later()
+    assert job.stopped == ["ta-1", "ta-2"]
+
+    job.workers.stop_all()
+    assert job.stopped == ["ta-1", "ta-2", "ta-3"]
+
+
+def asks_of(job: Job) -> list[float]:
+    asked: list[float] = []
+    listed = job.workers.listed_by_modal
+
+    def counted() -> dict[str, set[str]]:
+        asked.append(job.now)
+        return listed()
+
+    job.workers.listed_by_modal = counted
+    return asked
+
+
+def test_modal_is_asked_again_after_twice_as_long_each_time_and_six_times_in_all() -> (
+    None
+):
+    job = Job(chunks=3)
+    job.goes_out(FIRST, to="ta-1")
+    job.goes_out(SECOND)
+    job.workers.withdrawn(SECOND)
+    asked = asks_of(job)
+
+    for _ in range(2000):
+        job.now += 1
+        job.workers.look_for_those_taken_late()
+
+    assert ASKS_AGAIN == 6
+    assert asked == [20, 40, 80, 160, 320, 640]
+    assert job.stopped == [] and job.workers.taken_late() == set()
+
+
+def test_modal_is_not_asked_again_for_a_call_it_named_a_container_for() -> None:
+    job = Job(chunks=3)
+    job.goes_out(FIRST, to="ta-1")
+    job.goes_out(SECOND, to="ta-2")
+    job.workers.taken_back([SECOND])
+    asked = asks_of(job)
+
+    job.now += 1000
+    job.workers.look_for_those_taken_late()
+
+    assert asked == []
+    assert job.workers.taken_late() == set()
+
+
+def test_container_found_late_is_not_asked_for_again() -> None:
+    job = Job(chunks=3)
+    job.goes_out(FIRST)
+    job.workers.withdrawn(FIRST)
+    job.listed_by_modal[FIRST] = {"ta-1"}
+    asked = asks_of(job)
+
+    for _ in range(200):
+        job.now += 1
+        job.workers.look_for_those_taken_late()
+
+    assert asked == [20]
+    assert job.stopped == ["ta-1"]
+
+
+def test_container_that_took_a_cancelled_call_and_now_holds_one_that_renders_is_not_stopped() -> (
+    None
+):
+    job = Job(chunks=3)
+    job.goes_out(FIRST)
+    job.workers.withdrawn(FIRST)
+    job.goes_out(SECOND, to="ta-1")
+    job.listed_by_modal[FIRST] = {"ta-1"}
+
+    job.now += ASK_AGAIN_SECONDS
+    job.workers.look_for_those_taken_late()
+
+    assert job.stopped == []
+    assert job.workers.taken_late() == {FIRST}
+
+
+def test_list_that_modal_does_not_give_when_asked_again_stops_nothing_and_is_asked_for_later() -> (
+    None
+):
+    job = Job(chunks=3)
+    job.goes_out(FIRST)
+    job.workers.withdrawn(FIRST)
+    listed = {FIRST: {"ta-1"}}
+    answers: list[object] = [RuntimeError("Received :status = '401'"), listed]
+
+    def at_first_none() -> dict[str, set[str]]:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    job.workers.listed_by_modal = at_first_none
+
+    job.now += ASK_AGAIN_SECONDS
+    job.workers.look_for_those_taken_late()
+    assert job.stopped == [] and job.workers.leaves_some
+    job.now += ASK_AGAIN_SECONDS - 1
+    job.workers.look_for_those_taken_late()
+    assert len(answers) == 1
+
+    job.now += 1
+    job.workers.look_for_those_taken_late()
+
+    assert job.stopped == ["ta-1"]
+    assert job.workers.taken_late() == {FIRST}
+
+
+def test_asking_again_asks_nothing_of_modal_on_the_thread_that_renders() -> None:
+    job = Job(chunks=2)
+    job.workers.beside = later = AsksLater()
+    job.goes_out(FIRST)
+    job.workers.withdrawn(FIRST)
+    job.listed_by_modal[FIRST] = {"ta-1"}
+    asked = asks_of(job)
+
+    job.now += ASK_AGAIN_SECONDS
+    job.workers.look_for_those_taken_late()
+    job.now += 1000
+    job.workers.look_for_those_taken_late()
+
+    assert asked == [] and job.stopped == [] and len(later.asked) == 1
+    later.does_it()
+    assert len(asked) == 1 and job.stopped == ["ta-1"]
+
+
+def test_call_that_is_not_out_is_not_withdrawn() -> None:
+    job = Job(chunks=2)
+    job.listed_by_modal["fc-of-another-job"] = {"ta-9"}
+
+    job.workers.withdrawn("fc-of-another-job")
+    job.now += ASK_AGAIN_SECONDS
+    job.workers.look_for_those_taken_late()
+    job.workers.stop_all()
+
     assert job.stopped == []
