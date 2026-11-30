@@ -30,6 +30,7 @@ from berd.core.storage import (
     ObjectExistsError,
     ObjectNotFoundError,
     StoredObject,
+    counted_by_nobody,
     is_valid_key,
     validate_key,
     validate_link_lifetime,
@@ -254,16 +255,21 @@ class ModalVolumeStorage:
         except ObjectNotFoundError:
             return self._created(key)
 
-    def get_file(self, key: str, destination: Path) -> None:
+    def get_file(
+        self,
+        key: str,
+        destination: Path,
+        arrived: Callable[[int], object] = counted_by_nobody,
+    ) -> None:
         validate_key(key)
         staged = destination.with_name(f"{destination.name}.{uuid.uuid4().hex}.part")
         try:
             with staged.open("wb") as file:
                 try:
                     with reading(key):
-                        self._read(key, file)
+                        self._read(key, file, arrived)
                 except ObjectNotFoundError:
-                    file.write(self._created(key))
+                    arrived(file.write(self._created(key)))
             staged.replace(destination)
         finally:
             staged.unlink(missing_ok=True)
@@ -449,11 +455,21 @@ class ModalVolumeStorage:
                 more_seconds,
             )
 
-    def _read[File: IO[bytes]](self, key: str, file: File) -> File:
+    def _read[File: IO[bytes]](
+        self,
+        key: str,
+        file: File,
+        arrived: Callable[[int], object] = counted_by_nobody,
+    ) -> File:
         moving = Moving()
+
+        def moved(advance: int = 0, **_: object) -> None:
+            moving()
+            arrived(advance)
+
         self._ask(
             f"{key!r} was read from",
-            partial(self._volume.read_file_into_fileobj, key, file, moving),
+            partial(self._volume.read_file_into_fileobj, key, file, moved),
             moving,
         )
         return file
@@ -633,11 +649,16 @@ class MountedVolumeStorage:
             return self.files.get(key)
         return self.through_modal._created(key)
 
-    def get_file(self, key: str, destination: Path) -> None:
+    def get_file(
+        self,
+        key: str,
+        destination: Path,
+        arrived: Callable[[int], object] = counted_by_nobody,
+    ) -> None:
         if self._is_on_the_mount(key):
-            self.files.get_file(key, destination)
+            self.files.get_file(key, destination, arrived)
         else:
-            destination.write_bytes(self.through_modal._created(key))
+            arrived(destination.write_bytes(self.through_modal._created(key)))
 
     def rename(self, source: str, destination: str) -> None:
         validate_key(source)
@@ -740,9 +761,14 @@ class MountOnlyStorage:
         self._reload_unless_there(key)
         return self.files.get(key)
 
-    def get_file(self, key: str, destination: Path) -> None:
+    def get_file(
+        self,
+        key: str,
+        destination: Path,
+        arrived: Callable[[int], object] = counted_by_nobody,
+    ) -> None:
         self._reload_unless_there(key)
-        self.files.get_file(key, destination)
+        self.files.get_file(key, destination, arrived)
 
     def rename(self, source: str, destination: str) -> None:
         self._may_write(source)
