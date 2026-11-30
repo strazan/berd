@@ -1120,3 +1120,13 @@ The start command of the sandbox is tested on the machine of the tests: `tests/t
 ## How it works inside
 
 [DEVELOPMENT.md](DEVELOPMENT.md) has what someone who works on `berd` needs: the tooling and the tests, and how snapshots, workers, the backends, the Modal app and storage work.
+
+## Licence
+
+Copyright (C) 2026 Sigge Labor
+
+`berd` is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+
+`berd` is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with `berd`: the file `LICENSE`, which the source archive and the installed package both hold. If not, see <https://www.gnu.org/licenses/>.
