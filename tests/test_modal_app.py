@@ -6711,7 +6711,7 @@ def test_cores_modal_measures_for_the_workers_of_one_job_are_not_those_of_anothe
 
     renders.remote(storage, jobs[0], 1, 2, volume_to_hand_on(storage))
     wait_until(
-        lambda: cores_of(renders.object_id, began, time.time()).asked_for > 0,
+        lambda: cores_of(renders.object_id, began, time.time()).used > 0,
         at_most=120,
     )
 
@@ -6719,7 +6719,7 @@ def test_cores_modal_measures_for_the_workers_of_one_job_are_not_those_of_anothe
     assert renders.object_id != function.object_id
     measured = cores_of(renders.object_id, began, time.time())
     print("the cores of the job that rendered:", measured)
-    assert measured.used > 0
+    assert measured.asked_for > 0
     assert cores_of(waits.object_id, began, time.time()) == Cores()
     assert cores_of(function.object_id, began, time.time()) == Cores()
 
