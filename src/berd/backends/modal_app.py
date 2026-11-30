@@ -4,6 +4,7 @@ import os
 import re
 import shlex
 import subprocess
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
@@ -26,6 +27,7 @@ from berd.backends.chunk_calls import (
     Together,
     one_after_another,
     results_of,
+    started_in_turn,
     stop,
 )
 from berd.backends.chunk_start import (
@@ -138,11 +140,9 @@ from berd.core.snapshot import SNAPSHOTS_FOLDER, read_manifest, snapshot_prefix
 from berd.core.storage import Storage
 from berd.core.storage_setting import on_its_mount, on_its_mount_alone
 from berd.worker.kernel_caches import (
-    KERNELS_FOLDER,
     Folders,
     KernelCaches,
     kept_key,
-    kernels_key,
     megabytes,
 )
 from berd.worker.kernel_sets import (
@@ -243,11 +243,7 @@ VOLUME_MOUNTED = "the Volume is mounted"
 NO_VOLUME_MOUNTED = "no Volume is mounted, storage goes through requests"
 START_WRITTEN = "the start of the chunk is written to storage"
 SNAPSHOT_COPIED = "the snapshot is copied into the folder of the job"
-KERNELS_COPIED = "the kernel caches are copied into the folder of the job"
-NO_KERNELS_TO_COPY = "storage has no kernel caches to copy into the folder of the job"
-KERNELS_NOT_COPIED = "the kernel caches were not copied into the folder of the job:"
-KERNELS_TAKEN_OVER = "the kernel caches a worker kept are in storage for the next job"
-KERNELS_NOT_TAKEN_OVER = "the kernel caches of the job were not taken over:"
+KERNELS_NOT_REMOVED = "the kernel caches the workers of the job kept were not removed:"
 KERNELS_ARE_COMPILED = "berd compiles the kernels of the"
 KERNELS_NOT_ASKED_FOR = "berd was not asked to compile the kernels of the"
 SET_IS_THERE = "the kernels are compiled already for"
@@ -445,7 +441,7 @@ def rendered_chunk(
             storage,
             volume,
             folder_of(job_prefix(job_id)),
-            [SNAPSHOTS_FOLDER, KERNELS_FOLDER],
+            [SNAPSHOTS_FOLDER],
         )
         tell(VOLUME_MOUNTED if here is not storage else NO_VOLUME_MOUNTED)
         mark_started(here, job_id, chunk)
@@ -865,33 +861,19 @@ def copy_the_snapshot_into_the_job(
     say(job_id, SNAPSHOT_COPIED)
 
 
-def copy_the_kernels_into_the_job(storage: Storage, job_id: str, backend: str) -> None:
-    if not isinstance(storage, ModalVolumeStorage):
-        return
-    key = kernels_key(backend)
-    try:
-        if key not in [stored.key for stored in storage.list(key)]:
-            say(job_id, NO_KERNELS_TO_COPY)
-            return
-        storage.copy(key, job_prefix(job_id) + key)
-    except Exception as error:
-        say(job_id, f"{KERNELS_NOT_COPIED} {error!r}")
-        return
-    say(job_id, KERNELS_COPIED)
+def remove_the_kernels_of_the_job(storage: Storage, job_id: str, backend: str) -> None:
+    """Removes what the workers of a closed job kept of their kernels.
 
-
-def take_over_the_kernels_of_the_job(
-    storage: Storage, job_id: str, backend: str
-) -> None:
+    It served the workers of that job alone. No later job reads it: a render
+    worker wrote it, and a render worker opens a scene a user gave. The job
+    stays closed when this fails, and its expiry removes what is left.
+    """
     kept = kept_key(job_id, backend)
     try:
-        if kept not in [stored.key for stored in storage.list(kept)]:
-            return
-        storage.rename(kept, kernels_key(backend))
+        if kept in [stored.key for stored in storage.list(kept)]:
+            storage.delete(kept)
     except Exception as error:
-        say(job_id, f"{KERNELS_NOT_TAKEN_OVER} {error!r}")
-        return
-    say(job_id, KERNELS_TAKEN_OVER)
+        say(job_id, f"{KERNELS_NOT_REMOVED} {error!r}")
 
 
 def renders_with_kernels(
@@ -932,13 +914,10 @@ def worker_of_a_job(
     job_id: str,
     snapshot_id: str,
     workers: int | None = None,
-    kernels: bool = True,
     regions: Sequence[str] = (),
     memory_mib: int = CHUNK_MEMORY_MIB,
 ) -> modal.Function:
     copy_the_snapshot_into_the_job(storage, job_id, snapshot_id)
-    if gpu and kernels:
-        copy_the_kernels_into_the_job(storage, job_id, GPU_BACKEND)
     return with_the_folder_of_its_job(
         function, storage, gpu, job_id, workers, regions, memory_mib
     )
@@ -1044,6 +1023,9 @@ def render_on_workers(
     with_a_frame: Callable[[Collection[Chunk]], bool] = lambda chunks: False,
     frame_size: Callable[[], Resolution | None] = lambda: None,
     asked: Callable[[Sequence[ChunkCall]], Iterable[Answer]] = one_after_another,
+    calls_started: Callable[
+        [Callable[[Chunk], ChunkCall], Sequence[Chunk]], Sequence[ChunkCall]
+    ] = started_in_turn,
     kernels_for_later: Callable[[str, str], object] = lambda card, blender: None,
 ) -> list[object]:
     if spec.blender_version not in tasks:
@@ -1078,7 +1060,6 @@ def render_on_workers(
         job_id,
         spec.snapshot_id,
         workers,
-        kernels=with_kernels,
         regions=asks[0].regions,
         memory_mib=worker_memory,
     )
@@ -1155,9 +1136,14 @@ def render_on_workers(
     taken_back: list[float] = []
     had_a_worker: set[str] = set()
 
+    noting = threading.Lock()
+
     def call_of(chunk: Chunk, way: int) -> tuple[str, ChunkCall]:
+        """Starts the call of a chunk. Modal is asked outside the lock, so calls start side by side."""
+        with noting:
+            on = ways[way].function
         say(job_id, of_chunk(chunk, CALL_STARTS))
-        call = ways[way].function.spawn(
+        call = on.spawn(
             storage,
             job_id,
             chunk.start,
@@ -1169,9 +1155,10 @@ def render_on_workers(
             blender_version=spec.blender_version,
         )
         say(job_id, of_chunk(chunk, f"{CALL_STARTED} {id_of(call)}"))
-        if starts:
-            starts.went(chunk)
-        return id_of(call), free.watched(id_of(call), call) if free else call
+        with noting:
+            if starts:
+                starts.went(chunk)
+            return id_of(call), free.watched(id_of(call), call) if free else call
 
     def mark_as_called(handed_out: Sequence[Chunk]) -> None:
         try:
@@ -1182,20 +1169,24 @@ def render_on_workers(
     def goes_out(chunk: Chunk, way: int, held: ChunkOut | None = None) -> ChunkOut:
         """Calls a chunk on one of the ways, for the first time or again."""
         call_id, call = call_of(chunk, way)
-        calls[chunk] = (call_id, way)
-        on_way[chunk] = way
-        if held is None:
-            held = ChunkOut(call, lambda: None)
-        held.call = call
-        held.ended = lambda: ended(chunk, call_id, way)
-        if second and way + 1 < len(ways):
-            out[call_id] = (chunk, held)
-            second.went(call_id)
-        return held
+        with noting:
+            calls[chunk] = (call_id, way)
+            on_way[chunk] = way
+            if held is None:
+                held = ChunkOut(call, lambda: None)
+            held.call = call
+            held.ended = lambda: ended(chunk, call_id, way)
+            if second and way + 1 < len(ways):
+                out[call_id] = (chunk, held)
+                second.went(call_id)
+            return held
 
     def start(chunk: Chunk) -> ChunkCall:
-        held = goes_out(chunk, next_on.pop(0) if next_on else 0)
-        to_tell_as_called.append(chunk)
+        with noting:
+            way = next_on.pop(0) if next_on else 0
+        held = goes_out(chunk, way)
+        with noting:
+            to_tell_as_called.append(chunk)
         return held
 
     def ended(chunk: Chunk, call_id: str, way: int) -> None:
@@ -1456,6 +1447,7 @@ def render_on_workers(
             each_round=each_round,
             back=to_wait_for_the_estimate,
             asked=asked,
+            started=calls_started,
         )
         if not estimates and not any(isinstance(got, Exception) for got in results):
             estimate_once_the_chunks_have_ended()
@@ -1476,11 +1468,18 @@ def run_job_on_workers(
     containers_listed: Callable[[str, int], Containers] | None = None,
     stop_worker: Callable[[str], object] = stop_container,
     second_try_seconds: float = SECOND_TRY_SECONDS,
+    together: bool = False,
     kernels_for_later: KernelsForLaterJobs | None = None,
 ) -> None:
+    """Runs a job on the workers of the app, to its video.
+
+    With `together`, the calls of the chunks are asked at the same time and
+    started at the same time, each on a thread of its own. Without it, one
+    after the other on this thread.
+    """
     here = on_its_mount(storage)
     stops = Beside()
-    asked_together = Together()
+    side_by_side = Together() if together else None
     if kernels_for_later is None and isinstance(storage, ModalVolumeStorage):
         kernels_for_later = KernelsForLaterJobs(job_id)
 
@@ -1516,7 +1515,8 @@ def run_job_on_workers(
         with_a_frame=partial(has_a_frame, here, job_id),
         second_try_seconds=second_try_seconds,
         frame_size=partial(frame_size_of, here, job_id, partial(say, job_id)),
-        asked=asked_together,
+        asked=side_by_side or one_after_another,
+        calls_started=side_by_side.started if side_by_side else started_in_turn,
     )
 
     def work() -> str:
@@ -1538,12 +1538,13 @@ def run_job_on_workers(
     try:
         job_process.run_job(here, job_id, work)
     finally:
-        asked_together.close()
+        if side_by_side:
+            side_by_side.close()
         stops.wait()
     if kernels_for_later:
         kernels_for_later.at_the_end(here)
     remove_what_workers_left_aside(storage, job_id)
-    take_over_the_kernels_of_the_job(here, job_id, GPU_BACKEND)
+    remove_the_kernels_of_the_job(here, job_id, GPU_BACKEND)
 
 
 @app.function(
@@ -1568,6 +1569,7 @@ def run_job(
         start_minutes=start_minutes,
         containers_listed=containers_of_calls,
         second_try_seconds=second_try_seconds,
+        together=True,
     )
 
 
