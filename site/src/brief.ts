@@ -286,11 +286,11 @@ export const brief: Block[] = [
       },
       {
         lead: '4 workers',
-        text: 'what renders a job on Modal at once, 50 at most. In a shell, `berd submit --max-workers N` sets it. `submit_render` has no argument for it: it takes `BERD_MAX_WORKERS` of the machine the tools run on. A chunk has 4 frames at the least, so a job has a chunk for each of 50 workers from 200 frames on.',
+        text: 'what renders a job on Modal at once, 50 at most. In a shell, `berd submit --max-workers N` sets it. `submit_render` has no argument for it: it takes `BERD_MAX_WORKERS` of the machine the tools run on. A chunk has 2 frames at the least, and a job with too few frames for its workers renders on fewer of them: it has a chunk for each of 4 workers from 16 frames on, of 10 from 22, of 50 from 100.',
       },
       {
         lead: '$3.43',
-        text: 'the least cost limit for 50 workers with an RTX PRO 6000, for frames up to 1920 by 1080. More than 10 workers need a limit that pays for their first minute: the submit refuses a job whose limit does not, and names the limit to give. For ten workers or more, ask the user for a limit a fifth above what the whole job may cost: with the chunks `berd submit` makes, the job then keeps its workers until their first frames, where a first frame takes up to three times as long as a later one. That is worked out, not measured on Modal. Fewer render than were asked for while Modal has no more to give, and `workers` in the status says how many.',
+        text: 'the least cost limit for 50 workers with an RTX PRO 6000, for frames up to 1920 by 1080. More than 10 workers need a limit that pays for their first minute: the submit refuses a job whose limit does not, and names the limit to give. For ten workers or more and 50 frames or more, ask the user for a limit a fifth above what the whole job may cost: with the chunks `berd submit` makes, the job then keeps its workers until their first frames, where a first frame takes up to three times as long as a later one. That is worked out, not measured on Modal. Fewer render than were asked for while Modal has no more to give, and `workers` in the status says how many.',
       },
       {
         lead: 'No GPU',
