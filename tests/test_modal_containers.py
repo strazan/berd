@@ -969,7 +969,13 @@ def test_container_that_came_for_a_cancelled_call_is_left_while_a_chunk_waits_fo
 
 @pytest.mark.parametrize(
     "the_other_call",
-    ["waits for another card", "has a container", "is done", "was withdrawn"],
+    [
+        "waits for another card",
+        "has a container",
+        "is done",
+        "is done and was never listed",
+        "was withdrawn",
+    ],
 )
 def test_container_that_came_for_a_cancelled_call_is_stopped_when_no_chunk_waits_for_its_card(
     the_other_call: str,
@@ -977,9 +983,11 @@ def test_container_that_came_for_a_cancelled_call_is_stopped_when_no_chunk_waits
     job = Job(chunks=3)
     if the_other_call == "waits for another card":
         job.goes_out(FIRST, card="slow")
+    elif the_other_call == "is done and was never listed":
+        job.goes_out(FIRST, card="fast")
     else:
         job.goes_out(FIRST, to="ta-1", card="fast")
-    if the_other_call == "is done":
+    if the_other_call.startswith("is done"):
         job.ends(FIRST)
     if the_other_call == "was withdrawn":
         del job.listed_by_modal[FIRST]
