@@ -229,8 +229,10 @@ class Workers:
     """The workers of a job that hands out its chunks.
 
     `rendering` is how many render now, and `asked` how many the job may have
-    at once. Fewer render than were asked for while Modal has no more to give,
-    and once fewer chunks are left than the job has workers.
+    at once: the workers its submit asked for, or its chunks when those are
+    fewer, since a worker renders a chunk. Fewer render than were asked for
+    while Modal has no more to give, and once fewer chunks are left than the
+    job has workers.
     """
 
     rendering: int
@@ -492,7 +494,7 @@ def workers_of(job_id: str, spec: JobSpec, keys: Iterable[str]) -> Workers | Non
             of_the_chunk = range(int(mark[1]), int(mark[2]) + 1)
             left = [f for f in of_the_chunk if frames + frame_name(f) not in present]
             rendering += bool(left)
-    return Workers(rendering, spec.max_workers)
+    return Workers(rendering, min(spec.max_workers, len(spec.chunks())))
 
 
 def with_times(
