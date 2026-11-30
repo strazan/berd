@@ -1417,7 +1417,7 @@ def test_job_without_a_gpu_and_job_on_a_folder_ask_for_no_kernels(
     )
 
     assert asked == []
-    assert kernels.asked_with is None
+    assert kernels.asked_with == []
 
 
 class KeepsKernels(WorkerStandIn):

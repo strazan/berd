@@ -352,6 +352,40 @@ def test_job_asks_for_the_function_once_though_its_card_had_no_set_and_a_worker_
     assert asked.calls == [(job_id, CARD, BLENDER)]
 
 
+def test_mark_in_a_job_that_asked_with_two_cards_has_the_kernels_of_both_compiled_once(
+    tmp_path: Path,
+) -> None:
+    storage, job_id = job_in(tmp_path)
+    tell_the_job_of_the_missing_set(storage, job_id, lambda line: None)
+    asked = Asked()
+    kernels = kernels_of_a_job(asked, there=True, job_id=job_id)
+
+    kernels.at_the_start(CARD, BLENDER)
+    kernels.at_the_start("L40S", BLENDER)
+    kernels.at_the_start("L40S", BLENDER)
+    kernels.at_the_end(storage)
+    kernels.at_the_end(storage)
+
+    assert asked.calls == [(job_id, CARD, BLENDER), (job_id, "L40S", BLENDER)]
+
+
+def test_card_a_job_went_on_to_gets_its_kernels_compiled_when_berd_holds_none_for_it(
+    tmp_path: Path,
+) -> None:
+    storage, job_id = job_in(tmp_path)
+    asked = Asked()
+    holds = {CARD}
+    kernels = KernelsForLaterJobs(
+        job_id, lambda card, blender_version: card in holds, asked
+    )
+
+    kernels.at_the_start(CARD, BLENDER)
+    kernels.at_the_start("L40S", BLENDER)
+    kernels.at_the_end(storage)
+
+    assert asked.calls == [(job_id, "L40S", BLENDER)]
+
+
 class MarkIsNotRead(LocalFolderStorage):
     def get(self, key: str) -> bytes:
         raise AssertionError(f"{key} is read")

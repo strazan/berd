@@ -28,7 +28,7 @@ from berd import (
 from berd.backends import modal_deploy
 from berd.backends.backend_choice import backend_for
 from berd.backends.chunk_start import DEFAULT_START_MINUTES
-from berd.backends.job_gpus import DEFAULT_GPU, job_gpu, offered
+from berd.backends.job_gpus import DEFAULT_GPU, IN_ORDER, job_gpu, offered
 from berd.backends.local import BLENDER_VARIABLE, FFMPEG_VARIABLE
 from berd.backends.modal_app import MAX_WORKERS, PACKAGE, source_fingerprint
 from berd.backends.modal_backend import (
@@ -328,7 +328,7 @@ def minutes_to_wait(value: str) -> float:
     return amount
 
 
-def card_of_a_job(value: str) -> str:
+def cards_of_a_job(value: str) -> str:
     try:
         return job_gpu(value) or DEFAULT_GPU
     except JobError as error:
@@ -495,12 +495,14 @@ def add_render_commands(commands: Any) -> None:
         "--gpu",
         nargs="?",
         const=DEFAULT_GPU,
-        type=card_of_a_job,
-        metavar="CARD",
+        type=cards_of_a_job,
+        metavar="CARDS",
         help=(
             "render a job on Modal on workers with a GPU: for a scene that "
             "renders with Cycles or EEVEE. It costs more a second and far less a "
-            f"frame. CARD is {offered()}, and {DEFAULT_GPU} when "
+            f"frame. CARDS is {offered()}, or several in the order the job is to "
+            f"ask for them, as {IN_ORDER}: a chunk whose card does not come "
+            f"within a minute is called again with the next. {DEFAULT_GPU} when "
             "none is named (default: workers without a GPU)"
         ),
     )

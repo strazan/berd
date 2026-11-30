@@ -338,7 +338,7 @@ def test_estimate_whose_later_chunks_take_less_than_nothing_leaves_nothing_to_re
 def test_estimate_from_one_frame_says_so_when_it_stops_a_job() -> None:
     estimate = Estimate(seconds=600, cost=5.4, frames=1, seconds_per_frame=207.0)
 
-    assert str(above_the_limit(estimate, 1.0, "A10")).startswith(
+    assert str(above_the_limit(estimate, 1.0, ["A10"])).startswith(
         "The first frame took 207 seconds on workers with the GPU A10. At that rate "
         "the whole job costs about $5.40, which is above its cost limit of $1.00"
     )
@@ -557,10 +557,19 @@ def test_estimate_above_the_limit_says_what_the_job_would_cost_and_how_to_go_on(
 def test_estimate_above_the_limit_of_a_job_with_a_gpu_names_the_gpu() -> None:
     estimate = Estimate(seconds=823, cost=3.1743, frames=3, seconds_per_frame=2.7)
 
-    assert str(above_the_limit(estimate, 1.0, "RTX-PRO-6000")).startswith(
+    assert str(above_the_limit(estimate, 1.0, ["RTX-PRO-6000"])).startswith(
         "The first 3 frames took 2.7 seconds each on workers with the GPU "
         "RTX-PRO-6000. At that rate the whole job costs about $3.17, which is "
         "above its cost limit of $1.00, so the job was stopped."
+    )
+
+
+def test_estimate_above_the_limit_names_each_card_the_workers_of_the_job_had() -> None:
+    estimate = Estimate(seconds=823, cost=3.1743, frames=3, seconds_per_frame=2.7)
+
+    assert str(above_the_limit(estimate, 1.0, ["RTX-PRO-6000", "A10"])).startswith(
+        "The first 3 frames took 2.7 seconds each on workers with the GPUs "
+        "RTX-PRO-6000 and A10. At that rate the whole job costs about $3.17, "
     )
 
 
