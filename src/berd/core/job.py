@@ -19,6 +19,7 @@ MAX_FRAME = 1_048_574
 JOB_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 DEVICE_RECORD_NAME = re.compile(r"frames_(\d+)_(\d+)\.([0-9a-f]{8})\.json")
 MARK_OF_A_CHUNK = re.compile(r"frames_(\d+)_(\d+)")
+FRAMES_ASKED = re.compile(r"([0-9]{1,7})(?:-([0-9]{1,7}))?")
 CPU = "CPU"
 GPU_COMPUTE = "GPU"
 NO_GPU = (
@@ -36,6 +37,26 @@ VIDEO_SECONDS_A_FRAME = 0.03
 
 class JobError(ValueError):
     pass
+
+
+def frames_asked(asked: str) -> tuple[int, int]:
+    """The first and the last frame a submit asks for: one frame, as 37, or a range, as 1-24.
+
+    Two whole numbers at the most, and nothing else: what is asked for goes
+    into the `job.json` a worker reads.
+    """
+    numbers = FRAMES_ASKED.fullmatch(asked)
+    if not numbers:
+        raise JobError(
+            f"Frames are one frame, as 37, or a range of frames, as 1-24, got {asked!r}"
+        )
+    first, last = int(numbers[1]), int(numbers[2] or numbers[1])
+    if first > last:
+        raise JobError(
+            f"The frames {first}-{last} end before they begin. "
+            f"Name the first frame first, as {last}-{first}"
+        )
+    return first, last
 
 
 @dataclass(frozen=True)

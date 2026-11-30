@@ -277,6 +277,8 @@ A render backend takes a job, runs it somewhere and can be asked how far it is. 
 
 The operations in `berd.operations` take any backend and name none. `operations.submit` has the backend check the job before it submits it, and what the check refuses becomes the error of the operation with the same message, so `berd submit` and `submit_render` show it as it is. `operations.cancel` has the backend cancel the job and returns the status the backend gives.
 
+`operations.submit` also settles which frames the job renders: those of the scene in the snapshot's manifest, or the ones the submit asks for among them (`frames_asked` in `berd.core.job`). What a submit asks for is one or two whole numbers of up to seven digits and nothing else, read before the job is made, and the job's `frame_start` and `frame_end` in `job.json` are those numbers. Everything after reads the frames from there, so nothing else knows that a job can render less than its scene.
+
 `berd.backends.job_process` holds what a backend does to a job in storage, wherever the job runs: `open_job` writes a new job, `cancel_job` cancels it, and `run_job` is what the process of a job calls. It runs the render and the stitch it is given, then ends the job with the video or with the reason it failed. A job ends once, as cancelled or with its result, whichever claims it first.
 
 `LocalBackend` in `berd.backends.local` runs a job on this machine. `submit` writes the job to storage, starts a separate process for it and returns at once; that process keeps going after the one that submitted the job exits. It renders the chunks one after another, then stitches the video.

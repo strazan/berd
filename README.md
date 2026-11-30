@@ -295,7 +295,7 @@ berd fetch <job id> <folder>
 | Command | Does | Prints |
 | --- | --- | --- |
 | `berd snapshot` | Saves a packed copy of the open scene to storage, unsaved changes included. See [Snapshot](DEVELOPMENT.md#snapshot) | The manifest without its list of files: `snapshot_id`, `size`, `sha256`, frame range, `frame_rate`, `engine`, `resolution`, `findings` |
-| `berd submit <snapshot id>` | Starts a job that renders every frame of the snapshot and encodes the video. Returns at once; the job keeps running in the background | `job_id`, `snapshot_id`, `frame_start`, `frame_end`, `frame_rate`, the [limits of the job](DEVELOPMENT.md#limits-of-a-job), `max_workers` and `max_cost`, and `gpu`: the GPU of [a job on a GPU](#a-job-on-a-gpu), else `null` |
+| `berd submit <snapshot id>` | Starts a job that renders the frames of the snapshot and encodes the video: every frame of the scene, or [the ones `--frames` names](#the-frames-of-a-job). Returns at once; the job keeps running in the background | `job_id`, `snapshot_id`, `frame_start`, `frame_end`, `frame_rate`, the [limits of the job](DEVELOPMENT.md#limits-of-a-job), `max_workers` and `max_cost`, and `gpu`: the GPU of [a job on a GPU](#a-job-on-a-gpu), else `null` |
 | `berd status <job id>` | Shows how far the job is | `state` (`rendering`, `stitching`, `done`, `failed` or `cancelled`), `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left`, `rendered_on`, `estimated_seconds`, `estimated_cost`, `gpu`, `waiting_for_a_worker`, `workers` |
 | `berd preview <job id>` | Writes one rendered frame as a JPEG, scaled down to at most 1024 pixels on its longer side | `frame`, `image` (the path of the JPEG), `width`, `height` |
 | `berd video <job id>` | Gives a link to the video of a job that is `done` | `link`, `size` in bytes, `duration` in seconds, `expires_at` |
@@ -320,6 +320,7 @@ A command that is stopped with Ctrl-C prints no traceback of Python. It ends by 
 | `--keep-days DAYS` | `submit` | `BERD_KEEP_DAYS`, then 30 | Days after which Modal [removes the old jobs](DEVELOPMENT.md#expiry-of-old-jobs) of this storage |
 | `--start-minutes MINUTES` | `submit` | `BERD_START_MINUTES`, then 10 | Minutes a chunk of a job on Modal may wait for a worker while no worker of the job renders, before [the job is stopped](DEVELOPMENT.md#a-chunk-that-no-worker-starts-on) |
 | `--wait SECONDS` | `status` | 0 | Answers when the state of the job changes, or when its estimate is there or changes, and otherwise after this many seconds, with the frames done as they are then. 0 to 30. A job that has ended is answered at once |
+| `--frames FRAMES` | `submit` | Every frame of the scene | [The frames the job renders](#the-frames-of-a-job): one frame, as `37`, or a range, as `1-24` |
 | `--frame N` | `preview` | The last frame rendered so far | Frame to show |
 | `--size PIXELS` | `preview` | 1024 | Longer side of the image at most, 512 to 1024. A smaller frame is not enlarged |
 | `--output FILE` | `preview` | `berd-previews/<job id>_frame_0001.jpg` in the temporary directory | Where the JPEG is written |
@@ -332,6 +333,7 @@ A command that is stopped with Ctrl-C prints no traceback of Python. It ends by 
 
 - The snapshot must be complete in storage.
 - The scene must render every frame of its range. A frame step other than 1 is refused.
+- With `--frames`: the frames must be among those of the scene. See [the frames of a job](#the-frames-of-a-job).
 - For a job on this machine: the Blender executable must exist and be the version that saved the snapshot, and ffmpeg must exist and have the `libx264` encoder. On Linux, for a scene that renders with EEVEE or Workbench, that Blender must also get something to draw with when it runs in the background: `berd submit` starts it once to ask, which takes about a second. The refusal says what Blender said, names the libraries to install, and says that a scene set to Cycles needs none of them.
 - For a job on Modal: Modal must have a worker with the Blender version that saved the snapshot. `berd submit` deploys the app that renders when it is missing or older than this `berd`. See [the Modal backend](DEVELOPMENT.md#the-modal-backend).
 - With `--gpu`: the job must render on Modal, and its scene with Cycles or EEVEE. See [a job on a GPU](#a-job-on-a-gpu).
@@ -417,6 +419,25 @@ Both are worked out from the times storage keeps for the objects of the job, so 
 - A range appears once the first frame of its chunk is rendered. Frames that Cycles did not render and Blender did not draw, as with the engine of an add-on, have no entry.
 
 The same operations are plain functions in `berd.operations`: `snapshot`, `submit`, `status`, `cancel`, `fetch_preview` and `fetch_video`. `berd` only parses the command line, calls them and prints what they return. `berd fetch` calls `fetch` in `berd.job_fetch`.
+
+### The frames of a job
+
+A job renders every frame of its scene, unless the submit names fewer: one frame for a still, or a range for a short look before the whole render.
+
+```bash
+berd submit <snapshot id> --frames 37
+berd submit <snapshot id> --frames 1-24
+```
+
+`submit_render` takes the same as `frames`, as the text `"37"` or `"1-24"`.
+
+- **What it takes.** One whole number, or two with a `-` between them, the first frame first. Anything else is refused before a job is made: `Frames are one frame, as 37, or a range of frames, as 1-24, got '1-24x'.`
+- **The frames are frames of the scene.** They keep the numbers they have there: frame 37 is stored and fetched as `frame_0037.png`, and renders as it does in the whole job. A frame outside the scene's range is refused, and nothing starts: `Snapshot 4f9c2a7d1e3b has the frames 1 to 124, and 120 to 130 are not among them. Ask for frames of the scene, or set the frame range of the scene and save a new snapshot.` The snapshot is the same for every such job, so nothing is packed or uploaded again for a still.
+- **The answer names them.** `frame_start` and `frame_end` of what `berd submit` prints are the first and the last frame of the job, and `frames_total` of its status counts those.
+- **A job of one frame ends as any job: with its frame and a video.** The video has that one frame and lasts one frame of the scene's frame rate. The job is `done` when the video is stored, and [`berd fetch`](#the-frames-and-the-video-in-a-folder) gives `frames/frame_0037.png` and `render.mp4`. The video of a range begins at the first frame of the range.
+- **Fewer frames, fewer workers.** The frames that were asked for are split [as those of any job](DEVELOPMENT.md#limits-of-a-job): 7 frames or fewer are one chunk on one worker, and 24 frames on four workers are four chunks of 6.
+- **The estimate and the cost limit.** A job with one chunk has its [estimate](DEVELOPMENT.md#test-render-and-estimate) after the first three frames of that chunk, and is stopped there when the whole job would cost more than its limit. A job of one or two frames has it when those are stored: it tells what the job has cost, with only the video still to make. The cost limit holds for every job by the count of what its workers have used: a still that costs more than `--max-cost` is stopped when the limit is reached, without a frame.
+- **Not run on Modal.** A job of one frame and one of a range were rendered on this machine and with stand-ins for the workers of Modal.
 
 ### The frames and the video in a folder
 
@@ -608,7 +629,7 @@ The storage decides it, and nothing else does.
 | Tool | Command | Arguments | Returns |
 | --- | --- | --- | --- |
 | `save_snapshot` | `berd snapshot` | `scene`, `project` and `force`, all optional. With `scene`: [a snapshot of a scene file](#a-snapshot-of-a-scene-file) | The JSON object the command prints |
-| `submit_render` | `berd submit` | `snapshot_id`; `gpu`, optional: [a job on a GPU](#a-job-on-a-gpu) | The JSON object the command prints, at once |
+| `submit_render` | `berd submit` | `snapshot_id`; `frames`, optional: [the frames of a job](#the-frames-of-a-job); `gpu`, optional: [a job on a GPU](#a-job-on-a-gpu) | The JSON object the command prints, at once |
 | `job_status` | `berd status` | `job_id`; `wait_seconds`, optional | The JSON object the command prints |
 | `fetch_preview_frame` | `berd preview` | `job_id`; `frame` and `size`, both optional | A JSON object with `job_id`, `frame`, `width` and `height`, then the JPEG as an image the model sees. No file is written |
 | `fetch_video` | `berd video` | `job_id`; `expires_in_minutes`, optional | The JSON object the command prints |
@@ -628,7 +649,7 @@ The storage decides it, and nothing else does.
   - **What an agent mostly needs it has:** the link of `fetch_video`.
   - **Every tool costs every client context.** The definitions are close to the 5,300 characters they may take, as Size says below, and a draft of this tool's took 440.
 - **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job`, `run_python`, `start_workstation` and `stop_workstation` as destructive: a start with a `scene` replaces what is open in the workstation, and a stop loses it.
-- **Size.** The definitions of all ten tools together stay under 5,400 characters, so they cost a client little context. A test fails when they grow past that. They are at 5,325. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800, 4,800 before `gpu` of `submit_render`, which takes 100, 4,900 before `gpu` of `start_workstation`, which takes 100, 5,000 before `waiting_for_a_worker` of `job_status`, which takes 73, 5,100 before `scene` of `save_snapshot`, which takes 162, and 5,300 before `workers` of `job_status`, which takes 28. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
+- **Size.** The definitions of all ten tools together stay under 5,400 characters, so they cost a client little context. A test fails when they grow past that. They are at 5,396. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800, 4,800 before `gpu` of `submit_render`, which takes 100, 4,900 before `gpu` of `start_workstation`, which takes 100, 5,000 before `waiting_for_a_worker` of `job_status`, which takes 73, 5,100 before `scene` of `save_snapshot`, which takes 162, 5,300 before `workers` of `job_status`, which takes 28, and it is still 5,400 with `frames` of `submit_render`, which takes 71: 20 of them came off the words of that tool. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
 - **Order.** [The render-flow skill](agent/README.md#render-flow) teaches an agent which tool to call when, from the open scene to the video. [`berd skills`](agent/README.md#installing-the-rule-and-the-skills) installs it for Cursor, Claude Code and Claude Desktop.
 
 ### `run_python`

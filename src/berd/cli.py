@@ -40,7 +40,7 @@ from berd.backends.modal_backend import (
     START_MINUTES_VARIABLE,
 )
 from berd.backends.modal_expiry import DEFAULT_KEEP_DAYS
-from berd.core.job import JobError, frame_name
+from berd.core.job import JobError, frame_name, frames_asked
 from berd.core.live_blender import BlenderError
 from berd.core.look import Mode
 from berd.core.modal_sign_in import not_signed_in
@@ -195,7 +195,7 @@ def submit(options: argparse.Namespace) -> dict[str, Any]:
         options.start_minutes,
         options.gpu,
     )
-    return operations.submit(storage, backend, options.snapshot)
+    return operations.submit(storage, backend, options.snapshot, options.frames)
 
 
 def status(options: argparse.Namespace) -> dict[str, Any]:
@@ -337,6 +337,14 @@ def cards_of_a_job(value: str) -> str:
         ) from error
 
 
+def frames_of_a_job(value: str) -> str:
+    try:
+        frames_asked(value)
+    except JobError as error:
+        raise argparse.ArgumentTypeError(f"{error}.") from error
+    return value
+
+
 def add_scene_commands(commands: Any) -> None:
     command = commands.add_parser(
         "look",
@@ -436,6 +444,15 @@ def add_render_commands(commands: Any) -> None:
         "submit", submit, "start rendering a snapshot into a video", WHERE_A_JOB_RENDERS
     )
     command.add_argument("snapshot", help="snapshot id")
+    command.add_argument(
+        "--frames",
+        type=frames_of_a_job,
+        metavar="FRAMES",
+        help=(
+            "the frames the job renders: one frame, as 37, or a range, as 1-24, "
+            "among the frames of the scene (default: every frame of the scene)"
+        ),
+    )
     command.add_argument(
         "--blender",
         metavar="PATH",

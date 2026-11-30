@@ -47,9 +47,9 @@ SAVE_SNAPSHOT_DESCRIPTION = (
     "project: a folder. Files the scene uses from outside it are listed as warnings."
 )
 SUBMIT_RENDER_DESCRIPTION = (
-    "Starts a job that renders every frame of a snapshot into a video. "
-    "Returns job_id at once: the job runs in the background. "
-    "Call job_status to follow it.\n"
+    "Starts a job that renders a snapshot into a video. Returns job_id at once: "
+    "the job runs in the background. job_status follows it.\n"
+    "frames: one, or a range as 1-24. Default: all.\n"
     "gpu: on Modal, workers with a GPU: true, or cards in order, as "
     f"{IN_ORDER}."
 )
@@ -197,9 +197,12 @@ def save_snapshot(
     description=SUBMIT_RENDER_DESCRIPTION, annotations=ADDS, structured_output=False
 )
 @on_a_thread
-def submit_render(snapshot_id: str, gpu: bool | str = False) -> dict[str, Any]:
+def submit_render(
+    snapshot_id: str, gpu: bool | str = False, frames: str = ""
+) -> dict[str, Any]:
     storage = chosen_storage()
-    return operations.submit(storage, backend_for(storage, gpu=gpu), snapshot_id)
+    backend = backend_for(storage, gpu=gpu)
+    return operations.submit(storage, backend, snapshot_id, frames)
 
 
 @server.tool(
