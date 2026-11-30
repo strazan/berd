@@ -41,6 +41,8 @@ SAVE_SNAPSHOT_DESCRIPTION = (
     "frame range, resolution and the findings of a check of the scene.\n"
     "When it finds an error, nothing is saved and the error lists the "
     "findings. force saves anyway.\n"
+    "scene: a .blend file on this machine, saved in place of the open scene. "
+    "Needs no open Blender. Its scripts stay off.\n"
     "project: a folder. Files the scene uses from outside it are listed as warnings."
 )
 SUBMIT_RENDER_DESCRIPTION = (
@@ -94,6 +96,10 @@ NO_BLENDER_ON_THIS_MACHINE = (
 NO_WORKSTATION_ANY_MORE = (
     " The tool start_workstation starts it again, with Blender's default scene: "
     "what was open in it is gone."
+)
+A_SCENE_FILE_NEEDS_NO_OPEN_BLENDER = (
+    " A snapshot of a scene file needs no Blender that is open: pass the file to "
+    "save_snapshot as scene."
 )
 SAVE_AS_IT_IS = (
     "Fix the scene and save a snapshot again. "
@@ -159,15 +165,24 @@ def run_python(code: str) -> dict[str, Any]:
     return operations.run_python(code)
 
 
+with_a_way_to_a_snapshot = operations.naming_a_way_to_a_blender(
+    NO_BLENDER_ON_THIS_MACHINE + A_SCENE_FILE_NEEDS_NO_OPEN_BLENDER,
+    NO_WORKSTATION_ANY_MORE,
+)
+
+
 @server.tool(
     description=SAVE_SNAPSHOT_DESCRIPTION, annotations=ADDS, structured_output=False
 )
 @on_a_thread
-@with_a_way_to_a_blender
-def save_snapshot(project: str | None = None, force: bool = False) -> dict[str, Any]:
+@with_a_way_to_a_snapshot
+def save_snapshot(
+    scene: str = "", project: str | None = None, force: bool = False
+) -> dict[str, Any]:
     try:
         return operations.snapshot(
             chosen_storage(),
+            scene=Path(scene) if scene else None,
             project=Path(project) if project else None,
             force=force,
         )

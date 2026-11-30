@@ -6,12 +6,13 @@ from pathlib import Path
 import berd
 from berd.core.job import Chunk, JobSpec, frame_key, frames_prefix, spec_key
 from berd.core.local_storage import LocalFolderStorage
-from berd.core.snapshot import pack_scene, scene_key
+from berd.core.snapshot import pack_scene, save_snapshot_of_file, scene_key
 from berd.worker.render_chunk import render_chunk
 
 PACKAGE = Path(berd.__file__).parent
 OPENS_A_SCENE_FILE = ".open_mainfile"
 PLACES_THAT_OPEN_ONE = {
+    "blender_scripts/copy_scene_file.py",
     "blender_scripts/open_scene.py",
     "blender_scripts/pack_scene.py",
     "blender_scripts/render_frames.py",
@@ -150,3 +151,24 @@ def test_packing_runs_no_script_of_the_scene_though_its_blender_would(
 
     assert report["scripts"]
     assert scripts_that_ran() == set()
+
+
+def test_snapshot_of_a_scene_file_runs_no_script_of_the_scene_though_its_blender_would(
+    blender_told_to_run_scripts: Path,
+    scene_with_scripts: Path,
+    scripts_that_ran: Callable[[], set[str]],
+    tmp_path: Path,
+) -> None:
+    storage = LocalFolderStorage(tmp_path / "storage")
+
+    manifest = save_snapshot_of_file(
+        storage, scene_with_scripts, blender_told_to_run_scripts
+    )
+
+    assert scripts_that_ran() == set()
+    (found,) = manifest.findings
+    assert (found.severity, found.check) == ("warning", "scripts")
+    assert [stored.key for stored in storage.list()] == [
+        f"snapshots/{manifest.snapshot_id}/manifest.json",
+        scene_key(manifest.snapshot_id),
+    ]
