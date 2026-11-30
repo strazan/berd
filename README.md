@@ -10,16 +10,16 @@ Render Blender scenes into videos on [Modal](https://modal.com), driven from an 
 
 ## Installing
 
-`berd` is not published yet. The repository is private, so until the first release a machine installs it straight from the repository, and needs read access to `strazan/blendercloud` for that.
+`berd` is not published yet. The repository is private, so until the first release a machine installs it straight from the repository, and needs read access to `strazan/berd` for that.
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
-uv tool install git+https://github.com/strazan/blendercloud
+uv tool install git+https://github.com/strazan/berd
 ```
 
 - **What it does.** The first line installs [uv](https://docs.astral.sh/uv/) into `~/.local/bin`. The third has uv fetch the repository with `git`, build the package and put `berd` and `berd-worker` into `~/.local/bin`, with a Python 3.13 that uv downloads. It took 3 seconds on a new Linux machine, and needs no checkout.
-- **What the machine needs.** `curl`, and a `git` that can read the repository: `git ls-remote https://github.com/strazan/blendercloud HEAD` then prints a commit. A cloud agent that was started on this repository has that.
+- **What the machine needs.** `curl`, and a `git` that can read the repository: `git ls-remote https://github.com/strazan/berd HEAD` then prints a commit. A cloud agent that was started on this repository has that.
 - **Without read access** the third line ends with `error: Git operation failed` and `fatal: could not read Username for 'https://github.com'`, and installs nothing.
 - **`PATH`.** The second line is for the shell that runs the three. uv's installer also writes `~/.local/bin` into the profile of the shell, for the shells that start later. Where a shell reads no profile, the full path `~/.local/bin/berd` works.
 - **From a checkout** of the repository, `uv tool install .` in its folder does the same as the third line.
@@ -28,7 +28,7 @@ uv tool install git+https://github.com/strazan/blendercloud
 ### Updating, and which `berd` is installed
 
 ```bash
-uv tool install git+https://github.com/strazan/blendercloud
+uv tool install git+https://github.com/strazan/berd
 berd --version
 berd setup
 ```

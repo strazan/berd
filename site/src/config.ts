@@ -9,7 +9,7 @@ export const release: Release = {
   released: true,
   installMac: 'brew install strazan/tap/berd',
   installAgent: 'uv tool install berd',
-  repoUrl: 'https://github.com/strazan/blendercloud',
+  repoUrl: 'https://github.com/strazan/berd',
 };
 
 export const site = {
