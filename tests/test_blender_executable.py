@@ -132,6 +132,7 @@ def build_of(archive: Path, *urls: str, sha256: str | None = None) -> PinnedBlen
         version=VERSION,
         archive=archive.name,
         sha256=sha256 or blender_executable.sha256_of(archive),
+        size=archive.stat().st_size,
         urls=urls or (archive.as_uri(),),
     )
 
@@ -238,7 +239,7 @@ def test_pinned_build_is_the_first_one_the_lock_has_for_this_platform(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     first, second = (
-        PinnedBlender(version, f"blender-{version}.tar.xz", WRONG_SHA256, ())
+        PinnedBlender(version, f"blender-{version}.tar.xz", WRONG_SHA256, 0, ())
         for version in ("5.2.5", "5.1.0")
     )
     monkeypatch.setattr(

@@ -13,6 +13,8 @@ from berd.core.blender_lock import (
 LINUX = "linux-x86_64"
 MAC = "darwin-arm64"
 SHA256 = re.compile(r"[0-9a-f]{64}")
+MIN_ARCHIVE_BYTES = 100 * 1024 * 1024
+MAX_ARCHIVE_BYTES = 1024 * 1024 * 1024
 
 
 @pytest.mark.parametrize("platform", [LINUX, MAC])
@@ -25,6 +27,8 @@ def test_lock_pins_one_build_of_its_blender_version_for_linux_and_for_macos(
     assert re.fullmatch(r"\d+\.\d+\.\d+", blender.version)
     assert blender.version in blender.archive
     assert SHA256.fullmatch(blender.sha256)
+    assert type(blender.size) is int
+    assert MIN_ARCHIVE_BYTES < blender.size < MAX_ARCHIVE_BYTES
     assert blender.urls
     assert all(
         url.startswith("https://") and url.endswith(f"/{blender.archive}")
@@ -43,12 +47,13 @@ def test_first_build_of_a_platform_is_the_one_of_the_version_the_lock_pins() -> 
     assert pinned_blenders(LINUX)[0].version == pinned_version()
 
 
-def test_build_is_told_with_the_four_fields_of_the_lock_whatever_its_archive_is(
+def test_build_is_told_with_the_fields_of_the_lock_whatever_its_archive_is(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     mac = {
         "archive": "blender-5.2.5-macos-arm64.dmg",
         "sha256": "3" * 64,
+        "size": 346321744,
         "urls": ["https://mirror.example/blender-5.2.5-macos-arm64.dmg"],
     }
     monkeypatch.setattr(
@@ -60,6 +65,7 @@ def test_build_is_told_with_the_four_fields_of_the_lock_whatever_its_archive_is(
             version="5.2.5",
             archive="blender-5.2.5-macos-arm64.dmg",
             sha256="3" * 64,
+            size=346321744,
             urls=("https://mirror.example/blender-5.2.5-macos-arm64.dmg",),
         )
     ]
