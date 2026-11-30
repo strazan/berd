@@ -53,7 +53,7 @@ export const brief: Block[] = [
   { type: 'text', tone: 'salute', text: 'For agents.' },
   {
     type: 'text',
-    text: 'How to run berd for a user: the install, the Modal token to ask the user for, the ten tools, the five steps from an open scene to a video link, the limits, the costs, and what to report at the end.',
+    text: 'How to run berd for a user: the install, the Modal token to ask the user for, the ten tools, the five steps from a scene to a video link, the limits, the costs, and what to report at the end.',
   },
 
   ...status,
@@ -80,7 +80,7 @@ export const brief: Block[] = [
   { type: 'heading', text: 'Ask the user for a Modal token', id: 'ask' },
   {
     type: 'text',
-    text: '**Ask for it as two environment variables**, `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`. With it, you need no Blender on your machine, no screen and no browser, and no command asks anything at the terminal.',
+    text: '**Ask for it as two environment variables**, `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`. With it, you need no screen and no browser, and no command asks anything at the terminal. You need a Blender on your machine only for a snapshot of a scene file, and `berd blender install` downloads it: 366 MB for Linux.',
   },
   {
     type: 'bullets',
@@ -134,7 +134,7 @@ export const brief: Block[] = [
   { type: 'heading', text: 'The ten tools', id: 'tools' },
   {
     type: 'text',
-    text: '`berd mcp` serves ten tools, and each has a command that does the same from a shell. Their definitions together are under 5,100 characters.',
+    text: '`berd mcp` serves ten tools, and each has a command that does the same from a shell. Their definitions together are under 5,300 characters.',
   },
   {
     type: 'steps',
@@ -154,7 +154,7 @@ export const brief: Block[] = [
       },
       {
         lead: '`save_snapshot`, `berd snapshot`',
-        text: 'saves a packed copy of the open scene, unsaved changes included. Its answer has `snapshot_id` and `engine`.',
+        text: 'saves a packed copy of the open scene, unsaved changes included. With `scene`, in a shell `--scene FILE`, it saves one of a `.blend` file on your machine, with no Blender open. Its answer has `snapshot_id` and `engine`.',
       },
       {
         lead: '`submit_render`, `berd submit`',
@@ -194,7 +194,7 @@ export const brief: Block[] = [
     ],
   },
 
-  { type: 'heading', text: 'Five steps from an open scene to a video link', id: 'steps' },
+  { type: 'heading', text: 'Five steps from a scene to a video link', id: 'steps' },
   {
     type: 'steps',
     layout: 'tool',
@@ -223,7 +223,11 @@ export const brief: Block[] = [
   },
   {
     type: 'text',
-    text: 'On a machine with no Blender to open, there is no open scene yet. Call `start_workstation` first, with `scene` for a scene file. Use `look` and `run_python` to see the scene and change it. Call `stop_workstation` once the job has its estimate or has ended.',
+    text: 'A scene file that is rendered as it is needs no workstation. Pass its path to `save_snapshot` as `scene`: a Blender on your machine opens the file in the background, with no window and no display, at no cost on Modal. The snapshot is the file as it is on disk, and the scripts of the file stay off. When the error says that Blender was not found, run `berd blender install` first.',
+  },
+  {
+    type: 'text',
+    text: 'A workstation is for seeing a scene or changing it, and so for the short job of a job that was stopped at its estimate. On a machine with no Blender to open, call `start_workstation` first, with `scene` for a scene file. Use `look` and `run_python`, then call `save_snapshot` without `scene`. Call `stop_workstation` once the job has its estimate or has ended.',
   },
   { type: 'text', text: 'The same five steps from a shell:' },
   {
@@ -236,6 +240,10 @@ export const brief: Block[] = [
       'berd preview <job id>',
       'berd video <job id>',
     ],
+  },
+  {
+    type: 'text',
+    text: 'For a scene file, the first line is `berd snapshot --scene FILE`.',
   },
   {
     type: 'text',
