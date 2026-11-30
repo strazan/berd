@@ -162,6 +162,7 @@ class WorkersWithCards:
         self.stopped_at: list[float] = []
         self.rendering_at: dict[float, int] = {}
         self.fails_with: dict[str, Exception] = {}
+        self.same_container: dict[str, str] = {}
 
     def comes(self, call: CallOnACard) -> float:
         after = self.comes_after[call.card]
@@ -176,9 +177,13 @@ class WorkersWithCards:
             call for call in self.calls if call not in self.done and not call.cancelled
         ]
 
+    def container_of(self, call: CallOnACard) -> str:
+        """The container that took a call: one of its own, or the one `same_container` names for it."""
+        return self.same_container.get(call.object_id, f"ta-of-{call.object_id}")
+
     def listed(self, function_id: str, calls: int) -> dict[str, set[str]]:
         return {
-            call.object_id: {f"ta-of-{call.object_id}"}
+            call.object_id: {self.container_of(call)}
             for call in self.calls
             if f"fu-{call.card}" == function_id and call.taken_for() >= 0
         }
@@ -205,7 +210,7 @@ class WorkersWithCards:
 
     def container(self, chunk: Chunk) -> str | None:
         wrote = self.wrote_a_start().get(chunk)
-        return f"ta-of-{wrote.object_id}" if wrote else None
+        return self.container_of(wrote) if wrote else None
 
     def went(self, card: str) -> list[int]:
         return [call.start for call in self.calls if call.card == card]
@@ -278,8 +283,17 @@ def counted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
             told.append(("containers", new, worker_second))
             super().add_containers(new, worker_second)
 
+        def took_a_cancelled_call(self, containers: int) -> None:
+            told.append(("came late", containers))
+            super().took_a_cancelled_call(containers)
+
     monkeypatch.setattr(modal_app, "CostMeter", Tells)
     return told
+
+
+def came_late(counted: list[tuple[Any, ...]]) -> list[int]:
+    """The containers the cost meter was told came late, each time it was told."""
+    return [told[1] for told in counted if told[0] == "came late"]
 
 
 def test_job_that_names_two_cards_asks_for_each_worker_with_the_first() -> None:
@@ -408,7 +422,7 @@ def test_fast_card_that_comes_after_its_chunk_went_on_takes_the_chunk_from_the_s
     assert workers.stopped[0] == f"ta-of-{slow.object_id}"
     assert workers.stopped_at[0] <= slow.cancelled_at + LOOK_SECONDS
     told = lines_of(capsys.readouterr().out)
-    assert not any("took a call after it was cancelled" in line for line in told)
+    assert not any("came for a call after it was ended" in line for line in told)
     assert (
         told.count(
             "frames 3 to 4: a worker with the GPU RTX-PRO-6000 has started on the "
@@ -438,7 +452,7 @@ def test_slow_worker_that_modal_lists_late_is_stopped_then_and_is_no_container_t
     stopped = workers.stopped.index(f"ta-of-{slow.object_id}")
     assert slow.object_id == "fc-3"
     assert workers.stopped_at[stopped] >= 215
-    assert not any("took a call after it was cancelled" in line for line in told)
+    assert not any("came for a call after it was ended" in line for line in told)
 
 
 def test_call_that_was_ended_while_it_waited_is_asked_about_no_more_for_the_next_card(
@@ -995,11 +1009,118 @@ def test_container_that_takes_a_call_that_was_ended_for_a_faster_card_is_stopped
         f"the worker container ta-of-{ended.object_id} has no chunk left and is stopped"
     ) in lines
     assert (
-        "a container took a call after it was cancelled, is stopped, and is counted "
-        f"as one that rendered nothing: the call {ended.object_id}"
+        "a container came for a call after it was ended, is stopped, and is "
+        f"counted as one that rendered nothing: ta-of-{ended.object_id}"
     ) in lines
-    assert not any(fast.object_id in line for line in lines if "took a call" in line)
+    assert not any(
+        fast.object_id in line for line in lines if "came for a call" in line
+    )
     assert took == [1]
+
+
+def lines_of_a_late_container(written: str) -> list[str]:
+    return [line for line in lines_of(written) if "came for a call" in line]
+
+
+def test_worker_of_the_job_that_takes_an_ended_call_between_its_chunks_is_not_counted_again(
+    storage: LocalFolderStorage,
+    counted: list[tuple[Any, ...]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The slow worker has one frame left, so the call for the fast card is ended. The fast worker that rendered the first chunk takes it later, at 250 s."""
+    workers = WorkersWithCards(
+        Clock(),
+        {FAST: {1: 10.0, 3: 250.0}, SLOW: 5.0},
+        rounds=300,
+        withdrawn_calls_are_taken=True,
+    )
+    workers.same_container = {"fc-2": "ta-of-fc-1"}
+
+    rendered(storage, workers)
+
+    first, ended, on_slow = workers.calls
+    assert (ended.card, ended.chunk, on_slow.card) == (FAST, SECOND, SLOW)
+    assert first.took_it_at < ended.cancelled_at < ended.took_it_at
+    assert workers.listed(f"fu-{FAST}", 20) == {
+        first.object_id: {"ta-of-fc-1"},
+        ended.object_id: {"ta-of-fc-1"},
+    }
+    assert came_late(counted) == []
+    assert lines_of_a_late_container(capsys.readouterr().out) == []
+    assert [told[1:] for told in counted if told[0] == "containers"] == [
+        (1, worker_second(FAST)),
+        (1, worker_second(SLOW)),
+    ]
+
+
+def test_container_that_goes_through_several_ended_calls_and_renders_nothing_is_stopped_and_counted_once(
+    storage: LocalFolderStorage,
+    counted: list[tuple[Any, ...]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Two slow workers have one frame left, so their calls for the fast card are ended. A fast container comes at 250 s and takes the two ended calls."""
+    workers = WorkersWithCards(
+        Clock(),
+        {FAST: {1: 10.0, 3: 250.0, 5: 250.0}, SLOW: 5.0},
+        rounds=300,
+        withdrawn_calls_are_taken=True,
+    )
+    workers.same_container = {"fc-2": "ta-late", "fc-3": "ta-late"}
+    three_workers = replace(THREE_CHUNKS, max_workers=3)
+
+    rendered(storage, workers, spec=three_workers)
+
+    ended = [call for call in workers.calls if call.cancelled]
+    assert [(call.card, call.chunk) for call in ended] == [
+        (FAST, SECOND),
+        (FAST, THIRD),
+    ]
+    assert all(call.cancelled_at < call.took_it_at for call in ended)
+    assert workers.stopped.count("ta-late") == 1
+    assert came_late(counted) == [1]
+    assert lines_of_a_late_container(capsys.readouterr().out) == [
+        "a container came for a call after it was ended, is stopped, and is counted "
+        "as one that rendered nothing: ta-late"
+    ]
+
+
+def test_late_container_that_goes_through_an_ended_call_is_left_for_the_chunk_that_waits_for_its_card_and_takes_it_over(
+    storage: LocalFolderStorage,
+    counted: list[tuple[Any, ...]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A fast container comes at 250 s and takes the ended call of the second chunk. A slow worker has the third chunk by then, with two frames left, and the fast container takes it over at 290 s."""
+    workers = WorkersWithCards(
+        Clock(),
+        {FAST: {1: 10.0, 3: 250.0, 5: 290.0}, SLOW: {3: 5.0, 5: 150.0}},
+        rounds=300,
+        withdrawn_calls_are_taken=True,
+    )
+    workers.same_container = {"fc-2": "ta-late", "fc-3": "ta-late"}
+    three_workers = replace(THREE_CHUNKS, max_workers=3)
+
+    results = rendered(storage, workers, spec=three_workers)
+
+    _, ended, took_over, _, taken_from = workers.calls
+    assert results == [[1, 2], [3, 4], [5, 6]]
+    assert (ended.chunk, ended.card) == (SECOND, FAST)
+    assert ended.cancelled_at < ended.took_it_at < took_over.took_it_at
+    assert (took_over.chunk, took_over.card) == (THIRD, FAST)
+    assert took_over in workers.done and taken_from.cancelled
+    done_at = took_over.took_it_at + workers.rounds
+    stopped_at = dict(zip(workers.stopped, workers.stopped_at, strict=True))
+    assert stopped_at["ta-late"] >= done_at
+    assert came_late(counted) == [1]
+    assert lines_of_a_late_container(capsys.readouterr().out) == [
+        "a container came for a call after it was ended, is left for a chunk that "
+        "waits for its card, and is counted as one that rendered nothing: ta-late"
+    ]
+    assert [told[1:] for told in counted if told[0] == "containers"] == [
+        (1, worker_second(FAST)),
+        (1, worker_second(SLOW)),
+        (1, worker_second(SLOW)),
+        (1, worker_second(FAST)),
+    ]
 
 
 @pytest.mark.parametrize(
