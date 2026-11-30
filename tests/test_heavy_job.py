@@ -27,6 +27,7 @@ from berd.backends.job_estimate import (
     SHARE_WITH_ALL_WORKERS,
     estimate_from,
     first_frame_times,
+    frames_to_tell,
     has_a_frame,
     keep_frame_times,
     start_of_a_later_chunk,
@@ -120,13 +121,13 @@ class Call:
             workers.storage.put(frame_key(JOB_ID, frame), b"a frame")
             workers.stored[frame] = now
             self.rendered += 1
-            if self.tells and self.rendered == 3:
+            if self.tells and self.rendered == frames_to_tell(self.chunk):
                 first = workers.before_the_first_frame + workers.seconds_a_frame
                 keep_frame_times(
                     workers.storage,
                     JOB_ID,
                     self.chunk,
-                    [first + n * workers.seconds_a_frame for n in range(3)],
+                    [first + n * workers.seconds_a_frame for n in range(self.rendered)],
                 )
 
     def get(self, timeout: float) -> object:
@@ -585,6 +586,58 @@ def test_chunk_that_was_taken_back_before_a_worker_had_it_is_one_that_starts_aga
     assert told[0]["at_work"] == pytest.approx(the_one_that_was_kept, abs=4)
 
 
+def test_cancelled_call_that_no_worker_had_adds_nothing_to_what_the_job_has_cost(
+    tmp_path: Path,
+) -> None:
+    no_container_for_the_fourth = {3: NEVER}
+    costs = []
+    for folder, listed in (("a", False), ("b", True)):
+        storage = LocalFolderStorage(tmp_path / folder)
+        workers = PacedWorkers(
+            storage,
+            Clock(),
+            seconds_a_frame=200.0,
+            container_starts=no_container_for_the_fourth,
+        )
+
+        def with_a_container_named_for_it(
+            function: str, calls: int, workers: PacedWorkers = workers
+        ) -> dict[str, set[str]]:
+            return {**workers.listed(function, calls), "fc-3": {"container 3"}}
+
+        settings = (
+            {"containers_listed": with_a_container_named_for_it} if listed else {}
+        )
+        with pytest.raises(JobFailedError, match="The first 3 frames took 200 seconds"):
+            render(storage, workers, **settings)
+        assert workers.calls[3].rendered == 0
+        [estimate] = workers.estimates
+        costs.append(estimate.cost)
+
+    not_named, named = costs
+    assert not_named == named
+
+
+def test_job_that_got_two_of_ten_containers_reaches_its_estimate_on_one(
+    storage: LocalFolderStorage, clock: Clock
+) -> None:
+    two_have_a_container = dict.fromkeys(range(2, 10), NEVER)
+    workers = PacedWorkers(
+        storage, clock, seconds_a_frame=200.0, container_starts=two_have_a_container
+    )
+    ten_asked = replace(AT_THE_DEFAULTS, max_workers=10, max_cost=0.75)
+    eight_containers_that_never_were = (
+        8 * (LEFT_ALONE_SECONDS - STOPPED_SECONDS) * worker_second(GPU)
+    )
+    assert eight_containers_that_never_were > 0.1
+
+    with pytest.raises(JobFailedError, match="The first 3 frames took 200 seconds"):
+        render(storage, workers, ten_asked)
+
+    assert sorted(workers.stored) == [1, 2, 3]
+    assert [call.rendered for call in workers.calls[2:]] == [0] * 8
+
+
 def refuses(container: str) -> None:
     if container == "container 2":
         raise RuntimeError("Container not found")
@@ -666,17 +719,28 @@ def test_job_without_a_cost_limit_keeps_all_its_workers(
     assert len(workers.calls) == 4
 
 
-def test_job_whose_chunks_are_too_short_for_an_estimate_keeps_all_its_workers(
+def test_heavy_job_with_chunks_of_two_frames_goes_on_with_one_worker_to_its_estimate(
     storage: LocalFolderStorage, clock: Clock
 ) -> None:
     workers = PacedWorkers(storage, clock, seconds_a_frame=200.0)
     chunks_of_two = replace(AT_THE_DEFAULTS, chunk_size=2)
 
-    with pytest.raises(JobFailedError, match="reached its cost limit"):
+    with pytest.raises(JobFailedError) as failed:
         render(storage, workers, chunks_of_two)
 
-    assert len(workers.calls) == 4
-    assert {call.stopped for call in workers.calls} == {clock.now}
+    assert re.match(
+        r"The first 2 frames took 200 seconds each on workers with the GPU "
+        r"RTX-PRO-6000\. At that rate the whole job costs about \$2\d\.\d\d, which "
+        r"is above its cost limit of \$1\.00, so the job was stopped\.",
+        str(failed.value),
+    )
+    two_frames_after = CONTAINER_STARTS + BLENDER_STARTS + 2 * 200.0
+    assert clock.now == pytest.approx(two_frames_after, abs=4)
+    assert sorted(workers.stored) == [1, 2]
+    the_four_and_the_one_that_went_out_as_the_kept_chunk_ended = 5
+    assert (
+        len(workers.calls) == the_four_and_the_one_that_went_out_as_the_kept_chunk_ended
+    )
 
 
 @pytest.mark.parametrize(

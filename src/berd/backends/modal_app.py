@@ -1,11 +1,14 @@
 import hashlib
+import json
 import os
 import re
 import shlex
+import subprocess
 import time
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections import Counter
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from functools import partial
 from importlib.metadata import version
@@ -17,7 +20,14 @@ import modal
 from modal.exception import InputCancellation, InvalidError, RemoteError
 
 from berd.backends import job_process
-from berd.backends.chunk_calls import ChunkCall, results_of, stop
+from berd.backends.chunk_calls import (
+    Answer,
+    ChunkCall,
+    Together,
+    one_after_another,
+    results_of,
+    stop,
+)
 from berd.backends.chunk_start import (
     DEFAULT_START_MINUTES,
     StartWatch,
@@ -36,11 +46,11 @@ from berd.backends.frame_prefetch import frames_fetched_as_they_come
 from berd.backends.job_estimate import (
     SECONDS_WITH_ALL_WORKERS,
     SHARE_WITH_ALL_WORKERS,
-    TEST_FRAMES,
     above_the_limit,
     estimate_from,
     first_frame_times,
     frame_times_to_keep,
+    frames_to_tell,
     has_a_frame,
     longest_write,
     start_of_a_later_chunk,
@@ -132,6 +142,18 @@ from berd.worker.kernel_caches import (
     KernelCaches,
     kept_key,
     kernels_key,
+    megabytes,
+)
+from berd.worker.kernel_sets import (
+    SETS,
+    SETS_FOLDER,
+    CompiledByBerd,
+    KernelSet,
+    NoKernelsError,
+    compiled_sets,
+    driver_version,
+    folder_of_the_card,
+    keep_the_set,
 )
 from berd.worker.render_chunk import JobEndedError, render_chunk
 from berd.worker.render_chunk import has_ended as job_has_ended
@@ -159,6 +181,9 @@ FFMPEG = "ffmpeg"
 # Where the NVIDIA driver is told to keep the kernels it compiles for OptiX.
 KERNEL_CACHE = "/var/cache/berd/kernels"
 OPTIX_CACHE = f"{KERNEL_CACHE}/optix"
+KERNEL_SETS_VOLUME = "berd-kernel-sets"
+COMPILE_SCRIPT = Path(__file__).parent.parent / "blender_scripts" / "compile_kernels.py"
+COMPILE_TIMEOUT = timedelta(minutes=10)
 BLENDER_LIBRARIES = (
     "libegl1",
     "libgl1",
@@ -222,6 +247,14 @@ NO_KERNELS_TO_COPY = "storage has no kernel caches to copy into the folder of th
 KERNELS_NOT_COPIED = "the kernel caches were not copied into the folder of the job:"
 KERNELS_TAKEN_OVER = "the kernel caches a worker kept are in storage for the next job"
 KERNELS_NOT_TAKEN_OVER = "the kernel caches of the job were not taken over:"
+KERNELS_ARE_COMPILED = "berd compiles the kernels of the"
+KERNELS_NOT_ASKED_FOR = "berd was not asked to compile the kernels of the"
+SET_IS_THERE = "the kernels are compiled already for"
+SET_IS_KEPT = "the kernels are compiled and kept for"
+SETS_NOT_LISTED = "the kernels berd compiled were not listed:"
+MARK_NOT_LOOKED_FOR = (
+    "the mark of a worker whose card had no kernels was not looked for:"
+)
 ENGINE_WITH_KERNELS = "CYCLES"
 ENGINE_NOT_READ = (
     "the render engine of the scene was not read, so the job goes on as for Cycles:"
@@ -312,6 +345,46 @@ def folders_of_the_driver() -> Folders:
     }
 
 
+def kernel_sets_volume() -> modal.Volume:
+    return modal.Volume.from_name(KERNEL_SETS_VOLUME, create_if_missing=True)
+
+
+def the_kernels_berd_compiled() -> dict[str, modal.Volume]:
+    """The place of the sets as a render worker mounts it: to read, never to write."""
+    return {SETS_FOLDER: kernel_sets_volume().read_only()}
+
+
+def kernel_set_missing_key(job_id: str) -> str:
+    return f"{job_prefix(job_id)}kernel-set-missing"
+
+
+def compiled_by_berd(
+    root: Path,
+    backend: str,
+    blender_version: str | None,
+    card: str | None,
+    tell: Callable[[str], object],
+) -> CompiledByBerd | None:
+    """What this worker may take of the kernels berd compiled, if their place is mounted."""
+    if not (card and blender_version and root.is_dir()):
+        return None
+    return CompiledByBerd(root, backend, blender_version, card, tell)
+
+
+def tell_the_job_of_the_missing_set(
+    storage: Storage, job_id: str, tell: Callable[[str], object]
+) -> None:
+    """Leaves a mark in the folder of the job: its card and driver have no set yet.
+
+    The mark says nothing else. The job process reads that it is there and has
+    the set compiled by the function that opens no file of a user.
+    """
+    try:
+        storage.put(kernel_set_missing_key(job_id), b"")
+    except Exception as error:
+        tell(f"the job was not told that its card has no kernels yet: {error!r}")
+
+
 def chunk_task_name(blender_version: str) -> str:
     return f"render_chunk_blender_{blender_version.replace('.', '_')}"
 
@@ -324,6 +397,8 @@ def render_chunk_task(
     volume: MountedVolume | None = None,
     frame_times: bool = False,
     gpu_backend: str | None = None,
+    card: str | None = None,
+    blender_version: str | None = None,
 ) -> list[int]:
     return rendered_chunk(
         storage,
@@ -332,6 +407,8 @@ def render_chunk_task(
         volume=volume,
         frame_times=frame_times,
         gpu_backend=gpu_backend,
+        card=card,
+        blender_version=blender_version,
     )
 
 
@@ -346,6 +423,9 @@ def rendered_chunk(
     every: float = WATCH_SECONDS,
     gpu_backend: str | None = None,
     kernel_folders: Folders | None = None,
+    card: str | None = None,
+    blender_version: str | None = None,
+    kernel_sets: Path | None = None,
 ) -> list[int]:
     def tell(what: str) -> None:
         say(job_id, of_chunk(chunk, what))
@@ -374,7 +454,7 @@ def rendered_chunk(
             stored.append(frame)
             stored_after.append(rendered_at - began)
             waited.append(clock() - rendered_at)
-            if frame_times and len(stored_after) == TEST_FRAMES:
+            if frame_times and len(stored_after) == frames_to_tell(chunk):
                 to_store.update(
                     frame_times_to_keep(job_id, chunk, stored_after, max(waited))
                 )
@@ -396,8 +476,19 @@ def rendered_chunk(
         kernels = None
         if gpu_backend and renders_with_kernels(here, job_id, tell):
             folders = kernel_folders or folders_of_the_driver()
-            kernels = KernelCaches(here, job_id, gpu_backend, folders, tell)
+            from_berd = compiled_by_berd(
+                kernel_sets or Path(SETS_FOLDER),
+                gpu_backend,
+                blender_version,
+                card,
+                tell,
+            )
+            kernels = KernelCaches(
+                here, job_id, gpu_backend, folders, tell, compiled_by_berd=from_berd
+            )
             kernels.fetch()
+            if from_berd and from_berd.missing:
+                tell_the_job_of_the_missing_set(here, job_id, tell)
         frames = render(
             here,
             job_id,
@@ -440,6 +531,198 @@ CHUNK_TASKS: dict[str, modal.Function] = {
     )(render_chunk_task)
     for blender in pinned_blenders(WORKER_PLATFORM)
 }
+
+
+def compile_task_name(blender_version: str) -> str:
+    return f"compile_kernels_blender_{blender_version.replace('.', '_')}"
+
+
+def told_of_the_kernels(line: str) -> None:
+    print(f"berd kernels: {line}", flush=True)
+
+
+def compiled_kernels(
+    card: str,
+    blender_version: str,
+    volume: MountedVolume | None = None,
+    blender: Path | str = BLENDER,
+    root: Path | None = None,
+    folders: Folders | None = None,
+    driver: Callable[[], str] = driver_version,
+    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    tell: Callable[[str], object] = told_of_the_kernels,
+) -> dict[str, object]:
+    """Has the card of this container compile the kernels of `SETS`, and keeps them.
+
+    It starts Blender with its factory settings and its own start scene: no
+    file of a user is opened here, so what it keeps is what the driver made of
+    Blender's own kernels. The set is named by the card and by the driver this
+    container has. One that is there already is left as it is.
+    """
+    kernels = KernelSet(GPU_BACKEND, blender_version, card, driver())
+    root = root or Path(SETS_FOLDER)
+    if kernels.below(root).is_file():
+        tell(f"{SET_IS_THERE} {kernels}")
+        return {"card": card, "driver": kernels.driver, "compiled": []}
+    done = run(
+        [
+            str(blender),
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+            str(COMPILE_SCRIPT),
+            "--",
+            "--backend",
+            GPU_BACKEND,
+            "--sets",
+            json.dumps(SETS),
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=COMPILE_TIMEOUT.total_seconds() - 60,
+    )
+    if done.returncode != 0:
+        said = "\n".join((done.stdout + done.stderr).strip().splitlines()[-8:])
+        raise NoKernelsError(
+            f"Blender compiled no kernels for {kernels}, it exited with status "
+            f"{done.returncode}:\n{said}"
+        )
+    sets = compiled_sets(done.stdout.splitlines())
+    archive = keep_the_set(kernels, root, folders or folders_of_the_driver())
+    if volume is not None:
+        volume.commit()
+    seconds = sum(float(each["seconds"]) for each in sets)
+    tell(
+        f"{SET_IS_KEPT} {kernels}: {len(sets)} sets in {seconds:.0f} seconds, "
+        f"{megabytes(archive)}"
+    )
+    return {"card": card, "driver": kernels.driver, "compiled": sets}
+
+
+def compile_kernels_task(
+    card: str, blender_version: str, volume: MountedVolume | None = None
+) -> dict[str, object]:
+    return compiled_kernels(card, blender_version, volume)
+
+
+COMPILE_TASKS: dict[str, modal.Function] = {
+    blender.version: app.function(
+        name=compile_task_name(blender.version),
+        image=worker_image(blender),
+        cpu=CHUNK_CPU_CORES,
+        memory=CHUNK_MEMORY_MIB,
+        timeout=int(COMPILE_TIMEOUT.total_seconds()),
+        max_containers=1,
+        scaledown_window=IDLE_SECONDS,
+        single_use_containers=True,
+        restrict_modal_access=True,
+        block_network=True,
+        volumes={SETS_FOLDER: kernel_sets_volume()},
+    )(compile_kernels_task)
+    for blender in pinned_blenders(WORKER_PLATFORM)
+}
+
+
+def card_has_a_set(
+    card: str,
+    blender_version: str,
+    listed: Callable[[str], Collection[object]] | None = None,
+) -> bool:
+    """Whether berd holds kernels it compiled for a card, with whatever driver."""
+    folder = folder_of_the_card(Path("/"), GPU_BACKEND, blender_version, card)
+    try:
+        entries = (listed or kernel_sets_volume().listdir)(folder.as_posix())
+    except (FileNotFoundError, modal.exception.NotFoundError):
+        return False
+    return any(str(getattr(entry, "path", entry)).endswith(".tar") for entry in entries)
+
+
+def compile_kernels_beside(
+    job_id: str,
+    card: str,
+    blender_version: str,
+    tasks: Mapping[str, modal.Function] | None = None,
+) -> None:
+    """Asks for the function that compiles the kernels of a card, and does not wait.
+
+    The job goes on meanwhile and its workers compile as before. The set is
+    for the jobs after it.
+    """
+    try:
+        compiles = (tasks or COMPILE_TASKS)[blender_version].with_options(gpu=card)
+        call = compiles.spawn(card, blender_version, kernel_sets_volume().hydrate())
+    except Exception as error:
+        say(job_id, f"{KERNELS_NOT_ASKED_FOR} {card}: {error!r}")
+        return
+    say(
+        job_id,
+        f"{KERNELS_ARE_COMPILED} {card} beside this job, for the jobs after it: "
+        f"{id_of(call)}",
+    )
+
+
+def a_worker_left_its_mark(storage: Storage, job_id: str) -> bool:
+    """Whether a worker of the job said that its card and driver had no set.
+
+    Only that the mark is there is taken. What it holds is never read: a worker
+    wrote it, and a worker runs a scene that may be hostile.
+    """
+    key = kernel_set_missing_key(job_id)
+    try:
+        return any(stored.key == key for stored in storage.list(key))
+    except Exception as error:
+        say(job_id, f"{MARK_NOT_LOOKED_FOR} {error!r}")
+        return False
+
+
+@dataclass
+class KernelsForLaterJobs:
+    """Has the kernels of a job's card compiled for the jobs after it: once at the most.
+
+    The card and the Blender are those the job process asked its workers with,
+    which it read before a worker ran. Nothing in the folder of the job names
+    them afterwards: a worker can write every file there, also `job.json`.
+    Of what a worker wrote, only whether its mark is there is taken.
+
+    So a worker can bring about one call of the function that compiles, for the
+    card of its own job, and no more. That function names the set by the driver
+    of its own machine and ends at once when that set is there.
+    """
+
+    job_id: str
+    has_a_set: Callable[[str, str], bool] = card_has_a_set
+    compiles: Callable[[str, str, str], object] = compile_kernels_beside
+    asked_with: tuple[str, str] | None = None
+    called: bool = False
+
+    def at_the_start(self, card: str, blender_version: str) -> None:
+        """The card of the job gets its kernels compiled when berd holds none for it."""
+        self.asked_with = (card, blender_version)
+        try:
+            there = self.has_a_set(card, blender_version)
+        except Exception as error:
+            say(self.job_id, f"{SETS_NOT_LISTED} {error!r}")
+            return
+        if not there:
+            self.compile()
+
+    def at_the_end(self, storage: Storage) -> None:
+        """A worker found no set for its driver, so one is compiled.
+
+        The card may have a set of an older driver. Only a worker knows the
+        driver of its machine.
+        """
+        if self.asked_with and a_worker_left_its_mark(storage, self.job_id):
+            self.compile()
+
+    def compile(self) -> None:
+        if self.called or self.asked_with is None:
+            return
+        self.called = True
+        self.compiles(self.job_id, *self.asked_with)
 
 
 def worker_second(gpu: str | None, memory_mib: int = CHUNK_MEMORY_MIB) -> float:
@@ -548,6 +831,8 @@ def with_the_folder_of_its_job(
     memory_mib: int = CHUNK_MEMORY_MIB,
 ) -> modal.Function:
     volumes = folder_to_mount(storage, folder_of(job_prefix(job_id)))
+    if volumes and gpu:
+        volumes = {**volumes, **the_kernels_berd_compiled()}
     options: dict[str, Any] = {"gpu": gpu, "volumes": volumes}
     if volumes:
         options["max_containers"] = workers
@@ -658,6 +943,70 @@ def in_words(regions: Sequence[str]) -> str:
     return " or ".join(regions)
 
 
+@dataclass(frozen=True)
+class Ask:
+    """What a worker is asked for with: a GPU or none, and regions or none.
+
+    `words` says it in the log, as "in us or eu" does. `second` is what a
+    worker that is asked for so costs for a second.
+    """
+
+    words: str
+    gpu: str | None
+    regions: tuple[str, ...]
+    second: float
+
+
+def asks_of_a_job(gpu: str | None, memory_mib: int = CHUNK_MEMORY_MIB) -> list[Ask]:
+    """What the workers of a job are asked for with, in the order it is tried.
+
+    A chunk is called with the first. One that no worker takes is called again
+    with the next, where there is one.
+    """
+    second = worker_second(gpu, memory_mib)
+    regions = regions_of_workers(gpu)
+    if not regions:
+        return [Ask("with no region", gpu, (), second)]
+    return [
+        Ask(f"in {in_words(regions)}", gpu, regions, second),
+        Ask("with no region", gpu, (), second),
+    ]
+
+
+@dataclass
+class Way:
+    """One way the job process asks Modal for the worker of a chunk.
+
+    `asked` and `second` are the words and the price of what it asks with. Its
+    function is made when the first chunk is called this way.
+    """
+
+    asked: str
+    second: float
+    make: Callable[[], modal.Function]
+    made: list[modal.Function] = field(default_factory=list)
+
+    @property
+    def function(self) -> modal.Function:
+        if not self.made:
+            self.made.append(self.make())
+        return self.made[0]
+
+
+def together(prices: Sequence[float]) -> float:
+    """What workers at these prices cost together for a second."""
+    return sum(count * price for price, count in Counter(prices).items())
+
+
+def of_one_among(prices: Sequence[float], otherwise: float) -> float:
+    """The mean of these prices, or `otherwise` where there is none."""
+    if not prices:
+        return otherwise
+    if len(set(prices)) == 1:
+        return prices[0]
+    return together(prices) / len(prices)
+
+
 def render_on_workers(
     storage: Storage,
     job_id: str,
@@ -672,7 +1021,9 @@ def render_on_workers(
     started: Callable[[], Mapping[Chunk, float]] | None = None,
     start_minutes: float | None = None,
     container: Callable[[Chunk], str | None] = lambda chunk: None,
-    later_start: Callable[[Collection[Chunk]], float | None] = lambda later: None,
+    later_start: Callable[
+        [Collection[Chunk], Sequence[float]], float | None
+    ] = lambda later, first: None,
     write_seconds: Callable[[], float] = lambda: 0.0,
     containers_listed: Callable[[str, int], Containers] | None = None,
     stop_worker: Callable[[str], object] = stop_container,
@@ -683,6 +1034,8 @@ def render_on_workers(
     forget: Callable[[Collection[Chunk]], object] = lambda chunks: None,
     with_a_frame: Callable[[Collection[Chunk]], bool] = lambda chunks: False,
     frame_size: Callable[[], Resolution | None] = lambda: None,
+    asked: Callable[[Sequence[ChunkCall]], Iterable[Answer]] = one_after_another,
+    kernels_for_later: Callable[[str, str], object] = lambda card, blender: None,
 ) -> list[object]:
     if spec.blender_version not in tasks:
         raise no_worker_for(spec.blender_version, list(tasks))
@@ -696,7 +1049,8 @@ def render_on_workers(
             f"{MEMORY_ASKED_FOR} {size[0]} by {size[1]} a worker asks for "
             f"{worker_memory} MiB, and the job process is counted at {job_memory} MiB",
         )
-    of_a_worker = worker_second(gpu, worker_memory)
+    asks = asks_of_a_job(gpu, worker_memory)
+    of_a_worker = max(ask.second for ask in asks)
     of_the_job_process = job_second(job_memory)
     meter = CostMeter(
         spec.max_cost,
@@ -706,33 +1060,46 @@ def render_on_workers(
         seconds_outside=STOPPED_SECONDS if containers_listed else LEFT_ALONE_SECONDS,
     )
     meter.must_hold(min(workers, len(chunks)))
-    regions = regions_of_workers(gpu)
     function = tasks[spec.blender_version]
-    task = worker_of_a_job(
+    with_kernels = bool(gpu) and kernels_of_use()
+    asked_first = worker_of_a_job(
         function,
         storage,
-        gpu,
+        asks[0].gpu,
         job_id,
         spec.snapshot_id,
         workers,
-        kernels=bool(gpu) and kernels_of_use(),
-        regions=regions,
+        kernels=with_kernels,
+        regions=asks[0].regions,
         memory_mib=worker_memory,
     )
-    called_anywhere: list[modal.Function] = []
-    next_in_regions: list[bool] = []
+    if gpu and with_kernels:
+        kernels_for_later(gpu, spec.blender_version)
+    ways = [Way(asks[0].words, asks[0].second, lambda: asked_first, [asked_first])]
+    for ask in asks[1:]:
+        with_what_it_asks = partial(
+            with_the_folder_of_its_job,
+            function,
+            storage,
+            ask.gpu,
+            job_id,
+            workers,
+            ask.regions,
+            worker_memory,
+        )
+        ways.append(Way(ask.words, ask.second, with_what_it_asks))
+    next_on: list[int] = []
+    on_way: dict[Chunk, int] = {}
     out: dict[str, tuple[Chunk, ChunkOut]] = {}
     volume = volume_to_hand_on(storage)
 
     began = clock()
     estimates: list[Estimate] = []
     first: list[Callable[..., Estimate]] = []
+    told: list[Sequence[float]] = []
     looked: list[float] = []
     starts = StartWatch(start_minutes, started, clock, container) if started else None
     later_chunks = starts is not None and len(chunks) > workers
-    no_chunk_tells_its_frame_times = all(
-        len(chunk.frames) < TEST_FRAMES for chunk in chunks
-    )
 
     def settled() -> bool:
         return len(estimates) > (1 if later_chunks else 0)
@@ -740,25 +1107,17 @@ def render_on_workers(
     def listed(on: modal.Function) -> Containers:
         return containers_listed(id_of(on), calls_to_list(workers))
 
-    def listed_for_the_job() -> Containers:
-        both: dict[str, Any] = {}
-        for on in [task, *called_anywhere]:
-            both.update(listed(on))
-        return both
-
-    def anywhere() -> modal.Function:
-        if not called_anywhere:
-            called_anywhere.append(
-                with_the_folder_of_its_job(
-                    function, storage, gpu, job_id, workers, memory_mib=worker_memory
-                )
-            )
-        return called_anywhere[0]
+    def listed_for(some: Sequence[Way]) -> Containers:
+        found: dict[str, Any] = {}
+        for way in some:
+            if way.made:
+                found.update(listed(way.function))
+        return found
 
     free = (
         WorkersOfAJob(
             len(chunks),
-            listed_for_the_job,
+            lambda: listed_for(ways),
             stop_worker,
             partial(say, job_id),
             clock,
@@ -768,22 +1127,22 @@ def render_on_workers(
         else None
     )
     second = (
-        SecondTry(second_try_seconds, lambda: listed(task), clock, beside)
-        if containers_listed and regions
+        SecondTry(second_try_seconds, lambda: listed_for(ways[:-1]), clock, beside)
+        if containers_listed and len(ways) > 1
         else None
     )
 
     to_tell_as_called: list[Chunk] = []
-    calls: dict[Chunk, tuple[str, bool]] = {}
+    calls: dict[Chunk, tuple[str, int]] = {}
     cancelled_calls: list[str] = []
     looked_for_a_frame: list[float] = []
     alone: list[Chunk] = []
     taken_back: list[float] = []
+    had_a_worker: set[str] = set()
 
-    def call_of(chunk: Chunk, in_regions: bool) -> tuple[str, ChunkCall]:
-        on = task if in_regions else anywhere()
+    def call_of(chunk: Chunk, way: int) -> tuple[str, ChunkCall]:
         say(job_id, of_chunk(chunk, CALL_STARTS))
-        call = on.spawn(
+        call = ways[way].function.spawn(
             storage,
             job_id,
             chunk.start,
@@ -791,6 +1150,8 @@ def render_on_workers(
             volume,
             frame_times=not settled(),
             gpu_backend=GPU_BACKEND if gpu else None,
+            card=gpu,
+            blender_version=spec.blender_version,
         )
         say(job_id, of_chunk(chunk, f"{CALL_STARTED} {id_of(call)}"))
         if starts:
@@ -803,46 +1164,66 @@ def render_on_workers(
         except Exception as error:
             say(job_id, f"{CALLS_NOT_MARKED} {error!r}")
 
-    def start(chunk: Chunk) -> ChunkCall:
-        in_regions = next_in_regions.pop(0) if next_in_regions else True
-        call_id, call = call_of(chunk, in_regions)
-        calls[chunk] = (call_id, in_regions)
-        to_tell_as_called.append(chunk)
-        if not second:
-            return call
-        held = ChunkOut(call, lambda: ended(call_id, in_regions))
-        if in_regions:
+    def goes_out(chunk: Chunk, way: int, held: ChunkOut | None = None) -> ChunkOut:
+        """Calls a chunk on one of the ways, for the first time or again."""
+        call_id, call = call_of(chunk, way)
+        calls[chunk] = (call_id, way)
+        on_way[chunk] = way
+        if held is None:
+            held = ChunkOut(call, lambda: None)
+        held.call = call
+        held.ended = lambda: ended(chunk, call_id, way)
+        if second and way + 1 < len(ways):
             out[call_id] = (chunk, held)
             second.went(call_id)
         return held
 
-    def ended(call_id: str, in_regions: bool) -> None:
-        next_in_regions.append(in_regions)
+    def start(chunk: Chunk) -> ChunkCall:
+        held = goes_out(chunk, next_on.pop(0) if next_on else 0)
+        to_tell_as_called.append(chunk)
+        return held
+
+    def ended(chunk: Chunk, call_id: str, way: int) -> None:
+        next_on.append(way)
+        on_way.pop(chunk, None)
         if second:
             second.ended(call_id)
         out.pop(call_id, None)
 
-    def call_again_with_no_region(call_id: str) -> None:
+    def call_again_the_next_way(call_id: str) -> None:
         if call_id not in out or out[call_id][1].has_ended():
             return
         chunk, held = out.pop(call_id)
+        way = on_way[chunk]
         say(
             job_id,
             of_chunk(
                 chunk,
-                f"{NO_WORKER_TOOK_IT} {second_try_seconds:g} seconds in "
-                f"{in_words(regions)}, so it is called again with no region",
+                f"{NO_WORKER_TOOK_IT} {second_try_seconds:g} seconds "
+                f"{ways[way].asked}, so it is called again {ways[way + 1].asked}",
             ),
         )
         stop([held.call])
         if free:
             free.withdrawn(call_id)
-        again_id, held.call = call_of(chunk, in_regions=False)
-        calls[chunk] = (again_id, False)
-        held.ended = lambda: ended(again_id, in_regions=False)
+        goes_out(chunk, way + 1, held)
+
+    def ways_at_work() -> list[int]:
+        """The way of each chunk that is out and that a worker has started on."""
+        return [
+            way for chunk, way in on_way.items() if not starts or chunk in starts.seen
+        ]
+
+    def tells_what_later_chunks_take() -> bool:
+        """Whether the estimate can say what the chunks to come take.
+
+        One made from a chunk of one frame cannot: that frame had the start of
+        a new container in it. It can once a later chunk has told its time.
+        """
+        return bool(estimates) and (estimates[-1].frames > 1 or len(estimates) > 1)
 
     def may_be_out() -> int:
-        return 1 if alone and not estimates else workers
+        return 1 if alone and not tells_what_later_chunks_take() else workers
 
     def longest_at_work(rendering: Sequence[Chunk]) -> tuple[Chunk, float] | None:
         if starts:
@@ -869,7 +1250,6 @@ def render_on_workers(
             looked_for_a_frame
             or estimates
             or len(rendering) < 2
-            or no_chunk_tells_its_frame_times
             or not meter.has_spent(SHARE_WITH_ALL_WORKERS)
         ):
             return ()
@@ -884,11 +1264,13 @@ def render_on_workers(
         alone.append(kept)
         say(job_id, of_chunk(kept, GOES_ON_ALONE))
         for chunk in others:
-            call_id, in_regions = calls.pop(chunk)
-            ended(call_id, in_regions)
+            call_id, way = calls.pop(chunk)
+            ended(chunk, call_id, way)
             cancelled_calls.append(call_id)
             was_at_work = starts.longest_at_work([chunk]) if starts else None
             taken_back.append(was_at_work[1] if was_at_work else 0.0)
+            if was_at_work or not starts:
+                had_a_worker.add(call_id)
             if starts:
                 starts.came_back(chunk)
         try:
@@ -906,7 +1288,7 @@ def render_on_workers(
             return
         looked.append(clock())
         if first:
-            start = later_start(starts.later)
+            start = later_start(starts.later, told[0])
             if start is None:
                 return
             estimates.append(
@@ -916,6 +1298,7 @@ def render_on_workers(
             stored_after = frame_times()
             if stored_after is None:
                 return
+            told.append(stored_after)
             first.append(
                 partial(
                     estimate_from,
@@ -923,7 +1306,9 @@ def render_on_workers(
                     stored_after,
                     clock() - began,
                     workers,
-                    of_a_worker,
+                    of_one_among(
+                        [ways[way].second for way in on_way.values()], of_a_worker
+                    ),
                     of_the_job_process,
                     meter.spent,
                     meter.containers,
@@ -934,7 +1319,12 @@ def render_on_workers(
             )
             estimates.append(with_what_is_left(first[0](write=write_seconds())))
         keep(estimates[-1])
-        if spec.max_cost is not None and estimates[-1].cost > spec.max_cost:
+        may_stop = not later_chunks or tells_what_later_chunks_take()
+        if (
+            may_stop
+            and spec.max_cost is not None
+            and estimates[-1].cost > spec.max_cost
+        ):
             raise above_the_limit(estimates[-1], spec.max_cost, gpu)
 
     def estimate_once_the_chunks_have_ended() -> None:
@@ -970,10 +1360,13 @@ def render_on_workers(
             to_tell_as_called.clear()
         if starts:
             starts.look(running)
-            meter.add(starts.seconds_not_counted())
-            meter.add_containers(starts.containers_not_counted())
-            running = max(0, running - starts.waiting)
-        meter.count(running)
+            for began in starts.newly_started():
+                of_its_worker = ways[calls[began.chunk][1]].second
+                meter.add(began.seconds, of_its_worker)
+                if began.in_a_new_container:
+                    meter.add_containers(1, of_its_worker)
+        at_work = [ways[way].second for way in ways_at_work()]
+        meter.count(len(at_work), together(at_work))
         look_for_the_end()
         if not settled():
             estimate()
@@ -981,13 +1374,13 @@ def render_on_workers(
             if cancelled_calls:
                 free.taken_back(list(cancelled_calls))
                 cancelled_calls.clear()
-            meter.set_aside(free.containers_not_named())
+            meter.set_aside(len(free.calls_not_named() & had_a_worker))
             free.look()
             if free.leaves_some:
                 meter.left_alone()
         if second:
             for call_id in second.to_call_again():
-                call_again_with_no_region(call_id)
+                call_again_the_next_way(call_id)
 
     try:
         results = results_of(
@@ -996,6 +1389,7 @@ def render_on_workers(
             may_be_out,
             each_round=each_round,
             back=to_wait_for_the_estimate,
+            asked=asked,
         )
         if not estimates and not any(isinstance(got, Exception) for got in results):
             estimate_once_the_chunks_have_ended()
@@ -1016,9 +1410,14 @@ def run_job_on_workers(
     containers_listed: Callable[[str, int], Containers] | None = None,
     stop_worker: Callable[[str], object] = stop_container,
     second_try_seconds: float = SECOND_TRY_SECONDS,
+    kernels_for_later: KernelsForLaterJobs | None = None,
 ) -> None:
     here = on_its_mount(storage)
     stops = Beside()
+    asked_together = Together()
+    if kernels_for_later is None and isinstance(storage, ModalVolumeStorage):
+        kernels_for_later = KernelsForLaterJobs(job_id)
+
     render_chunks = partial(
         render_on_workers,
         storage,
@@ -1041,11 +1440,17 @@ def run_job_on_workers(
         kernels_of_use=partial(
             renders_with_kernels, here, job_id, partial(say, job_id)
         ),
+        kernels_for_later=(
+            kernels_for_later.at_the_start
+            if kernels_for_later
+            else lambda card, blender: None
+        ),
         called=partial(mark_called, here, job_id),
         forget=partial(forget_marks, here, job_id),
         with_a_frame=partial(has_a_frame, here, job_id),
         second_try_seconds=second_try_seconds,
         frame_size=partial(frame_size_of, here, job_id, partial(say, job_id)),
+        asked=asked_together,
     )
 
     def work() -> str:
@@ -1067,7 +1472,10 @@ def run_job_on_workers(
     try:
         job_process.run_job(here, job_id, work)
     finally:
+        asked_together.close()
         stops.wait()
+    if kernels_for_later:
+        kernels_for_later.at_the_end(here)
     remove_what_workers_left_aside(storage, job_id)
     take_over_the_kernels_of_the_job(here, job_id, GPU_BACKEND)
 

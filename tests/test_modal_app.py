@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import io
 import json
 import os
 import re
@@ -43,6 +44,7 @@ from berd.backends import (
     modal_rate_limit,
 )
 from berd.backends.base import job_status
+from berd.backends.chunk_calls import Together
 from berd.backends.chunk_start import (
     container_of,
     mark_called,
@@ -80,12 +82,14 @@ from berd.backends.modal_app import (
     CALLS_NOT_MARKED,
     CHUNK_CPU_LIMIT,
     CHUNK_TASKS,
+    COMPILE_TASKS,
     ENGINE_NOT_READ,
     EXPIRY,
     FRAME_TIMES_LOOK_SECONDS,
     JOB_PROCESS,
     JOB_SECOND,
     KERNEL_CACHE,
+    KERNEL_SETS_VOLUME,
     KERNELS_COPIED,
     KERNELS_NOT_COPIED,
     KERNELS_NOT_TAKEN_OVER,
@@ -98,18 +102,26 @@ from berd.backends.modal_app import (
     SWEEP,
     WORKER_PLATFORM,
     ChunkTimedOutError,
+    KernelsForLaterJobs,
     ScheduleLimitError,
+    Way,
     chunk_task_name,
+    compile_task_name,
     copy_the_kernels_into_the_job,
     fetch_blender,
     frame_size_of,
     job_second,
+    kernel_set_missing_key,
+    kernel_sets_volume,
     no_checkout_for_git,
+    of_one_among,
     render_and_stitch,
     render_on_workers,
     rendered_chunk,
     renders_with_kernels,
     run_job_on_workers,
+    the_kernels_berd_compiled,
+    together,
     with_its_volume,
     with_the_folder_of_its_job,
     worker_of_a_job,
@@ -155,6 +167,7 @@ from berd.core.modal_storage import (
     ModalVolumeStorage,
     MountedVolumeStorage,
     MountOnlyStorage,
+    folder_to_mount,
     volume_named,
     volume_to_hand_on,
 )
@@ -167,6 +180,7 @@ from berd.worker.kernel_caches import (
     kernels_key,
     pack,
 )
+from berd.worker.kernel_sets import SETS_FOLDER
 from berd.worker.render_chunk import RenderError, render_chunk, scene_key
 
 from .test_stitch import png
@@ -271,6 +285,7 @@ class WorkerStandIn:
         self.calls: list[tuple[Any, ...]] = []
         self.asked_for_frame_times: list[bool] = []
         self.told_gpu_backends: list[str | None] = []
+        self.told_cards: list[tuple[str | None, str | None]] = []
 
     def with_options(self, **options: Any) -> "WorkerStandIn":
         self.asked_for.append(options)
@@ -284,10 +299,13 @@ class WorkerStandIn:
         *arguments: Any,
         frame_times: bool = False,
         gpu_backend: str | None = None,
+        card: str | None = None,
+        blender_version: str | None = None,
     ) -> "CallStandIn":
         self.calls.append(arguments)
         self.asked_for_frame_times.append(frame_times)
         self.told_gpu_backends.append(gpu_backend)
+        self.told_cards.append((card, blender_version))
         return CallStandIn(self.results[len(self.calls) - 1])
 
 
@@ -318,6 +336,8 @@ class RendersHere(WorkerStandIn):
         volume: None,
         frame_times: bool = False,
         gpu_backend: str | None = None,
+        card: str | None = None,
+        blender_version: str | None = None,
     ) -> CallStandIn:
         return CallStandIn(
             render_chunk(
@@ -748,6 +768,39 @@ def test_worker_mounts_the_folder_of_its_job_alone_and_is_handed_the_volume(
     assert worker.calls == []
     assert worker.with_those_options.calls == [(storage, "job-a", 1, 2, renders)]
     assert volume_is_looked_up == [renders]
+
+
+def test_worker_with_a_gpu_mounts_the_kernels_berd_compiled_to_read_and_one_without_does_not(
+    volume_is_looked_up: list[modal.Volume],
+    copied_inside_the_volume: list[tuple[str, str]],
+) -> None:
+    storage = ModalVolumeStorage("renders")
+    with_a_gpu, without = WorkerStandIn([[1, 2]]), WorkerStandIn([[1, 2]])
+
+    for gpu, worker in ((GPU, with_a_gpu), (None, without)):
+        render_on_workers(
+            storage, "job-a", gpu, WIDE_SPEC, [Chunk(1, 2)], tasks={"5.2.5": worker}
+        )
+
+    def mounted_by(worker: WorkerStandIn) -> dict[str, tuple[str, object]]:
+        (asked_for,) = worker.asked_for
+        return {
+            folder: (volume.name, synchronizer._translate_in(volume)._mount_options)
+            for folder, volume in asked_for["volumes"].items()
+        }
+
+    of_its_job = (
+        "renders",
+        _VolumeMountOptions(read_only=False, sub_path="/jobs/job-a"),
+    )
+    assert mounted_by(without) == {"/mnt/modal-volume-renders/jobs/job-a": of_its_job}
+    assert mounted_by(with_a_gpu) == {
+        "/mnt/modal-volume-renders/jobs/job-a": of_its_job,
+        SETS_FOLDER: (KERNEL_SETS_VOLUME, _VolumeMountOptions(read_only=True)),
+    }
+    assert with_a_gpu.with_those_options.told_cards == [
+        (GPU, WIDE_SPEC.blender_version)
+    ]
 
 
 def test_job_process_copies_the_snapshot_into_the_job_before_a_worker_is_asked_for(
@@ -1225,6 +1278,64 @@ def test_driver_keeps_its_caches_where_the_image_tells_it_and_in_its_home() -> N
     assert modal_app.OPTIX_CACHE == "/var/cache/berd/kernels/optix"
 
 
+class LeavesItsMarkAndRewritesItsJob(WorkerStandIn):
+    """A worker that writes what it likes into the folder of its job."""
+
+    def spawn(self, storage: Storage, job_id: str, *more: Any, **settings: Any):
+        storage.put(kernel_set_missing_key(job_id), b"compile for the B200")
+        of_the_worker = replace(
+            JobSpec.from_json(storage.get(spec_key(job_id))), gpu="B200"
+        )
+        storage.put(spec_key(job_id), of_the_worker.to_json().encode())
+        return super().spawn(storage, job_id, *more, **settings)
+
+
+def test_job_whose_worker_left_its_mark_has_kernels_compiled_once_for_the_card_it_asked_for(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    job_id = open_job(storage, replace(spec, gpu=GPU))
+    worker = LeavesItsMarkAndRewritesItsJob([[], []])
+    worker.with_options = lambda **options: worker
+    asked: list[tuple[str, str, str]] = []
+    kernels = KernelsForLaterJobs(
+        job_id, lambda card, blender: True, lambda *call: asked.append(call)
+    )
+
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={spec.blender_version: worker},
+        kernels_for_later=kernels,
+    )
+
+    assert JobSpec.from_json(storage.get(spec_key(job_id))).gpu == "B200"
+
+    assert len(worker.calls) == 2
+    assert asked == [(job_id, GPU, spec.blender_version)]
+
+
+def test_job_without_a_gpu_and_job_on_a_folder_ask_for_no_kernels(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    job_id = open_job(storage, spec)
+    asked: list[tuple[str, str, str]] = []
+    kernels = KernelsForLaterJobs(
+        job_id, lambda card, blender: False, lambda *call: asked.append(call)
+    )
+    storage.put(kernel_set_missing_key(job_id), b"")
+
+    run_job_on_workers(
+        storage,
+        job_id,
+        None,
+        tasks={spec.blender_version: WorkerStandIn([[], []])},
+        kernels_for_later=kernels,
+    )
+
+    assert asked == []
+    assert kernels.asked_with is None
+
+
 class KeepsKernels(WorkerStandIn):
     def spawn(self, storage: Storage, job_id: str, *more: Any, **settings: Any):
         storage.put(kept_key(job_id, "OPTIX"), b"what a worker kept")
@@ -1472,6 +1583,8 @@ class SlowWorker(WorkerStandIn):
         *arguments: Any,
         frame_times: bool = False,
         gpu_backend: str | None = None,
+        card: str | None = None,
+        blender_version: str | None = None,
     ) -> "SlowCall":
         self.calls.append(arguments)
         self.asked_for_frame_times.append(frame_times)
@@ -2003,6 +2116,38 @@ def test_function_is_asked_for_with_more_memory_than_it_has_and_no_less(
     assert with_its_own.asked_for == with_less.asked_for == []
 
 
+def test_way_to_ask_for_a_worker_makes_its_function_when_it_is_first_used_and_once() -> (
+    None
+):
+    made: list[WorkerStandIn] = []
+
+    def make() -> WorkerStandIn:
+        made.append(WorkerStandIn())
+        return made[-1]
+
+    way = Way("with no region", 0.001, make)
+
+    assert (made, way.made) == ([], [])
+    assert way.function is way.function is made[0]
+    assert (len(made), way.made) == (1, made)
+
+
+def test_workers_cost_together_what_each_costs_and_those_of_one_price_that_price_times_them() -> (
+    None
+):
+    assert together([]) == 0
+    assert together([0.1, 0.1, 0.1]) == 3 * 0.1
+    assert together([0.0009, 0.0006, 0.0009]) == pytest.approx(0.0024)
+
+
+def test_price_of_one_worker_among_several_is_their_mean_and_exactly_theirs_when_all_agree() -> (
+    None
+):
+    assert of_one_among([], 0.5) == 0.5
+    assert of_one_among([0.1, 0.1, 0.1], 0.5) == 0.1
+    assert of_one_among([0.0009, 0.0006, 0.0006], 0.5) == pytest.approx(0.0007)
+
+
 def test_function_is_asked_for_in_a_region_also_when_it_mounts_no_volume(
     storage: CountsListings,
 ) -> None:
@@ -2475,6 +2620,71 @@ def test_job_whose_chunks_write_no_frame_times_renders_without_an_estimate(
     assert job_status(storage, job_id).estimated_cost is None
 
 
+class TellsWhereItIsAsked(WorkerStandIn):
+    """A worker whose calls keep the name of the thread each was asked on."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked_on: list[str] = []
+
+    def spawn(self, *arguments: Any, **settings: Any) -> "AskedSomewhere":
+        return AskedSomewhere(self.asked_on)
+
+
+class AskedSomewhere:
+    def __init__(self, asked_on: list[str]) -> None:
+        self.asked_on = asked_on
+
+    def get(self, timeout: float) -> object:
+        self.asked_on.append(threading.current_thread().name)
+        return []
+
+    def cancel(self) -> None:
+        pass
+
+
+def test_job_process_asks_the_calls_of_its_chunks_together_and_closes_the_threads(
+    storage: CountsListings,
+    spec: JobSpec,
+    monkeypatch: pytest.MonkeyPatch,
+    no_pause: None,
+) -> None:
+    made: list[Together] = []
+    closed: list[Together] = []
+
+    class Kept(Together):
+        def __init__(self) -> None:
+            super().__init__()
+            made.append(self)
+
+        def close(self) -> None:
+            closed.append(self)
+            super().close()
+
+    monkeypatch.setattr(modal_app, "Together", Kept)
+    worker = TellsWhereItIsAsked()
+    job_id = open_job(storage, replace(spec, max_workers=2))
+
+    run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+
+    assert len(worker.asked_on) == 2
+    assert all(name.startswith("asks") for name in worker.asked_on)
+    assert len(made) == 1
+    assert closed == made
+
+
+def test_chunks_are_asked_in_turn_where_nothing_says_to_ask_them_together(
+    storage: CountsListings, no_pause: None
+) -> None:
+    worker = TellsWhereItIsAsked()
+
+    render_on_workers(
+        storage, "job-a", None, WIDE_SPEC, WIDE_SPEC.chunks(), tasks={"5.2.5": worker}
+    )
+
+    assert worker.asked_on == [threading.current_thread().name] * 2
+
+
 def test_job_process_tells_each_chunk_it_called_once_and_those_of_a_round_together(
     storage: CountsListings, no_pause: None
 ) -> None:
@@ -2629,9 +2839,10 @@ def test_frame_times_are_looked_for_every_two_seconds_until_they_are_there(
 
 
 @pytest.mark.parametrize(
-    ("asked", "frames", "written"), [(True, 4, 3), (True, 2, 0), (False, 4, 0)]
+    ("asked", "frames", "written"),
+    [(True, 4, 3), (True, 3, 3), (True, 2, 2), (True, 1, 1), (False, 4, 0)],
 )
-def test_worker_that_is_asked_writes_when_it_stored_its_first_three_frames(
+def test_worker_that_is_asked_writes_when_it_stored_its_first_three_frames_or_all_it_has(
     storage: CountsListings, asked: bool, frames: int, written: int
 ) -> None:
     def render(storage: Storage, job_id: str, chunk: Chunk, **settings: Any) -> list:
@@ -3711,11 +3922,12 @@ def declared_with(setting: str, folder: Path) -> dict[str, Any]:
     return json.loads(declared.stdout)
 
 
-def test_workers_are_declared_cut_off_from_modal_and_the_job_process_is_not(
+def test_workers_and_the_function_that_compiles_kernels_are_declared_cut_off_from_modal(
     tmp_path: Path,
 ) -> None:
     assert declared_with("restrict_modal_access", tmp_path) == {
         **{chunk_task_name(version): True for version in CHUNK_TASKS},
+        **{compile_task_name(version): True for version in COMPILE_TASKS},
         JOB_PROCESS: False,
         LINKS_FUNCTION: False,
         SWEEP: False,
@@ -3723,16 +3935,33 @@ def test_workers_are_declared_cut_off_from_modal_and_the_job_process_is_not(
     }
 
 
-def test_workers_are_declared_without_network_and_no_other_function_is(
+def test_workers_and_the_function_that_compiles_kernels_are_declared_without_network(
     tmp_path: Path,
 ) -> None:
     assert declared_with("block_network", tmp_path) == {
         **{chunk_task_name(version): True for version in CHUNK_TASKS},
+        **{compile_task_name(version): True for version in COMPILE_TASKS},
         JOB_PROCESS: False,
         LINKS_FUNCTION: False,
         SWEEP: False,
         EXPIRY: False,
     }
+
+
+def test_container_of_the_function_that_compiles_kernels_ends_with_its_one_call(
+    tmp_path: Path,
+) -> None:
+    assert declared_with("single_use_containers", tmp_path) == {
+        **{chunk_task_name(version): False for version in CHUNK_TASKS},
+        **{compile_task_name(version): True for version in COMPILE_TASKS},
+        JOB_PROCESS: False,
+        LINKS_FUNCTION: False,
+        SWEEP: False,
+        EXPIRY: False,
+    }
+    assert declared_with("timeout", tmp_path)[
+        compile_task_name(next(iter(COMPILE_TASKS)))
+    ] == (10 * 60)
 
 
 def test_app_has_one_scheduled_function_and_it_is_the_sweep(tmp_path: Path) -> None:
@@ -4278,9 +4507,12 @@ def test_deploy_leaves_the_job_process_and_a_worker_for_each_pinned_blender(
     }
     assert links.startswith("https://")
     assert deployed_app in links
-    for function in (JOB_PROCESS, SWEEP, EXPIRY, *deployed["workers"].values()):
+    compiles = [compile_task_name(version) for version in sorted(COMPILE_TASKS)]
+    workers = deployed["workers"].values()
+    for function in (JOB_PROCESS, SWEEP, EXPIRY, *workers, *compiles):
         modal.Function.from_name(deployed_app, function).hydrate()
         assert not modal.Function.from_name(deployed_app, function).get_web_url()
+    assert modal.Volume.from_name(KERNEL_SETS_VOLUME).hydrate().object_id
 
 
 @pytest.mark.modal
@@ -4855,3 +5087,75 @@ def test_worker_on_modal_reaches_the_folder_of_its_job_and_nothing_else_of_the_w
         for name in (other.volume, made):
             modal.Volume.objects.delete(name, allow_missing=True)
             modal.Dict.objects.delete(name, allow_missing=True)
+
+
+@pytest.mark.modal
+def test_worker_on_modal_reads_the_kernels_berd_compiled_and_can_write_none_of_them(
+    deployed_app: str, modal_volume_storage: ModalVolumeStorage, spec: JobSpec
+) -> None:
+    storage = modal_volume_storage
+    storage.put("jobs/a/job.json", b"{}")
+    of_this_test = f"OPTIX/{storage.volume}"
+    kept = f"{of_this_test}/A10/620.70.06.tar"
+    sets = kernel_sets_volume()
+    with sets.batch_upload(force=True) as upload:
+        upload.put_file(io.BytesIO(b"compiled by berd"), f"/{kept}")
+
+    class TriesToWrite:
+        """Stands where the storage of a job stands, so that `get` runs in the worker."""
+
+        def put(self, key: str, data: bytes) -> None:
+            pass
+
+        def get(self, key: str) -> bytes:
+            folder = Path(SETS_FOLDER)
+            attempts = {
+                "the set": lambda: (folder / kept).read_bytes().decode(),
+                "over the set": lambda: (
+                    (folder / kept).write_bytes(b"from the worker") and None
+                ),
+                "a set of another card": lambda: (
+                    (folder / of_this_test / "L40S.tar").write_bytes(b"from the worker")
+                    and None
+                ),
+                "a folder": lambda: (folder / of_this_test / "made").mkdir(),
+                "the set removed": lambda: (folder / kept).unlink(),
+                "the set renamed": lambda: (
+                    (folder / kept).rename(folder / of_this_test / "moved.tar") and None
+                ),
+            }
+            reached = {}
+            for what, attempt in attempts.items():
+                try:
+                    reached[what] = attempt()
+                except OSError as error:
+                    reached[what] = f"{type(error).__name__}: {error.strerror}"
+            raise JobError(json.dumps(reached))
+
+    worker = modal.Function.from_name(
+        deployed_app, chunk_task_name(spec.blender_version)
+    ).with_options(
+        volumes={
+            **folder_to_mount(storage, "jobs/a"),
+            **the_kernels_berd_compiled(),
+        }
+    )
+    try:
+        with pytest.raises(JobError) as told:
+            worker.remote(TriesToWrite(), "a", 1, 2)
+
+        refused = "OSError: Read-only file system"
+        assert json.loads(str(told.value)) == {
+            "the set": "compiled by berd",
+            "over the set": refused,
+            "a set of another card": refused,
+            "a folder": refused,
+            "the set removed": refused,
+            "the set renamed": refused,
+        }
+        assert [
+            listed.path for listed in sets.listdir(of_this_test, recursive=True)
+        ] == [f"{of_this_test}/A10", kept]
+        assert b"".join(sets.read_file(kept)) == b"compiled by berd"
+    finally:
+        sets.remove_file(of_this_test, recursive=True)

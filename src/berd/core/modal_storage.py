@@ -76,6 +76,19 @@ class LeftBehindError(Exception):
     pass
 
 
+class EndedByItsCaller(BaseException):
+    """Carries the error that ended a read out of the Modal client.
+
+    The client tries a block of a file five times before it passes on an
+    `Exception`, and reads the block again each time. It passes on at once
+    what is not one.
+    """
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__(error)
+        self.error = error
+
+
 @cache
 def volume_named(name: str, create: bool) -> modal.Volume:
     return modal.Volume.from_name(
@@ -465,14 +478,22 @@ class ModalVolumeStorage:
 
         def moved(advance: int = 0, **_: object) -> None:
             moving()
-            arrived(advance)
+            try:
+                arrived(advance)
+            except Exception as error:
+                raise EndedByItsCaller(error) from error
 
-        self._ask(
-            f"{key!r} was read from",
-            partial(self._volume.read_file_into_fileobj, key, file, moved),
-            moving,
-        )
-        return file
+        try:
+            self._ask(
+                f"{key!r} was read from",
+                partial(self._volume.read_file_into_fileobj, key, file, moved),
+                moving,
+            )
+        except EndedByItsCaller as ended:
+            error = ended.error
+        else:
+            return file
+        raise error
 
     def _listed(
         self, what: str, folder: str, recursive: bool = False
