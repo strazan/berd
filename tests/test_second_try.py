@@ -104,6 +104,120 @@ def test_second_listing_counts_once_modals_list_has_caught_up_with_the_first(
     assert listing.asked == 2
 
 
+class WorkersCome:
+    """Says when a new worker last came to the job, as the job process is told."""
+
+    def __init__(self) -> None:
+        self.last: float | None = None
+
+    def __call__(self) -> float | None:
+        return self.last
+
+
+def told_at(second: SecondTry, clock: Clock, times: list[float]) -> dict[float, list]:
+    told = {}
+    for at in times:
+        clock.now = at
+        told[at] = second.to_call_again() + second.to_call_again()
+    return told
+
+
+def test_call_is_not_looked_for_while_workers_still_come_to_the_job() -> None:
+    clock, listing, came = Clock(), Listing({}), WorkersCome()
+    second = SecondTry(30.0, listing, clock, came=came)
+    second.went("fc-waits")
+
+    told = {}
+    for at in range(10, 100, 10):
+        came.last = at - 5.0
+        told |= told_at(second, clock, [float(at)])
+
+    assert told == {float(at): [] for at in range(10, 100, 10)}
+    assert listing.asked == 0
+
+
+def test_seconds_of_a_call_count_from_the_last_worker_that_came() -> None:
+    clock, listing, came = Clock(), Listing({}), WorkersCome()
+    second = SecondTry(30.0, listing, clock, came=came)
+    second.went("fc-waits")
+    came.last = 20.0
+
+    told = told_at(second, clock, [30.0, 38.0, 49.9, 50.0, 58.0])
+
+    assert told == {30.0: [], 38.0: [], 49.9: [], 50.0: [], 58.0: ["fc-waits"]}
+    assert listing.asked == 2
+
+
+def test_worker_that_came_before_a_call_was_made_does_not_make_it_wait_longer() -> None:
+    clock, listing, came = Clock(), Listing({}), WorkersCome()
+    second = SecondTry(30.0, listing, clock, came=came)
+    came.last = 3.0
+    clock.now = 100.0
+    second.went("fc-waits")
+
+    told = told_at(second, clock, [129.9, 130.0, 138.0])
+
+    assert told == {129.9: [], 130.0: [], 138.0: ["fc-waits"]}
+
+
+def test_listing_from_before_a_worker_came_counts_for_nothing() -> None:
+    clock, listing, came = Clock(), Listing({}), WorkersCome()
+    second = SecondTry(30.0, listing, clock, came=came)
+    second.went("fc-waits")
+
+    before = told_at(second, clock, [30.0])
+    came.last = 33.0
+    while_they_come = told_at(second, clock, [38.0, 46.0, 62.9])
+    one_listing_after = told_at(second, clock, [63.0])
+    two_listings_after = told_at(second, clock, [71.0])
+
+    assert before == {30.0: []}
+    assert while_they_come == {38.0: [], 46.0: [], 62.9: []}
+    assert one_listing_after == {63.0: []}
+    assert two_listings_after == {71.0: ["fc-waits"]}
+    assert listing.asked == 3
+
+
+def test_call_two_listings_found_is_not_told_when_a_worker_came_in_between() -> None:
+    clock, listing, came = Clock(), Listing({}), WorkersCome()
+    asked: list[Callable[[], object]] = []
+    second = SecondTry(30.0, listing, clock, asked.append, came=came)
+    second.went("fc-waits")
+
+    clock.now = 30.0
+    second.to_call_again()
+    asked.pop()()
+    clock.now = 38.0
+    second.to_call_again()
+    asked.pop()()
+    came.last = 38.5
+    told = told_at(second, clock, [39.0, 60.0, 68.4])
+    for at in (68.5, 76.5):
+        clock.now = at
+        second.to_call_again()
+        asked.pop()()
+    clock.now = 77.0
+
+    assert told == {39.0: [], 60.0: [], 68.4: []}
+    assert second.to_call_again() == ["fc-waits"]
+
+
+def test_call_that_waits_again_is_told_after_its_seconds_and_two_listings_once_more() -> (
+    None
+):
+    clock, listing = Clock(), Listing({})
+    second = tried(listing, clock)
+    second.went("fc-waits")
+    first = told_at(second, clock, [30.0, 38.0])
+
+    clock.now = 39.0
+    second.waits_again("fc-waits")
+    again = told_at(second, clock, [47.0, 68.9, 69.0, 77.0])
+
+    assert first == {30.0: [], 38.0: ["fc-waits"]}
+    assert again == {47.0: [], 68.9: [], 69.0: [], 77.0: ["fc-waits"]}
+
+
 def test_call_a_later_listing_names_a_container_for_is_never_told() -> None:
     clock, listing = Clock(), Listing({})
     second = tried(listing, clock)

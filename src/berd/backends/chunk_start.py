@@ -93,6 +93,7 @@ class StartWatch:
     later: set[Chunk] = field(default_factory=set, init=False)
     started_at: dict[Chunk, float] = field(default_factory=dict, init=False)
     rendered_at: float | None = field(default=None, init=False)
+    came_at: float | None = field(default=None, init=False)
 
     def went(self, chunk: Chunk) -> None:
         self.went_out[chunk] = self.clock()
@@ -123,9 +124,11 @@ class StartWatch:
         new, self.new_containers = self.new_containers, 0
         return new
 
-    def started_in(self, chunk: Chunk, container: str | None) -> None:
+    def started_in(self, chunk: Chunk, container: str | None, at: float) -> None:
+        """Notes the container a chunk started in. `came_at` is when a new one last did."""
         if container is None or container not in self.containers:
             self.new_containers += 1
+            self.came_at = at if self.came_at is None else max(self.came_at, at)
         else:
             self.later.add(chunk)
         if container:
@@ -147,9 +150,9 @@ class StartWatch:
         self.looked = now
         for chunk, seconds_ago in self.started().items():
             if chunk in self.went_out and chunk not in self.seen:
-                self.started_in(chunk, self.container(chunk))
-                self.seen.add(chunk)
                 at_work = min(seconds_ago, now - self.went_out[chunk])
+                self.started_in(chunk, self.container(chunk), now - at_work)
+                self.seen.add(chunk)
                 self.not_counted += at_work
                 self.started_at[chunk] = now - at_work
         if self.minutes is None:

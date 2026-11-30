@@ -254,6 +254,13 @@ CALLS_NOT_MARKED = (
     "the chunks that were handed out were not marked for the status of the job:"
 )
 NO_WORKER_TOOK_IT = "no worker took the chunk within"
+TAKEN_MEANWHILE = (
+    "a worker has started on the chunk by now, so it is not called again with no region"
+)
+STARTS_NOT_READ = (
+    "the job process could not read which chunks have started, so it calls none "
+    "again with no region for now:"
+)
 JOB_PROCESS_RUNS = "the job process runs, its call is"
 JOB_PROCESS_IN = "the job process is in"
 CALL_ID_WRITTEN = "the id of the call is written to storage"
@@ -776,7 +783,13 @@ def render_on_workers(
         else None
     )
     second = (
-        SecondTry(second_try_seconds, lambda: listed(task), clock, beside)
+        SecondTry(
+            second_try_seconds,
+            lambda: listed(task),
+            clock,
+            beside,
+            came=lambda: starts.came_at if starts else None,
+        )
         if containers_listed and regions
         else None
     )
@@ -831,24 +844,62 @@ def render_on_workers(
             second.ended(call_id)
         out.pop(call_id, None)
 
-    def call_again_with_no_region(call_id: str) -> None:
-        if call_id not in out or out[call_id][1].has_ended():
+    def started_by_now() -> Collection[Chunk] | None:
+        """The chunks a worker wrote that it started on, read now. None when that cannot be read."""
+        if not started:
+            return ()
+        try:
+            return set(started())
+        except Exception as error:
+            say(job_id, f"{STARTS_NOT_READ} {error!r}")
+            return None
+
+    def call_again_with_no_region(call_ids: Sequence[str]) -> None:
+        """Calls again the chunks that no worker took, and leaves the others where they are.
+
+        Modal's list is some seconds behind, so right before the calls are
+        withdrawn the job process reads which chunks a worker wrote that it
+        started on. Such a chunk stays with its worker. A worker that writes
+        this of a chunk it does not have keeps that chunk waiting for a worker
+        in the regions, in its own job, and does nothing else.
+
+        All the calls are withdrawn first and then made again, so that a
+        worker has as little time as can be to take one in between.
+        """
+        waiting = [
+            call_id
+            for call_id in call_ids
+            if call_id in out and not out[call_id][1].has_ended()
+        ]
+        if not waiting:
             return
-        chunk, held = out.pop(call_id)
-        say(
-            job_id,
-            of_chunk(
-                chunk,
-                f"{NO_WORKER_TOOK_IT} {second_try_seconds:g} seconds in "
-                f"{in_words(regions)}, so it is called again with no region",
-            ),
-        )
-        stop([held.call])
-        if free:
-            free.withdrawn(call_id)
-        again_id, held.call = call_of(chunk, in_regions=False)
-        calls[chunk] = (again_id, False)
-        held.ended = lambda: ended(again_id, in_regions=False)
+        have_started = started_by_now()
+        if have_started is None:
+            for call_id in waiting:
+                second.waits_again(call_id)
+            return
+        again: list[tuple[str, Chunk, ChunkOut]] = []
+        for call_id in waiting:
+            chunk, held = out.pop(call_id)
+            if chunk in have_started:
+                say(job_id, of_chunk(chunk, TAKEN_MEANWHILE))
+                continue
+            say(
+                job_id,
+                of_chunk(
+                    chunk,
+                    f"{NO_WORKER_TOOK_IT} {second_try_seconds:g} seconds in "
+                    f"{in_words(regions)}, so it is called again with no region",
+                ),
+            )
+            stop([held.call])
+            if free:
+                free.withdrawn(call_id)
+            again.append((call_id, chunk, held))
+        for _, chunk, held in again:
+            again_id, held.call = call_of(chunk, in_regions=False)
+            calls[chunk] = (again_id, False)
+            held.ended = partial(ended, again_id, in_regions=False)
 
     def tells_what_later_chunks_take() -> bool:
         """Whether the estimate can say what the chunks to come take.
@@ -1010,8 +1061,7 @@ def render_on_workers(
             if free.leaves_some:
                 meter.left_alone()
         if second:
-            for call_id in second.to_call_again():
-                call_again_with_no_region(call_id)
+            call_again_with_no_region(second.to_call_again())
 
     try:
         results = results_of(
