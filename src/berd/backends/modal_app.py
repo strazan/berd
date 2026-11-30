@@ -1,5 +1,6 @@
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -83,7 +84,7 @@ from berd.backends.job_gpus import (
     cards_of,
 )
 from berd.backends.job_gpus import in_words as gpus_in_words
-from berd.backends.job_places import PlacesOfAJob
+from berd.backends.job_places import FIRST_WAY, ChunksOut, GoesOut, PlacesOfAJob
 from berd.backends.job_process import (
     JobCancelledError,
     JobFailedError,
@@ -334,6 +335,15 @@ STAYS_CALLED = "and it stays called"
 FASTER_HAS_IT = "has started on the chunk, so its call"
 ONE_FRAME_LEFT = "has one frame of the chunk left, so its call"
 IS_ENDED = "is ended"
+CALLED_AHEAD = "the chunk is called ahead of its turn"
+FOR_ONE_THAT_COMES = "for a container with that card that comes"
+TOOK_ONE_AHEAD = "has started on the chunk, which waited ahead of its turn, so"
+ONE_MORE_THAN_MAY = "render, and the job may have"
+STARTED_LAST = "that started last is ended, and its chunk waits again"
+NO_CHUNK_LEFT = "no chunk is left to hand out, so the chunk that waited ahead is called"
+PLACE_WAS_FREE = "a place of the job was free for"
+SO_CALLED = "seconds, so the chunk that waited ahead is called"
+AS_WELL = "as well"
 CALL_FAILED = "failed:"
 LEFT_TO = "The chunk stays called"
 AND_IS_LEFT_TO_IT = "and is left to it"
@@ -1393,6 +1403,11 @@ def render_on_workers(
     taken_from_a_worker: list[Chunk] = []
     had_a_worker: set[str] = set()
     came_late: set[str] = set()
+    chunks_wait_ahead = next_card_beside and starts is not None
+    to_go_out: list[GoesOut] = []
+    ahead: set[Chunk] = set()
+    had_a_place: set[str] = set()
+    free_since: list[float] = []
     ended_beside_another: set[str] = set()
 
     noting = threading.Lock()
@@ -1431,13 +1446,15 @@ def render_on_workers(
         way: int,
         held: ChunkOut | None = None,
         beside_the_others: bool = False,
+        ahead_of_its_turn: bool = False,
     ) -> ChunkOut:
         """Calls a chunk on one of the ways, for the first time or again.
 
         `out` has the calls each chunk is out with, and `made` every call the
         job process made for a chunk, in the order it made them. A chunk that
         is called again has the new call in the place of the one before, or
-        beside the others it is out with.
+        beside the others it is out with. One that is called ahead of its
+        turn is not watched for the next way: it has no place to go on with.
         """
         call = call_of(chunk, way, beside_the_others)
         with noting:
@@ -1451,16 +1468,36 @@ def render_on_workers(
                 )
             held.calls = [*held.calls, call] if beside_the_others else [call]
             out[chunk] = held
-            if second and way + 1 < len(ways):
+            if second and way + 1 < len(ways) and not ahead_of_its_turn:
                 second.went(call.id, way)
             return held
 
     def start(chunk: Chunk) -> ChunkCall:
+        """Hands a chunk out: into a place, or ahead of its turn where the places say so.
+
+        A chunk that goes out ahead is called with the first card alone and
+        is not told as called: no worker is asked for it, and the status does
+        not count it among the chunks that wait for one.
+        """
         with noting:
-            way = places.way_of_the_next_chunk()
-        held = goes_out(chunk, way)
+            as_said = to_go_out.pop(0) if to_go_out else None
+            if as_said:
+                places.is_taken(as_said)
+            way = as_said.way if as_said else places.way_of_the_next_chunk()
+            is_ahead = bool(as_said and as_said.ahead)
+        if is_ahead:
+            say(
+                job_id,
+                of_chunk(
+                    chunk, f"{CALLED_AHEAD} {ways[way].asked}, {FOR_ONE_THAT_COMES}"
+                ),
+            )
+        held = goes_out(chunk, way, ahead_of_its_turn=is_ahead)
         with noting:
-            to_tell_as_called.append(chunk)
+            if is_ahead:
+                ahead.add(chunk)
+            else:
+                to_tell_as_called.append(chunk)
             handed_out.add(chunk)
         return held
 
@@ -1553,6 +1590,7 @@ def render_on_workers(
         places.is_left(call.way)
         ended_on.add(call.way)
         held = out.pop(chunk, None)
+        ahead.discard(chunk)
         is_watched_no_longer(call)
         for other in held.calls if held else ():
             if other is not call:
@@ -1607,8 +1645,15 @@ def render_on_workers(
                 second.waits_again(call_id)
             return
         again: list[tuple[Chunk, int, ChunkOut]] = []
+        places_free = places.free(chunks_out()) if chunks_wait_ahead else len(waiting)
         for call_id, chunk, held in waiting:
             way = held.calls[-1].way
+            takes_a_place = all(call.way == FIRST_WAY for call in held.calls)
+            if takes_a_place and chunk not in have_started:
+                if not places_free:
+                    second.waits_again(call_id)
+                    continue
+                places_free -= 1
             more_wait = second.waited_sooner(call_id)
             if more_wait and way not in told_more_wait:
                 told_more_wait.add(way)
@@ -1703,7 +1748,10 @@ def render_on_workers(
             with_its_card = f"a worker {ways[fastest.way].asked}"
             for call in held.calls:
                 if call.way > fastest.way:
+                    lost_it = starts.has_started(chunk, call.id)
                     ends_a_call(chunk, held, call, f"{with_its_card} {FASTER_HAS_IT}")
+                    if lost_it and fastest.id in had_a_place:
+                        leaves_its_place_to_its_card(call.way)
             if any(call.way < fastest.way for call in held.calls) and one_frame_left(
                 chunk
             ):
@@ -1713,6 +1761,61 @@ def render_on_workers(
                             chunk, held, call, f"{with_its_card} {ONE_FRAME_LEFT}"
                         )
 
+    def leaves_its_place_to_its_card(way: int) -> None:
+        """A worker lost its chunk to a faster one that had a place: its own place is free.
+
+        The faster worker took the call that waited longest for its card, and
+        left the place of the chunk it had ended. That place gets a chunk on
+        the way of the worker that lost its chunk, and with that card alone,
+        so that it is not taken over in its turn.
+        """
+        if chunks_wait_ahead and places.free(chunks_out()):
+            places.is_left(way)
+
+    def gives_free_places_to_chunks_that_wait_ahead() -> None:
+        """Calls a chunk that waits ahead of its turn with a later card, where a place is free.
+
+        Such a chunk is not watched for the next way, so nothing else gives it one.
+
+        - When no chunk is left to hand out, a place that a worker on a later
+          card left goes to the chunk that waits longest: that worker takes it.
+        - A place that stays free for the seconds a chunk waits for its card
+          goes to the chunk that waits longest, with the next card: the worker
+          of the first card it was kept for did not come back.
+        """
+        if not chunks_wait_ahead or not second:
+            return
+        waiting = [chunk for chunk in waits_for_the_first_alone() if chunk in ahead]
+        places_free = places.free(chunks_out())
+        if not waiting or not places_free or to_go_out:
+            free_since.clear()
+            return
+        if not free_since:
+            free_since.append(clock())
+        line_is_empty = len(handed_out) == len(chunks)
+        left_on_a_later = [way for way in places.left if way != FIRST_WAY]
+        if line_is_empty and left_on_a_later:
+            for chunk, way in zip(waiting, left_on_a_later[:places_free], strict=False):
+                places.left.remove(way)
+                goes_on_from_ahead(chunk, way, NO_CHUNK_LEFT)
+            free_since.clear()
+        elif clock() - free_since[0] >= next_way_seconds and len(ways) > 1:
+            goes_on_from_ahead(
+                waiting[0],
+                FIRST_WAY + 1,
+                f"{PLACE_WAS_FREE} {next_way_seconds:g} {SO_CALLED}",
+            )
+            free_since.clear()
+
+    def goes_on_from_ahead(chunk: Chunk, way: int, why: str) -> None:
+        """A chunk that waited for the first card alone takes a place: it is called with a later card as well."""
+        say(job_id, of_chunk(chunk, f"{why} {ways[way].asked} {AS_WELL}"))
+        with noting:
+            if chunk in ahead:
+                ahead.discard(chunk)
+                to_tell_as_called.append(chunk)
+        goes_out(chunk, way, out[chunk], beside_the_others=True)
+
     def ways_out() -> list[int]:
         """The way of each call that is out."""
         return [call.way for held in out.values() for call in held.calls]
@@ -1720,6 +1823,16 @@ def render_on_workers(
     def first_ways_out() -> list[int]:
         """For each chunk that is out, the first of the ways it is out on."""
         return [min(call.way for call in held.calls) for held in out.values()]
+
+    def first_ways_of_the_places() -> list[int]:
+        """The first way of each chunk that is out, for as many chunks as the job has places.
+
+        The chunks that wait ahead of their turn are out beyond the places. A
+        container that comes for one takes the place of a slower worker, so
+        the functions of the job need no more containers for them: the first
+        ways are counted first, and no more than the job has workers.
+        """
+        return sorted(first_ways_out())[: places.workers]
 
     def ways_at_work() -> list[int]:
         """The way of each chunk that is out and that a worker has started on."""
@@ -1777,10 +1890,50 @@ def render_on_workers(
         """
         return bool(estimates) and (estimates[-1].frames > 1 or len(estimates) > 1)
 
-    def may_be_out() -> int:
-        return places.for_chunks(
-            one_alone=bool(alone) and not tells_what_later_chunks_take()
+    def chunks_out() -> ChunksOut:
+        """What the chunks that are out are doing, by the calls made for them and the starts seen."""
+        on_the_first = on_a_later = for_a_later = for_the_first_alone = first_waits = 0
+        for chunk, held in out.items():
+            taken = [
+                call.way for call in held.calls if starts.has_started(chunk, call.id)
+            ]
+            first_waits += any(
+                call.way == FIRST_WAY and not starts.has_started(chunk, call.id)
+                for call in held.calls
+            )
+            if taken:
+                on_the_first += min(taken) == FIRST_WAY
+                on_a_later += min(taken) != FIRST_WAY
+            elif any(call.way != FIRST_WAY for call in held.calls):
+                for_a_later += 1
+            else:
+                for_the_first_alone += 1
+        return ChunksOut(
+            on_the_first, on_a_later, for_a_later, for_the_first_alone, first_waits
         )
+
+    def waits_for_the_first_alone() -> list[Chunk]:
+        """The chunks no worker has that are called with the first card alone, the one called first first."""
+        return [
+            chunk
+            for chunk, held in out.items()
+            if all(call.way == FIRST_WAY for call in held.calls)
+            and not any(starts.has_started(chunk, call.id) for call in held.calls)
+        ]
+
+    def may_be_out() -> int:
+        """How many chunks may be out now.
+
+        A job that calls a chunk with several cards asks its places which
+        chunks go out next: `start` hands them out as the places said.
+        """
+        one_alone = bool(alone) and not tells_what_later_chunks_take()
+        with noting:
+            to_go_out.clear()
+            if not chunks_wait_ahead or one_alone:
+                return places.for_chunks(one_alone=one_alone)
+            to_go_out.extend(places.next_chunks(chunks_out()))
+            return len(out) + len(to_go_out)
 
     def at_work(rendering: Sequence[Chunk]) -> int:
         if starts:
@@ -1832,22 +1985,96 @@ def render_on_workers(
             taken_back.append(was_at_work[1] if was_at_work else 0.0)
             if was_at_work:
                 taken_from_a_worker.append(chunk)
-            held = out.pop(chunk)
-            places.is_left(held.calls[-1].way)
-            ended_on.add(held.calls[-1].way)
-            for call in held.calls:
-                is_watched_no_longer(call)
-                cancelled_calls.append(call.id)
-                if not starts or starts.has_started(chunk, call.id):
-                    had_a_worker.add(call.id)
-            if starts:
-                starts.came_back(chunk)
-            handed_out.discard(chunk)
+            places.is_left(out[chunk].calls[-1].way)
+            comes_back(chunk)
+        forget_the_marks_of(others)
+        return others
+
+    def comes_back(chunk: Chunk) -> None:
+        """A chunk is taken from its worker and waits to be handed out again.
+
+        Its calls are told as cancelled, so that the containers Modal lists
+        for them are stopped, and its start is forgotten.
+        """
+        held = out.pop(chunk)
+        ahead.discard(chunk)
+        ended_on.add(held.calls[-1].way)
+        for call in held.calls:
+            is_watched_no_longer(call)
+            cancelled_calls.append(call.id)
+            if not starts or starts.has_started(chunk, call.id):
+                had_a_worker.add(call.id)
+        if starts:
+            starts.came_back(chunk)
+        handed_out.discard(chunk)
+
+    def forget_the_marks_of(came_back: Sequence[Chunk]) -> None:
         try:
-            forget(others)
+            forget(came_back)
         except Exception as error:
             say(job_id, f"{MARKS_NOT_REMOVED} {error!r}")
-        return others
+
+    def to_make_room_for_the_first_card() -> Sequence[Chunk]:
+        """The chunks to take from their workers when the job has more workers than it may.
+
+        A container of the first card that comes takes a chunk that waited
+        ahead of its turn. Unless it had a place before, the job then has one
+        worker more than it may, and the worker on the slowest card that
+        started last is ended: it has lost least. Its chunk waits to be handed
+        out again, with the frames it stored.
+
+        Who has a chunk is taken from the starts that name a call the job
+        process made for that chunk, and from nothing else a worker wrote.
+        """
+        one_alone = bool(alone) and not tells_what_later_chunks_take()
+        if not chunks_wait_ahead or one_alone:
+            return ()
+        has: dict[Chunk, CallOut] = {}
+        for chunk, held in out.items():
+            named = [
+                call for call in held.calls if starts.named_its_start(chunk, call.id)
+            ]
+            if named:
+                has[chunk] = min(named, key=attrgetter("way"))
+        over = len(has) - places.workers
+        took_one_ahead = [
+            chunk
+            for chunk, call in has.items()
+            if chunk in ahead and call.way == FIRST_WAY
+        ]
+        on_a_later = [chunk for chunk, call in has.items() if call.way != FIRST_WAY]
+        if over <= 0 or not took_one_ahead or not on_a_later:
+            return ()
+
+        def lost_least(chunk: Chunk) -> tuple[int, float]:
+            since = starts.seconds_since_named(chunk, has[chunk].id)
+            return -has[chunk].way, since if since is not None else math.inf
+
+        ended = sorted(on_a_later, key=lost_least)[:over]
+        came = took_one_ahead[-1]
+        say(
+            job_id,
+            of_chunk(
+                came,
+                f"a worker {ways[FIRST_WAY].asked} {TOOK_ONE_AHEAD} {len(has)} "
+                f"{ONE_MORE_THAN_MAY} {places.workers}",
+            ),
+        )
+        for chunk in ended:
+            say(
+                job_id,
+                of_chunk(
+                    chunk, f"the worker {ways[has[chunk].way].asked} {STARTED_LAST}"
+                ),
+            )
+            comes_back(chunk)
+        forget_the_marks_of(ended)
+        return ended
+
+    def to_wait_again(rendering: Sequence[Chunk]) -> Sequence[Chunk]:
+        """The chunks to take from their workers: for the estimate, or for a card that came."""
+        for_the_estimate = to_wait_for_the_estimate(rendering)
+        return [*for_the_estimate, *to_make_room_for_the_first_card()]
 
     def with_what_is_left(estimate: Estimate) -> Estimate:
         left = max(0.0, estimate.seconds - ran())
@@ -2058,7 +2285,11 @@ def render_on_workers(
             mark_as_called(list(to_tell_as_called))
             to_tell_as_called.clear()
         if cap:
-            cap.look(len(chunks) - len(handed_out), first_ways_out(), made_so_far())
+            cap.look(
+                len(chunks) - len(handed_out),
+                first_ways_of_the_places(),
+                made_so_far(),
+            )
         if starts:
             try:
                 starts.look(running)
@@ -2068,6 +2299,8 @@ def render_on_workers(
                     raise
                 raise JobFailedError(f"{stands_still}{before}") from stands_still
             for began in starts.newly_started():
+                if began.call and not began.in_a_new_container:
+                    had_a_place.add(began.call)
                 had_a_worker_on.add(way_of(began))
                 card = asks[way_of(began)].gpu
                 cards_started.setdefault(began.chunk, set()).add(card)
@@ -2094,6 +2327,7 @@ def render_on_workers(
                 meter.left_alone()
         if second:
             call_again_the_next_way(second.to_call_again())
+        gives_free_places_to_chunks_that_wait_ahead()
 
     keep_the_count()
     try:
@@ -2102,7 +2336,7 @@ def render_on_workers(
             chunks,
             may_be_out,
             each_round=each_round,
-            back=to_wait_for_the_estimate,
+            back=to_wait_again,
             asked=asked,
             started=calls_started,
         )
