@@ -624,7 +624,9 @@ def command_line() -> argparse.ArgumentParser:
         prog="berd",
         description=(
             "Render Blender scenes into videos on Modal, driven from an AI client. "
-            "A job on Modal renders on CPUs today: a GPU there is not built yet."
+            "A job on Modal renders on CPU workers, or on workers with a GPU when "
+            "it is submitted with --gpu, which is for a scene that renders with "
+            "Cycles or EEVEE."
         ),
     )
     parser.add_argument("--version", action=Version)
