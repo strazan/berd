@@ -755,6 +755,35 @@ def test_job_on_fifty_workers_that_fits_its_limit_keeps_them_all_to_their_first_
     assert estimates[-1].cost < 12.0
 
 
+def test_job_of_31_workers_with_a_limit_a_fifth_above_what_it_costs_keeps_them_all(
+    tmp_path: Path, fifty_workers: None
+) -> None:
+    in_whole_rounds = replace(FIFTY_CARDS, chunk_size=None)
+
+    def rendered(limit: float, folder: str) -> tuple[PacedWorkers, list[Estimate]]:
+        storage = LocalFolderStorage(tmp_path / folder)
+        workers = PacedWorkers(
+            storage,
+            Clock(),
+            seconds_a_frame=102.0,
+            before_the_first_frame=KERNELS_AND_BLENDER,
+        )
+        return workers, render(
+            storage, workers, replace(in_whole_rounds, max_cost=limit)
+        )
+
+    _, at_any_limit = rendered(100.0, "any limit")
+    costs = at_any_limit[-1].cost
+
+    workers, _ = rendered(1.2 * costs, "a fifth above")
+
+    assert len(in_whole_rounds.chunks()) == 31
+    assert costs == pytest.approx(6.23, abs=0.05)
+    assert workers.stopped == []
+    assert len(workers.calls) == 31
+    assert sorted(workers.stored) == list(range(1, 125))
+
+
 def test_job_on_fifty_workers_too_heavy_for_its_limit_goes_on_with_one_and_is_stopped(
     storage: LocalFolderStorage,
     clock: Clock,
