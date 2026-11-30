@@ -36,6 +36,7 @@ from modal.volume import _VolumeMountOptions
 from berd.backends import (
     chunk_calls,
     chunk_start,
+    container_cap,
     job_process,
     modal_app,
     modal_backend,
@@ -52,6 +53,7 @@ from berd.backends.chunk_start import (
     mark_started,
     started_chunks,
 )
+from berd.backends.container_cap import CAP_NOT_SET, CAPPED
 from berd.backends.cost_limit import (
     LEFT_ALONE_SECONDS,
     STOPPED_SECONDS,
@@ -2697,7 +2699,314 @@ def test_job_process_starts_and_asks_its_calls_in_turn_unless_it_is_told_otherwi
     assert (worker.started_on, worker.asked_on) == ([here] * 2, [here] * 2)
 
 
-def test_job_process_on_modal_starts_and_asks_its_calls_together(
+class WorkersOfOneJob:
+    """The worker function as one job asked for it: its options, its calls and the caps it was set to."""
+
+    def __init__(self, options: dict[str, Any], rounds: Callable[[int], int]) -> None:
+        self.options = options
+        self.rounds = rounds
+        self.caps: list[int] = []
+        self.out = 0
+        self.out_at_each_cap: list[int] = []
+
+    @property
+    def folders(self) -> list[str]:
+        return list(self.options.get("volumes", {}))
+
+    def spawn(self, *arguments: Any, **settings: Any) -> "EndsAfterRounds":
+        self.out += 1
+        return EndsAfterRounds(self, self.rounds(arguments[2]))
+
+    def set_cap(self, containers: int) -> None:
+        self.caps.append(containers)
+        self.out_at_each_cap.append(self.out)
+
+
+class EndsAfterRounds:
+    def __init__(self, workers: WorkersOfOneJob, rounds: int) -> None:
+        self.workers = workers
+        self.rounds_left = rounds
+
+    def get(self, timeout: float) -> object:
+        if self.rounds_left:
+            self.rounds_left -= 1
+            raise TimeoutError
+        self.workers.out -= 1
+        return []
+
+    def cancel(self) -> None:
+        self.workers.out -= 1
+
+
+class DeployedWorkers:
+    """The worker function of the app. Each job gets its own with the options it asks with."""
+
+    def __init__(self, rounds: Callable[[int], int] = lambda first_frame: 3) -> None:
+        self.rounds = rounds
+        self.of_jobs: list[WorkersOfOneJob] = []
+        self.caps: list[int] = []
+
+    def with_options(self, **options: Any) -> WorkersOfOneJob:
+        self.of_jobs.append(WorkersOfOneJob(options, self.rounds))
+        return self.of_jobs[-1]
+
+    def spawn(self, *arguments: Any, **settings: Any) -> EndsAfterRounds:
+        raise AssertionError("A chunk was called on the function all jobs share")
+
+    def set_cap(self, containers: int) -> None:
+        self.caps.append(containers)
+
+
+def cap_it(function: Any, containers: int) -> None:
+    function.set_cap(containers)
+
+
+EIGHT_FRAMES_ON_FOUR = replace(WIDE_SPEC, frame_end=8, max_workers=4)
+
+
+def test_workers_of_a_job_in_a_volume_may_have_as_many_containers_as_chunks_are_out(
+    volume_is_looked_up: list[modal.Volume],
+    copied_inside_the_volume: list[tuple[str, str]],
+    no_pause: None,
+) -> None:
+    deployed = DeployedWorkers(rounds=lambda first_frame: 2 * first_frame)
+
+    render_on_workers(
+        ModalVolumeStorage("renders"),
+        "job-a",
+        None,
+        EIGHT_FRAMES_ON_FOUR,
+        EIGHT_FRAMES_ON_FOUR.chunks(),
+        tasks={"5.2.5": deployed},
+        set_cap=cap_it,
+    )
+
+    (of_the_job,) = deployed.of_jobs
+    assert of_the_job.options["max_containers"] == 4
+    assert of_the_job.caps == [3, 2, 1]
+    assert of_the_job.out_at_each_cap == [3, 2, 1]
+    assert deployed.caps == []
+
+
+def test_workers_keep_all_their_containers_until_the_last_chunk_is_handed_out(
+    volume_is_looked_up: list[modal.Volume],
+    copied_inside_the_volume: list[tuple[str, str]],
+    no_pause: None,
+) -> None:
+    deployed = DeployedWorkers(rounds=lambda first_frame: first_frame)
+    twelve_chunks = replace(WIDE_SPEC, frame_end=24, max_workers=4)
+    handed_out: list[Chunk] = []
+
+    def called(chunks: Sequence[Chunk]) -> None:
+        handed_out.extend(chunks)
+        assert deployed.of_jobs[0].caps == []
+
+    render_on_workers(
+        ModalVolumeStorage("renders"),
+        "job-a",
+        None,
+        twelve_chunks,
+        twelve_chunks.chunks(),
+        tasks={"5.2.5": deployed},
+        called=called,
+        set_cap=cap_it,
+    )
+
+    assert handed_out == twelve_chunks.chunks()
+    (of_the_job,) = deployed.of_jobs
+    assert of_the_job.caps
+    assert max(of_the_job.caps) < 4
+    assert of_the_job.caps[-1] == 1
+    assert of_the_job.caps == of_the_job.out_at_each_cap
+
+
+def test_two_jobs_at_the_same_time_each_cap_the_function_of_their_own_job(
+    volume_is_looked_up: list[modal.Volume],
+    copied_inside_the_volume: list[tuple[str, str]],
+    no_pause: None,
+) -> None:
+    deployed = DeployedWorkers(rounds=lambda first_frame: 20 * first_frame)
+    four_frames_on_two = replace(WIDE_SPEC, frame_end=4, max_workers=2)
+    jobs = {"job-a": EIGHT_FRAMES_ON_FOUR, "job-b": four_frames_on_two}
+    both_started = threading.Barrier(2, timeout=10)
+
+    def render(job_id: str) -> None:
+        both_started.wait()
+        render_on_workers(
+            ModalVolumeStorage("renders"),
+            job_id,
+            None,
+            jobs[job_id],
+            jobs[job_id].chunks(),
+            tasks={"5.2.5": deployed},
+            set_cap=cap_it,
+        )
+
+    at_once = [threading.Thread(target=render, args=(job_id,)) for job_id in jobs]
+    for job in at_once:
+        job.start()
+    for job in at_once:
+        job.join(timeout=30)
+
+    by_folder = {of_a_job.folders[0]: of_a_job for of_a_job in deployed.of_jobs}
+    assert sorted(by_folder) == [
+        "/mnt/modal-volume-renders/jobs/job-a",
+        "/mnt/modal-volume-renders/jobs/job-b",
+    ]
+    of_a, of_b = (by_folder[folder] for folder in sorted(by_folder))
+    assert (of_a.caps, of_a.out_at_each_cap) == ([3, 2, 1], [3, 2, 1])
+    assert (of_b.caps, of_b.out_at_each_cap) == ([1], [1])
+    assert deployed.caps == []
+
+
+def test_job_outside_a_volume_caps_nothing_since_its_function_is_not_its_own(
+    storage: CountsListings, no_pause: None
+) -> None:
+    worker = SlowWorker(rounds=3)
+    capped: list[tuple[Any, int]] = []
+
+    render_on_workers(
+        storage,
+        "job-a",
+        None,
+        EIGHT_FRAMES_ON_FOUR,
+        EIGHT_FRAMES_ON_FOUR.chunks(),
+        tasks={"5.2.5": worker},
+        set_cap=lambda function, containers: capped.append((function, containers)),
+    )
+
+    assert len(worker.calls) == 4
+    assert capped == []
+
+
+def test_job_process_that_is_given_no_way_to_cap_its_containers_caps_none(
+    volume_is_looked_up: list[modal.Volume],
+    copied_inside_the_volume: list[tuple[str, str]],
+    no_pause: None,
+) -> None:
+    deployed = DeployedWorkers(rounds=lambda first_frame: 2 * first_frame)
+
+    render_on_workers(
+        ModalVolumeStorage("renders"),
+        "job-a",
+        None,
+        EIGHT_FRAMES_ON_FOUR,
+        EIGHT_FRAMES_ON_FOUR.chunks(),
+        tasks={"5.2.5": deployed},
+    )
+
+    assert deployed.of_jobs[0].caps == []
+
+
+def test_containers_are_capped_beside_the_rounds_of_the_job_process(
+    volume_is_looked_up: list[modal.Volume],
+    copied_inside_the_volume: list[tuple[str, str]],
+    no_pause: None,
+) -> None:
+    deployed = DeployedWorkers(rounds=lambda first_frame: 2 * first_frame)
+    beside: list[Callable[[], object]] = []
+
+    render_on_workers(
+        ModalVolumeStorage("renders"),
+        "job-a",
+        None,
+        EIGHT_FRAMES_ON_FOUR,
+        EIGHT_FRAMES_ON_FOUR.chunks(),
+        tasks={"5.2.5": deployed},
+        beside=beside.append,
+        set_cap=cap_it,
+    )
+
+    (of_the_job,) = deployed.of_jobs
+    assert of_the_job.caps == []
+    assert len(beside) == 1
+    beside.pop()()
+    assert of_the_job.caps == [1]
+
+
+def test_containers_are_capped_at_one_before_those_of_the_last_chunks_are_stopped(
+    volume_is_looked_up: list[modal.Volume],
+    copied_inside_the_volume: list[tuple[str, str]],
+    no_pause: None,
+) -> None:
+    deployed = DeployedWorkers(rounds=lambda first_frame: 3)
+    beside: list[Callable[[], object]] = []
+    listed: list[int] = []
+
+    def lists_none(function: str, calls: int) -> dict[str, set[str]]:
+        listed.append(len(deployed.of_jobs[0].caps))
+        return {}
+
+    render_on_workers(
+        ModalVolumeStorage("renders"),
+        "job-a",
+        None,
+        EIGHT_FRAMES_ON_FOUR,
+        EIGHT_FRAMES_ON_FOUR.chunks(),
+        tasks={"5.2.5": deployed},
+        containers_listed=lists_none,
+        stop_worker=lambda container: None,
+        beside=beside.append,
+        set_cap=cap_it,
+    )
+    for work in beside:
+        work()
+
+    (of_the_job,) = deployed.of_jobs
+    assert of_the_job.caps == [1]
+    assert listed[-1] == 1
+
+
+def test_job_process_hands_on_the_way_to_cap_the_containers_of_its_workers(
+    storage: CountsListings,
+    spec: JobSpec,
+    monkeypatch: pytest.MonkeyPatch,
+    no_pause: None,
+) -> None:
+    monkeypatch.setattr(modal_app, "volume_to_hand_on", lambda storage: "the Volume")
+    worker = WorkerStandIn([[], []])
+    worker.with_options = lambda **options: worker
+    job_id = open_job(storage, replace(spec, max_workers=2))
+    caps: list[tuple[object, int]] = []
+
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={spec.blender_version: worker},
+        set_cap=lambda function, containers: caps.append((function, containers)),
+    )
+
+    assert caps == [(worker, 1)]
+
+
+def test_job_goes_on_when_modal_refuses_the_cap_and_says_so_once_for_each_number(
+    volume_is_looked_up: list[modal.Volume],
+    copied_inside_the_volume: list[tuple[str, str]],
+    no_pause: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    deployed = DeployedWorkers(rounds=lambda first_frame: 2 * first_frame)
+
+    def refused(function: Any, containers: int) -> None:
+        raise PermissionError("Modal refuses it")
+
+    results = render_on_workers(
+        ModalVolumeStorage("renders"),
+        "job-a",
+        None,
+        EIGHT_FRAMES_ON_FOUR,
+        EIGHT_FRAMES_ON_FOUR.chunks(),
+        tasks={"5.2.5": deployed},
+        set_cap=refused,
+    )
+
+    assert results == [[], [], [], []]
+    told = lines_of(capsys.readouterr().out, "job-a")
+    assert told.count(f"{CAP_NOT_SET} PermissionError('Modal refuses it')") == 3
+    assert told.count(CAPPED) == 1
+
+
+def test_job_process_on_modal_starts_and_asks_its_calls_together_and_caps_its_containers(
     storage: CountsListings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     given: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
@@ -2717,6 +3026,7 @@ def test_job_process_on_modal_starts_and_asks_its_calls_together(
                 "containers_listed": containers_of_calls,
                 "second_try_seconds": 12.0,
                 "together": True,
+                "set_cap": container_cap.set_on_modal,
             },
         )
     ]
@@ -4645,6 +4955,36 @@ def test_deploy_without_a_modal_token_exits_1_and_names_the_variables_to_set(
     assert completed.returncode == 1
     assert completed.stdout == ""
     assert completed.stderr == f"berd deploy: {NO_TOKEN}\n"
+
+
+@pytest.mark.modal
+def test_cap_of_one_job_on_modal_leaves_the_workers_of_another_job_and_of_the_app_alone(
+    deployed_app: str, modal_volume_storage: ModalVolumeStorage, spec: JobSpec
+) -> None:
+    modal_volume_storage.put("jobs/job-a/open", b"")
+    of_the_app = modal.Function.from_name(
+        deployed_app, chunk_task_name(spec.blender_version)
+    )
+    of_job_a, of_job_b = (
+        with_the_folder_of_its_job(
+            of_the_app,
+            modal_volume_storage,
+            None,
+            job_id,
+            4,
+            regions_of_workers(None),
+        )
+        for job_id in ("job-a", "job-b")
+    )
+    for function in (of_the_app, of_job_a, of_job_b):
+        function.hydrate()
+
+    container_cap.set_on_modal(of_job_a, 2)
+
+    assert len({of_the_app.object_id, of_job_a.object_id, of_job_b.object_id}) == 3
+    assert of_job_a.autoscaler.settings().max_containers == 2
+    assert of_job_b.autoscaler.settings().max_containers == 4
+    assert of_the_app.autoscaler.settings().max_containers == MAX_WORKERS
 
 
 @pytest.mark.modal
