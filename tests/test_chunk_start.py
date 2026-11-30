@@ -9,12 +9,14 @@ from berd.backends.chunk_start import (
     THIS_CONTAINER,
     StartWatch,
     container_of,
+    forget_marks,
+    mark_called,
     mark_started,
     never_started,
     started_chunks,
 )
 from berd.backends.job_process import JobFailedError
-from berd.core.job import Chunk, started_key
+from berd.core.job import Chunk, called_key, started_key
 from berd.core.local_storage import LocalFolderStorage
 
 FIRST, SECOND = Chunk(1, 8), Chunk(9, 16)
@@ -296,3 +298,92 @@ def test_container_of_a_chunk_no_worker_started_on_is_not_told() -> None:
 
     assert watch.containers_not_counted() == 1
     assert watch.containers == {"a"}
+
+
+def test_marks_of_chunks_that_wait_again_are_removed_and_those_of_others_stay(
+    storage: LocalFolderStorage,
+) -> None:
+    third = Chunk(17, 24)
+    mark_called(storage, "job-a", [FIRST, SECOND, third])
+    mark_started(storage, "job-a", FIRST)
+    mark_started(storage, "job-a", SECOND)
+
+    forget_marks(storage, "job-a", [SECOND, third])
+
+    assert sorted(stored.key for stored in storage.list("jobs/job-a/")) == sorted(
+        [called_key("job-a", FIRST), started_key("job-a", FIRST)]
+    )
+    assert list(started_chunks(storage, "job-a")) == [FIRST]
+
+
+def test_marks_that_are_not_there_are_not_missed(storage: LocalFolderStorage) -> None:
+    forget_marks(storage, "job-a", [FIRST])
+
+    assert list(storage.list("jobs/job-a/")) == []
+
+
+def test_watch_tells_which_chunk_has_been_at_work_longest_and_for_how_long() -> None:
+    clock = Clock()
+    started = Looks()
+    watch = StartWatch(10, started, clock)
+    third = Chunk(17, 24)
+    for chunk in (FIRST, SECOND, third):
+        watch.went(chunk)
+    assert watch.longest_at_work([FIRST, SECOND, third]) is None
+
+    clock.now += 10
+    started.started[SECOND] = 4.0
+    watch.look()
+    clock.now += 10
+    started.started = {SECOND: 14.0, FIRST: 1.0}
+    watch.look()
+    clock.now += 50
+
+    assert watch.longest_at_work([FIRST, SECOND, third]) == (SECOND, 64.0)
+    assert watch.longest_at_work([FIRST, third]) == (FIRST, 51.0)
+    assert watch.longest_at_work([third]) is None
+
+
+def test_chunk_that_came_back_waits_for_a_worker_again_from_its_next_call() -> None:
+    clock = Clock()
+    started = Looks()
+    watch = StartWatch(1, started, clock)
+    watch.went(FIRST)
+    started.started[FIRST] = 0.0
+    watch.look()
+    assert watch.waiting == 0
+    assert watch.seconds_not_counted() == 0
+
+    watch.came_back(FIRST)
+    del started.started[FIRST]
+    clock.now += 300
+    watch.went(FIRST)
+
+    assert watch.waiting == 1
+    assert watch.longest_at_work([FIRST]) is None
+    clock.now += 59
+    watch.look()
+    clock.now += LOOK_SECONDS
+    with pytest.raises(JobFailedError, match="frames 1 to 8 never started"):
+        watch.look()
+
+
+def test_chunk_that_came_back_is_counted_from_when_its_next_worker_started() -> None:
+    clock = Clock()
+    started = Looks()
+    watch = StartWatch(10, started, clock)
+    watch.went(FIRST)
+    started.started[FIRST] = 0.0
+    watch.look()
+    watch.containers_not_counted()
+
+    watch.came_back(FIRST)
+    clock.now += 500
+    watch.went(FIRST)
+    clock.now += 20
+    started.started[FIRST] = 3.0
+    watch.look()
+
+    assert watch.seconds_not_counted() == 3.0
+    assert watch.containers_not_counted() == 1
+    assert watch.longest_at_work([FIRST]) == (FIRST, 3.0)
