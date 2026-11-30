@@ -4,6 +4,7 @@ version = "5.2.5"
 [blender.linux-x86_64]
 archive = "blender-5.2.5-linux-x64.tar.xz"
 sha256 = "6a93f1316ea794dec3027129fbc05f48b368184be25a8f993dd0301a6020a204"
+size = 384243164
 urls = [
     "https://download.blender.org/release/Blender5.2/blender-5.2.5-linux-x64.tar.xz",
     "https://mirror.clarkson.edu/blender/release/Blender5.2/blender-5.2.5-linux-x64.tar.xz",
@@ -14,6 +15,7 @@ urls = [
 [blender.darwin-arm64]
 archive = "blender-5.2.5-macos-arm64.dmg"
 sha256 = "3703b832f5cb04c404a96bcb3da192b20e26a78d619abc46a6ac4578e76fbdf4"
+size = 346321744
 urls = [
     "https://download.blender.org/release/Blender5.2/blender-5.2.5-macos-arm64.dmg",
     "https://mirror.clarkson.edu/blender/release/Blender5.2/blender-5.2.5-macos-arm64.dmg",

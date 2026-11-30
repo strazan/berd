@@ -32,7 +32,7 @@ The tests of `berd connect` run MCP sessions through an SSH server they start th
 
 ### Blender
 
-`src/berd/locks/versions.toml` pins the Blender version and, per platform, the archive, its SHA256 and where to download it. The file is part of the package, so an installed `berd` has the same pins as the checkout it was built from. `berd.core.blender_lock` reads it: `pinned_version()` is the Blender version, and `pinned_blenders(platform)` lists the builds pinned for a platform such as `linux-x86_64`, each with its version, archive, SHA256 and sources. A platform without a pinned build has an empty list.
+`src/berd/locks/versions.toml` pins the Blender version and, per platform, the archive, its SHA256, its size in bytes and where to download it. The file is part of the package, so an installed `berd` has the same pins as the checkout it was built from. `berd.core.blender_lock` reads it: `pinned_version()` is the Blender version, and `pinned_blenders(platform)` lists the builds pinned for a platform such as `linux-x86_64`, each with its version, archive, SHA256, size and sources. A platform without a pinned build has an empty list.
 
 [`uv run berd blender install`](README.md#installing-blender) installs the build pinned for the current platform, and a second run does nothing. A checkout has no Blender of its own: the tests use the one in the data folder of the user. CI keeps that folder in its cache under the hash of the pins.
 
