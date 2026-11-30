@@ -6,14 +6,20 @@ from typing import Any
 
 import pytest
 
-from berd.backends import chunk_calls, chunk_start, modal_containers, second_try
+from berd.backends import (
+    chunk_calls,
+    chunk_start,
+    modal_app,
+    modal_containers,
+    second_try,
+)
 from berd.backends.modal_app import render_on_workers
 from berd.backends.modal_regions import (
     LIST_CATCHES_UP_SECONDS,
     SECOND_TRY_SECONDS,
     WORKER_REGIONS,
 )
-from berd.backends.second_try import ChunkOut, SecondTry
+from berd.backends.second_try import CallOut, ChunkOut, SecondTry
 from berd.core.job import JobSpec
 from berd.core.local_storage import LocalFolderStorage
 from berd.worker.render_chunk import RenderError
@@ -397,17 +403,18 @@ class Call:
 def test_chunk_that_is_out_passes_on_its_result_and_tells_its_end_once_it_has_one() -> (
     None
 ):
-    ended: list[str] = []
+    ended: list[CallOut] = []
     waits, done = Call(TimeoutError()), Call([1, 2])
-    out = ChunkOut(waits, lambda: ended.append("ended"))
+    first, again = CallOut("fc-1", 0, waits), CallOut("fc-2", 1, done)
+    out = ChunkOut([first], ended.append)
 
     with pytest.raises(TimeoutError):
         out.get(timeout=0)
     still_out = list(ended)
-    out.call = done
+    out.calls = [again]
 
     assert out.get(timeout=0) == [1, 2]
-    assert (still_out, ended) == ([], ["ended"])
+    assert (still_out, ended) == ([], [again])
     out.cancel()
     assert (waits.cancelled, done.cancelled) == (0, 1)
 
@@ -415,32 +422,115 @@ def test_chunk_that_is_out_passes_on_its_result_and_tells_its_end_once_it_has_on
 def test_chunk_that_is_asked_whether_it_has_ended_keeps_its_result_for_the_round() -> (
     None
 ):
-    ended: list[str] = []
+    ended: list[CallOut] = []
     waits, done = Call(TimeoutError()), Call([1, 2])
-    out = ChunkOut(waits, lambda: ended.append("ended"))
+    again = CallOut("fc-2", 1, done)
+    out = ChunkOut([CallOut("fc-1", 0, waits)], ended.append)
 
     still_out = out.has_ended()
-    out.call = done
+    out.calls = [again]
     has_ended = [out.has_ended(), out.has_ended()]
     told_before_the_round = list(ended)
 
     assert (still_out, has_ended) == (False, [True, True])
     assert out.get(timeout=0) == [1, 2]
     assert (waits.asked, done.asked) == (1, 1)
-    assert (told_before_the_round, ended) == ([], ["ended"])
+    assert (told_before_the_round, ended) == ([], [again])
 
 
 def test_chunk_that_failed_has_ended_and_gives_its_failure_to_the_round() -> None:
-    ended: list[str] = []
+    ended: list[CallOut] = []
     failure = RenderError("no scene")
     failed = Call(failure)
-    out = ChunkOut(failed, lambda: ended.append("ended"))
+    out = ChunkOut([CallOut("fc-1", 0, failed)], ended.append)
 
     assert out.has_ended()
     with pytest.raises(RenderError) as raised:
         out.get(timeout=0)
     assert raised.value is failure
     assert (failed.asked, ended) == (1, [])
+
+
+def test_chunk_out_with_two_calls_has_ended_when_one_gives_its_result_and_tells_which() -> (
+    None
+):
+    ended: list[CallOut] = []
+    waits, done = Call(TimeoutError()), Call([1, 2])
+    first, beside = CallOut("fc-1", 0, waits), CallOut("fc-2", 1, done)
+    out = ChunkOut([first, beside], ended.append)
+
+    assert out.has_ended()
+    assert out.get(timeout=0) == [1, 2]
+    assert ended == [beside]
+    assert (waits.asked, done.asked) == (1, 1)
+
+
+def test_chunk_out_with_two_calls_that_both_have_a_result_takes_the_one_that_went_out_first() -> (
+    None
+):
+    ended: list[CallOut] = []
+    sooner, later = Call(["of the first"]), Call(["of the second"])
+    first, beside = CallOut("fc-1", 0, sooner), CallOut("fc-2", 1, later)
+    out = ChunkOut([first, beside], ended.append)
+
+    assert out.get(timeout=0) == ["of the first"]
+    assert ended == [first]
+    assert later.asked == 0
+
+
+def test_chunk_out_with_two_calls_that_have_no_result_is_still_out() -> None:
+    ended: list[CallOut] = []
+    calls = [Call(TimeoutError()), Call(TimeoutError())]
+    out = ChunkOut(
+        [CallOut(f"fc-{at}", at, call) for at, call in enumerate(calls)], ended.append
+    )
+
+    assert not out.has_ended()
+    with pytest.raises(TimeoutError):
+        out.get(timeout=0)
+    assert ended == []
+    assert [call.asked for call in calls] == [2, 2]
+
+
+def test_call_that_failed_is_the_failure_of_its_chunk_and_the_other_calls_are_cancelled() -> (
+    None
+):
+    ended: list[CallOut] = []
+    failure = RenderError("no scene")
+    waits, failed, beside = Call(TimeoutError()), Call(failure), Call(TimeoutError())
+    out = ChunkOut(
+        [
+            CallOut(f"fc-{at}", at, call)
+            for at, call in enumerate((waits, failed, beside))
+        ],
+        ended.append,
+    )
+
+    with pytest.raises(RenderError) as raised:
+        out.get(timeout=0)
+
+    assert raised.value is failure
+    assert ended == []
+    assert (waits.cancelled, failed.cancelled, beside.cancelled) == (1, 0, 1)
+    assert beside.asked == 0
+
+
+def test_cancel_of_a_chunk_cancels_every_call_it_is_out_with_though_one_cannot_be() -> (
+    None
+):
+    class CannotBeCancelled(Call):
+        def cancel(self) -> None:
+            super().cancel()
+            raise ConnectionError("Modal did not answer")
+
+    refuses, waits = CannotBeCancelled(TimeoutError()), Call(TimeoutError())
+    out = ChunkOut(
+        [CallOut("fc-1", 0, refuses), CallOut("fc-2", 1, waits)], lambda call: None
+    )
+
+    out.cancel()
+
+    assert (refuses.cancelled, waits.cancelled) == (1, 1)
 
 
 class CallOfAChunk:
@@ -657,6 +747,33 @@ def test_chunk_no_worker_took_in_its_regions_is_called_again_with_no_region(
         "frames 3 to 4: the job process starts the call of the chunk",
         "frames 3 to 4: the call of the chunk is started, fc-3",
     ]
+
+
+def test_workers_a_chunk_is_called_again_on_have_room_for_it_and_are_capped_when_a_chunk_ends(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(modal_app, "volume_to_hand_on", lambda storage: "the Volume")
+    clock = Clock()
+    worker = WorkersInRegionsAndOut(
+        clock, lambda start: NEVER if start == 3 else 2.0, rounds=60
+    )
+    caps: list[tuple[str, int, float]] = []
+
+    rendered(
+        storage,
+        worker,
+        set_cap=lambda function, containers: caps.append(
+            (function.object_id, containers, clock.now)
+        ),
+    )
+
+    again = worker.calls[2]
+    assert (again.start, again.on) == (3, ANYWHERE)
+    assert SPEC.max_workers == 2
+    in_the_regions, anywhere = caps
+    assert in_the_regions == (IN_REGIONS, 1, pytest.approx(again.went, abs=1.5))
+    assert anywhere[:2] == (ANYWHERE, 1)
+    assert anywhere[2] > again.went + 10
 
 
 def test_chunk_that_is_called_again_with_no_region_asks_for_the_memory_of_its_frames(

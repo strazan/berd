@@ -4,42 +4,77 @@ import time
 from collections.abc import Callable, Mapping, Set
 from dataclasses import dataclass, field
 
-from berd.backends.chunk_calls import ChunkCall
+from berd.backends.chunk_calls import ChunkCall, stop
 from berd.backends.modal_regions import LIST_CATCHES_UP_SECONDS
 
 LOOK_SECONDS = 2.0
 
 
+@dataclass(frozen=True)
+class CallOut:
+    """A call the job process made for a chunk.
+
+    `id` is the id Modal gave the call, `way` which of the ways of the job it
+    was asked for with, as a place in their list, and `call` what is asked for
+    its result and cancelled.
+    """
+
+    id: str
+    way: int
+    call: ChunkCall
+
+
 @dataclass
 class ChunkOut:
-    """The call of a chunk, which can be made again and tells when it has ended."""
+    """The calls of a chunk that are out, which tell when the chunk has ended.
 
-    call: ChunkCall
-    ended: Callable[[], object]
-    results: list[object] = field(default_factory=list, init=False)
+    A chunk is out with one call. `calls` can hold several: the chunk has
+    ended when one of them gives its result, and `ended` is told which. A
+    call is made again by putting another in its place in `calls`.
+    """
+
+    calls: list[CallOut]
+    ended: Callable[[CallOut], object]
+    results: list[tuple[object, CallOut]] = field(default_factory=list, init=False)
     failures: list[Exception] = field(default_factory=list, init=False)
 
     def get(self, timeout: float) -> object:
         if self.failures:
             raise self.failures.pop()
-        result = self.results.pop() if self.results else self.call.get(timeout=timeout)
-        self.ended()
+        result, of = self.results.pop() if self.results else self.first(timeout)
+        self.ended(of)
         return result
 
+    def first(self, timeout: float) -> tuple[object, CallOut]:
+        """The result of the first call that has one, in the order they went out, and that call.
+
+        A call that has failed is the failure of the chunk, as it is of a
+        chunk with one call, and the other calls of the chunk are cancelled.
+        """
+        for out in list(self.calls):
+            try:
+                return out.call.get(timeout=timeout), out
+            except TimeoutError:
+                continue
+            except Exception:
+                stop(other.call for other in self.calls if other is not out)
+                raise
+        raise TimeoutError
+
     def has_ended(self) -> bool:
-        """Asks the call for its result now, and keeps what it gave for `get`."""
+        """Asks the calls for a result now, and keeps what one gave for `get`."""
         if self.results or self.failures:
             return True
         try:
-            self.results.append(self.call.get(timeout=0))
+            self.results.append(self.first(0))
         except TimeoutError:
             return False
         except Exception as error:
             self.failures.append(error)
         return True
 
-    def cancel(self) -> object:
-        return self.call.cancel()
+    def cancel(self) -> None:
+        stop(out.call for out in self.calls)
 
 
 @dataclass

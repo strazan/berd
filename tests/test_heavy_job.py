@@ -22,6 +22,7 @@ from berd.backends.chunk_start import (
     mark_started,
     started_chunks,
 )
+from berd.backends.container_cap import CAPPED, NOT_CAPPED
 from berd.backends.cost_limit import LEFT_ALONE_SECONDS, STOPPED_SECONDS
 from berd.backends.job_estimate import (
     SECONDS_WITH_ALL_WORKERS,
@@ -421,6 +422,43 @@ def test_job_whose_estimate_fits_hands_its_chunks_out_again_before_those_that_ne
     ] * 3
     assert [call.marked_when_called for call in again] == [None, None, None]
     assert sorted(workers.stored) == list(range(1, 41))
+
+
+def test_workers_keep_all_their_containers_while_a_job_goes_on_with_one_worker(
+    storage: LocalFolderStorage,
+    clock: Clock,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(modal_app, "volume_to_hand_on", lambda storage: "the Volume")
+    workers = PacedWorkers(
+        storage, clock, seconds_a_frame=2.0, before_the_first_frame=100.0
+    )
+    four_chunks = replace(AT_THE_DEFAULTS, frame_end=32)
+    caps: list[tuple[float, int]] = []
+
+    render(
+        storage,
+        workers,
+        four_chunks,
+        set_cap=lambda function, containers: caps.append((clock.now, containers)),
+    )
+
+    taken_back_at = CONTAINER_STARTS + SECONDS_WITH_ALL_WORKERS
+    went_out_again = workers.calls[4].called
+    assert went_out_again > taken_back_at + 30
+    assert [containers for _, containers in caps] == [3, 1]
+    assert caps[0][0] > went_out_again
+    told = [
+        line
+        for line in capsys.readouterr().out.splitlines()
+        if line.endswith((CAPPED, NOT_CAPPED))
+    ]
+    assert [line.split(f"{JOB_ID}: ")[1] for line in told] == [
+        CAPPED,
+        NOT_CAPPED,
+        CAPPED,
+    ]
 
 
 def test_job_that_goes_on_with_one_worker_has_one_chunk_out_until_its_estimate(

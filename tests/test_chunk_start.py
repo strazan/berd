@@ -635,7 +635,9 @@ def test_start_mark_of_the_call_a_chunk_is_out_with_or_of_none_starts_it(
     watch.look(out=1)
 
     assert watch.waiting == 0
-    assert watch.newly_started() == [Started(FIRST, 5.0, in_a_new_container=True)]
+    assert watch.newly_started() == [
+        Started(FIRST, 5.0, in_a_new_container=True, call="fc-2")
+    ]
     assert watch.is_of_its_call(FIRST)
 
 
@@ -652,7 +654,9 @@ def test_chunk_starts_when_the_worker_of_its_call_writes_over_an_earlier_mark() 
     marks.names[FIRST] = "fc-2"
     watch.look(out=1)
 
-    assert watch.newly_started() == [Started(FIRST, 4.0, in_a_new_container=True)]
+    assert watch.newly_started() == [
+        Started(FIRST, 4.0, in_a_new_container=True, call="fc-2")
+    ]
     assert watch.longest_at_work([FIRST]) == (FIRST, 4.0)
 
 
@@ -675,6 +679,226 @@ def test_chunk_that_is_called_again_while_it_is_out_waits_for_the_worker_of_that
 
     assert watch.waiting == 1
     assert not watch.is_of_its_call(FIRST)
+    assert watch.longest_at_work([FIRST]) is None
+
+
+def out_with_two_calls() -> tuple[StartWatch, Looks, Marks, Clock]:
+    """A chunk that went out with one call, and with a second beside it 60 seconds later."""
+    clock = Clock()
+    started = Looks()
+    marks = Marks()
+    watch = StartWatch(1, started, clock, named=marks)
+    watch.went(FIRST, "fc-1")
+    clock.now += 60
+    watch.went(FIRST, "fc-2", beside=True)
+    return watch, started, marks, clock
+
+
+def test_chunk_out_with_two_calls_tells_the_start_of_each_with_its_call() -> None:
+    watch, started, marks, clock = out_with_two_calls()
+    started.started[FIRST] = 1.0
+    marks.names[FIRST] = "fc-2"
+    clock.now += LOOK_SECONDS
+    watch.look(out=1)
+    of_the_second = watch.newly_started()
+    one_started = (watch.has_started(FIRST, "fc-1"), watch.has_started(FIRST, "fc-2"))
+
+    clock.now += 30
+    started.started[FIRST] = 2.0
+    marks.names[FIRST] = "fc-1"
+    watch.look(out=1)
+
+    assert of_the_second == [Started(FIRST, 1.0, in_a_new_container=True, call="fc-2")]
+    assert one_started == (False, True)
+    assert watch.newly_started() == [
+        Started(FIRST, 2.0, in_a_new_container=True, call="fc-1")
+    ]
+    assert (watch.has_started(FIRST, "fc-1"), watch.has_started(FIRST, "fc-2")) == (
+        True,
+        True,
+    )
+    assert watch.longest_at_work([FIRST]) == (FIRST, 31.0)
+
+
+def test_call_that_goes_out_beside_another_leaves_the_chunk_with_its_worker() -> None:
+    clock = Clock()
+    started = Looks(FIRST)
+    marks = Marks()
+    marks.names[FIRST] = "fc-1"
+    watch = StartWatch(1, started, clock, named=marks)
+    watch.went(FIRST, "fc-1")
+    watch.look(out=1)
+    watch.newly_started()
+
+    clock.now += 60
+    watch.went(FIRST, "fc-2", beside=True)
+    clock.now += LOOK_SECONDS
+    watch.look(out=1)
+
+    assert watch.waiting == 0
+    assert watch.newly_started() == []
+    assert watch.has_started(FIRST, "fc-1")
+    assert not watch.has_started(FIRST, "fc-2")
+    assert watch.longest_at_work([FIRST]) == (FIRST, 60 + LOOK_SECONDS)
+    assert watch.is_of_its_call(FIRST)
+
+
+@pytest.mark.parametrize("named", ["fc-0", "fc-3", "fc-of-another-job", ""])
+def test_mark_that_names_neither_call_of_a_chunk_out_with_two_starts_nothing(
+    named: str,
+) -> None:
+    watch, started, marks, clock = out_with_two_calls()
+    started.started[FIRST] = 1.0
+    marks.names[FIRST] = named
+    clock.now += LOOK_SECONDS
+
+    watch.look(out=1)
+
+    assert watch.newly_started() == []
+    assert watch.waiting == 1
+    assert not watch.is_of_its_call(FIRST)
+    assert not watch.has_started(FIRST, "fc-1")
+    assert not watch.has_started(FIRST, "fc-2")
+
+
+def test_mark_that_names_no_call_counts_for_the_call_that_went_out_last_and_no_other() -> (
+    None
+):
+    watch, started, _, clock = out_with_two_calls()
+    started.started[FIRST] = 1.0
+    clock.now += LOOK_SECONDS
+
+    watch.look(out=1)
+    of_the_last = watch.newly_started()
+    clock.now += LOOK_SECONDS
+    watch.look(out=1)
+
+    assert of_the_last == [Started(FIRST, 1.0, in_a_new_container=True, call="fc-2")]
+    assert watch.newly_started() == []
+    assert not watch.has_started(FIRST, "fc-1")
+
+
+def test_mark_of_a_chunk_whose_two_calls_have_started_is_not_read_again() -> None:
+    watch, started, marks, clock = out_with_two_calls()
+    started.started[FIRST] = 1.0
+    for named in ("fc-1", "fc-2"):
+        marks.names[FIRST] = named
+        clock.now += LOOK_SECONDS
+        watch.look(out=1)
+    read, looked = len(marks.read), started.times
+
+    clock.now += 60
+    watch.look(out=1)
+    watch.is_of_its_call(FIRST)
+
+    assert (len(marks.read), started.times) == (read, looked)
+    assert len(watch.newly_started()) == 2
+
+
+def test_start_that_names_its_call_is_told_apart_from_one_that_names_none() -> None:
+    watch, started, marks, clock = out_with_two_calls()
+    started.started[FIRST] = 1.0
+    clock.now += LOOK_SECONDS
+    watch.look(out=1)
+    after_a_mark_with_no_call = (
+        watch.has_started(FIRST, "fc-2"),
+        watch.named_its_start(FIRST, "fc-2"),
+    )
+
+    marks.names[FIRST] = "fc-1"
+    clock.now += LOOK_SECONDS
+    watch.is_of_its_call(FIRST)
+    asked_and_not_looked = watch.named_its_start(FIRST, "fc-1")
+    watch.look(out=1)
+
+    assert after_a_mark_with_no_call == (True, False)
+    assert asked_and_not_looked is False
+    assert watch.named_its_start(FIRST, "fc-1")
+    assert watch.has_started(FIRST, "fc-1")
+    watch.went(FIRST, "fc-3")
+    assert not watch.named_its_start(FIRST, "fc-1")
+    assert not watch.has_started(FIRST, "fc-1")
+
+
+def test_call_that_named_its_start_and_was_ended_has_named_none() -> None:
+    watch, started, marks, clock = out_with_two_calls()
+    started.started[FIRST] = 1.0
+    marks.names[FIRST] = "fc-1"
+    clock.now += LOOK_SECONDS
+    watch.look(out=1)
+    named = watch.named_its_start(FIRST, "fc-1")
+
+    watch.is_out_no_longer(FIRST, "fc-1")
+
+    assert named
+    assert not watch.named_its_start(FIRST, "fc-1")
+
+
+def test_start_written_for_a_call_that_was_ended_tells_nothing() -> None:
+    watch, started, marks, clock = out_with_two_calls()
+    started.started[FIRST] = 1.0
+    marks.names[FIRST] = "fc-1"
+    clock.now += LOOK_SECONDS
+    watch.look(out=1)
+    watch.newly_started()
+
+    watch.is_out_no_longer(FIRST, "fc-2")
+    marks.names[FIRST] = "fc-2"
+    clock.now += LOOK_SECONDS
+    watch.look(out=1)
+
+    assert watch.calls[FIRST] == ["fc-1"]
+    assert watch.newly_started() == []
+    assert not watch.has_started(FIRST, "fc-2")
+    assert watch.has_started(FIRST, "fc-1")
+    assert watch.waiting == 0
+
+
+def test_call_that_had_started_and_was_ended_has_started_no_longer() -> None:
+    watch, started, marks, clock = out_with_two_calls()
+    started.started[FIRST] = 1.0
+    for named in ("fc-2", "fc-1"):
+        marks.names[FIRST] = named
+        clock.now += LOOK_SECONDS
+        watch.look(out=1)
+
+    watch.is_out_no_longer(FIRST, "fc-2")
+
+    assert watch.calls[FIRST] == ["fc-1"]
+    assert not watch.has_started(FIRST, "fc-2")
+    assert watch.has_started(FIRST, "fc-1")
+    assert watch.is_of_its_call(FIRST)
+
+
+def test_call_in_the_place_of_two_leaves_the_chunk_waiting_for_its_worker() -> None:
+    watch, started, marks, clock = out_with_two_calls()
+    started.started[FIRST] = 1.0
+    marks.names[FIRST] = "fc-1"
+    clock.now += LOOK_SECONDS
+    watch.look(out=1)
+
+    watch.went(FIRST, "fc-3")
+    clock.now += LOOK_SECONDS
+    watch.look(out=1)
+
+    assert watch.waiting == 1
+    assert watch.calls[FIRST] == ["fc-3"]
+    assert not watch.has_started(FIRST, "fc-1")
+    assert watch.longest_at_work([FIRST]) is None
+
+
+def test_chunk_that_came_back_has_no_call_that_started() -> None:
+    marks = Marks()
+    marks.names[FIRST] = "fc-1"
+    watch = StartWatch(1, Looks(FIRST), Clock(), named=marks)
+    watch.went(FIRST, "fc-1")
+    watch.look(out=1)
+    had_started = watch.has_started(FIRST, "fc-1")
+
+    watch.came_back(FIRST)
+
+    assert had_started
+    assert not watch.has_started(FIRST, "fc-1")
     assert watch.longest_at_work([FIRST]) is None
 
 
