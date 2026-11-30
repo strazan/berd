@@ -30,6 +30,7 @@ from berd.backends.job_estimate import (
     frames_to_tell,
     has_a_frame,
     keep_frame_times,
+    share_with_all_workers,
     start_of_a_later_chunk,
 )
 from berd.backends.job_process import JobFailedError
@@ -291,7 +292,7 @@ def test_heavy_job_at_the_defaults_goes_on_with_one_worker_and_is_stopped_at_its
     ] * 3
     assert workers.calls[0].stopped == pytest.approx(three_frames_after, abs=3)
     assert sorted(workers.stored) == [1, 2, 3]
-    assert f"frames 1 to 8: {GOES_ON_ALONE}" in capsys.readouterr().out
+    assert f"frames 1 to 8: a quarter {GOES_ON_ALONE}" in capsys.readouterr().out
 
 
 def test_worker_that_started_first_is_the_one_that_goes_on(
@@ -311,7 +312,7 @@ def test_worker_that_started_first_is_the_one_that_goes_on(
     ] * 3
     assert third.stopped > 600
     assert sorted(workers.stored) == [17, 18, 19]
-    assert f"frames 17 to 24: {GOES_ON_ALONE}" in capsys.readouterr().out
+    assert f"frames 17 to 24: a quarter {GOES_ON_ALONE}" in capsys.readouterr().out
 
 
 def test_estimate_of_a_job_that_went_on_with_one_worker_counts_what_the_others_still_render(
@@ -711,6 +712,142 @@ def test_chunks_that_go_out_again_are_called_where_the_calls_before_them_ended(
     ]
     assert [call.chunk for call in workers.stopped] == [SECOND, THIRD, FOURTH, FOURTH]
     assert sorted(workers.stored) == list(range(1, 33))
+
+
+A10 = "A10"
+FIFTY_CARDS = replace(
+    AT_THE_DEFAULTS, chunk_size=2, max_workers=50, max_cost=12.0, gpu=A10
+)
+KERNELS_AND_BLENDER = 110.0
+
+
+@pytest.fixture
+def fifty_workers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(modal_app, "MAX_WORKERS", 50)
+
+
+@pytest.mark.parametrize(
+    ("at_work", "share"),
+    [(1, 0.25), (2, 0.25), (4, 0.25), (5, 5 / 17), (10, 10 / 22), (50, 50 / 62)],
+)
+def test_share_of_the_limit_before_the_look_is_a_quarter_and_more_for_more_than_four_workers(
+    at_work: int, share: float
+) -> None:
+    assert share_with_all_workers(at_work) == pytest.approx(share)
+    each_has_had = share / at_work
+    assert (1 - share) / each_has_had >= 12 - 1e-9 or at_work < 4
+
+
+def test_job_on_fifty_workers_that_fits_its_limit_keeps_them_all_to_their_first_frames(
+    storage: LocalFolderStorage, clock: Clock, fifty_workers: None
+) -> None:
+    workers = PacedWorkers(
+        storage,
+        clock,
+        seconds_a_frame=102.0,
+        before_the_first_frame=KERNELS_AND_BLENDER,
+    )
+    price = worker_second(A10)
+    a_quarter_is_spent_after = 0.25 * 12.0 / (50 * price)
+    the_first_frames_come_after = CONTAINER_STARTS + KERNELS_AND_BLENDER + 102.0
+    assert a_quarter_is_spent_after > SECONDS_WITH_ALL_WORKERS
+    assert a_quarter_is_spent_after < the_first_frames_come_after
+
+    estimates = render(storage, workers, FIFTY_CARDS)
+
+    assert workers.stopped == []
+    assert sorted(workers.stored) == list(range(1, 125))
+    assert len(workers.calls) == 62
+    assert estimates[-1].cost < 12.0
+
+
+def test_job_of_31_workers_with_a_limit_a_fifth_above_what_it_costs_keeps_them_all(
+    tmp_path: Path, fifty_workers: None
+) -> None:
+    in_whole_rounds = replace(FIFTY_CARDS, chunk_size=None)
+
+    def rendered(limit: float, folder: str) -> tuple[PacedWorkers, list[Estimate]]:
+        storage = LocalFolderStorage(tmp_path / folder)
+        workers = PacedWorkers(
+            storage,
+            Clock(),
+            seconds_a_frame=102.0,
+            before_the_first_frame=KERNELS_AND_BLENDER,
+        )
+        return workers, render(
+            storage, workers, replace(in_whole_rounds, max_cost=limit)
+        )
+
+    _, at_any_limit = rendered(100.0, "any limit")
+    costs = at_any_limit[-1].cost
+
+    workers, _ = rendered(1.2 * costs, "a fifth above")
+
+    assert len(in_whole_rounds.chunks()) == 31
+    assert costs == pytest.approx(6.23, abs=0.05)
+    assert workers.stopped == []
+    assert len(workers.calls) == 31
+    assert sorted(workers.stored) == list(range(1, 125))
+
+
+def test_job_on_fifty_workers_too_heavy_for_its_limit_goes_on_with_one_and_is_stopped(
+    storage: LocalFolderStorage,
+    clock: Clock,
+    fifty_workers: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    workers = PacedWorkers(
+        storage,
+        clock,
+        seconds_a_frame=102.0,
+        before_the_first_frame=KERNELS_AND_BLENDER,
+    )
+    three_dollars = replace(FIFTY_CARDS, max_cost=3.0)
+
+    with pytest.raises(JobFailedError) as failed:
+        render(storage, workers, three_dollars)
+
+    assert re.match(
+        r"The first 2 frames took 102 seconds each on workers with the GPU A10\. At "
+        r"that rate the whole job costs about \$\d\.\d\d, which is above its cost "
+        r"limit of \$3\.00, so the job was stopped\.",
+        str(failed.value),
+    )
+    kept, *others = workers.calls[:50]
+    price = worker_second(A10)
+    share = 50 / 62
+    held = 50 * STOPPED_SECONDS * price
+    spent_after = (share * 3.0 - held) / (50 * price + JOB_SECOND) + CONTAINER_STARTS
+    assert spent_after > SECONDS_WITH_ALL_WORKERS + 30
+    assert [call.stopped for call in others] == [pytest.approx(spent_after, abs=4)] * 49
+    assert (kept.stopped, kept.ended) == (None, True)
+    assert sorted(workers.stored) == [1, 2]
+    assert f"frames 1 to 2: 81% {GOES_ON_ALONE}" in capsys.readouterr().out
+
+
+def test_share_before_the_look_counts_the_workers_that_have_a_container(
+    storage: LocalFolderStorage,
+    clock: Clock,
+    fifty_workers: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    six_have_a_card = dict.fromkeys(range(6, 50), NEVER)
+    workers = PacedWorkers(
+        storage,
+        clock,
+        seconds_a_frame=102.0,
+        before_the_first_frame=KERNELS_AND_BLENDER,
+        container_starts=six_have_a_card,
+    )
+    half_a_dollar = replace(FIFTY_CARDS, max_cost=0.5)
+
+    with pytest.raises(JobFailedError, match="The first 2 frames took 102 seconds"):
+        render(storage, workers, half_a_dollar)
+
+    six_of_eighteen = f"{6 / 18:.0%}"
+    assert (
+        f"frames 1 to 2: {six_of_eighteen} {GOES_ON_ALONE}" in capsys.readouterr().out
+    )
 
 
 def test_job_without_a_cost_limit_keeps_all_its_workers(

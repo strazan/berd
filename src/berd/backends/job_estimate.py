@@ -24,6 +24,7 @@ from berd.core.storage import ObjectNotFoundError, Storage
 
 TEST_FRAMES = 3
 SHARE_WITH_ALL_WORKERS = 0.25
+LEFT_FOR_ONE_WORKER = 12
 SECONDS_WITH_ALL_WORKERS = 60.0
 OF_A_CHUNK = re.compile(r"frames_(\d+)_(\d+)\.json")
 WRITTEN_AFTER = "written_after"
@@ -101,6 +102,17 @@ def has_a_frame(storage: Storage, job_id: str, chunks: Collection[Chunk]) -> boo
     return any(
         frame_key(job_id, frame) in stored for chunk in chunks for frame in chunk.frames
     )
+
+
+def share_with_all_workers(at_work: int) -> float:
+    """The share of its limit a job may spend on all its workers with no frame stored.
+
+    A quarter, for up to four workers. For more it is the share at which what
+    is left of the limit is twelve times what each worker has had, as it is for
+    four: one worker then has as long to its three frames as it has there, and
+    many workers are not stopped before a first frame can come.
+    """
+    return max(SHARE_WITH_ALL_WORKERS, at_work / (at_work + LEFT_FOR_ONE_WORKER))
 
 
 def frames_to_tell(chunk: Chunk) -> int:
