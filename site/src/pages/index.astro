@@ -99,8 +99,9 @@ const plateSizes = '(min-width: 64rem) 61vw, 86vw';
           quality={68}
         />
         <figcaption>
-          <b>Fig. 2</b> A still of the viewer tab of a workstation with a GPU on Modal, 28 November
-          2026.
+          <span>
+            <b>Fig. 2</b> The viewer tab of a workstation with a GPU · Modal, 28 November 2026
+          </span>
         </figcaption>
       </figure>
       <dl class="figs">
@@ -213,11 +214,14 @@ const plateSizes = '(min-width: 64rem) 61vw, 86vw';
         48 frames, <em>48.1 seconds.</em>
       </h2>
       <Replay />
-      <p class="fine">
-        <b>Fig. 4</b> One job, replayed {SPEED} times faster than it ran on Modal on 27 November
-        2026. The frames are the job's own and the times come from its measured steps. Which of the
-        two workers took which chunk is assumed. Which step of the brief an agent would be at is
-        assumed, not measured.
+      <p class="caption">
+        <span>
+          <b>Fig. 4</b> One job, replayed {SPEED} times faster than it ran
+        </span>
+        <span>
+          The job's own frames and measured times · Modal, 27 November 2026 · assumed: which worker
+          took which chunk, and which step of the brief an agent is at
+        </span>
       </p>
     </Pair>
     <Pair id="limits" topic="Limits" subject="the limits" lines={told('limits')}>

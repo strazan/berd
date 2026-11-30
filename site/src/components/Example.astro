@@ -16,8 +16,17 @@ const { title, author, licence, source, picture, alt, loop, job } = example;
 const poster = loop
   ? await getImage({ src: picture, width: POSTER_WIDTH, format: 'webp', quality: 74 })
   : null;
-const thing = loop ? 'loop' : 'picture';
-const rendered = `${job.frames}, ${job.size}, ${job.engine}, by a berd job on Modal on ${job.date}, on ${job.workers}: ${job.time} from the submit to ${job.until}, and Modal billed ${job.billed}.`;
+const kept = licence.shareAlike ? `scene and ${loop ? 'loop' : 'picture'} ` : '';
+const how = [
+  job.frames,
+  `${job.workers} on Modal`,
+  `${job.time} from the submit`,
+  job.billed,
+  job.beside,
+  job.date,
+]
+  .filter(Boolean)
+  .join(' · ');
 ---
 
 <figure class="plate">
@@ -48,13 +57,13 @@ const rendered = `${job.frames}, ${job.size}, ${job.engine}, by a berd job on Mo
     />
   )}
   <figcaption>
-    <b>Fig. {figure}</b>
-    {title}, a scene by {author},
-    {licence.deed ? <a href={licence.deed}>{licence.name}</a> : licence.name}, from
-    <a href={source.url}>{source.name}</a>, rendered at 16:9. {rendered}
-    {job.beside}
-    {loop?.made}
-    {licence.shareAlike && `This ${thing} is offered under ${licence.name}.`}
+    <span>
+      <b>Fig. {figure}</b>
+      <a href={source}>{title}</a>
+      {` by ${author} · rendered by berd at 16:9 · ${kept}`}
+      {licence.deed ? <a href={licence.deed}>{licence.name}</a> : licence.name}
+    </span>
+    <span>{how}</span>
   </figcaption>
 </figure>
 
