@@ -3,6 +3,7 @@ import pytest
 from berd.backends.cost_limit import (
     LEFT_ALONE_SECONDS,
     STOPPED_SECONDS,
+    TAKEN_LATE_SECONDS,
     CostMeter,
     about,
     dollars,
@@ -394,3 +395,16 @@ def test_gpu_without_a_price_is_refused_with_the_ones_that_have_one() -> None:
         container_second(20, 8192, "RTX-9090")
 
     assert "T4, L4, A10" in str(refused.value)
+
+
+def test_container_that_took_a_cancelled_call_counts_40_seconds_and_is_no_worker_of_the_job(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(1.0, JOB_SECOND, WORKER_SECOND, clock)
+
+    meter.took_a_cancelled_call(1)
+    meter.took_a_cancelled_call(2)
+
+    assert TAKEN_LATE_SECONDS == LEFT_ALONE_SECONDS + 10 == 40
+    assert meter.spent == pytest.approx(3 * 40 * WORKER_SECOND)
+    assert (meter.worker_seconds, meter.containers) == (0, 0)

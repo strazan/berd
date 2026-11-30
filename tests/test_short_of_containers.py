@@ -22,7 +22,7 @@ from berd.backends.chunk_start import (
     mark_started,
     started_chunks,
 )
-from berd.backends.cost_limit import STOPPED_SECONDS, CostMeter
+from berd.backends.cost_limit import STOPPED_SECONDS, TAKEN_LATE_SECONDS, CostMeter
 from berd.backends.job_estimate import (
     SECONDS_WITH_ALL_WORKERS,
     first_frame_times,
@@ -55,6 +55,7 @@ TEN_WORKERS = JobSpec(
     gpu=GPU,
 )
 TEN_MINUTES = 600
+CAME_LATE = "a container that came late"
 
 
 class Clock:
@@ -127,13 +128,8 @@ class Call:
     def is_taken_late(self) -> None:
         """A container takes the call although it was cancelled, and writes its start."""
         modal = self.modal
-        mark_started(
-            modal.storage,
-            JOB_ID,
-            self.chunk,
-            "a container that came late",
-            self.object_id,
-        )
+        self.container = CAME_LATE
+        mark_started(modal.storage, JOB_ID, self.chunk, CAME_LATE, self.object_id)
         self.taken_late_at = None
 
 
@@ -603,6 +599,48 @@ def test_start_a_container_wrote_for_a_cancelled_call_is_not_the_start_of_the_ne
         "and for 1 minutes no worker of the job rendered, so the job was stopped."
     )
     assert clock.now == pytest.approx(kept.ended + 60, abs=4)
+
+
+def with_a_second_container_after_150_seconds(
+    storage: LocalFolderStorage, taken_after_a_cancel: float | None
+) -> tuple[FewContainers, list[Estimate]]:
+    modal = FewContainers(
+        storage,
+        Clock(),
+        [0, 150],
+        seconds_a_frame=2.0,
+        chunks_of_each=1,
+        blender_starts=100.0,
+        taken_after_a_cancel=taken_after_a_cancel,
+    )
+    two_workers = replace(TEN_WORKERS, frame_end=16, max_workers=2, max_cost=0.36)
+    return modal, render(modal, two_workers)
+
+
+def test_container_that_takes_a_cancelled_call_is_stopped_and_counted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    quiet, without = with_a_second_container_after_150_seconds(
+        LocalFolderStorage(tmp_path / "no container comes late"), None
+    )
+    modal, estimates = with_a_second_container_after_150_seconds(
+        LocalFolderStorage(tmp_path / "one comes late"), 12.0
+    )
+
+    _, cancelled, again = modal.calls
+    assert cancelled.cancelled and cancelled.container == CAME_LATE
+    assert CAME_LATE in modal.gone and CAME_LATE not in quiet.gone
+    assert again.container == "container 1"
+    assert sorted(modal.stored) == sorted(quiet.stored) == list(range(1, 17))
+    counted = estimates[-1].cost - without[-1].cost
+    assert counted == pytest.approx(
+        TAKEN_LATE_SECONDS * modal_app.worker_second(GPU), abs=0.0005
+    )
+    assert TAKEN_LATE_SECONDS == 40
+    assert (
+        "a container took a call after it was cancelled, is stopped, and is counted "
+        f"as one that rendered nothing: the call {cancelled.object_id}"
+    ) in capsys.readouterr().out
 
 
 def test_chunk_that_waits_for_a_container_costs_nothing(
