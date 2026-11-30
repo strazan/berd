@@ -25,6 +25,7 @@ from berd.core.job import (
     RenderedOn,
     WaitingForAWorker,
     Workers,
+    are_samples,
     called_key,
     cancel_key,
     device_record,
@@ -42,6 +43,7 @@ from berd.core.job import (
     rendered_frames,
     rendered_on,
     resolution_asked,
+    samples_asked,
     spec_key,
     started_key,
     status_from_keys,
@@ -113,6 +115,7 @@ def test_job_json_holds_the_spec_fields() -> None:
         "gpu": None,
         "width": None,
         "height": None,
+        "samples": None,
     }
 
 
@@ -128,6 +131,7 @@ def test_spec_survives_a_round_trip_through_job_json() -> None:
         gpu="RTX-PRO-6000",
         width=1280,
         height=720,
+        samples=250,
     )
 
     assert JobSpec.from_json(spec.to_json()) == spec
@@ -185,6 +189,33 @@ def test_spec_rejects_a_resolution_that_is_not_the_width_and_height_of_a_frame(
         replace(SPEC, **size)
     with pytest.raises(JobError, match="width and height must be whole numbers"):
         JobSpec.from_json(json.dumps({**asdict(SPEC), **size}))
+
+
+def test_job_that_names_samples_has_them_as_one_whole_number_in_job_json() -> None:
+    spec = replace(SPEC, samples=250)
+
+    assert json.loads(spec.to_json())["samples"] == 250
+    assert JobSpec.from_json(spec.to_json()).samples == 250
+
+
+def test_job_json_without_samples_is_a_job_with_the_samples_of_its_scene() -> None:
+    fields = asdict(SPEC)
+    del fields["samples"]
+
+    spec = JobSpec.from_json(json.dumps(fields))
+
+    assert spec == SPEC
+    assert spec.samples is None
+
+
+@pytest.mark.parametrize(
+    "samples", [0, -1, 16_777_217, 250.0, "250", True, [250], "../samples"]
+)
+def test_spec_rejects_samples_that_are_no_number_of_samples(samples: object) -> None:
+    with pytest.raises(JobError, match="samples must be a whole number from 1 to"):
+        replace(SPEC, samples=samples)
+    with pytest.raises(JobError, match="samples must be a whole number from 1 to"):
+        JobSpec.from_json(json.dumps({**asdict(SPEC), "samples": samples}))
 
 
 def test_job_json_without_a_chunk_size_gets_the_default() -> None:
@@ -672,6 +703,81 @@ def test_frame_is_four_to_65536_pixels_wide_and_high(
     width: object, height: object, is_one: bool
 ) -> None:
     assert is_a_frame(width, height) is is_one
+
+
+@pytest.mark.parametrize(
+    ("asked", "samples"),
+    [("250", 250), ("1", 1), ("0064", 64), ("16777216", 16_777_216)],
+)
+def test_samples_a_submit_asks_for_are_one_whole_number(
+    asked: str, samples: int
+) -> None:
+    assert samples_asked(asked) == samples
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        "",
+        " 250",
+        "250 ",
+        "-250",
+        "+250",
+        "2.5",
+        "250.0",
+        "1e3",
+        "0x40",
+        "many",
+        "250%",
+        "250x250",
+        "1-250",
+        "2,500",
+        "123456789",
+        "\uff12\uff15\uff10",
+        "../samples",
+        "250; rm -rf /",
+        "250\n",
+    ],
+)
+def test_samples_that_are_not_one_whole_number_are_refused(asked: str) -> None:
+    with pytest.raises(JobError) as refused:
+        samples_asked(asked)
+
+    assert str(refused.value) == (
+        f"Samples are one whole number, as 250, got {asked!r}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("asked", "named"),
+    [("0", 0), ("000", 0), ("16777217", 16_777_217), ("99999999", 99_999_999)],
+)
+def test_samples_outside_what_cycles_takes_are_refused(asked: str, named: int) -> None:
+    with pytest.raises(JobError) as refused:
+        samples_asked(asked)
+
+    assert str(refused.value) == (
+        f"A job renders with 1 to 16777216 samples, not with {named}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("samples", "are"),
+    [
+        (1, True),
+        (250, True),
+        (16_777_216, True),
+        (0, False),
+        (16_777_217, False),
+        (-4, False),
+        (250.0, False),
+        ("250", False),
+        (True, False),
+        (None, False),
+    ],
+)
+def test_samples_are_one_to_16777216(samples: object, are: bool) -> None:
+    assert are_samples(samples) is are
 
 
 def test_job_files_live_under_the_job_prefix() -> None:
