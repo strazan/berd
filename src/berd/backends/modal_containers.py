@@ -1,6 +1,6 @@
 import threading
 import time
-from collections.abc import Callable, Collection, Mapping, Set
+from collections.abc import Callable, Collection, Hashable, Mapping, Set
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 
@@ -94,6 +94,17 @@ class TellsItsEnd:
         return self.call.cancel()
 
 
+@dataclass(frozen=True)
+class TakenLate:
+    """The containers that came for a call after it was ended, and for no chunk of the job.
+
+    `left` says that they were not stopped: a chunk's call waits for their card.
+    """
+
+    containers: frozenset[str]
+    left: bool
+
+
 @dataclass
 class WorkersOfAJob:
     """Stops the worker containers of a job that no chunk is left for.
@@ -129,7 +140,10 @@ class WorkersOfAJob:
     unnamed_since: dict[str, float] = field(default_factory=dict, init=False)
     asked_again: dict[str, int] = field(default_factory=dict, init=False)
     asking_again: bool = field(default=False, init=False)
-    late: set[str] = field(default_factory=set, init=False)
+    late: dict[str, TakenLate] = field(default_factory=dict, init=False)
+    card_of: dict[str, Hashable] = field(default_factory=dict, init=False)
+    of_workers: set[str] = field(default_factory=set, init=False)
+    has_a_container: set[str] = field(default_factory=set, init=False)
     lock: threading.Lock = field(default_factory=threading.Lock, init=False)
 
     @property
@@ -137,9 +151,13 @@ class WorkersOfAJob:
         """Whether Modal gave no list once or refused a stop, so that containers stay."""
         return self.not_listed is not None or bool(self.not_stopped)
 
-    def watched(self, call_id: str, call: ChunkCall) -> ChunkCall:
+    def watched(
+        self, call_id: str, call: ChunkCall, card: Hashable = None
+    ) -> ChunkCall:
+        """Takes a call that went out for a chunk, and the card it asks for a worker with."""
         with self.lock:
             self.out.add(call_id)
+            self.card_of[call_id] = card
         return TellsItsEnd(call, lambda: self.ended(call_id))
 
     def ended(self, call_id: str) -> None:
@@ -198,10 +216,13 @@ class WorkersOfAJob:
             not_named, self.not_named = self.not_named, set()
         return not_named
 
-    def taken_late(self) -> Set[str]:
-        """The cancelled calls that Modal named a container for when it was asked again, told once."""
+    def taken_late(self) -> Mapping[str, TakenLate]:
+        """The cancelled calls that Modal named a container for when it was asked again, told once.
+
+        With each, the containers among them that are no workers of the job.
+        """
         with self.lock:
-            late, self.late = self.late, set()
+            late, self.late = self.late, {}
         return late
 
     def look_for_those_taken_late(self) -> None:
@@ -211,8 +232,15 @@ class WorkersOfAJob:
         seen to give four such calls to containers 11 to 14 seconds later. It
         renders nothing of the job, and Modal bills it until it is gone. Modal
         is asked `ASK_AGAIN_SECONDS` after the cancel, and then after twice as
-        long each time, `ASKS_AGAIN` times in all. A container it names then
-        is stopped, unless it holds a call that renders.
+        long each time, `ASKS_AGAIN` times in all.
+
+        A container it names then is one of two. A worker of the job, which
+        took the call between two chunks: Modal has listed it for a call that
+        was out for a chunk or gave its result. It is left alone, and it is
+        counted as the worker it is. Or a container that came for cancelled
+        calls alone: it is told by `taken_late`, and it is stopped, unless a
+        call that is out for a chunk waits for a container with its card. That
+        call is what it takes next.
         """
         with self.lock:
             now = self.clock()
@@ -228,23 +256,29 @@ class WorkersOfAJob:
                 self.asked_again[call] = self.asked_again.get(call, 0) + 1
                 if self.asked_again[call] >= ASKS_AGAIN:
                     del self.unnamed_since[call]
-            rendering = self.out - self.done
-        self.beside(lambda: self.stop_those_taken_late(due, rendering))
+        self.beside(lambda: self.stop_those_taken_late(due))
 
-    def stop_those_taken_late(self, asked_for: Set[str], rendering: Set[str]) -> None:
+    def stop_those_taken_late(self, asked_for: Set[str]) -> None:
         try:
             containers = self.listed_for_this_job()
             if containers is None:
                 return
             found = asked_for & containers.keys()
             with self.lock:
-                self.late |= found
+                waiting = self.out - self.done - self.has_a_container
+                waited_for = {self.card_of.get(call) for call in waiting}
                 for call in found:
                     self.unnamed_since.pop(call, None)
-            self.stop_all_but(
-                {call: containers[call] for call in found},
-                {c for call in rendering & containers.keys() for c in containers[call]},
-            )
+                    self.late[call] = TakenLate(
+                        frozenset(containers[call] - self.of_workers),
+                        self.card_of.get(call) in waited_for,
+                    )
+                to_stop = {
+                    call: self.late[call].containers
+                    for call in found
+                    if not self.late[call].left
+                }
+            self.stop_all_but(to_stop, set())
         finally:
             with self.lock:
                 self.asking_again = False
@@ -302,6 +336,9 @@ class WorkersOfAJob:
                 self.tell(f"Modal did not list the containers of the workers: {error}")
             return None
         with self.lock:
+            for call in self.out & listed.keys():
+                self.has_a_container.add(call)
+                self.of_workers |= listed[call]
             ours = self.out | self.taken
             return {call: listed[call] for call in ours & listed.keys()}
 
