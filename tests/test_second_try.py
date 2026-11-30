@@ -411,6 +411,26 @@ def test_chunk_no_worker_took_in_its_regions_is_called_again_with_no_region(
     ]
 
 
+def test_chunk_that_is_called_again_with_no_region_asks_for_the_memory_of_its_frames(
+    storage: LocalFolderStorage,
+) -> None:
+    worker = WorkersInRegionsAndOut(
+        Clock(), lambda start: NEVER if start == 3 else 2.0, rounds=60
+    )
+
+    rendered(storage, worker, frame_size=lambda: (4096, 3072))
+
+    assert worker.asked_for == [
+        {"gpu": None, "volumes": {}, "region": ["us", "eu"], "memory": 12396},
+        {"gpu": None, "volumes": {}, "memory": 12396},
+    ]
+    assert [(call.start, call.on) for call in worker.calls] == [
+        (1, IN_REGIONS),
+        (3, IN_REGIONS),
+        (3, ANYWHERE),
+    ]
+
+
 def test_free_container_is_stopped_while_a_chunk_of_the_second_try_still_renders(
     storage: LocalFolderStorage,
 ) -> None:

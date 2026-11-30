@@ -78,6 +78,13 @@ from berd.backends.modal_expiry import (
 from berd.backends.modal_left_aside import remove_what_workers_left_aside
 from berd.backends.modal_links import WsgiApplication, serve_links
 from berd.backends.modal_log import of_chunk, region_of_this_container, say
+from berd.backends.modal_memory import (
+    CHUNK_MEMORY_MIB,
+    JOB_MEMORY_MIB,
+    Resolution,
+    chunk_memory_mib,
+    job_memory_mib,
+)
 from berd.backends.modal_prices import container_second, times_for_regions
 from berd.backends.modal_rate_limit import trying_again_when_made_too_fast
 from berd.backends.modal_regions import (
@@ -176,15 +183,10 @@ MAX_WORKERS = 10
 GPU_BACKEND = "OPTIX"
 CHUNK_CPU_CORES = 4.0
 CHUNK_CPU_LIMIT = CHUNK_CPU_CORES + 16
-CHUNK_MEMORY_MIB = 8192
 CHUNK_TIMEOUT = timedelta(hours=2)
 JOB_CPU_CORES = 1.0
-JOB_MEMORY_MIB = 2048
 JOB_TIMEOUT = timedelta(hours=24)
 IDLE_SECONDS = 2
-JOB_SECOND = container_second(
-    JOB_CPU_CORES, JOB_MEMORY_MIB, region_times=times_for_regions([JOB_REGION])
-)
 LINKS_CPU_CORES = 0.25
 LINKS_MEMORY_MIB = 512
 LINKS_TIMEOUT = timedelta(hours=1)
@@ -224,6 +226,11 @@ ENGINE_WITH_KERNELS = "CYCLES"
 ENGINE_NOT_READ = (
     "the render engine of the scene was not read, so the job goes on as for Cycles:"
 )
+FRAME_SIZE_NOT_READ = (
+    "the size of the frames was not read, so the job goes on with the memory of a "
+    "small frame:"
+)
+MEMORY_ASKED_FOR = "for frames of"
 CALL_STARTS = "the job process starts the call of the chunk"
 CALL_STARTED = "the call of the chunk is started,"
 GOES_ON_ALONE = (
@@ -432,10 +439,18 @@ CHUNK_TASKS: dict[str, modal.Function] = {
 }
 
 
-def worker_second(gpu: str | None) -> float:
+def worker_second(gpu: str | None, memory_mib: int = CHUNK_MEMORY_MIB) -> float:
     cores = CHUNK_CPU_CORES if gpu else CHUNK_CPU_LIMIT
     in_regions = times_for_regions(regions_of_workers(gpu))
-    return container_second(cores, CHUNK_MEMORY_MIB, gpu, in_regions)
+    return container_second(cores, memory_mib, gpu, in_regions)
+
+
+def job_second(memory_mib: int = JOB_MEMORY_MIB) -> float:
+    in_its_region = times_for_regions([JOB_REGION])
+    return container_second(JOB_CPU_CORES, memory_mib, region_times=in_its_region)
+
+
+JOB_SECOND = job_second()
 
 
 def reason_of(error: BaseException) -> str:
@@ -501,10 +516,18 @@ def with_its_volume(
     storage: Storage,
     gpu: str | None = None,
     region: str | None = None,
+    memory_mib: int = JOB_MEMORY_MIB,
 ) -> modal.Function:
+    """The function with the Volume of the storage mounted, in the region named.
+
+    `memory_mib` is asked for when it is more than the job process has by itself.
+    """
     volumes = volumes_to_mount(storage)
-    if gpu or volumes or region:
-        return function.with_options(gpu=gpu, volumes=volumes, region=region)
+    options: dict[str, Any] = {"gpu": gpu, "volumes": volumes, "region": region}
+    if memory_mib > JOB_MEMORY_MIB:
+        options["memory"] = memory_mib
+    if gpu or volumes or region or "memory" in options:
+        return function.with_options(**options)
     return function
 
 
@@ -519,6 +542,7 @@ def with_the_folder_of_its_job(
     job_id: str,
     workers: int | None = None,
     regions: Sequence[str] = (),
+    memory_mib: int = CHUNK_MEMORY_MIB,
 ) -> modal.Function:
     volumes = folder_to_mount(storage, folder_of(job_prefix(job_id)))
     options: dict[str, Any] = {"gpu": gpu, "volumes": volumes}
@@ -526,7 +550,9 @@ def with_the_folder_of_its_job(
         options["max_containers"] = workers
     if regions:
         options["region"] = list(regions)
-    if volumes or gpu or regions:
+    if memory_mib > CHUNK_MEMORY_MIB:
+        options["memory"] = memory_mib
+    if volumes or gpu or regions or "memory" in options:
         return function.with_options(**options)
     return function
 
@@ -591,6 +617,21 @@ def renders_with_kernels(
         return True
 
 
+def frame_size_of(
+    storage: Storage, job_id: str, tell: Callable[[str], object]
+) -> Resolution | None:
+    """The size of the frames of a job, which its memory follows.
+
+    A job whose size cannot be read goes on with the memory of a small frame.
+    """
+    try:
+        spec = JobSpec.from_json(storage.get(spec_key(job_id)))
+        return read_manifest(storage, spec.snapshot_id).resolution
+    except Exception as error:
+        tell(f"{FRAME_SIZE_NOT_READ} {error!r}")
+        return None
+
+
 def worker_of_a_job(
     function: modal.Function,
     storage: Storage,
@@ -600,11 +641,14 @@ def worker_of_a_job(
     workers: int | None = None,
     kernels: bool = True,
     regions: Sequence[str] = (),
+    memory_mib: int = CHUNK_MEMORY_MIB,
 ) -> modal.Function:
     copy_the_snapshot_into_the_job(storage, job_id, snapshot_id)
     if gpu and kernels:
         copy_the_kernels_into_the_job(storage, job_id, GPU_BACKEND)
-    return with_the_folder_of_its_job(function, storage, gpu, job_id, workers, regions)
+    return with_the_folder_of_its_job(
+        function, storage, gpu, job_id, workers, regions, memory_mib
+    )
 
 
 def in_words(regions: Sequence[str]) -> str:
@@ -635,15 +679,26 @@ def render_on_workers(
     second_try_seconds: float = SECOND_TRY_SECONDS,
     forget: Callable[[Collection[Chunk]], object] = lambda chunks: None,
     with_a_frame: Callable[[Collection[Chunk]], bool] = lambda chunks: False,
+    frame_size: Callable[[], Resolution | None] = lambda: None,
 ) -> list[object]:
     if spec.blender_version not in tasks:
         raise no_worker_for(spec.blender_version, list(tasks))
     gpu = gpu or spec.gpu
     workers = min(spec.max_workers, MAX_WORKERS)
+    size = frame_size()
+    worker_memory, job_memory = chunk_memory_mib(size), job_memory_mib(size)
+    if size:
+        say(
+            job_id,
+            f"{MEMORY_ASKED_FOR} {size[0]} by {size[1]} a worker asks for "
+            f"{worker_memory} MiB, and the job process is counted at {job_memory} MiB",
+        )
+    of_a_worker = worker_second(gpu, worker_memory)
+    of_the_job_process = job_second(job_memory)
     meter = CostMeter(
         spec.max_cost,
-        JOB_SECOND,
-        worker_second(gpu),
+        of_the_job_process,
+        of_a_worker,
         clock,
         seconds_outside=STOPPED_SECONDS if containers_listed else LEFT_ALONE_SECONDS,
     )
@@ -659,6 +714,7 @@ def render_on_workers(
         workers,
         kernels=bool(gpu) and kernels_of_use(),
         regions=regions,
+        memory_mib=worker_memory,
     )
     called_anywhere: list[modal.Function] = []
     next_in_regions: list[bool] = []
@@ -687,7 +743,9 @@ def render_on_workers(
     def anywhere() -> modal.Function:
         if not called_anywhere:
             called_anywhere.append(
-                with_the_folder_of_its_job(function, storage, gpu, job_id, workers)
+                with_the_folder_of_its_job(
+                    function, storage, gpu, job_id, workers, memory_mib=worker_memory
+                )
             )
         return called_anywhere[0]
 
@@ -857,8 +915,8 @@ def render_on_workers(
                     stored_after,
                     clock() - began,
                     workers,
-                    worker_second(gpu),
-                    JOB_SECOND,
+                    of_a_worker,
+                    of_the_job_process,
                     meter.spent,
                     meter.containers,
                     seconds_outside=meter.seconds_outside,
@@ -944,6 +1002,7 @@ def run_job_on_workers(
         forget=partial(forget_marks, here, job_id),
         with_a_frame=partial(has_a_frame, here, job_id),
         second_try_seconds=second_try_seconds,
+        frame_size=partial(frame_size_of, here, job_id, partial(say, job_id)),
     )
 
     def work() -> str:
