@@ -956,3 +956,47 @@ def test_chunk_whose_worker_is_not_known_to_have_started_is_not_one_that_renders
 
     first_ends_in = 2.0 + 8 * 10.0 - 32.0
     assert estimate.seconds == round(40 + first_ends_in + 8 * 10.0 + video_seconds(16))
+
+
+def test_chunk_that_takes_longer_than_the_estimate_says_ends_now_and_no_sooner() -> (
+    None
+):
+    two = replace(SPEC, frame_start=1, frame_end=24, chunk_size=8, max_workers=2)
+    first, second, third = two.chunks()
+
+    estimate = estimate_from(
+        two,
+        [12.0, 22.0, 32.0],
+        elapsed=500.0,
+        workers=2,
+        worker_second=0.0004,
+        job_second=0.00003,
+        rendering=[Renders(first, [(480.0, None)]), Renders(second, [(32.0, None)])],
+        waiting=[third],
+        later_start=2.0,
+    )
+
+    overdue_ends_now = 0.0
+    the_chunk_that_waits = 2.0 + 8 * 10.0
+    assert estimate.seconds == round(
+        500 + overdue_ends_now + the_chunk_that_waits + video_seconds(24)
+    )
+
+
+def test_chunk_that_renders_ends_after_the_write_of_its_last_frames() -> None:
+    one = replace(SPEC, frame_start=1, frame_end=8, chunk_size=8, max_workers=1)
+    [chunk] = one.chunks()
+
+    def estimate(write: float) -> Estimate:
+        return estimate_from(
+            one,
+            [12.0, 22.0, 32.0],
+            elapsed=40.0,
+            workers=1,
+            worker_second=0.0004,
+            job_second=0.00003,
+            rendering=[Renders(chunk, [(32.0, None)])],
+            write=write,
+        )
+
+    assert estimate(6.0).seconds == estimate(0.0).seconds + 6

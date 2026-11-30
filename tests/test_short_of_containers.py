@@ -469,6 +469,29 @@ def test_estimate_counts_what_the_workers_have_done_and_not_what_those_that_wait
     )
 
 
+@pytest.mark.parametrize(
+    ("come_after", "said_against_taken"),
+    [
+        ([0] * 10, (0.98, 1.0)),
+        ([0, 0], (0.98, 1.0)),
+        (SIX_AT_ONCE_AND_ONE_AFTER_22_MINUTES, (1.0, 1.04)),
+        ([0, 300, 600, 900], (1.7, 1.75)),
+    ],
+    ids=["all ten", "two", "six and a seventh after 22 minutes", "four, minutes apart"],
+)
+def test_estimated_seconds_are_for_the_workers_the_job_has_when_it_is_estimated(
+    storage: LocalFolderStorage,
+    come_after: list[float],
+    said_against_taken: tuple[float, float],
+) -> None:
+    modal = FewContainers(storage, Clock(), come_after, seconds_a_frame=120.0)
+
+    at_first, *_ = render(modal)
+
+    at_the_least, at_the_most = said_against_taken
+    assert at_the_least <= at_first.seconds / modal.clock.now <= at_the_most
+
+
 def test_estimate_of_workers_that_start_seconds_apart_counts_what_each_has_done(
     storage: LocalFolderStorage,
 ) -> None:
