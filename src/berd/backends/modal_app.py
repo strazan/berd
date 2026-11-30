@@ -7,7 +7,15 @@ import subprocess
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    MutableMapping,
+    Sequence,
+)
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
@@ -48,8 +56,11 @@ from berd.backends.cost_limit import (
     LEFT_ALONE_SECONDS,
     STOPPED_SECONDS,
     CostMeter,
+    count_lost,
+    dollars,
 )
 from berd.backends.frame_prefetch import frames_fetched_as_they_come
+from berd.backends.job_count import KEEP_SECONDS, CountOfAJob, Kept, made_at
 from berd.backends.job_estimate import (
     SECONDS_WITH_ALL_WORKERS,
     SHARE_WITH_ALL_WORKERS,
@@ -107,7 +118,11 @@ from berd.backends.modal_memory import (
     chunk_memory_mib,
     job_memory_mib,
 )
-from berd.backends.modal_prices import container_second, times_for_regions
+from berd.backends.modal_prices import (
+    NOT_PREEMPTIBLE_TIMES,
+    container_second,
+    times_for_regions,
+)
 from berd.backends.modal_rate_limit import trying_again_when_made_too_fast
 from berd.backends.modal_regions import (
     JOB_REGION,
@@ -116,6 +131,7 @@ from berd.backends.modal_regions import (
 )
 from berd.backends.modal_registers import (
     APP_TAG,
+    counts_of,
     named_by,
     registers_for,
     registers_of,
@@ -309,6 +325,26 @@ STARTS_NOT_READ = (
     "again for now:"
 )
 JOB_PROCESS_RUNS = "the job process runs, its call is"
+STARTED_AGAIN = "Modal started the job process again."
+COUNT_NOT_READ = (
+    "Modal started the job process again, and what the job had cost could not be read:"
+)
+COUNTED_AT_THE_MOST = (
+    "So the job counts as if all its workers had rendered since it was submitted,"
+)
+COUNT_LOST_WITHOUT_A_LIMIT = (
+    "Modal started the job process again, and neither what the job had cost nor "
+    "when it was submitted could be read. The job has no cost limit, so it goes on:"
+)
+COUNT_NOT_KEPT = "what the job has cost so far was not kept for a later start:"
+CALL_BEFORE_NOT_CANCELLED = "a call of the start before was not cancelled,"
+COUNT_NOT_FORGOTTEN = (
+    "what the job had cost was not removed from the counts of the app:"
+)
+COUNTS_NOT_OPENED = (
+    "what the job costs is not kept for a later start, because the counts of "
+    "this app could not be opened:"
+)
 JOB_PROCESS_IN = "the job process is in"
 CALL_ID_WRITTEN = "the id of the call is written to storage"
 
@@ -777,8 +813,13 @@ def worker_second(gpu: str | None, memory_mib: int = CHUNK_MEMORY_MIB) -> float:
 
 
 def job_second(memory_mib: int = JOB_MEMORY_MIB) -> float:
-    in_its_region = times_for_regions([JOB_REGION])
-    return container_second(JOB_CPU_CORES, memory_mib, region_times=in_its_region)
+    """What the job process costs for a second.
+
+    Modal multiplies the price of its cores and its memory twice: for the one
+    region it is asked for in, and for not being preempted.
+    """
+    times = times_for_regions([JOB_REGION]) * NOT_PREEMPTIBLE_TIMES
+    return container_second(JOB_CPU_CORES, memory_mib, region_times=times)
 
 
 JOB_SECOND = job_second()
@@ -1107,6 +1148,9 @@ def render_on_workers(
     set_cap: Callable[[modal.Function, int], object] | None = None,
     frame_keys: Callable[[], Iterable[str]] = lambda: (),
     stops_settled: Callable[[], object] = lambda: None,
+    count: CountOfAJob | None = None,
+    own_call: Callable[[], str | None] = lambda: None,
+    cancel_call: Callable[[str], object] = lambda call_id: None,
 ) -> list[object]:
     if spec.blender_version not in tasks:
         raise no_worker_for(spec.blender_version, list(tasks))
@@ -1131,6 +1175,57 @@ def render_on_workers(
         seconds_outside=STOPPED_SECONDS if containers_listed else LEFT_ALONE_SECONDS,
     )
     meter.must_hold(min(workers, len(chunks)))
+
+    def cancel_the_calls_before(call_ids: Sequence[str]) -> None:
+        for call_id in call_ids:
+            try:
+                cancel_call(call_id)
+            except Exception as error:
+                say(job_id, f"{CALL_BEFORE_NOT_CANCELLED} {call_id}: {error!r}")
+
+    def go_on_with_the_count() -> float:
+        """Takes up what an earlier start of this job process counted. Gives its seconds.
+
+        With no count kept, this is the first start. With one, the calls that
+        were out then are cancelled, and the time since is counted for the job
+        process and for the workers of those calls. A count that cannot be read
+        is replaced by the most the job can have cost since it was submitted.
+        """
+        if count is None:
+            return 0.0
+        try:
+            before = count.read()
+        except Exception as error:
+            submitted = made_at(own_call(), count.now())
+            if submitted is None:
+                if spec.max_cost is None:
+                    say(job_id, f"{COUNT_LOST_WITHOUT_A_LIMIT} {error!r}")
+                    return 0.0
+                raise count_lost(spec.max_cost) from error
+            seconds = count.now() - submitted
+            say(
+                job_id,
+                f"{COUNT_NOT_READ} {error!r}. {COUNTED_AT_THE_MOST} {seconds:.0f} "
+                "seconds ago",
+            )
+            meter.at_the_most(seconds, min(workers, len(chunks)))
+            return seconds
+        if before is None:
+            return 0.0
+        since = max(0.0, count.now() - before.at)
+        more = since * (of_the_job_process + before.calls_a_second)
+        say(
+            job_id,
+            f"{STARTED_AGAIN} {dollars(before.meter['spent'])} was counted "
+            f"{since:.0f} seconds ago, and the count goes on at "
+            f"{dollars(before.meter['spent'] + more)}. {len(before.calls)} calls "
+            "were out then: they are cancelled, and their chunks are called again",
+        )
+        cancel_the_calls_before(before.calls)
+        meter.go_on_from(before.meter, more)
+        return before.seconds + since
+
+    ran_before = go_on_with_the_count()
     function = tasks[spec.blender_version]
     with_kernels = bool(gpu) and kernels_of_use()
     asked_first = worker_of_a_job(
@@ -1171,6 +1266,12 @@ def render_on_workers(
     handed_out: set[Chunk] = set()
 
     began = clock()
+    kept_at: list[float] = []
+
+    def ran() -> float:
+        """How long the job process has run, over all its starts."""
+        return clock() - began + ran_before
+
     estimates: list[Estimate] = []
     first: list[Callable[..., Estimate]] = []
     told: list[Sequence[float]] = []
@@ -1607,7 +1708,7 @@ def render_on_workers(
         return others
 
     def with_what_is_left(estimate: Estimate) -> Estimate:
-        left = max(0.0, estimate.seconds - (clock() - began))
+        left = max(0.0, estimate.seconds - ran())
         return replace(estimate, left=round(left, 1))
 
     def estimate() -> None:
@@ -1632,7 +1733,7 @@ def render_on_workers(
                     estimate_from,
                     spec,
                     stored_after,
-                    clock() - began,
+                    ran(),
                     workers,
                     of_one_among(
                         [ways[way].second for way in ways_at_work()], of_a_worker
@@ -1672,7 +1773,7 @@ def render_on_workers(
             rendered = estimate_from(
                 spec,
                 stored_after,
-                clock() - began,
+                ran(),
                 workers,
                 of_a_worker,
                 of_the_job_process,
@@ -1695,7 +1796,35 @@ def render_on_workers(
         if taken:
             free.taken_back(taken)
 
+    def keep_the_count(leaving: bool = False) -> None:
+        """Keeps the count for a start that may follow, every few seconds and on the way out.
+
+        With it go the calls that are out and what their workers cost a second.
+        On the way out those calls were stopped, so they cost nothing more.
+        """
+        if count is None:
+            return
+        if not leaving and kept_at and clock() - kept_at[-1] < KEEP_SECONDS:
+            return
+        kept_at.append(clock())
+        with noting:
+            out_now = [call for held in out.values() for call in held.calls]
+        a_second = 0.0 if leaving else sum(ways[call.way].second for call in out_now)
+        try:
+            count.keep(
+                Kept(
+                    count.now(),
+                    ran(),
+                    meter.kept(),
+                    tuple(call.id for call in out_now),
+                    a_second,
+                )
+            )
+        except Exception as error:
+            say(job_id, f"{COUNT_NOT_KEPT} {error!r}")
+
     def each_round(running: int) -> None:
+        keep_the_count()
         if to_tell_as_called:
             mark_as_called(list(to_tell_as_called))
             to_tell_as_called.clear()
@@ -1728,6 +1857,7 @@ def render_on_workers(
         if second:
             call_again_the_next_way(second.to_call_again())
 
+    keep_the_count()
     try:
         results = results_of(
             start,
@@ -1746,6 +1876,7 @@ def render_on_workers(
             stops_settled()
         return results
     finally:
+        keep_the_count(leaving=True)
         if cap:
             cap.look(0, [], made_so_far())
         if free:
@@ -1766,14 +1897,20 @@ def run_job_on_workers(
     together: bool = False,
     kernels_for_later: KernelsForLaterJobs | None = None,
     set_cap: Callable[[modal.Function, int], object] | None = None,
+    counts: MutableMapping[str, str] | None = None,
+    cancel_call: Callable[[str], object] = lambda call_id: None,
 ) -> None:
     """Runs a job on the workers of the app, to its video.
 
     With `together`, the calls of the chunks are asked at the same time and
     started at the same time, each on a thread of its own. Without it, one
     after the other on this thread.
+
+    With `counts`, what the job has cost is kept there while it runs, for a
+    job process that Modal starts again, and forgotten when the job is closed.
     """
     here = on_its_mount(storage)
+    count = None if counts is None else CountOfAJob(counts, job_id)
     stops = Beside()
     side_by_side = Together() if together else None
     if kernels_for_later is None and isinstance(storage, ModalVolumeStorage):
@@ -1819,6 +1956,9 @@ def run_job_on_workers(
         set_cap=set_cap,
         frame_keys=partial(frame_keys_in, here, job_id),
         stops_settled=stops.settle,
+        count=count,
+        own_call=own_call,
+        cancel_call=cancel_call,
     )
 
     def work() -> str:
@@ -1846,10 +1986,33 @@ def run_job_on_workers(
         if side_by_side:
             side_by_side.close()
         stops.wait()
+    if count:
+        forget_the_count(count, job_id)
     if kernels_for_later:
         kernels_for_later.at_the_end(here)
     remove_what_workers_left_aside(storage, job_id)
     remove_the_kernels_of_the_job(here, job_id, GPU_BACKEND, cards_of_its_workers)
+
+
+def forget_the_count(count: CountOfAJob, job_id: str) -> None:
+    try:
+        count.forget()
+    except Exception as error:
+        say(job_id, f"{COUNT_NOT_FORGOTTEN} {error!r}")
+
+
+def counts_of_this_app(job_id: str) -> MutableMapping[str, str] | None:
+    """The Dict this app keeps the counts of its jobs in, or None when it cannot be opened."""
+    try:
+        name = counts_of(named_by(app.get_tags()))
+        return modal.Dict.from_name(name, create_if_missing=True)
+    except Exception as error:
+        say(job_id, f"{COUNTS_NOT_OPENED} {error!r}")
+        return None
+
+
+def cancel_the_call(call_id: str) -> None:
+    modal.FunctionCall.from_id(call_id).cancel()
 
 
 @app.function(
@@ -1859,6 +2022,7 @@ def run_job_on_workers(
     memory=JOB_MEMORY_MIB,
     timeout=int(JOB_TIMEOUT.total_seconds()),
     scaledown_window=IDLE_SECONDS,
+    nonpreemptible=True,
 )
 def run_job(
     storage: Storage,
@@ -1876,6 +2040,8 @@ def run_job(
         second_try_seconds=second_try_seconds,
         together=True,
         set_cap=cap_on_modal,
+        counts=counts_of_this_app(job_id),
+        cancel_call=cancel_the_call,
     )
 
 
