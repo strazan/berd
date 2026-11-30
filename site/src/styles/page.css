@@ -359,13 +359,6 @@ html.js .pair__side {
   color: var(--navy);
 }
 
-.todo {
-  padding: 0.05em 0.4em;
-  background: var(--navy);
-  color: var(--lime);
-  font-weight: 600;
-}
-
 .job {
   margin-top: clamp(1.2rem, 2.2vw, 2rem);
 }

@@ -30,7 +30,8 @@ export interface Job {
   workers: string;
   time: string;
   until: string;
-  billed: string | null;
+  billed: string;
+  beside: string | null;
 }
 
 export interface Example {
@@ -80,6 +81,7 @@ export const splashFoxExample: Example = {
     time: '100 seconds',
     until: 'the frame',
     billed: '$0.02',
+    beside: null,
   },
 };
 
@@ -104,7 +106,9 @@ export const redForestExample: Example = {
     workers: '25 workers with an A10',
     time: '1 minute 51 seconds',
     until: 'the video',
-    billed: null,
+    billed: '$0.72',
+    beside:
+      'On four such workers the same frames took 6 minutes 36 seconds and Modal billed $0.57.',
   },
 };
 
@@ -125,5 +129,6 @@ export const singularityExample: Example = {
     time: '17 minutes 46 seconds',
     until: 'the frame',
     billed: '$0.46',
+    beside: null,
   },
 };

@@ -17,7 +17,7 @@ const poster = loop
   ? await getImage({ src: picture, width: POSTER_WIDTH, format: 'webp', quality: 74 })
   : null;
 const thing = loop ? 'loop' : 'picture';
-const rendered = `${job.frames}, ${job.size}, ${job.engine}, by a berd job on Modal on ${job.date}, on ${job.workers}: ${job.time} from the submit to ${job.until}, and Modal billed`;
+const rendered = `${job.frames}, ${job.size}, ${job.engine}, by a berd job on Modal on ${job.date}, on ${job.workers}: ${job.time} from the submit to ${job.until}, and Modal billed ${job.billed}.`;
 ---
 
 <figure class="plate">
@@ -52,7 +52,7 @@ const rendered = `${job.frames}, ${job.size}, ${job.engine}, by a berd job on Mo
     {title}, a scene by {author},
     {licence.deed ? <a href={licence.deed}>{licence.name}</a> : licence.name}, from
     <a href={source.url}>{source.name}</a>, rendered at 16:9. {rendered}
-    {job.billed ? `${job.billed}.` : <mark class="todo">cost to come</mark>}
+    {job.beside}
     {loop?.made}
     {licence.shareAlike && `This ${thing} is offered under ${licence.name}.`}
   </figcaption>
