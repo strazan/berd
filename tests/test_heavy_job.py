@@ -920,6 +920,61 @@ def test_job_split_to_its_workers_keeps_them_when_it_fits_its_limit_and_is_stopp
     assert sorted(fits.stored) == list(range(1, frames + 1))
 
 
+def test_estimated_seconds_of_a_job_of_one_round_are_when_its_longest_chunks_end(
+    tmp_path: Path, fifty_workers: None
+) -> None:
+    on_fifty = replace(FIFTY_CARDS, chunk_size=None, max_cost=100.0)
+
+    workers, estimates = rendered_on_cards(tmp_path / "fifty", on_fifty, 13.0)
+
+    [estimate] = estimates
+    sizes = sorted({len(chunk.frames) for chunk in on_fifty.chunks()})
+    the_last_frame = max(workers.stored.values())
+    assert (sizes, estimate.frames) == ([2, 3], 2)
+    assert estimate.seconds == pytest.approx(the_last_frame + video_seconds(124), abs=2)
+    assert the_last_frame == CONTAINER_STARTS + 13.0 + 3 * 102.0
+
+
+def test_estimated_seconds_of_a_job_that_went_on_with_one_worker_are_for_all_that_start_again(
+    storage: LocalFolderStorage, clock: Clock
+) -> None:
+    workers = PacedWorkers(storage, clock, seconds_a_frame=200.0)
+    four_chunks = replace(AT_THE_DEFAULTS, frame_end=32)
+
+    with pytest.raises(JobFailedError, match="The first 3 frames took 200 seconds"):
+        render(storage, workers, four_chunks)
+
+    [estimate] = workers.estimates
+    kept, *_ = workers.calls
+    three_frames = CONTAINER_STARTS + BLENDER_STARTS + 3 * 200.0
+    a_chunk_that_starts_again = BLENDER_STARTS + 8 * 200.0
+    on_all_four = three_frames + a_chunk_that_starts_again + video_seconds(32)
+    on_the_one_it_has = three_frames + 5 * 200.0 + 3 * 8 * 200.0
+    assert kept.rendered >= 3
+    assert estimate.seconds == pytest.approx(on_all_four, abs=10)
+    assert estimate.seconds < on_the_one_it_has / 2
+
+
+def test_chunk_that_was_taken_back_and_never_had_a_worker_waits_in_the_estimated_seconds(
+    storage: LocalFolderStorage, clock: Clock
+) -> None:
+    workers = PacedWorkers(
+        storage, clock, seconds_a_frame=200.0, container_starts={3: NEVER}
+    )
+    four_chunks = replace(AT_THE_DEFAULTS, frame_end=32)
+
+    with pytest.raises(JobFailedError, match="The first 3 frames took 200 seconds"):
+        render(storage, workers, four_chunks)
+
+    [estimate] = workers.estimates
+    three_frames = CONTAINER_STARTS + BLENDER_STARTS + 3 * 200.0
+    the_kept_chunk_ends = three_frames + 5 * 200.0
+    the_one_that_waits = 8 * 200.0
+    assert estimate.seconds == pytest.approx(
+        the_kept_chunk_ends + the_one_that_waits + video_seconds(32), abs=10
+    )
+
+
 def test_job_of_31_workers_with_a_limit_a_fifth_above_what_it_costs_keeps_them_all(
     tmp_path: Path, fifty_workers: None
 ) -> None:

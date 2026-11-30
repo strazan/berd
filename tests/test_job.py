@@ -33,6 +33,7 @@ from berd.core.job import (
     error_key,
     frame_key,
     frame_name,
+    frames_asked,
     frames_prefix,
     job_prefix,
     left_by_the_estimate_too,
@@ -438,6 +439,69 @@ def test_workers_of_a_job_with_chunks_of_one_size_can_end_a_chunk_apart() -> Non
     assert (
         sorted(ends_of_workers(replace(of_two, chunk_size=None).chunks(), 10))
         == [12] * 6 + [13] * 4
+    )
+
+
+@pytest.mark.parametrize(
+    ("asked", "first", "last"),
+    [
+        ("37", 37, 37),
+        ("1-24", 1, 24),
+        ("0", 0, 0),
+        ("5-5", 5, 5),
+        ("007-0010", 7, 10),
+        ("0-1048574", 0, MAX_FRAME),
+    ],
+)
+def test_frames_a_submit_asks_for_are_one_frame_or_a_range(
+    asked: str, first: int, last: int
+) -> None:
+    assert frames_asked(asked) == (first, last)
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        "",
+        " 37",
+        "37 ",
+        "1 - 24",
+        "1-",
+        "-24",
+        "-1-24",
+        "1-24-48",
+        "1,24",
+        "1..24",
+        "1.5",
+        "+37",
+        "1e3",
+        "0x10",
+        "all",
+        "\uff11\uff12",
+        "12345678",
+        "1-12345678",
+        "../jobs",
+        "37; rm -rf /",
+        "37\n",
+    ],
+)
+def test_frames_that_are_not_one_or_two_whole_numbers_are_refused(asked: str) -> None:
+    with pytest.raises(JobError) as refused:
+        frames_asked(asked)
+
+    assert str(refused.value) == (
+        f"Frames are one frame, as 37, or a range of frames, as 1-24, got {asked!r}"
+    )
+
+
+def test_frames_that_end_before_they_begin_are_refused_with_the_range_the_other_way() -> (
+    None
+):
+    with pytest.raises(JobError) as refused:
+        frames_asked("24-1")
+
+    assert str(refused.value) == (
+        "The frames 24-1 end before they begin. Name the first frame first, as 1-24"
     )
 
 
