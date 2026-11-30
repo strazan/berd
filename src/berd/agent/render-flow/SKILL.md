@@ -18,7 +18,7 @@ The tools are on the MCP server `berd`. Each one is also a `berd` command that p
 | Look at the scene | `look` | `mode` | `berd look --mode <mode>` | An image |
 | Change the scene | `run_python` | `code` | `berd python -c <code>` | `result` |
 | Save a snapshot | `save_snapshot` | `scene` (optional), `project` (optional), `force` (optional) | `berd snapshot` | `snapshot_id`, `frame_start`, `frame_end`, `frame_step`, `frame_rate`, `resolution`, `engine`, `findings` |
-| Submit the render | `submit_render` | `snapshot_id`, `frames` (optional), `gpu` (optional) | `berd submit <snapshot id>` | `job_id`, `gpu` |
+| Submit the render | `submit_render` | `snapshot_id`, `frames` (optional), `resolution` (optional), `gpu` (optional) | `berd submit <snapshot id>` | `job_id`, `resolution`, `gpu` |
 | Follow the job | `job_status` | `job_id`, `wait_seconds` (optional) | `berd status <job id>` | `state`, `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left`, `estimated_seconds`, `estimated_cost`, `rendered_on`, `gpu`, `waiting_for_a_worker`, `workers` |
 | Look at a frame | `fetch_preview_frame` | `job_id`, `frame` (optional), `size` (optional) | `berd preview <job id>` | `frame`, `width`, `height` and the image |
 | Fetch the video | `fetch_video` | `job_id`, `expires_in_minutes` (optional) | `berd video <job id>` | `link`, `size`, `duration`, `expires_at` |

@@ -606,6 +606,7 @@ def test_open_scene_goes_from_snapshot_to_a_playable_video_through_the_verbs(
         "frame_start": 1,
         "frame_end": 24,
         "frame_rate": 24 / 1.001,
+        "resolution": [width, height],
         "max_workers": 1,
         "max_cost": None,
         "gpu": None,
@@ -1085,7 +1086,98 @@ def test_frames_of_submit_go_to_the_job_as_they_were_asked_for(
     monkeypatch.setattr(cli.operations, "submit", submit)
 
     assert main(["submit", *arguments]) == 0
-    assert passed_on == [(SNAPSHOT_ID, frames)]
+    assert passed_on == [(SNAPSHOT_ID, frames, None)]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "frames", "resolution"),
+    [
+        ([SNAPSHOT_ID, "--resolution", "50%"], None, "50%"),
+        ([SNAPSHOT_ID, "--resolution", "1280x720"], None, "1280x720"),
+        (["--resolution", "50%", "--frames", "1-24", SNAPSHOT_ID], "1-24", "50%"),
+        ([SNAPSHOT_ID, "--gpu", "--resolution", "200%"], None, "200%"),
+    ],
+)
+def test_resolution_of_submit_goes_to_the_job_as_it_was_asked_for(
+    storage: Storage,
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: list[str],
+    frames: str | None,
+    resolution: str,
+) -> None:
+    passed_on: list[tuple[Any, ...]] = []
+
+    def submit(storage: Storage, backend: object, *of_the_job: Any) -> dict[str, Any]:
+        passed_on.append(of_the_job)
+        return {}
+
+    monkeypatch.setattr(cli, "backend_for", lambda storage, *settings: None)
+    monkeypatch.setattr(cli.operations, "submit", submit)
+
+    assert main(["submit", *arguments]) == 0
+    assert passed_on == [(SNAPSHOT_ID, frames, resolution)]
+
+
+@pytest.mark.parametrize(
+    ("resolution", "refusal"),
+    [
+        (
+            "half",
+            "A resolution is a share of the scene's, as 50%, or a width and a height "
+            "in pixels, as 1280x720, got 'half'.",
+        ),
+        (
+            "1280",
+            "A resolution is a share of the scene's, as 50%, or a width and a height "
+            "in pixels, as 1280x720, got '1280'.",
+        ),
+        ("0%", "0% of a frame is no frame. Ask for 1% or more."),
+        ("2x2", "A frame is 4 to 65536 pixels wide and high, and 2 by 2 is not."),
+    ],
+)
+def test_submit_refuses_a_resolution_that_is_none_and_starts_no_job(
+    storage: Storage,
+    capsys: pytest.CaptureFixture[str],
+    resolution: str,
+    refusal: str,
+) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        main(["submit", SNAPSHOT_ID, "--resolution", resolution])
+
+    assert stopped.value.code == 2
+    assert capsys.readouterr().err.endswith(
+        f"berd submit: error: argument --resolution: {refusal}\n"
+    )
+    assert list(storage.list()) == []
+
+
+def test_submit_refuses_a_share_of_the_scene_that_is_no_frame_and_starts_no_job(
+    storage: Storage, berd: Berd
+) -> None:
+    store_snapshot(storage, "5.2.5")
+
+    assert berd("submit", SNAPSHOT_ID, "--resolution", "24%") == (
+        1,
+        "",
+        f"berd submit: 24% of the 16 by 16 of snapshot {SNAPSHOT_ID} is 3 by 3, and a "
+        "frame is 4 to 65536 pixels wide and high. Ask for another share, or for a "
+        "width and a height, as 1280x720.\n",
+    )
+    assert storage.list("jobs/") == []
+
+
+def test_help_of_submit_says_what_resolution_a_job_renders_at(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        main(["submit", "--help"])
+
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert (
+        "--resolution RESOLUTION the resolution the job renders its frames at: a "
+        "share of the scene's, as 50%, or a width and a height in pixels, as "
+        "1280x720 (default: the resolution of the scene)"
+    ) in help_text
 
 
 @pytest.mark.parametrize(

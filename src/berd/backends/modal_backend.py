@@ -53,7 +53,12 @@ from berd.backends.modal_jobs import (
     not_ended_on,
     stops_them,
 )
-from berd.backends.modal_memory import Resolution, chunk_memory_mib, job_memory_mib
+from berd.backends.modal_memory import (
+    JOB_MEMORY_MIB,
+    Resolution,
+    chunk_memory_mib,
+    job_memory_mib,
+)
 from berd.backends.modal_prices import NoPriceError, gpu_second
 from berd.backends.modal_regions import JOB_REGION
 from berd.backends.modal_registers import registers_of
@@ -214,6 +219,7 @@ class ModalBackend:
             self._called_off(job_id)
             raise ModalBackendError(
                 f"Modal did not start the job, so nothing renders. {modal_said(error)}"
+                f"{self._memory_asked_for(job)}"
             ) from error
         try:
             self._ask(
@@ -275,6 +281,17 @@ class ModalBackend:
             job_id=job_id,
         )
         return with_its_memory.spawn(self.storage, job_id, self.gpu, self.start_minutes)
+
+    def _memory_asked_for(self, job: JobSpec) -> str:
+        """What the job process was asked for with, when it is more than every job has."""
+        size = self._frame_size(job)
+        memory = job_memory_mib(size)
+        if size is None or memory <= JOB_MEMORY_MIB:
+            return ""
+        return (
+            f" The job process was asked for with {memory:,} MiB of memory, for "
+            f"the video of frames of {size[0]} by {size[1]}."
+        )
 
     def _frame_size(self, job: JobSpec) -> Resolution | None:
         if job.resolution:
