@@ -284,6 +284,10 @@ CALLS_NOT_MARKED = (
 )
 NO_WORKER_TOOK_IT = "no worker took the chunk within"
 TAKEN_MEANWHILE = "a worker has started on the chunk by now"
+TAKEN_LATE = (
+    "a container took a call after it was cancelled, is stopped, and is counted as "
+    "one that rendered nothing: the call"
+)
 STARTS_NOT_READ = (
     "the job process could not read which chunks have started, so it calls none "
     "again for now:"
@@ -1504,6 +1508,10 @@ def render_on_workers(
                 free.taken_back(list(cancelled_calls))
                 cancelled_calls.clear()
             meter.set_aside(len(free.calls_not_named() & had_a_worker))
+            free.look_for_those_taken_late()
+            for call_id in free.taken_late() - had_a_worker:
+                say(job_id, f"{TAKEN_LATE} {call_id}")
+                meter.took_a_cancelled_call(1)
             free.look()
             if free.leaves_some:
                 meter.left_alone()

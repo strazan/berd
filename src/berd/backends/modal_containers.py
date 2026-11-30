@@ -14,6 +14,8 @@ LOOK_SECONDS = 0.5
 LATER_LOOK_SECONDS = 2.0
 LIST_IS_BEHIND_SECONDS = 8.0
 STOPS_SECONDS = 30.0
+ASK_AGAIN_SECONDS = 20.0
+ASKS_AGAIN = 6
 CALLS_LISTED = 20
 CALLS_LISTED_FOR_A_WORKER = 4
 
@@ -120,6 +122,10 @@ class WorkersOfAJob:
     not_stopped: set[str] = field(default_factory=set, init=False)
     taken: set[str] = field(default_factory=set, init=False)
     not_named: set[str] = field(default_factory=set, init=False)
+    unnamed_since: dict[str, float] = field(default_factory=dict, init=False)
+    asked_again: dict[str, int] = field(default_factory=dict, init=False)
+    asking_again: bool = field(default=False, init=False)
+    late: set[str] = field(default_factory=set, init=False)
     lock: threading.Lock = field(default_factory=threading.Lock, init=False)
 
     @property
@@ -139,10 +145,18 @@ class WorkersOfAJob:
             self.changed = self.clock()
 
     def withdrawn(self, call_id: str) -> None:
-        """A call that was cancelled before a container took it is no chunk that is out."""
+        """A call that was cancelled before a container took it is no chunk that is out.
+
+        It stays a call of this job: a container can take it after the cancel,
+        and is then looked for.
+        """
         with self.lock:
+            if call_id not in self.out:
+                return
             self.out.discard(call_id)
             self.done.discard(call_id)
+            self.taken.add(call_id)
+            self.unnamed_since[call_id] = self.clock()
 
     def taken_back(self, call_ids: Collection[str]) -> None:
         """Stops the containers of calls that were cancelled while their chunks rendered.
@@ -167,6 +181,8 @@ class WorkersOfAJob:
         with self.lock:
             rendering = self.out - self.done
             self.not_named |= calls - containers.keys()
+            for call in calls - containers.keys():
+                self.unnamed_since[call] = self.clock()
         self.stop_all_but(
             {call: containers[call] for call in calls & containers.keys()},
             {c for call in rendering & containers.keys() for c in containers[call]},
@@ -177,6 +193,57 @@ class WorkersOfAJob:
         with self.lock:
             not_named, self.not_named = self.not_named, set()
         return not_named
+
+    def taken_late(self) -> Set[str]:
+        """The cancelled calls that Modal named a container for when it was asked again, told once."""
+        with self.lock:
+            late, self.late = self.late, set()
+        return late
+
+    def look_for_those_taken_late(self) -> None:
+        """Asks Modal again which container holds a cancelled call it named none for.
+
+        A container can take a call after the call was cancelled: Modal was
+        seen to give four such calls to containers 11 to 14 seconds later. It
+        renders nothing of the job, and Modal bills it until it is gone. Modal
+        is asked `ASK_AGAIN_SECONDS` after the cancel, and then after twice as
+        long each time, `ASKS_AGAIN` times in all. A container it names then
+        is stopped, unless it holds a call that renders.
+        """
+        with self.lock:
+            now = self.clock()
+            due = {
+                call
+                for call, since in self.unnamed_since.items()
+                if now - since >= ASK_AGAIN_SECONDS * 2 ** self.asked_again.get(call, 0)
+            }
+            if not due or self.asking_again:
+                return
+            self.asking_again = True
+            for call in due:
+                self.asked_again[call] = self.asked_again.get(call, 0) + 1
+                if self.asked_again[call] >= ASKS_AGAIN:
+                    del self.unnamed_since[call]
+            rendering = self.out - self.done
+        self.beside(lambda: self.stop_those_taken_late(due, rendering))
+
+    def stop_those_taken_late(self, asked_for: Set[str], rendering: Set[str]) -> None:
+        try:
+            containers = self.listed_for_this_job()
+            if containers is None:
+                return
+            found = asked_for & containers.keys()
+            with self.lock:
+                self.late |= found
+                for call in found:
+                    self.unnamed_since.pop(call, None)
+            self.stop_all_but(
+                {call: containers[call] for call in found},
+                {c for call in rendering & containers.keys() for c in containers[call]},
+            )
+        finally:
+            with self.lock:
+                self.asking_again = False
 
     def look(self) -> None:
         """Looks for free containers when one may have become free, and no more.

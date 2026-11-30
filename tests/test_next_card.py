@@ -432,6 +432,43 @@ def test_start_written_for_a_withdrawn_call_is_counted_as_no_worker(
     }
 
 
+def test_container_that_takes_a_call_withdrawn_for_the_next_card_is_stopped_and_counted(
+    storage: LocalFolderStorage,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    took: list[int] = []
+
+    class Tells(CostMeter):
+        def took_a_cancelled_call(self, containers: int) -> None:
+            took.append(containers)
+            super().took_a_cancelled_call(containers)
+
+    monkeypatch.setattr(modal_app, "CostMeter", Tells)
+    workers = WorkersWithCards(
+        Clock(),
+        {FAST: {1: 10.0, 3: 90.0}, SLOW: NEVER, TO_BE_HAD: 5.0},
+        rounds=300,
+        withdrawn_calls_are_taken=True,
+    )
+
+    rendered(storage, workers, gpu=ALL_THREE, named=workers.named)
+
+    _, withdrawn, waited, _ = workers.calls
+    lines = lines_of(capsys.readouterr().out)
+    assert (withdrawn.card, waited.card) == (FAST, SLOW)
+    assert (
+        f"the worker container ta-of-{withdrawn.object_id} has no chunk left and is "
+        "stopped"
+    ) in lines
+    assert (
+        "a container took a call after it was cancelled, is stopped, and is counted "
+        f"as one that rendered nothing: the call {withdrawn.object_id}"
+    ) in lines
+    assert not any(waited.object_id in line for line in lines if "took a call" in line)
+    assert took == [1]
+
+
 def test_worker_is_told_the_card_it_was_asked_for_with_and_not_the_first_of_the_job(
     storage: LocalFolderStorage,
 ) -> None:
