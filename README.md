@@ -315,6 +315,8 @@ Every command prints one JSON object and exits 0. When it cannot do its work it 
 
 The frame rate of the video is the one of the scene. Blender keeps the base of its frame rate as a 32-bit number, so 24 over 1.001 arrives as 24 over 1.0010000467; the snapshot rounds the base to six decimals, and the video plays at exactly 24000/1001.
 
+A job writes the image of each frame, and the video of them. It writes no render pass of the scene, such as Cryptomatte or a light group, so its workers do not render them: a scene with many passes needs less memory and less time in a job than in Blender. The image is the same. See [the worker](DEVELOPMENT.md#worker).
+
 A preview of a frame with transparency shows it over black.
 
 `berd status` tells the time as well, so that an agent without a clock can pass it on:
