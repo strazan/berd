@@ -1,3 +1,4 @@
+import signal
 import threading
 import time
 from collections.abc import Callable
@@ -77,6 +78,9 @@ class Watched(LocalFolderStorage):
         self.seconds_between_pieces = 0.0
         self.never_comes: str | None = None
         self.fails: str | None = None
+        self.fails_when: Callable[[], bool] = lambda: True
+        self.ctrl_c_comes_in: str | None = None
+        self.all_came: set[str] = set()
         self.goes_on = threading.Event()
         self.seen_meanwhile: list[list[str]] = []
         self.looks_at: Path | None = None
@@ -92,7 +96,11 @@ class Watched(LocalFolderStorage):
             self.most_at_once = max(self.most_at_once, self.at_once)
         try:
             if name == self.fails:
+                while not self.fails_when():
+                    time.sleep(0.001)
                 raise ConnectionResetError(f"The connection broke at {name}")
+            if name == self.ctrl_c_comes_in:
+                signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
             data = self.get(key)
             with destination.open("wb") as file:
                 for start in range(0, len(data), PIECE):
@@ -103,6 +111,8 @@ class Watched(LocalFolderStorage):
                     if self.looks_at is not None:
                         self.seen_meanwhile.append(names_in(self.looks_at))
                     arrived(len(data[start : start + PIECE]))
+                    if start + PIECE >= len(data):
+                        self.all_came.add(name)
                     time.sleep(self.seconds_between_pieces)
         finally:
             with self.lock:
@@ -469,6 +479,71 @@ def test_file_that_fails_ends_the_fetch_and_the_files_that_were_coming_with_it(
         f"Ended after 0 of 7 files. What came is in {folder}, "
         "and the same command fetches the rest."
     )
+
+
+def test_fetch_that_ends_early_says_so_at_once_and_then_waits_for_what_was_coming(
+    storage: Watched, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coming_when_said: list[int] = []
+
+    def say(line: str) -> None:
+        if line.startswith("Ended after"):
+            coming_when_said.append(storage.at_once)
+
+    monkeypatch.setattr(job_fetch, "FETCHED_AT_ONCE", 2)
+    store_job(storage)
+    storage.fails = "frame_0004.png"
+    storage.fails_when = lambda: storage.at_once == 2
+    storage.seconds_between_pieces = 0.05
+
+    with pytest.raises(ConnectionResetError):
+        job_fetch.fetch(storage, JOB_ID, folder, say)
+
+    assert coming_when_said == [1]
+    assert storage.at_once == 0
+    assert names_in(folder) == ["frames"]
+
+
+def test_no_file_is_moved_to_its_name_after_the_fetch_has_said_how_many_came(
+    storage: Watched, folder: Path, said: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(job_fetch, "FETCHED_AT_ONCE", 2)
+    store_job(storage)
+    storage.fails = "frame_0004.png"
+    storage.fails_when = lambda: "frame_0003.png" in storage.all_came
+    storage.seconds_between_pieces = 0.1
+
+    with pytest.raises(ConnectionResetError):
+        job_fetch.fetch(storage, JOB_ID, folder, said.append)
+
+    assert said[-1] == (
+        f"Ended after 0 of 7 files. What came is in {folder}, "
+        "and the same command fetches the rest."
+    )
+    assert names_in(folder) == ["frames"]
+
+
+def test_fetch_that_ctrl_c_ends_says_how_many_files_came_and_leaves_them_whole(
+    storage: Watched, folder: Path, said: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(job_fetch, "FETCHED_AT_ONCE", 1)
+    store_job(storage)
+    storage.ctrl_c_comes_in = "frame_0005.png"
+    storage.seconds_between_pieces = 0.05
+
+    with pytest.raises(KeyboardInterrupt):
+        job_fetch.fetch(storage, JOB_ID, folder, said.append)
+
+    assert said[-1] == (
+        f"Ended after 2 of 7 files. What came is in {folder}, "
+        "and the same command fetches the rest."
+    )
+    assert storage.at_once == 0
+    assert files_in(folder) == {
+        "frames/frame_0003.png": frame(3),
+        "frames/frame_0004.png": frame(4),
+    }
+    assert names_in(folder) == ["frames", *sorted(files_in(folder))]
 
 
 def test_fetch_after_one_that_ended_early_brings_the_rest(

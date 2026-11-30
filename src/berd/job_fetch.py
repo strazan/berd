@@ -143,11 +143,13 @@ def fetch_files(
 
     A file is written aside first, in a folder that is gone when this returns
     or raises. One of which no byte comes for a while ends the fetch. When the
-    fetch ends early, the files that were coming are stopped the next time
-    bytes of them arrive, and are waited for a few seconds.
+    fetch ends early, it says at once how many files came, and no file is
+    moved to its name after that. The files that were coming are stopped the
+    next time bytes of them arrive, and are waited for a few seconds.
     """
     progress = Progress(len(files), sum(file.size for file in files), say)
     stop = threading.Event()
+    moves_a_file_in = threading.Lock()
     todo: queue.SimpleQueue[JobFile] = queue.SimpleQueue()
     ended: queue.SimpleQueue[BaseException | None] = queue.SimpleQueue()
 
@@ -169,8 +171,11 @@ def fetch_files(
                 f"No byte of {file.path.name} came for {SILENT_SECONDS:g} seconds, "
                 "so the fetch was ended."
             ) from error
-        staged.replace(file.path)
-        progress.one_more_file()
+        with moves_a_file_in:
+            if stop.is_set():
+                raise Stopped
+            staged.replace(file.path)
+            progress.one_more_file()
 
     def fetch_until_none_is_left(staging: Path) -> None:
         while not stop.is_set():
@@ -188,35 +193,36 @@ def fetch_files(
     for file in files:
         file.path.parent.mkdir(parents=True, exist_ok=True)
         todo.put(file)
-    try:
-        with tempfile.TemporaryDirectory(
-            dir=folder, prefix=STAGING_PREFIX, ignore_cleanup_errors=True
-        ) as staging:
-            fetching = [
-                threading.Thread(
-                    target=fetch_until_none_is_left, args=(Path(staging),), daemon=True
-                )
-                for _ in range(min(FETCHED_AT_ONCE, len(files)))
-            ]
-            try:
-                for thread in fetching:
-                    thread.start()
-                for _ in files:
-                    error = ended.get()
-                    if error is not None:
-                        raise error
-            finally:
+    with tempfile.TemporaryDirectory(
+        dir=folder, prefix=STAGING_PREFIX, ignore_cleanup_errors=True
+    ) as staging:
+        fetching = [
+            threading.Thread(
+                target=fetch_until_none_is_left, args=(Path(staging),), daemon=True
+            )
+            for _ in range(min(FETCHED_AT_ONCE, len(files)))
+        ]
+        try:
+            for thread in fetching:
+                thread.start()
+            for _ in files:
+                error = ended.get()
+                if error is not None:
+                    raise error
+        except BaseException:
+            with moves_a_file_in:
                 stop.set()
-                wait_until = time.monotonic() + STOP_SECONDS
-                for thread in fetching:
-                    if thread.is_alive():
-                        thread.join(max(0, wait_until - time.monotonic()))
-    except BaseException:
-        say(
-            f"Ended after {progress.files_done} of {len(files)} files. What came "
-            f"is in {folder}, and the same command fetches the rest."
-        )
-        raise
+            say(
+                f"Ended after {progress.files_done} of {len(files)} files. What "
+                f"came is in {folder}, and the same command fetches the rest."
+            )
+            raise
+        finally:
+            stop.set()
+            wait_until = time.monotonic() + STOP_SECONDS
+            for thread in fetching:
+                if thread.is_alive():
+                    thread.join(max(0, wait_until - time.monotonic()))
 
 
 def said_before(job: StoredJob, missing: Sequence[JobFile]) -> list[str]:

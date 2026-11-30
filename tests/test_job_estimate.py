@@ -12,6 +12,7 @@ from berd.backends.job_estimate import (
     above_the_limit,
     estimate_from,
     first_frame_times,
+    frames_to_tell,
     has_a_frame,
     keep_frame_times,
     longest_write,
@@ -241,6 +242,112 @@ def test_job_whose_chunks_have_all_ended_is_estimated_at_what_it_cost_and_its_vi
     )
 
 
+@pytest.mark.parametrize(("frames", "after"), [(1, 1), (2, 2), (3, 3), (8, 3)])
+def test_chunk_tells_its_frame_times_after_three_frames_or_all_it_has(
+    frames: int, after: int
+) -> None:
+    assert frames_to_tell(Chunk(11, 10 + frames)) == after
+
+
+def test_two_frames_of_a_chunk_tell_the_time_of_a_frame_and_the_start_as_three_do() -> (
+    None
+):
+    two, three = [30.0, 40.0], [30.0, 40.0, 50.0]
+
+    assert seconds_a_frame(two) == seconds_a_frame(three) == 10.0
+    assert start_of_a_chunk(two) == start_of_a_chunk(three) == 20.0
+
+
+def test_one_frame_of_a_chunk_is_taken_for_the_frame_with_its_start() -> None:
+    assert seconds_a_frame([207.0]) == 207.0
+    assert start_of_a_chunk([207.0]) == 0.0
+
+
+def test_job_with_chunks_of_two_frames_is_estimated_from_the_two() -> None:
+    chunks_of_two = replace(SPEC, chunk_size=2)
+    told = {
+        "elapsed": 45.0,
+        "workers": 4,
+        "worker_second": 0.001,
+        "job_second": 0.0,
+        "containers": 4,
+    }
+
+    from_two = estimate_from(chunks_of_two, [30.0, 40.0], **told)
+
+    two_frames_of_each_of_four_workers = 4 * 2
+    assert from_two.frames == 2
+    assert from_two.seconds_per_frame == 10.0
+    assert from_two.cost == pytest.approx(
+        (240 - two_frames_of_each_of_four_workers) * 10.0 * 0.001
+    )
+
+
+def test_job_with_chunks_of_one_frame_is_estimated_at_the_first_frame_for_every_frame() -> (
+    None
+):
+    chunks_of_one = replace(SPEC, frame_end=40, chunk_size=1)
+    told = {
+        "elapsed": 210.0,
+        "workers": 4,
+        "worker_second": 0.001,
+        "job_second": 0.0,
+        "containers": 4,
+    }
+
+    at_first = estimate_from(chunks_of_one, [207.0], **told)
+    with_a_later_chunk = estimate_from(
+        chunks_of_one, [207.0], **told, later_start=110.0 - 207.0
+    )
+
+    assert (at_first.frames, at_first.seconds_per_frame) == (1, 207.0)
+    assert at_first.cost == pytest.approx((30 - 4) * 207.0 * 0.001)
+    assert with_a_later_chunk.cost == pytest.approx((30 - 4) * 110.0 * 0.001)
+
+
+def test_later_chunk_of_one_frame_is_held_against_the_frame_of_the_first_chunk(
+    storage: LocalFolderStorage,
+) -> None:
+    first, later = Chunk(11, 11), Chunk(15, 15)
+    keep_frame_times(storage, JOB_ID, first, [207.0])
+    keep_frame_times(storage, JOB_ID, later, [110.0])
+
+    assert start_of_a_later_chunk(storage, JOB_ID, [later], [207.0]) == -97.0
+    assert start_of_a_later_chunk(storage, JOB_ID, [later], [30.0, 40.0, 50.0]) == 100.0
+    assert start_of_a_later_chunk(storage, JOB_ID, [later]) == 0.0
+
+
+def test_estimate_whose_later_chunks_take_less_than_nothing_leaves_nothing_to_render() -> (
+    None
+):
+    estimate = estimate_from(
+        replace(SPEC, frame_end=40, chunk_size=1),
+        [207.0],
+        210.0,
+        4,
+        0.001,
+        0.0,
+        spent=0.5,
+        containers=4,
+        later_start=-500.0,
+    )
+
+    assert estimate.cost == 0.5
+
+
+def test_estimate_from_one_frame_says_so_when_it_stops_a_job() -> None:
+    estimate = Estimate(seconds=600, cost=5.4, frames=1, seconds_per_frame=207.0)
+
+    assert str(above_the_limit(estimate, 1.0, "A10")).startswith(
+        "The first frame took 207 seconds on workers with the GPU A10. At that rate "
+        "the whole job costs about $5.40, which is above its cost limit of $1.00"
+    )
+    two = Estimate(seconds=600, cost=5.4, frames=2, seconds_per_frame=102.0)
+    assert str(above_the_limit(two, 1.0)).startswith(
+        "The first 2 frames took 102 seconds each. At that rate"
+    )
+
+
 def test_storage_tells_whether_it_holds_a_frame_of_one_of_some_chunks(
     storage: LocalFolderStorage,
 ) -> None:
@@ -412,7 +519,8 @@ def test_chunk_keeps_how_long_a_frame_waited_beside_its_frame_times(
         (b'{"written_after": [3, 4, 5], "stored_within": -1}', [3, 4, 5], 0.0),
         (b'{"written_after": [3, 4, 5], "stored_within": "long"}', None, 0.0),
         (b'{"stored_within": 2.0}', None, 0.0),
-        (b'{"written_after": [3.0], "stored_within": 2.0}', None, 0.0),
+        (b'{"written_after": [3.0], "stored_within": 2.0}', [3.0], 2.0),
+        (b'{"written_after": [], "stored_within": 2.0}', None, 0.0),
     ],
     ids=[
         "times-alone",
@@ -421,6 +529,7 @@ def test_chunk_keeps_how_long_a_frame_waited_beside_its_frame_times(
         "wait-not-a-number",
         "no-times",
         "one-time",
+        "no-time",
     ],
 )
 def test_frame_times_of_a_worker_that_tells_no_wait_are_read_and_the_rest_passed_over(
@@ -504,7 +613,7 @@ def test_frame_times_a_worker_keeps_are_the_ones_the_job_process_finds(
     assert first_frame_times(storage, JOB_ID) == [30.012, 40.5, 50.988]
 
 
-@pytest.mark.parametrize("stored", [b"", b"{}", b"[12.5]", b'["a", "b"]', b"not json"])
+@pytest.mark.parametrize("stored", [b"", b"{}", b"[]", b'["a", "b"]', b"not json"])
 def test_frame_times_that_cannot_be_read_are_passed_over_for_the_next(
     storage: LocalFolderStorage, stored: bytes
 ) -> None:
