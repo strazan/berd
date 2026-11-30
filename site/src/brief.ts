@@ -208,7 +208,7 @@ export const brief: Block[] = [
       },
       {
         lead: '`submit_render`',
-        text: 'pass the `snapshot_id`, and `gpu` as true when `engine` is `CYCLES` or `BLENDER_EEVEE`: that is the RTX PRO 6000, the fastest card. Pass the name of another card, `L40S` or `A10`, only when the user names one. Submit once, and tell the user the `job_id`: nothing lists jobs.',
+        text: 'pass the `snapshot_id`, and `gpu` as true when `engine` is `CYCLES` or `BLENDER_EEVEE`: that is the RTX PRO 6000, the fastest card. Pass the name of another card, `L40S` or `A10`, only when the user names one. `gpu` also takes several cards in the order the job is to ask for them, as `"RTX-PRO-6000,A10"`: a chunk whose card has not come within a minute is called again with the next, and for the last it waits. That is not shown on Modal yet: no job has gone on to a next card there. Submit once, and tell the user the `job_id`: nothing lists jobs.',
       },
       {
         lead: '`job_status`',
@@ -246,7 +246,7 @@ export const brief: Block[] = [
   },
   {
     type: 'text',
-    text: 'For a scene file, the first line is `berd snapshot --scene FILE`. In the second line the snapshot id goes before `--gpu`, which takes the name of a card after it: `--gpu A10`.',
+    text: 'For a scene file, the first line is `berd snapshot --scene FILE`. In the second line the snapshot id goes before `--gpu`, which takes the name of a card after it, `--gpu A10`, or of several with commas and no spaces: `--gpu RTX-PRO-6000,A10`.',
   },
   {
     type: 'text',
@@ -302,7 +302,7 @@ export const brief: Block[] = [
       },
       {
         lead: '1 submit',
-        text: 'when no frame comes, `waiting_for_a_worker` in the status says that the job waits for a worker and is not stuck. Do not submit the same again: a second job waits for the same workers. When no worker has come for a job with a GPU and the user does not want to wait, offer to cancel it and to submit with `gpu` set to `A10`: a slower card that Modal had at once when the other two took minutes to come.',
+        text: 'when no frame comes, `waiting_for_a_worker` in the status says that the job waits for a worker and is not stuck. Do not submit the same again: a second job waits for the same workers. When no worker has come for a job with a GPU and the user does not want to wait, offer to cancel it and to submit with `gpu` set to `A10`: a slower card that Modal had at once when the other two took minutes to come. A job whose submit names the A10 last, as `"RTX-PRO-6000,A10"`, needs no cancel for that.',
       },
     ],
   },
