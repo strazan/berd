@@ -903,6 +903,7 @@ def test_estimated_seconds_count_the_workers_that_render_and_not_those_asked_for
     assert estimate(2).seconds == round(
         50 + first_chunk_ends_in + 4 * a_later_chunk + video
     )
+    assert estimate(2).cost == estimate(5).cost == estimate(10).cost
 
 
 def test_estimate_takes_each_worker_at_what_a_chunk_on_its_card_told() -> None:

@@ -253,6 +253,11 @@ def estimate_from(
     `again` is the chunks that were taken from their workers until the job had
     its estimate. Each is taken to start again now on a worker of its own, in
     a new container, as the cost takes it.
+
+    The cost takes the job process for the time the job lasts with all the
+    workers it asked for, whatever the seconds say: a job that has few of its
+    workers when it is estimated is not stopped for the hours they would take
+    alone, since more may come.
     `told_by_card` is the frame times a chunk told on each card. A worker with
     a card none of whose chunks has told is taken to render as the chunk of
     `stored_after` did. Where no chunk is told to render, the seconds are the
@@ -290,18 +295,22 @@ def estimate_from(
     ]
     if at_work_now:
         at_work_now += [[renders(len(chunk.frames), 0.0, None)] for chunk in again]
-    to_the_last_chunk = (
+    video = video_seconds(len(spec.frames))
+    with_all_asked_for = work_left / at_once + video
+    left = (
         seconds_to_the_last_chunk(
             at_work_now, [len(chunk.frames) for chunk in waiting], later_start, write
         )
+        + video
         if at_work_now
-        else work_left / at_once
+        else with_all_asked_for
     )
-    left = to_the_last_chunk + video_seconds(len(spec.frames))
     to_start = outside_chunks(
         max(0, at_once - min(containers, there)), worker_second, seconds_outside
     )
-    cost = spent + to_start + work_left * worker_second + left * job_second
+    cost = (
+        spent + to_start + work_left * worker_second + with_all_asked_for * job_second
+    )
     return Estimate(
         seconds=round(elapsed + left),
         cost=round(cost, 4),
