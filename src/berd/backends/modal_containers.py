@@ -1,6 +1,6 @@
 import threading
 import time
-from collections.abc import Callable, Mapping, Set
+from collections.abc import Callable, Collection, Mapping, Set
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 
@@ -118,6 +118,8 @@ class WorkersOfAJob:
     changed: float | None = field(default=None, init=False)
     not_listed: str | None = field(default=None, init=False)
     not_stopped: set[str] = field(default_factory=set, init=False)
+    taken: set[str] = field(default_factory=set, init=False)
+    not_named: int = field(default=0, init=False)
     lock: threading.Lock = field(default_factory=threading.Lock, init=False)
 
     @property
@@ -141,6 +143,40 @@ class WorkersOfAJob:
         with self.lock:
             self.out.discard(call_id)
             self.done.discard(call_id)
+
+    def taken_back(self, call_ids: Collection[str]) -> None:
+        """Stops the containers of calls that were cancelled while their chunks rendered.
+
+        Such a call is no chunk that is out, and its container holds nothing:
+        Modal would keep it for up to half a minute. Modal is asked once which
+        container held each call. A call it names none for stops nothing and
+        is counted by `containers_not_named`.
+        """
+        with self.lock:
+            calls = self.out & set(call_ids)
+            self.out -= calls
+            self.done -= calls
+            self.taken |= calls
+        if calls:
+            self.beside(lambda: self.stop_those_of(calls))
+
+    def stop_those_of(self, calls: Set[str]) -> None:
+        containers = self.listed_for_this_job()
+        if containers is None:
+            return
+        with self.lock:
+            rendering = self.out - self.done
+            self.not_named += len(calls - containers.keys())
+        self.stop_all_but(
+            {call: containers[call] for call in calls & containers.keys()},
+            {c for call in rendering & containers.keys() for c in containers[call]},
+        )
+
+    def containers_not_named(self) -> int:
+        """How many calls that were taken back Modal named no container for, told once."""
+        with self.lock:
+            not_named, self.not_named = self.not_named, 0
+        return not_named
 
     def look(self) -> None:
         """Looks for free containers when one may have become free, and no more.
@@ -195,7 +231,8 @@ class WorkersOfAJob:
                 self.tell(f"Modal did not list the containers of the workers: {error}")
             return None
         with self.lock:
-            return {call: listed[call] for call in self.out & listed.keys()}
+            ours = self.out | self.taken
+            return {call: listed[call] for call in ours & listed.keys()}
 
     def stop_all_but(self, containers: Containers, busy: Set[str]) -> None:
         free = {c for held in containers.values() for c in held} - busy - self.stopped

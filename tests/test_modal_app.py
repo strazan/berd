@@ -4456,6 +4456,7 @@ def test_job_on_modal_with_no_frame_at_a_quarter_of_its_limit_goes_on_with_one_w
     assert status.last_error.startswith("The job reached its cost limit of $0.08")
     assert (status.frames_done, status.estimated_cost) == (0, None)
     assert out() == kept
+    assert set(started_chunks(storage, job_id)) == kept
 
 
 @pytest.mark.modal

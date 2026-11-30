@@ -1,5 +1,5 @@
 import re
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -234,6 +234,7 @@ def render(
         "forget": partial(forget_marks, storage, JOB_ID),
         "with_a_frame": partial(has_a_frame, storage, JOB_ID),
         "stop_worker": lambda container: None,
+        "containers_listed": workers.listed,
         **settings,
     }
     try:
@@ -250,7 +251,6 @@ def render(
             started=partial(started_chunks, storage, JOB_ID),
             container=partial(container_of, storage, JOB_ID),
             later_start=partial(start_of_a_later_chunk, storage, JOB_ID),
-            containers_listed=workers.listed,
             **settings,
         )
     finally:
@@ -318,7 +318,7 @@ def test_estimate_of_a_job_that_went_on_with_one_worker_counts_what_the_others_s
     three_frames_after = CONTAINER_STARTS + BLENDER_STARTS + 3 * 200.0
     spent = (
         (3 * SECONDS_WITH_ALL_WORKERS + BLENDER_STARTS + 3 * 200.0) * price
-        + (STOPPED_SECONDS + 3 * LEFT_ALONE_SECONDS) * price
+        + 4 * STOPPED_SECONDS * price
         + three_frames_after * JOB_SECOND
     )
     three_start_again = 3 * (STOPPED_SECONDS + BLENDER_STARTS) * price
@@ -464,20 +464,139 @@ def test_no_container_is_stopped_as_free_while_a_chunk_waits_to_be_handed_out(
     workers = PacedWorkers(
         storage, clock, seconds_a_frame=2.0, before_the_first_frame=100.0
     )
-    calls_made_at_a_stop: list[int] = []
+    calls_made_at_a_stop: list[tuple[str, int]] = []
     six_chunks = replace(AT_THE_DEFAULTS, frame_end=48)
 
     render(
         storage,
         workers,
         six_chunks,
-        stop_worker=lambda container: calls_made_at_a_stop.append(len(workers.calls)),
+        stop_worker=lambda container: calls_made_at_a_stop.append(
+            (container, len(workers.calls))
+        ),
     )
 
     the_six_and_three_again = 9
     assert len(workers.calls) == the_six_and_three_again
-    assert calls_made_at_a_stop
-    assert set(calls_made_at_a_stop) == {the_six_and_three_again}
+    of_the_calls_taken_back = [f"container {call}" for call in (1, 2, 3)]
+    assert sorted(calls_made_at_a_stop[:3]) == [
+        (container, 4) for container in of_the_calls_taken_back
+    ]
+    assert {made for container, made in calls_made_at_a_stop[3:]} == {
+        the_six_and_three_again
+    }
+    assert sorted(container for container, made in calls_made_at_a_stop[3:]) == [
+        f"container {call}" for call in (0, 4, 5, 6, 7, 8)
+    ]
+
+
+def stops_of(workers: PacedWorkers) -> tuple[list, Callable[[str], None]]:
+    stops: list[tuple[str, float, bool]] = []
+
+    def stop(container: str) -> None:
+        call = workers.calls[int(container.removeprefix("container "))]
+        stops.append((container, workers.clock.now, call.runs))
+
+    return stops, stop
+
+
+def test_containers_of_the_calls_that_were_taken_back_are_stopped_after_their_cancel(
+    storage: LocalFolderStorage, clock: Clock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workers = PacedWorkers(storage, clock, seconds_a_frame=200.0)
+    stops, stop = stops_of(workers)
+
+    with pytest.raises(JobFailedError, match="The first 3 frames took 200 seconds"):
+        render(storage, workers, stop_worker=stop)
+
+    went_on_alone_after = CONTAINER_STARTS + SECONDS_WITH_ALL_WORKERS
+    call_still_ran = False
+    assert sorted(stops[:3]) == [
+        (f"container {call}", pytest.approx(went_on_alone_after, abs=2), call_still_ran)
+        for call in (1, 2, 3)
+    ]
+    [(kept, at_the_estimate, _)] = stops[3:]
+    assert kept == "container 0"
+    assert at_the_estimate > 600
+    written = capsys.readouterr().out
+    for call in (1, 2, 3):
+        stopped = f"the worker container container {call} has no chunk left and is"
+        assert written.index(GOES_ON_ALONE) < written.index(stopped)
+
+
+def cost_of_the_heavy_job(storage: LocalFolderStorage, **settings: Any) -> float:
+    workers = PacedWorkers(storage, Clock(), seconds_a_frame=200.0)
+    with pytest.raises(JobFailedError, match="The first 3 frames took 200 seconds"):
+        render(storage, workers, **settings)
+    [estimate] = workers.estimates
+    return estimate.cost
+
+
+def test_container_modal_names_for_no_call_that_was_taken_back_is_counted_30_seconds(
+    tmp_path: Path, clock: Clock
+) -> None:
+    all_named = cost_of_the_heavy_job(LocalFolderStorage(tmp_path / "a"))
+    storage = LocalFolderStorage(tmp_path / "b")
+    workers = PacedWorkers(storage, clock, seconds_a_frame=200.0)
+    stops, stop = stops_of(workers)
+
+    def all_but_the_fourth(function: str, calls: int) -> dict[str, set[str]]:
+        listed = workers.listed(function, calls)
+        listed.pop("fc-3", None)
+        return listed
+
+    with pytest.raises(JobFailedError, match="The first 3 frames took 200 seconds"):
+        render(storage, workers, stop_worker=stop, containers_listed=all_but_the_fourth)
+
+    assert sorted(container for container, *_ in stops[:2]) == [
+        "container 1",
+        "container 2",
+    ]
+    assert [container for container, *_ in stops[2:]] == ["container 0"]
+    fifteen_seconds_more = (LEFT_ALONE_SECONDS - STOPPED_SECONDS) * worker_second(GPU)
+    [estimate] = workers.estimates
+    assert estimate.cost == pytest.approx(all_named + fifteen_seconds_more, abs=0.0002)
+
+
+def refuses(container: str) -> None:
+    if container == "container 2":
+        raise RuntimeError("Container not found")
+
+
+def no_list(function: str, calls: int) -> dict[str, set[str]]:
+    raise RuntimeError("Received :status = '401'")
+
+
+@pytest.mark.parametrize(
+    ("settings", "told"),
+    [
+        (
+            {"stop_worker": refuses},
+            "the worker container container 2 was not stopped: Container not found",
+        ),
+        (
+            {"containers_listed": no_list},
+            "Modal did not list the containers of the workers: Received :status",
+        ),
+    ],
+    ids=["a stop is refused", "no list"],
+)
+def test_job_that_cannot_stop_a_container_it_took_a_chunk_from_counts_all_at_30_seconds(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    settings: dict[str, Any],
+    told: str,
+) -> None:
+    all_stopped = cost_of_the_heavy_job(LocalFolderStorage(tmp_path / "a"))
+
+    not_all = cost_of_the_heavy_job(LocalFolderStorage(tmp_path / "b"), **settings)
+
+    assert told in capsys.readouterr().out
+    four_containers = 4 * (LEFT_ALONE_SECONDS - STOPPED_SECONDS) * worker_second(GPU)
+    three_to_come = 3 * (LEFT_ALONE_SECONDS - STOPPED_SECONDS) * worker_second(GPU)
+    assert not_all == pytest.approx(
+        all_stopped + four_containers + three_to_come, abs=0.0002
+    )
 
 
 def test_chunks_that_go_out_again_are_called_where_the_calls_before_them_ended(
