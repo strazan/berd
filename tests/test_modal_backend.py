@@ -21,7 +21,7 @@ from berd.backends import modal_app
 from berd.backends import modal_backend as modal_backend_module
 from berd.backends.backend_choice import backend_for
 from berd.backends.base import CannotRunJobError, RenderBackend, job_status
-from berd.backends.chunk_start import DEFAULT_START_MINUTES
+from berd.backends.chunk_start import DEFAULT_START_MINUTES, started_chunks
 from berd.backends.job_process import (
     CANCEL,
     RESULT,
@@ -60,6 +60,7 @@ from berd.backends.modal_registers import APP_TAG
 from berd.core.blender_lock import pinned_blenders, pinned_version
 from berd.core.job import (
     RUNNING,
+    Chunk,
     JobError,
     JobSpec,
     JobState,
@@ -1520,7 +1521,7 @@ def test_job_submitted_where_no_app_is_deployed_gets_the_app_and_ends_with_a_vid
 ) -> None:
     modal_volume_storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
     backend = ModalBackend(modal_volume_storage, app=modal_app_name)
-    spec = job(blender_version)
+    spec = replace(job(blender_version), frame_end=8, chunk_size=None)
     with pytest.raises(CannotRunJobError, match="has no worker with Blender 4"):
         backend.check(replace(spec, blender_version=OTHER_BLENDER_VERSION))
     backend.check(spec)
@@ -1535,11 +1536,15 @@ def test_job_submitted_where_no_app_is_deployed_gets_the_app_and_ends_with_a_vid
         APP_TAG: modal_app_name,
     }
     done = wait_until(lambda status: status.state not in RUNNING, backend, job_id)
-    assert done == JobStatus(JobState.DONE, 4, 4)
+    assert done == JobStatus(JobState.DONE, 8, 8)
+    assert set(started_chunks(modal_volume_storage, job_id)) == {
+        Chunk(1, 4),
+        Chunk(5, 8),
+    }
     volume = modal.Volume.from_name(modal_volume_storage.volume)
     assert STAGING_DIRECTORY in [entry.path for entry in volume.listdir("/")]
     modal_volume_storage.get_file(video_key(job_id), tmp_path / "render.mp4")
-    assert probe_video(tmp_path / "render.mp4")["nb_read_frames"] == "4"
+    assert probe_video(tmp_path / "render.mp4")["nb_read_frames"] == "8"
     backend.cancel(job_id)
     assert backend.status(job_id).state is JobState.DONE
     deadline = time.monotonic() + LEFT_ASIDE_SECONDS
