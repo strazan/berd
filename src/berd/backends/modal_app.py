@@ -3,9 +3,10 @@ import os
 import re
 import shlex
 import time
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from functools import partial
 from importlib.metadata import version
@@ -669,6 +670,70 @@ def in_words(regions: Sequence[str]) -> str:
     return " or ".join(regions)
 
 
+@dataclass(frozen=True)
+class Ask:
+    """What a worker is asked for with: a GPU or none, and regions or none.
+
+    `words` says it in the log, as "in us or eu" does. `second` is what a
+    worker that is asked for so costs for a second.
+    """
+
+    words: str
+    gpu: str | None
+    regions: tuple[str, ...]
+    second: float
+
+
+def asks_of_a_job(gpu: str | None, memory_mib: int = CHUNK_MEMORY_MIB) -> list[Ask]:
+    """What the workers of a job are asked for with, in the order it is tried.
+
+    A chunk is called with the first. One that no worker takes is called again
+    with the next, where there is one.
+    """
+    second = worker_second(gpu, memory_mib)
+    regions = regions_of_workers(gpu)
+    if not regions:
+        return [Ask("with no region", gpu, (), second)]
+    return [
+        Ask(f"in {in_words(regions)}", gpu, regions, second),
+        Ask("with no region", gpu, (), second),
+    ]
+
+
+@dataclass
+class Way:
+    """One way the job process asks Modal for the worker of a chunk.
+
+    `asked` and `second` are the words and the price of what it asks with. Its
+    function is made when the first chunk is called this way.
+    """
+
+    asked: str
+    second: float
+    make: Callable[[], modal.Function]
+    made: list[modal.Function] = field(default_factory=list)
+
+    @property
+    def function(self) -> modal.Function:
+        if not self.made:
+            self.made.append(self.make())
+        return self.made[0]
+
+
+def together(prices: Sequence[float]) -> float:
+    """What workers at these prices cost together for a second."""
+    return sum(count * price for price, count in Counter(prices).items())
+
+
+def of_one_among(prices: Sequence[float], otherwise: float) -> float:
+    """The mean of these prices, or `otherwise` where there is none."""
+    if not prices:
+        return otherwise
+    if len(set(prices)) == 1:
+        return prices[0]
+    return together(prices) / len(prices)
+
+
 def render_on_workers(
     storage: Storage,
     job_id: str,
@@ -710,7 +775,8 @@ def render_on_workers(
             f"{MEMORY_ASKED_FOR} {size[0]} by {size[1]} a worker asks for "
             f"{worker_memory} MiB, and the job process is counted at {job_memory} MiB",
         )
-    of_a_worker = worker_second(gpu, worker_memory)
+    asks = asks_of_a_job(gpu, worker_memory)
+    of_a_worker = max(ask.second for ask in asks)
     of_the_job_process = job_second(job_memory)
     meter = CostMeter(
         spec.max_cost,
@@ -720,21 +786,33 @@ def render_on_workers(
         seconds_outside=STOPPED_SECONDS if containers_listed else LEFT_ALONE_SECONDS,
     )
     meter.must_hold(min(workers, len(chunks)))
-    regions = regions_of_workers(gpu)
     function = tasks[spec.blender_version]
-    task = worker_of_a_job(
+    asked_first = worker_of_a_job(
         function,
         storage,
-        gpu,
+        asks[0].gpu,
         job_id,
         spec.snapshot_id,
         workers,
         kernels=bool(gpu) and kernels_of_use(),
-        regions=regions,
+        regions=asks[0].regions,
         memory_mib=worker_memory,
     )
-    called_anywhere: list[modal.Function] = []
-    next_in_regions: list[bool] = []
+    ways = [Way(asks[0].words, asks[0].second, lambda: asked_first, [asked_first])]
+    for ask in asks[1:]:
+        with_what_it_asks = partial(
+            with_the_folder_of_its_job,
+            function,
+            storage,
+            ask.gpu,
+            job_id,
+            workers,
+            ask.regions,
+            worker_memory,
+        )
+        ways.append(Way(ask.words, ask.second, with_what_it_asks))
+    next_on: list[int] = []
+    on_way: dict[Chunk, int] = {}
     out: dict[str, tuple[Chunk, ChunkOut]] = {}
     volume = volume_to_hand_on(storage)
 
@@ -752,25 +830,17 @@ def render_on_workers(
     def listed(on: modal.Function) -> Containers:
         return containers_listed(id_of(on), calls_to_list(workers))
 
-    def listed_for_the_job() -> Containers:
-        both: dict[str, Any] = {}
-        for on in [task, *called_anywhere]:
-            both.update(listed(on))
-        return both
-
-    def anywhere() -> modal.Function:
-        if not called_anywhere:
-            called_anywhere.append(
-                with_the_folder_of_its_job(
-                    function, storage, gpu, job_id, workers, memory_mib=worker_memory
-                )
-            )
-        return called_anywhere[0]
+    def listed_for(some: Sequence[Way]) -> Containers:
+        found: dict[str, Any] = {}
+        for way in some:
+            if way.made:
+                found.update(listed(way.function))
+        return found
 
     free = (
         WorkersOfAJob(
             len(chunks),
-            listed_for_the_job,
+            lambda: listed_for(ways),
             stop_worker,
             partial(say, job_id),
             clock,
@@ -780,23 +850,22 @@ def render_on_workers(
         else None
     )
     second = (
-        SecondTry(second_try_seconds, lambda: listed(task), clock, beside)
-        if containers_listed and regions
+        SecondTry(second_try_seconds, lambda: listed_for(ways[:-1]), clock, beside)
+        if containers_listed and len(ways) > 1
         else None
     )
 
     to_tell_as_called: list[Chunk] = []
-    calls: dict[Chunk, tuple[str, bool]] = {}
+    calls: dict[Chunk, tuple[str, int]] = {}
     cancelled_calls: list[str] = []
     looked_for_a_frame: list[float] = []
     alone: list[Chunk] = []
     taken_back: list[float] = []
     had_a_worker: set[str] = set()
 
-    def call_of(chunk: Chunk, in_regions: bool) -> tuple[str, ChunkCall]:
-        on = task if in_regions else anywhere()
+    def call_of(chunk: Chunk, way: int) -> tuple[str, ChunkCall]:
         say(job_id, of_chunk(chunk, CALL_STARTS))
-        call = on.spawn(
+        call = ways[way].function.spawn(
             storage,
             job_id,
             chunk.start,
@@ -816,43 +885,55 @@ def render_on_workers(
         except Exception as error:
             say(job_id, f"{CALLS_NOT_MARKED} {error!r}")
 
-    def start(chunk: Chunk) -> ChunkCall:
-        in_regions = next_in_regions.pop(0) if next_in_regions else True
-        call_id, call = call_of(chunk, in_regions)
-        calls[chunk] = (call_id, in_regions)
-        to_tell_as_called.append(chunk)
-        if not second:
-            return call
-        held = ChunkOut(call, lambda: ended(call_id, in_regions))
-        if in_regions:
+    def goes_out(chunk: Chunk, way: int, held: ChunkOut | None = None) -> ChunkOut:
+        """Calls a chunk on one of the ways, for the first time or again."""
+        call_id, call = call_of(chunk, way)
+        calls[chunk] = (call_id, way)
+        on_way[chunk] = way
+        if held is None:
+            held = ChunkOut(call, lambda: None)
+        held.call = call
+        held.ended = lambda: ended(chunk, call_id, way)
+        if second and way + 1 < len(ways):
             out[call_id] = (chunk, held)
             second.went(call_id)
         return held
 
-    def ended(call_id: str, in_regions: bool) -> None:
-        next_in_regions.append(in_regions)
+    def start(chunk: Chunk) -> ChunkCall:
+        held = goes_out(chunk, next_on.pop(0) if next_on else 0)
+        to_tell_as_called.append(chunk)
+        return held
+
+    def ended(chunk: Chunk, call_id: str, way: int) -> None:
+        next_on.append(way)
+        on_way.pop(chunk, None)
         if second:
             second.ended(call_id)
         out.pop(call_id, None)
 
-    def call_again_with_no_region(call_id: str) -> None:
+    def call_again_the_next_way(call_id: str) -> None:
         if call_id not in out or out[call_id][1].has_ended():
             return
         chunk, held = out.pop(call_id)
+        way = on_way[chunk]
         say(
             job_id,
             of_chunk(
                 chunk,
-                f"{NO_WORKER_TOOK_IT} {second_try_seconds:g} seconds in "
-                f"{in_words(regions)}, so it is called again with no region",
+                f"{NO_WORKER_TOOK_IT} {second_try_seconds:g} seconds "
+                f"{ways[way].asked}, so it is called again {ways[way + 1].asked}",
             ),
         )
         stop([held.call])
         if free:
             free.withdrawn(call_id)
-        again_id, held.call = call_of(chunk, in_regions=False)
-        calls[chunk] = (again_id, False)
-        held.ended = lambda: ended(again_id, in_regions=False)
+        goes_out(chunk, way + 1, held)
+
+    def ways_at_work() -> list[int]:
+        """The way of each chunk that is out and that a worker has started on."""
+        return [
+            way for chunk, way in on_way.items() if not starts or chunk in starts.seen
+        ]
 
     def tells_what_later_chunks_take() -> bool:
         """Whether the estimate can say what the chunks to come take.
@@ -911,8 +992,8 @@ def render_on_workers(
         alone.append(kept)
         say(job_id, of_chunk(kept, f"{in_words_of(share)} {GOES_ON_ALONE}"))
         for chunk in others:
-            call_id, in_regions = calls.pop(chunk)
-            ended(call_id, in_regions)
+            call_id, way = calls.pop(chunk)
+            ended(chunk, call_id, way)
             cancelled_calls.append(call_id)
             was_at_work = starts.longest_at_work([chunk]) if starts else None
             taken_back.append(was_at_work[1] if was_at_work else 0.0)
@@ -953,7 +1034,9 @@ def render_on_workers(
                     stored_after,
                     clock() - began,
                     workers,
-                    of_a_worker,
+                    of_one_among(
+                        [ways[way].second for way in on_way.values()], of_a_worker
+                    ),
                     of_the_job_process,
                     meter.spent,
                     meter.containers,
@@ -1005,10 +1088,13 @@ def render_on_workers(
             to_tell_as_called.clear()
         if starts:
             starts.look(running)
-            meter.add(starts.seconds_not_counted())
-            meter.add_containers(starts.containers_not_counted())
-            running = max(0, running - starts.waiting)
-        meter.count(running)
+            for began in starts.newly_started():
+                of_its_worker = ways[calls[began.chunk][1]].second
+                meter.add(began.seconds, of_its_worker)
+                if began.in_a_new_container:
+                    meter.add_containers(1, of_its_worker)
+        at_work = [ways[way].second for way in ways_at_work()]
+        meter.count(len(at_work), together(at_work))
         look_for_the_end()
         if not settled():
             estimate()
@@ -1022,7 +1108,7 @@ def render_on_workers(
                 meter.left_alone()
         if second:
             for call_id in second.to_call_again():
-                call_again_with_no_region(call_id)
+                call_again_the_next_way(call_id)
 
     try:
         results = results_of(
