@@ -420,11 +420,10 @@ def workers_of(job_id: str, spec: JobSpec, keys: Iterable[str]) -> Workers | Non
     rendering = 0
     for key in present:
         mark = MARK_OF_A_CHUNK.fullmatch(key.removeprefix(started))
-        if key.startswith(started) and mark:
+        if mark:
             of_the_chunk = range(int(mark[1]), int(mark[2]) + 1)
-            rendering += any(
-                frames + frame_name(f) not in present for f in of_the_chunk
-            )
+            left = [f for f in of_the_chunk if frames + frame_name(f) not in present]
+            rendering += bool(left)
     return Workers(rendering, spec.max_workers)
 
 
