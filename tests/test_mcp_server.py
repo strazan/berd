@@ -494,8 +494,37 @@ def test_submit_render_refuses_a_card_that_is_not_offered_with_the_cards_that_ar
         "Error executing tool submit_render: 'H100' is not a card a job on Modal "
         "is given. Name RTX-PRO-6000, L40S or A10: those are the cards a render was "
         "measured on that have ray-tracing hardware. A GPU that is asked for "
-        "without a name is the RTX-PRO-6000."
+        "without a name is the RTX-PRO-6000, which can be written RTX PRO 6000 "
+        "as well."
     )
+
+
+@pytest.mark.parametrize(
+    ("asked", "gpu"),
+    [("RTX PRO 6000", "RTX-PRO-6000"), ("rtx pro 6000,A10", "RTX-PRO-6000,A10")],
+    ids=["one card", "among several"],
+)
+def test_submit_render_takes_a_card_whose_name_is_written_with_spaces(
+    monkeypatch: pytest.MonkeyPatch, asked: str, gpu: str
+) -> None:
+    of_the_job: list[str | None] = []
+
+    def submit(storage: object, backend: Any, *more: Any) -> dict[str, Any]:
+        of_the_job.append(backend.gpu)
+        return {}
+
+    monkeypatch.setattr(
+        mcp_server, "chosen_storage", lambda: ModalVolumeStorage("renders")
+    )
+    monkeypatch.setattr(mcp_server.operations, "submit", submit)
+
+    asyncio.run(
+        mcp_server.server.call_tool(
+            "submit_render", {"snapshot_id": "launch", "gpu": asked}
+        )
+    )
+
+    assert of_the_job == [gpu]
 
 
 def test_job_status_does_not_wait_unless_it_is_asked_to(unused_port: int) -> None:

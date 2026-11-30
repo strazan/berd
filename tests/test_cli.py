@@ -1049,6 +1049,8 @@ def test_limits_of_submit_go_to_the_backend_that_renders_the_job(
     assert main(["submit", SNAPSHOT_ID, "--gpu", "l40s"]) == 0
     assert main(["submit", "--gpu", "RTX-PRO-6000", SNAPSHOT_ID]) == 0
     assert main(["submit", SNAPSHOT_ID, "--gpu", "rtx-pro-6000,l40s,a10"]) == 0
+    assert main(["submit", SNAPSHOT_ID, "--gpu", "RTX PRO 6000"]) == 0
+    assert main(["submit", "--gpu", "rtx pro 6000, A10", SNAPSHOT_ID]) == 0
 
     without_a_gpu = (*(None,) * 6, None)
     assert asked == [
@@ -1058,6 +1060,8 @@ def test_limits_of_submit_go_to_the_backend_that_renders_the_job(
         (*(None,) * 6, "L40S"),
         (*(None,) * 6, "RTX-PRO-6000"),
         (*(None,) * 6, "RTX-PRO-6000,L40S,A10"),
+        (*(None,) * 6, "RTX-PRO-6000"),
+        (*(None,) * 6, "RTX-PRO-6000,A10"),
     ]
 
 
@@ -1227,13 +1231,30 @@ def test_help_of_submit_says_what_frames_a_job_renders(
     ) in help_text
 
 
+def test_help_of_submit_says_that_the_name_of_a_card_can_have_spaces(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        main(["submit", "--help"])
+
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert (
+        'A name can have spaces for its hyphens, in quotes: "RTX PRO 6000".'
+    ) in help_text
+
+
 @pytest.mark.parametrize(
     ("arguments", "taken_for_a_card"),
     [
         ([SNAPSHOT_ID, "--gpu", "H100"], "H100"),
         (["--gpu", SNAPSHOT_ID], SNAPSHOT_ID),
+        ([SNAPSHOT_ID, "--gpu", "RTX", "PRO", "6000"], "RTX"),
     ],
-    ids=["a card that is not offered", "the snapshot id after --gpu"],
+    ids=[
+        "a card that is not offered",
+        "the snapshot id after --gpu",
+        "a name with spaces and no quotes",
+    ],
 )
 def test_submit_refuses_what_is_no_card_after_gpu_and_says_where_the_snapshot_id_goes(
     storage: Storage,
@@ -1249,8 +1270,9 @@ def test_submit_refuses_what_is_no_card_after_gpu_and_says_where_the_snapshot_id
         f"berd submit: error: argument --gpu: {taken_for_a_card!r} is not a card a "
         "job on Modal is given. Name RTX-PRO-6000, L40S or A10: those are the cards a "
         "render was measured on that have ray-tracing hardware. A GPU that is "
-        "asked for without a name is the RTX-PRO-6000. The snapshot id goes "
-        "before --gpu.\n"
+        "asked for without a name is the RTX-PRO-6000, which can be written "
+        "RTX PRO 6000 as well. A name with spaces goes in quotes on the command "
+        'line, as --gpu "RTX PRO 6000". The snapshot id goes before --gpu.\n'
     )
     assert list(storage.list()) == []
 
