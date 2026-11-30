@@ -40,6 +40,7 @@ from berd.backends.modal_app import (
     with_its_volume,
     worker_second,
 )
+from berd.backends.modal_build import keep_build
 from berd.backends.modal_call import call_key
 from berd.backends.modal_expiry import (
     DEFAULT_KEEP_DAYS,
@@ -262,10 +263,15 @@ class ModalBackend:
     def _start(self, job_id: str, snapshot_id: str) -> Any:
         self._register()[job_id] = self.storage
         self._storages()[self.storage] = self.keep_days
+        keep_build(self.storage, job_id, self.source)
         job_process = self.find_function(self.app, JOB_PROCESS)
         memory = job_memory_mib(self._frame_size(snapshot_id))
         with_its_memory = with_its_volume(
-            job_process, self.storage, region=JOB_REGION, memory_mib=memory
+            job_process,
+            self.storage,
+            region=JOB_REGION,
+            memory_mib=memory,
+            job_id=job_id,
         )
         return with_its_memory.spawn(self.storage, job_id, self.gpu, self.start_minutes)
 

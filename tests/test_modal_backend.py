@@ -35,13 +35,16 @@ from berd.backends.local import LocalBackend
 from berd.backends.modal_app import (
     APP_NAME,
     BLENDERS_TAG,
+    DEPLOY_STRATEGY,
     JOB_PROCESS,
     MAX_WORKERS,
     SOURCE_TAG,
     VERSION_TAG,
     WORKER_PLATFORM,
     chunk_task_name,
+    no_checkout_for_git,
     no_room_for_a_schedule,
+    with_its_volume,
     worker_second,
 )
 from berd.backends.modal_backend import (
@@ -58,7 +61,9 @@ from berd.backends.modal_backend import (
     call_key,
     modal_backend,
 )
+from berd.backends.modal_build import build_key
 from berd.backends.modal_prices import GPU_SECOND
+from berd.backends.modal_regions import JOB_REGION
 from berd.backends.modal_registers import APP_TAG
 from berd.core.blender_lock import pinned_blenders, pinned_version
 from berd.core.job import (
@@ -78,6 +83,7 @@ from berd.core.modal_sign_in import NO_TOKEN
 from berd.core.modal_storage import ModalVolumeStorage
 from berd.core.snapshot import Manifest, PackedFile, manifest_key, scene_key
 from berd.core.storage import ObjectNotFoundError, Storage, StoredObject
+from berd.core.storage_setting import on_its_mount
 
 SNAPSHOT_ID = "launch-20261127"
 PINNED_BLENDER_VERSION = pinned_version()
@@ -1128,6 +1134,42 @@ def test_variable_that_is_no_limit_is_named_with_what_it_holds(
     )
 
 
+def named(job_id: str) -> dict[str, dict[str, str]]:
+    return {"env": {"BERD_JOB": job_id}}
+
+
+def test_job_process_of_each_job_is_asked_for_with_options_no_job_before_it_had(
+    storage: LocalFolderStorage, on_modal: ModalStandIn, backend: ModalBackend
+) -> None:
+    first, second = backend.submit(job()), backend.submit(job())
+
+    asked_for_first, asked_for_second = on_modal.options
+    assert asked_for_first != asked_for_second
+    assert asked_for_first["env"] == {"BERD_JOB": first}
+    assert asked_for_second["env"] == {"BERD_JOB": second}
+
+
+def test_job_names_the_build_it_is_submitted_to_before_its_process_is_started(
+    storage: LocalFolderStorage,
+    on_modal: ModalStandIn,
+    backend: ModalBackend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    named_at_the_start: list[bytes] = []
+    spawn = FunctionStandIn.spawn
+
+    def spawn_and_read(function: FunctionStandIn, *arguments: object) -> CallStandIn:
+        named_at_the_start.append(storage.get(build_key(str(arguments[1]))))
+        return spawn(function, *arguments)
+
+    monkeypatch.setattr(FunctionStandIn, "spawn", spawn_and_read)
+
+    job_id = backend.submit(job())
+
+    assert named_at_the_start == [backend.source.encode()]
+    assert storage.get(build_key(job_id)) == backend.source.encode()
+
+
 def test_job_process_of_a_job_in_a_modal_volume_is_started_with_the_volume_mounted(
     storage: LocalFolderStorage,
     on_modal: ModalStandIn,
@@ -1139,7 +1181,9 @@ def test_job_process_of_a_job_in_a_modal_volume_is_started_with_the_volume_mount
 
     job_id = backend.submit(job())
 
-    assert on_modal.options == [{"gpu": None, "volumes": volumes, "region": "us-east"}]
+    assert on_modal.options == [
+        {"gpu": None, "volumes": volumes, "region": "us-east", **named(job_id)}
+    ]
     assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None, 10.0)]
 
 
@@ -1151,7 +1195,7 @@ def test_job_process_of_a_job_with_large_frames_is_started_with_the_memory_its_v
     job_id = backend.submit(job())
 
     in_its_region = {"gpu": None, "volumes": {}, "region": "us-east"}
-    assert on_modal.options == [{**in_its_region, "memory": 8691}]
+    assert on_modal.options == [{**in_its_region, **named(job_id), "memory": 8691}]
     assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None, 10.0)]
 
 
@@ -1164,9 +1208,11 @@ def test_job_process_of_a_job_with_small_frames_is_started_as_it_was_before(
 ) -> None:
     snapshot_that_renders_with(storage, "CYCLES", resolution)
 
-    backend.submit(job())
+    job_id = backend.submit(job())
 
-    assert on_modal.options == [{"gpu": None, "volumes": {}, "region": "us-east"}]
+    assert on_modal.options == [
+        {"gpu": None, "volumes": {}, "region": "us-east", **named(job_id)}
+    ]
 
 
 def test_job_process_of_a_snapshot_whose_manifest_is_no_manifest_is_started_as_before(
@@ -1174,9 +1220,11 @@ def test_job_process_of_a_snapshot_whose_manifest_is_no_manifest_is_started_as_b
 ) -> None:
     storage.put(manifest_key(SNAPSHOT_ID), b"{}")
 
-    backend.submit(job())
+    job_id = backend.submit(job())
 
-    assert on_modal.options == [{"gpu": None, "volumes": {}, "region": "us-east"}]
+    assert on_modal.options == [
+        {"gpu": None, "volumes": {}, "region": "us-east", **named(job_id)}
+    ]
 
 
 def test_job_process_is_asked_for_in_the_region_of_modals_servers_whatever_the_storage(
@@ -1192,7 +1240,9 @@ def test_gpu_of_the_backend_goes_to_the_job_process_and_into_the_job(
 ) -> None:
     job_id = on_modal.backend(storage, gpu=GPU).submit(job())
 
-    assert on_modal.options == [{"gpu": None, "volumes": {}, "region": "us-east"}]
+    assert on_modal.options == [
+        {"gpu": None, "volumes": {}, "region": "us-east", **named(job_id)}
+    ]
     assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, GPU, 10.0)]
     assert JobSpec.from_json(storage.get(spec_key(job_id))).gpu == GPU
 
@@ -1736,6 +1786,96 @@ def test_submit_deploys_over_an_app_on_modal_built_from_other_source_and_a_job_c
     has_ended(job_id, modal_volume_storage)
     time.sleep(LAST_FRAME_SECONDS)
     assert backend.status(job_id).frames_done == 0
+
+
+TAKEN_BY_THE_APP_BEFORE = "taken-by-the-app-before"
+CALLS_AFTER_THE_DEPLOY = 30
+BETWEEN_CALLS = 0.5
+
+
+def deploy_an_app_from_before(name: str) -> modal.Function:
+    """Deploys an app of another build under the name, and gives its job process.
+
+    That job process renders nothing: it writes into the job that it took it.
+    """
+    before = modal.App(name, include_source=False)
+
+    def took_the_job(storage: Storage, job_id: str, *limits: object) -> None:
+        on_its_mount(storage).put(job_prefix(job_id) + TAKEN_BY_THE_APP_BEFORE, b"")
+
+    before.function(
+        name=JOB_PROCESS,
+        image=modal_app.job_image(),
+        serialized=True,
+        cpu=0.25,
+        timeout=CALL_ENDS_SECONDS,
+        scaledown_window=modal_app.IDLE_SECONDS,
+    )(took_the_job)
+    with no_checkout_for_git():
+        before.deploy(name=name, strategy=DEPLOY_STRATEGY)
+    return modal.Function.from_name(name, JOB_PROCESS)
+
+
+@pytest.mark.modal
+def test_first_job_after_a_deploy_over_another_build_runs_on_the_build_that_was_deployed(
+    modal_app_name: str,
+    modal_volume_storage: ModalVolumeStorage,
+    blender_version: str,
+    scene_file: Path,
+) -> None:
+    """The job is started while Modal runs a container of the build before.
+
+    For a call with the options of calls from before a deploy, Modal can start
+    a container of the build before, and that container takes the calls that
+    follow with those options. Every job process had the same options: the
+    Volume and the region. So from the moment the deploy of this submit
+    returns, calls with those options keep coming, two a second, and the
+    submit goes on once the app before has taken one of them.
+    """
+    storage = modal_volume_storage
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    before = deploy_an_app_from_before(modal_app_name)
+    with_the_options_before = with_its_volume(before, storage, region=JOB_REGION)
+    limits = (None, DEFAULT_START_MINUTES)
+    with_the_options_before.remote(storage, "a-job-before", *limits)
+    other_source = {**modal_app.stamp(), SOURCE_TAG: OTHER_SOURCE}
+    modal.App.lookup(modal_app_name).set_tags(other_source)
+
+    def keep_calling() -> None:
+        for number in range(CALLS_AFTER_THE_DEPLOY):
+            with_the_options_before.spawn(storage, f"a-job-after-{number}", *limits)
+            time.sleep(BETWEEN_CALLS)
+
+    def app_before_took_a_call() -> bool:
+        return any(
+            stored.key.startswith("jobs/a-job-after-")
+            and stored.key.endswith(TAKEN_BY_THE_APP_BEFORE)
+            for stored in storage.list("jobs/")
+        )
+
+    calls = threading.Thread(target=keep_calling)
+
+    def deploy_and_keep_calling(name: str) -> dict[str, Any]:
+        deployed = modal_app.deploy(name)
+        calls.start()
+        while calls.is_alive() and not app_before_took_a_call():
+            time.sleep(BETWEEN_CALLS)
+        return deployed
+
+    backend = ModalBackend(storage, app=modal_app_name, deploy=deploy_and_keep_calling)
+
+    job_id = backend.submit(job(blender_version))
+
+    calls.join()
+    taken = job_prefix(job_id) + TAKEN_BY_THE_APP_BEFORE
+    ended = wait_until(
+        lambda status: status.state not in RUNNING or taken in keys_of(storage, job_id),
+        backend,
+        job_id,
+    )
+    assert taken not in keys_of(storage, job_id)
+    assert ended == JobStatus(JobState.DONE, 4, 4)
+    assert storage.get(build_key(job_id)) == modal_app.source_fingerprint().encode()
 
 
 @pytest.mark.modal

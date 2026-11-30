@@ -65,6 +65,7 @@ from berd.backends.job_process import (
     stitch_failed,
     stitch_staged,
 )
+from berd.backends.modal_build import JOB_VARIABLE, other_build
 from berd.backends.modal_call import (
     WATCH_SECONDS,
     EndWatch,
@@ -443,6 +444,9 @@ def rendered_chunk(
             [SNAPSHOTS_FOLDER, KERNELS_FOLDER],
         )
         tell(VOLUME_MOUNTED if here is not storage else NO_VOLUME_MOUNTED)
+        refusal = other_build("this worker", here, job_id, source_fingerprint())
+        if refusal:
+            raise refusal
         mark_started(here, job_id, chunk)
         tell(START_WRITTEN)
         looks: list[float] = []
@@ -803,13 +807,22 @@ def with_its_volume(
     gpu: str | None = None,
     region: str | None = None,
     memory_mib: int = JOB_MEMORY_MIB,
+    job_id: str | None = None,
 ) -> modal.Function:
     """The function with the Volume of the storage mounted, in the region named.
 
     `memory_mib` is asked for when it is more than the job process has by itself.
+
+    With a `job_id` the function is asked for with the job in a variable of
+    its environment, so with options no call before it had. Modal makes the
+    function for such options from the app as it is deployed then. For options
+    it has seen before it can start a container of the build deployed before,
+    in the seconds after a deploy.
     """
     volumes = volumes_to_mount(storage)
     options: dict[str, Any] = {"gpu": gpu, "volumes": volumes, "region": region}
+    if job_id:
+        options["env"] = {JOB_VARIABLE: job_id}
     if memory_mib > JOB_MEMORY_MIB:
         options["memory"] = memory_mib
     if gpu or volumes or region or "memory" in options:
@@ -1463,6 +1476,9 @@ def run_job_on_workers(
                 say(job_id, CALL_ID_WRITTEN)
             if has_ended(here, job_id):
                 raise JobCancelledError
+            refusal = other_build("the job process", here, job_id, source_fingerprint())
+            if refusal:
+                raise refusal
             return render_and_stitch(here, job_id, render_chunks, ffmpeg, storage)
         except InputCancellation as stopped:
             if is_cancelled(here, job_id):
