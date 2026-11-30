@@ -173,7 +173,7 @@ const plateSizes = '(min-width: 64rem) 46vw, 86vw';
         <div>
           <dt>10</dt>
           <dd>
-            Tools, for an AI client with or without a shell. Their definitions together are 5,232
+            Tools, for an AI client with or without a shell. Their definitions together are 5,292
             characters, and a test fails when they grow past 5,300.
           </dd>
         </div>
@@ -277,10 +277,12 @@ const plateSizes = '(min-width: 64rem) 46vw, 86vw';
           </dd>
         </div>
         <div>
-          <dt>164 s</dt>
+          <dt>18 min</dt>
           <dd>
-            The longest a job has waited for its GPU workers so far. Modal does not always have a
-            card at once, and the status of the job says so while it waits.
+            The longest a worker with an RTX PRO 6000 took to come to a job on 30 November 2026. The
+            job asked for ten and got seven, the first after 4 minutes. Modal does not always have a
+            card at once, and the status of the job says so while it waits. A submit can name
+            another card, and ten A10 came within 14 seconds that day.
           </dd>
         </div>
       </dl>
