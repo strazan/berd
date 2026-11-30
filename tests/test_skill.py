@@ -72,22 +72,30 @@ TOOLS_FROM_NOTHING_TO_A_VIDEO = [
     "fetch_video",
 ]
 WHEN_THE_SKILL_STOPS_A_WORKSTATION = [
-    "**Stop it once the snapshot is saved.**",
-    "call `stop_workstation`, then submit",
-    "call `stop_workstation` now, before you submit",
-    "`berd down` once the snapshot is saved",
-    "a look at it while the job renders",
-    "call `start_workstation` again, with the scene file as `scene`",
+    "**Stop it once the snapshot is saved, when the scene is finished.**",
+    "and nothing more is to change in the scene, call `stop_workstation`, then submit",
+    "**Keep it while the scene is still worked on.** What you changed with "
+    "`run_python`, or built there with no file, is in the snapshot only, and "
+    "nothing opens a snapshot in a workstation",
+    "and the scene is finished, call `stop_workstation` now, before you submit",
+    "`berd down` once the snapshot is saved and the scene is finished",
+    "a look at the scene while the job renders",
+    "call `start_workstation` again, with the scene file as `scene`. It opens the "
+    "file as it is on the machine",
     "make those changes again",
 ]
 WHEN_THE_GUIDE_STOPS_A_WORKSTATION = [
-    "**The workstation is stopped once the snapshot is saved.**",
+    "**The workstation is stopped once the snapshot is saved, when the scene is "
+    "finished.**",
     "before the submit",
-    "`berd down` once the snapshot is saved",
-    "a look at it while the job renders",
-    "`berd up --scene FILE`, or `start_workstation` with `scene`, brings a "
-    "workstation back",
-    "it is changed again there",
+    "**While the scene is still worked on, the workstation stays.** What was "
+    "changed in it with `run_python`, or built there with no file, is in the "
+    "snapshot only, and nothing opens a snapshot in a workstation",
+    "`berd down` once the snapshot is saved and the scene is finished",
+    "a look at the scene while the job renders",
+    "**`berd up --scene FILE`, or `start_workstation` with `scene`, brings a "
+    "workstation back,** with the scene file as it is on this machine",
+    "it is changed again",
 ]
 WHAT_THE_SHORT_JOB_RESTS_ON = [
     "stopped at its estimate",
@@ -543,6 +551,9 @@ def test_workstation_is_stopped_once_the_snapshot_is_saved_and_before_the_submit
         assert words in read, words
     for text in (said, read):
         assert "once the job has its estimate" not in text
+        assert text.index("once the snapshot is saved, when the scene is") < text.index(
+            "hile the scene is still worked on"
+        )
 
 
 def test_guide_quotes_the_refusal_of_frames_that_are_not_of_the_scene() -> None:
