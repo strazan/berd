@@ -198,7 +198,7 @@ def save_snapshot(
 )
 @on_a_thread
 def submit_render(
-    snapshot_id: str, gpu: bool | str = False, frames: str = ""
+    snapshot_id: str, frames: str = "", gpu: bool | str = False
 ) -> dict[str, Any]:
     storage = chosen_storage()
     backend = backend_for(storage, gpu=gpu)
