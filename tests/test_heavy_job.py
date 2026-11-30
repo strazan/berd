@@ -47,6 +47,7 @@ from berd.backends.modal_app import (
     worker_second,
 )
 from berd.backends.modal_backend import DEFAULT_MAX_COST, DEFAULT_MAX_WORKERS
+from berd.backends.modal_containers import ASK_AGAIN_SECONDS
 from berd.backends.modal_regions import LIST_CATCHES_UP_SECONDS, SECOND_TRY_SECONDS
 from berd.core.job import (
     DEFAULT_CHUNK_SIZE,
@@ -605,6 +606,39 @@ def test_container_modal_names_for_no_call_that_was_taken_back_is_counted_30_sec
         "container 2",
     ]
     assert [container for container, *_ in stops[2:]] == ["container 0"]
+    fifteen_seconds_more = (LEFT_ALONE_SECONDS - STOPPED_SECONDS) * worker_second(GPU)
+    [estimate] = workers.estimates
+    assert estimate.cost == pytest.approx(all_named + fifteen_seconds_more, abs=0.0002)
+
+
+def test_container_modal_names_later_for_a_call_whose_worker_had_started_is_stopped_and_not_counted_again(
+    tmp_path: Path, clock: Clock
+) -> None:
+    all_named = cost_of_the_heavy_job(LocalFolderStorage(tmp_path / "a"))
+    storage = LocalFolderStorage(tmp_path / "b")
+    workers = PacedWorkers(storage, clock, seconds_a_frame=200.0)
+    stops, stop = stops_of(workers)
+    asked: list[float] = []
+
+    def the_fourth_only_when_asked_again(
+        function: str, calls: int
+    ) -> dict[str, set[str]]:
+        listed = workers.listed(function, calls)
+        asked.append(clock.now)
+        if len(asked) == 1:
+            listed.pop("fc-3", None)
+        return listed
+
+    with pytest.raises(JobFailedError, match="The first 3 frames took 200 seconds"):
+        render(
+            storage,
+            workers,
+            stop_worker=stop,
+            containers_listed=the_fourth_only_when_asked_again,
+        )
+
+    assert asked[1] == pytest.approx(asked[0] + ASK_AGAIN_SECONDS, abs=2)
+    assert [container for container, *_ in stops[2:]] == ["container 3", "container 0"]
     fifteen_seconds_more = (LEFT_ALONE_SECONDS - STOPPED_SECONDS) * worker_second(GPU)
     [estimate] = workers.estimates
     assert estimate.cost == pytest.approx(all_named + fifteen_seconds_more, abs=0.0002)
@@ -1202,6 +1236,41 @@ def test_chunk_with_the_start_mark_of_an_earlier_call_is_called_again_when_no_wo
     assert (
         "frames 5 to 8: no worker took the chunk within 30 seconds in us or eu, so "
         "it is called again with no region"
+    ) in capsys.readouterr().out
+
+
+def test_container_that_takes_a_call_withdrawn_for_a_second_try_is_stopped_and_counted(
+    storage: LocalFolderStorage, clock: Clock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    comes_late = 52.0
+    workers = PacedWorkers(
+        storage,
+        clock,
+        seconds_a_frame=5.0,
+        container_starts={0: 5.0, 1: comes_late, 2: 30.0},
+        list_is_behind=LIST_IS_BEHIND,
+    )
+    two = replace(WITHOUT_A_GPU, frame_end=8, max_workers=2)
+    stopped: dict[str, float] = {}
+
+    render(
+        storage,
+        workers,
+        two,
+        stop_worker=lambda container: stopped.setdefault(container, clock.now),
+    )
+
+    _, withdrawn, again = workers.calls
+    assert (withdrawn.in_regions, again.in_regions) == (True, False)
+    assert withdrawn.stopped < comes_late
+    assert stopped[withdrawn.container] == pytest.approx(
+        withdrawn.stopped + ASK_AGAIN_SECONDS, abs=3
+    )
+    assert stopped[withdrawn.container] < again.started
+    assert sorted(workers.stored) == list(range(1, 9))
+    assert (
+        "a container took a call after it was cancelled, is stopped, and is counted "
+        f"as one that rendered nothing: the call {withdrawn.object_id}"
     ) in capsys.readouterr().out
 
 

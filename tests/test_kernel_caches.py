@@ -29,6 +29,8 @@ from berd.worker.kernel_caches import (
 JOB_ID = "3f9a1c0b77e2"
 OTHER_JOB_ID = "8d41e6a2c905"
 BACKEND = "OPTIX"
+CARD = "A10"
+OTHER_CARD = "L40S"
 OF_EARLIER_JOBS = "kernels/OPTIX.tar"
 OPTIX_DATABASE = b"optix" * 1000
 COMPILED_KERNEL = b"kernel" * 5000
@@ -133,9 +135,13 @@ def held_by(folders: Folders) -> dict[str, bytes]:
 
 
 def caches_of(
-    storage: Storage, folders: Folders, told: list[str], job_id: str = JOB_ID
+    storage: Storage,
+    folders: Folders,
+    told: list[str],
+    job_id: str = JOB_ID,
+    card: str = CARD,
 ) -> KernelCaches:
-    return KernelCaches(storage, job_id, BACKEND, folders, told.append)
+    return KernelCaches(storage, job_id, BACKEND, card, folders, told.append)
 
 
 def archive_of(tmp_path: Path, members: dict[str, bytes | None]) -> Path:
@@ -152,8 +158,32 @@ def archive_of(tmp_path: Path, members: dict[str, bytes | None]) -> Path:
     return archive
 
 
-def test_job_keeps_its_kernel_caches_below_itself() -> None:
-    assert kept_key(JOB_ID, "OPTIX") == "jobs/3f9a1c0b77e2/kernels-kept-OPTIX.tar"
+def test_job_keeps_the_kernel_caches_of_each_card_below_itself() -> None:
+    assert (
+        kept_key(JOB_ID, "OPTIX", "A10")
+        == "jobs/3f9a1c0b77e2/kernels-kept-OPTIX-A10.tar"
+    )
+    assert (
+        kept_key(JOB_ID, "OPTIX", "L40S")
+        == "jobs/3f9a1c0b77e2/kernels-kept-OPTIX-L40S.tar"
+    )
+
+
+@pytest.mark.parametrize(
+    "card",
+    ["../../snapshots/a", "/etc/passwd", "A10/../../b", "..", ".", "", "A10:2", "a b"],
+)
+def test_no_name_of_a_card_puts_what_a_worker_kept_outside_the_folder_of_its_job(
+    card: str,
+) -> None:
+    key = kept_key(JOB_ID, BACKEND, card)
+
+    name = key.removeprefix("jobs/3f9a1c0b77e2/kernels-kept-OPTIX-")
+    assert key == f"jobs/3f9a1c0b77e2/kernels-kept-OPTIX-{name}"
+    assert name.endswith(".tar")
+    assert len(name) > len(".tar")
+    assert "/" not in name
+    assert not name.startswith(".")
 
 
 def test_what_one_container_compiled_is_what_the_next_container_of_the_job_starts_with(
@@ -168,7 +198,7 @@ def test_what_one_container_compiled_is_what_the_next_container_of_the_job_start
     caches_of(storage, second, told).fetch()
 
     assert held_by(second) == AS_ON_MODAL
-    assert storage.written == [kept_key(JOB_ID, BACKEND)]
+    assert storage.written == [kept_key(JOB_ID, BACKEND, CARD)]
     assert told[0] == NONE_KEPT
     assert told[1].startswith("the kernel caches are kept in storage: 0.1 MB in ")
     assert told[2].startswith("the kernel caches are fetched from storage: 0.1 MB in ")
@@ -180,7 +210,7 @@ def test_container_of_another_job_starts_with_nothing_a_worker_kept(
     compiled_earlier, new, told = container(), container(), []
     compile_kernels(compiled_earlier)
     pack(compiled_earlier, tmp_path / "kernels.tar")
-    storage.put_file(kept_key(JOB_ID, BACKEND), tmp_path / "kernels.tar")
+    storage.put_file(kept_key(JOB_ID, BACKEND, CARD), tmp_path / "kernels.tar")
     storage.put_file(OF_EARLIER_JOBS, tmp_path / "kernels.tar")
     storage.put_file(f"jobs/{OTHER_JOB_ID}/{OF_EARLIER_JOBS}", tmp_path / "kernels.tar")
 
@@ -206,10 +236,14 @@ class SetOfBerd:
 
 
 def with_the_set_of_berd(
-    storage: Storage, folders: Folders, told: list[str], of_berd: SetOfBerd
+    storage: Storage,
+    folders: Folders,
+    told: list[str],
+    of_berd: SetOfBerd,
+    card: str = CARD,
 ) -> KernelCaches:
     return KernelCaches(
-        storage, JOB_ID, BACKEND, folders, told.append, compiled_by_berd=of_berd
+        storage, JOB_ID, BACKEND, card, folders, told.append, compiled_by_berd=of_berd
     )
 
 
@@ -219,7 +253,7 @@ def test_container_starts_with_the_kernels_berd_compiled_and_not_with_those_of_a
     of_a_job, new, told = container(), container(), []
     compile_kernels(of_a_job, {"optix/optix7cache.db": b"kept by a worker"})
     pack(of_a_job, tmp_path / "of-a-job.tar")
-    storage.put_file(kept_key(OTHER_JOB_ID, BACKEND), tmp_path / "of-a-job.tar")
+    storage.put_file(kept_key(OTHER_JOB_ID, BACKEND, CARD), tmp_path / "of-a-job.tar")
     storage.put_file(OF_EARLIER_JOBS, tmp_path / "of-a-job.tar")
     of_berd = SetOfBerd({"optix/optix7cache.db": b"compiled by berd"})
 
@@ -235,7 +269,7 @@ def test_what_a_worker_of_the_job_kept_comes_before_the_kernels_berd_compiled(
     of_the_job, new = container(), container()
     compile_kernels(of_the_job, {"optix/optix7cache.db": b"kept in this job"})
     pack(of_the_job, tmp_path / "of-the-job.tar")
-    storage.put_file(kept_key(JOB_ID, BACKEND), tmp_path / "of-the-job.tar")
+    storage.put_file(kept_key(JOB_ID, BACKEND, CARD), tmp_path / "of-the-job.tar")
     of_berd = SetOfBerd({"optix/optix7cache.db": b"compiled by berd"})
 
     with_the_set_of_berd(storage, new, [], of_berd).fetch()
@@ -244,13 +278,82 @@ def test_what_a_worker_of_the_job_kept_comes_before_the_kernels_berd_compiled(
     assert of_berd.asked == 0
 
 
+def test_container_takes_the_set_of_its_card_and_not_what_a_worker_with_another_card_kept(
+    storage: CountsWrites, container: Callable[[], Folders], tmp_path: Path
+) -> None:
+    of_the_other_card, new, told = container(), container(), []
+    compile_kernels(of_the_other_card, {"optix/optix7cache.db": b"kept on an A10"})
+    pack(of_the_other_card, tmp_path / "of-the-a10.tar")
+    storage.put_file(kept_key(JOB_ID, BACKEND, CARD), tmp_path / "of-the-a10.tar")
+    of_berd = SetOfBerd({"optix/optix7cache.db": b"compiled by berd for an L40S"})
+
+    with_the_set_of_berd(storage, new, told, of_berd, OTHER_CARD).fetch()
+
+    assert held_by(new) == {"optix/optix7cache.db": b"compiled by berd for an L40S"}
+    assert of_berd.asked == 1
+    assert told == []
+
+
+def test_container_with_no_set_starts_with_nothing_a_worker_with_another_card_kept(
+    storage: CountsWrites, container: Callable[[], Folders], tmp_path: Path
+) -> None:
+    of_the_other_card, new, told = container(), container(), []
+    compile_kernels(of_the_other_card)
+    pack(of_the_other_card, tmp_path / "of-the-a10.tar")
+    storage.put_file(kept_key(JOB_ID, BACKEND, CARD), tmp_path / "of-the-a10.tar")
+
+    caches_of(storage, new, told, card=OTHER_CARD).fetch()
+
+    assert held_by(new) == {}
+    assert told == [NONE_KEPT]
+
+
+def test_each_card_of_a_job_keeps_its_own_and_the_next_container_takes_that_of_its_card(
+    storage: CountsWrites, container: Callable[[], Folders]
+) -> None:
+    on_the_a10, on_the_l40s = container(), container()
+    of_the_a10 = caches_of(storage, on_the_a10, [])
+    of_the_l40s = caches_of(storage, on_the_l40s, [], card=OTHER_CARD)
+    of_the_a10.fetch()
+    of_the_l40s.fetch()
+    compile_kernels(on_the_a10, {"optix/optix7cache.db": b"compiled on an A10"})
+    compile_kernels(on_the_l40s, {"optix/optix7cache.db": b"compiled on an L40S"})
+    of_the_a10.keep()
+    of_the_l40s.keep()
+    next_a10, next_l40s = container(), container()
+
+    caches_of(storage, next_a10, []).fetch()
+    caches_of(storage, next_l40s, [], card=OTHER_CARD).fetch()
+
+    assert storage.written == [
+        kept_key(JOB_ID, BACKEND, CARD),
+        kept_key(JOB_ID, BACKEND, OTHER_CARD),
+    ]
+    assert held_by(next_a10) == {"optix/optix7cache.db": b"compiled on an A10"}
+    assert held_by(next_l40s) == {"optix/optix7cache.db": b"compiled on an L40S"}
+
+
+def test_card_whose_name_starts_with_that_of_another_takes_only_its_own(
+    storage: CountsWrites, container: Callable[[], Folders], tmp_path: Path
+) -> None:
+    of_the_a10, on_an_a10g, told = container(), container(), []
+    compile_kernels(of_the_a10)
+    pack(of_the_a10, tmp_path / "of-the-a10.tar")
+    storage.put_file(kept_key(JOB_ID, BACKEND, "A10"), tmp_path / "of-the-a10.tar")
+
+    caches_of(storage, on_an_a10g, told, card="A10G").fetch()
+
+    assert held_by(on_an_a10g) == {}
+    assert told == [NONE_KEPT]
+
+
 def test_container_whose_card_has_no_kernels_of_berd_starts_with_none(
     storage: CountsWrites, container: Callable[[], Folders], tmp_path: Path
 ) -> None:
     of_a_job, new, told = container(), container(), []
     compile_kernels(of_a_job)
     pack(of_a_job, tmp_path / "of-a-job.tar")
-    storage.put_file(kept_key(OTHER_JOB_ID, BACKEND), tmp_path / "of-a-job.tar")
+    storage.put_file(kept_key(OTHER_JOB_ID, BACKEND, CARD), tmp_path / "of-a-job.tar")
     storage.put_file(OF_EARLIER_JOBS, tmp_path / "of-a-job.tar")
     of_berd = SetOfBerd(None)
 
@@ -292,7 +395,7 @@ def test_container_that_holds_caches_already_fetches_none(
     in_storage, warm, told = container(), container(), []
     compile_kernels(in_storage)
     pack(in_storage, tmp_path / "kernels.tar")
-    storage.put_file(kept_key(JOB_ID, BACKEND), tmp_path / "kernels.tar")
+    storage.put_file(kept_key(JOB_ID, BACKEND, CARD), tmp_path / "kernels.tar")
     compile_kernels(warm, {"optix/optix7cache.db": b"of this container"})
 
     caches_of(storage, warm, told).fetch()
@@ -315,7 +418,7 @@ def test_caches_are_kept_only_when_a_render_changed_them(
     compile_kernels(folders, {"optix/optix7cache.db": OPTIX_DATABASE[::-1]})
     caches.keep()
 
-    assert storage.written == [kept_key(JOB_ID, BACKEND)] * 2
+    assert storage.written == [kept_key(JOB_ID, BACKEND, CARD)] * 2
     kept = [line.startswith("the kernel caches are kept") for line in told[1:]]
     assert kept == [False, True, False, True]
     assert told[1] == told[3] == NOT_CHANGED
@@ -380,7 +483,7 @@ def test_lock_file_of_the_driver_is_neither_kept_nor_a_change(
     caches.keep()
     caches_of(storage, second, []).fetch()
 
-    assert storage.written == [kept_key(JOB_ID, BACKEND)]
+    assert storage.written == [kept_key(JOB_ID, BACKEND, CARD)]
     assert held_by(second) == AS_ON_MODAL
 
 
@@ -446,7 +549,7 @@ def test_render_that_compiled_nothing_keeps_nothing_although_the_driver_wrote_th
     compile_kernels(of_job_1, AS_ON_MODAL)
     compile_kernels(of_job_1, {"optix/optix7cache.db": real_database(KEPT_BY_JOB_1)})
     pack(of_job_1, tmp_path / "of-job-1.tar")
-    storage.put_file(kept_key(JOB_ID, BACKEND), tmp_path / "of-job-1.tar")
+    storage.put_file(kept_key(JOB_ID, BACKEND, CARD), tmp_path / "of-job-1.tar")
     storage.written.clear()
     folders = container()
     caches = caches_of(storage, folders, told)
@@ -559,7 +662,7 @@ def test_archive_puts_nothing_outside_the_folders_of_the_driver(
             "optix/optix7cache.db": OPTIX_DATABASE,
         },
     )
-    storage.put_file(kept_key(JOB_ID, BACKEND), archive)
+    storage.put_file(kept_key(JOB_ID, BACKEND, CARD), archive)
 
     caches_of(storage, folders, told).fetch()
 
@@ -577,7 +680,7 @@ def test_archive_that_cannot_be_read_is_told_and_replaced_by_what_the_render_com
     first, second, told = container(), container(), []
     broken = tmp_path / "broken.tar"
     broken.write_bytes(b"not a tar archive")
-    storage.put_file(kept_key(JOB_ID, BACKEND), broken)
+    storage.put_file(kept_key(JOB_ID, BACKEND, CARD), broken)
     caches = caches_of(storage, first, told)
 
     caches.fetch()
