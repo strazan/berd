@@ -37,6 +37,8 @@ LOG_TAIL_LINES = 20
 REMOVE_SECONDS = 60.0
 SAVE_COPY = files(blender_scripts).joinpath("save_copy.py")
 PACK_SCRIPT = Path(blender_scripts.__file__).with_name("pack_scene.py")
+COPY_SCENE_FILE = Path(blender_scripts.__file__).with_name("copy_scene_file.py")
+ERROR_OF_BLENDER = "Error: "
 
 
 class SnapshotError(Exception):
@@ -174,6 +176,18 @@ def save_snapshot(
     return snapshot_of(storage, copy_the_scene, project, force)
 
 
+def save_snapshot_of_file(
+    storage: TakesFiles,
+    scene: Path,
+    blender: Path | str,
+    *,
+    project: Path | None = None,
+    force: bool = False,
+) -> Manifest:
+    copy_the_scene = partial(copy_of_a_scene_file, blender, scene.absolute())
+    return snapshot_of(storage, copy_the_scene, project, force)
+
+
 def snapshot_of(
     storage: TakesFiles,
     copy_the_scene: CopiesTheScene,
@@ -192,6 +206,34 @@ def copy_of_the_open_scene(blender: LiveBlender, scene_file: Path) -> dict[str, 
     return blender.run(
         f"{SAVE_COPY.read_text()}\n\nresult = save_copy({str(scene_file)!r})\n"
     )
+
+
+def copy_of_a_scene_file(
+    blender: Path | str, scene: Path, scene_file: Path
+) -> dict[str, Any]:
+    if not scene.is_file():
+        raise SnapshotError(
+            f"{scene} is not a file on this machine, so there is no scene to save "
+            "a snapshot of."
+        )
+    answer = scene_file.with_name("answer")
+    run_in_the_background(
+        blender,
+        [
+            "--python",
+            str(COPY_SCENE_FILE),
+            "--",
+            str(scene),
+            str(scene_file),
+            str(answer),
+        ],
+        f"opening {scene}",
+    )
+    told = json.loads(answer.read_text())
+    if "refused" in told:
+        said = told["refused"].strip().removeprefix(ERROR_OF_BLENDER)
+        raise SnapshotError(f"Blender did not open {scene}. It said: {said}")
+    return told["scene"]
 
 
 def write_snapshot(

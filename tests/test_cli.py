@@ -2,6 +2,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -73,6 +74,7 @@ SPEC = JobSpec(
 )
 JPEG_MAGIC = b"\xff\xd8\xff"
 RENDER_VERBS = ["snapshot", "submit", "status", "preview", "video", "cancel"]
+DISPLAYS = ("DISPLAY", "WAYLAND_DISPLAY")
 OPEN = """
 import bpy
 
@@ -426,7 +428,16 @@ def test_python_command_says_when_its_file_is_not_there(
 
 
 @pytest.mark.parametrize(
-    "command", [["look"], ["python", "-c", "result = {}"], ["snapshot"]]
+    ("command", "also"),
+    [
+        (["look"], ""),
+        (["python", "-c", "result = {}"], ""),
+        (
+            ["snapshot"],
+            " A snapshot of a scene file needs no Blender that is open: "
+            "`berd snapshot --scene FILE`.",
+        ),
+    ],
 )
 def test_command_without_a_blender_on_the_machine_names_the_command_that_starts_one(
     berd: Berd,
@@ -434,6 +445,7 @@ def test_command_without_a_blender_on_the_machine_names_the_command_that_starts_
     unused_port: int,
     monkeypatch: pytest.MonkeyPatch,
     command: list[str],
+    also: str,
 ) -> None:
     monkeypatch.setenv(PORT_VARIABLE, str(unused_port))
     monkeypatch.delenv(WORKSTATION_VARIABLE, raising=False)
@@ -446,7 +458,7 @@ def test_command_without_a_blender_on_the_machine_names_the_command_that_starts_
     )
     assert err.endswith(
         " On a machine with no Blender to open, `berd up` starts one on Modal, "
-        "which costs money while it runs.\n"
+        f"which costs money while it runs.{also}\n"
     )
     assert err.count("\n") == 1
 
@@ -660,6 +672,140 @@ def test_snapshot_without_a_blender_to_talk_to_exits_1_and_says_how_to_start_one
     assert (exit_status, out) == (1, "")
     assert error.startswith(
         f"berd snapshot: No Blender is listening on 127.0.0.1:{unused_port}."
+    )
+    assert list(storage.list()) == []
+
+
+def test_scene_file_goes_to_a_playable_video_with_no_blender_open_and_no_display(
+    project_template: Path,
+    scene_size: tuple[int, int],
+    blender: Path,
+    ffmpeg: Path,
+    probe_video: Callable[[Path], dict[str, Any]],
+    unused_port: int,
+    tmp_path: Path,
+) -> None:
+    scene_file = project_template / "shots" / "launch.blend"
+    storage = LocalFolderStorage(tmp_path / "storage")
+    environment = {
+        **{name: value for name, value in os.environ.items() if name not in DISPLAYS},
+        PORT_VARIABLE: str(unused_port),
+        STORAGE_VARIABLE: str(tmp_path / "storage"),
+        BLENDER_VARIABLE: str(blender),
+        FFMPEG_VARIABLE: str(ffmpeg),
+    }
+
+    def berd(*arguments: object) -> dict[str, Any]:
+        completed = subprocess.run(
+            [BERD, *map(str, arguments)],
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=BERD_TIMEOUT_SECONDS,
+        )
+        assert completed.returncode == 0, completed.stderr
+        return json.loads(completed.stdout)
+
+    snapshot = berd("snapshot", "--scene", scene_file)
+    job_id = berd("submit", snapshot["snapshot_id"])["job_id"]
+    try:
+        status = berd("status", job_id)
+        deadline = time.monotonic() + WAIT_SECONDS
+        while status["state"] in ("rendering", "stitching"):
+            assert time.monotonic() < deadline, status
+            status = berd("status", job_id, "--wait", 30)
+        video = berd("video", job_id)
+    finally:
+        berd("cancel", job_id)
+        wait_until(
+            lambda: closed_key(job_id) in keys(storage, job_id), "the job has ended"
+        )
+
+    width, height = scene_size
+    manifest = read_manifest(storage, snapshot["snapshot_id"])
+    assert snapshot == json.loads(json.dumps(operations.summary(manifest)))
+    assert (snapshot["source"], snapshot["engine"]) == (str(scene_file), "CYCLES")
+    assert (snapshot["frame_start"], snapshot["frame_end"]) == (1, 4)
+    assert snapshot["resolution"] == [width, height]
+    assert snapshot["findings"] == []
+    assert len(manifest.files) == 8
+    assert progress(status) == {
+        "job_id": job_id,
+        "state": "done",
+        "frames_done": 4,
+        "frames_total": 4,
+        "last_error": None,
+    }
+    played = Path(unquote(urlparse(video["link"]).path))
+    assert played == tmp_path / "storage" / video_key(job_id)
+    assert probe_video(played) == {
+        "codec_name": "h264",
+        "pix_fmt": "yuv420p",
+        "width": width,
+        "height": height,
+        "r_frame_rate": "24/1",
+        "nb_read_frames": "4",
+        "color_space": "bt709",
+    }
+
+
+def test_scene_file_that_is_not_ready_is_not_saved_unless_forced(
+    project_template: Path,
+    blender: Path,
+    storage: Storage,
+    berd: Berd,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(BLENDER_VARIABLE, str(blender))
+    project = shutil.copytree(project_template, tmp_path / "film")
+    scene_file = project / "shots" / "launch.blend"
+    missing = project / "textures" / "wood.png"
+    missing.unlink()
+
+    refused = berd("snapshot", "--scene", scene_file)
+    stored_when_refused = list(storage.list())
+    exit_status, forced, _ = berd("snapshot", "--scene", scene_file, "--force")
+
+    assert refused == (
+        1,
+        "",
+        "berd snapshot: The scene is not ready to render on a worker.\n"
+        f"error: Files the scene uses are missing: {missing}.\n"
+        "Fix the scene, or save the snapshot as it is with --force.\n",
+    )
+    assert stored_when_refused == []
+    assert exit_status == 0
+    saved = json.loads(forced)
+    assert [finding["check"] for finding in saved["findings"]] == ["missing_file"]
+    assert saved["source"] == str(scene_file)
+
+
+def test_snapshot_of_a_path_that_is_no_scene_file_exits_1_and_says_so(
+    blender: Path,
+    storage: Storage,
+    berd: Berd,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(BLENDER_VARIABLE, str(blender))
+    notes = tmp_path / "notes.blend"
+    notes.write_text("Not a scene.")
+
+    no_file = berd("snapshot", "--scene", tmp_path / "launch.blend")
+    no_scene = berd("snapshot", "--scene", notes)
+
+    assert no_file == (
+        1,
+        "",
+        f"berd snapshot: {tmp_path / 'launch.blend'} is not a file on this machine, "
+        "so there is no scene to save a snapshot of.\n",
+    )
+    assert no_scene == (
+        1,
+        "",
+        f"berd snapshot: Blender did not open {notes}. It said: "
+        f'File format is not supported in file "{notes}"\n',
     )
     assert list(storage.list()) == []
 

@@ -22,6 +22,7 @@ from berd.backends import local
 from berd.backends.base import CannotRunJobError
 from berd.backends.job_process import closed_key, open_key
 from berd.backends.local import LocalBackend
+from berd.blender_executable import BLENDER_VARIABLE, DATA_HOME_VARIABLE
 from berd.core.job import (
     NO_GPU,
     Chunk,
@@ -55,6 +56,7 @@ from berd.core.snapshot import (
 from berd.core.storage import Storage, StoredObject
 from berd.operations import MAX_WAIT_SECONDS, OperationError
 from berd.worker.stitch import MAX_FRAME_RATE_DENOMINATOR
+from berd.workstation import WORKSTATION_VARIABLE
 
 JOB_ID = "5c07d2e9a1b4"
 MANIFEST = Manifest(
@@ -327,6 +329,78 @@ def test_snapshot_with_a_port_that_is_no_port_says_which_variable_is_wrong(
 
     with pytest.raises(OperationError, match=PORT_VARIABLE):
         operations.snapshot(storage)
+
+
+def refuse_to_pick_a_blender() -> None:
+    pytest.fail("A snapshot of a scene file asked for a Blender that is open.")
+
+
+def test_snapshot_of_a_scene_file_asks_no_blender_that_is_open_and_no_workstation(
+    storage: Storage,
+    scene_file: Path,
+    blender: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(BLENDER_VARIABLE, str(blender))
+    monkeypatch.setenv(PORT_VARIABLE, "blender")
+    monkeypatch.setenv(WORKSTATION_VARIABLE, "bert")
+    monkeypatch.setattr(operations, "chosen_blender", refuse_to_pick_a_blender)
+
+    saved = operations.snapshot(storage, scene=scene_file)
+
+    manifest = read_manifest(storage, saved["snapshot_id"])
+    assert saved == operations.summary(manifest)
+    assert (saved["source"], saved["engine"], saved["findings"]) == (
+        str(scene_file),
+        "CYCLES",
+        (),
+    )
+    assert (saved["frame_start"], saved["frame_end"]) == (1, 250)
+
+
+def test_snapshot_of_a_scene_file_below_the_home_folder_finds_it_by_the_tilde(
+    storage: Storage,
+    scene_file: Path,
+    blender: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(BLENDER_VARIABLE, str(blender))
+    monkeypatch.setenv("HOME", str(scene_file.parent))
+
+    saved = operations.snapshot(storage, scene=Path("~", scene_file.name))
+
+    assert saved["source"] == str(scene_file)
+
+
+@pytest.mark.parametrize(
+    ("named", "found_as"),
+    [(None, "blender"), ("/no/such/blender", "/no/such/blender")],
+    ids=["no-blender-on-the-machine", "the-variable-names-no-blender"],
+)
+def test_snapshot_of_a_scene_file_without_a_blender_to_open_it_says_how_to_get_one(
+    storage: Storage,
+    scene_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    named: str | None,
+    found_as: str,
+) -> None:
+    monkeypatch.delenv(BLENDER_VARIABLE, raising=False)
+    if named:
+        monkeypatch.setenv(BLENDER_VARIABLE, named)
+    monkeypatch.setenv(DATA_HOME_VARIABLE, str(tmp_path / "data-home"))
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    with pytest.raises(OperationError) as refused:
+        operations.snapshot(storage, scene=scene_file)
+
+    assert str(refused.value) == (
+        f"Blender was not found as '{found_as}', and a snapshot of a scene file is "
+        "made by a Blender on this machine. Run `berd blender install`, which "
+        "installs the Blender berd is pinned to, or set BERD_BLENDER to a Blender "
+        "executable."
+    )
+    assert list(storage.list()) == []
 
 
 def test_submit_starts_a_job_with_the_frames_and_the_frame_rate_of_the_snapshot(

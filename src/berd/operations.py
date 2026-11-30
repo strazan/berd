@@ -1,5 +1,6 @@
 import functools
 import io
+import shutil
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -12,6 +13,8 @@ from modal.exception import AuthError
 from PIL import Image
 
 from berd.backends.base import CannotRunJobError, RenderBackend, job_status
+from berd.blender_executable import BLENDER_VARIABLE
+from berd.blender_executable import chosen_blender as chosen_executable
 from berd.core.job import (
     RUNNING,
     JobSpec,
@@ -38,6 +41,7 @@ from berd.core.snapshot import (
     PreflightError,
     read_manifest,
     save_snapshot,
+    save_snapshot_of_file,
 )
 from berd.core.storage import InvalidKeyError, ObjectNotFoundError, Storage
 from berd.workstation_blender import (
@@ -108,23 +112,44 @@ def snapshot(
     storage: Storage,
     blender: LiveBlender | WorkstationBlender | None = None,
     *,
+    scene: Path | None = None,
     project: Path | None = None,
     force: bool = False,
 ) -> dict[str, Any]:
-    if blender is None:
+    if scene is None and blender is None:
         try:
             blender = chosen_blender()
         except ValueError as error:
             raise OperationError(str(error)) from error
+    here = project and project.expanduser()
     try:
-        if isinstance(blender, WorkstationBlender):
+        if scene is not None:
+            saved = save_snapshot_of_file(
+                storage,
+                scene.expanduser(),
+                blender_for_a_scene_file(),
+                project=here,
+                force=force,
+            )
+        elif isinstance(blender, WorkstationBlender):
             saved = blender.save_snapshot(storage, project=project, force=force)
         else:
-            here = project and project.expanduser()
             saved = save_snapshot(storage, blender, project=here, force=force)
     except NoAnswerError as error:
         raise OperationError(f"{error} {SAVE_AGAIN}") from error
     return summary(saved)
+
+
+def blender_for_a_scene_file() -> Path | str:
+    blender = chosen_executable()
+    if shutil.which(str(blender)) is None:
+        raise OperationError(
+            f"Blender was not found as {str(blender)!r}, and a snapshot of a scene "
+            "file is made by a Blender on this machine. Run `berd blender install`, "
+            "which installs the Blender berd is pinned to, or set "
+            f"{BLENDER_VARIABLE} to a Blender executable."
+        )
+    return blender
 
 
 def summary(manifest: Manifest) -> dict[str, Any]:

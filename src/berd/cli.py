@@ -81,6 +81,17 @@ NO_WORKSTATION_ANY_MORE = (
     " It then has Blender's default scene, or the file after --scene: what was "
     "open in the workstation is gone."
 )
+A_SCENE_FILE_NEEDS_NO_OPEN_BLENDER = (
+    " A snapshot of a scene file needs no Blender that is open: "
+    "`berd snapshot --scene FILE`."
+)
+WHAT_SCENE_SAVES = (
+    " With --scene the copy is of that .blend file as it is on disk, and no "
+    "Blender has to be open: a Blender of this machine opens the file in the "
+    "background, with no window and with the scripts of the file off. That is "
+    f"the Blender ${BLENDER_VARIABLE} names, then the one berd blender install "
+    "installed, then blender."
+)
 WHERE_A_JOB_RENDERS = (
     " The storage decides where the job renders: on Modal when it is a Modal "
     "Volume, on this machine when it is a folder. A machine with a Modal token "
@@ -139,12 +150,18 @@ def python(options: argparse.Namespace) -> dict[str, Any]:
     return operations.run_python(code_of(options))
 
 
-@with_a_way_to_a_blender
+with_a_way_to_a_snapshot = operations.naming_a_way_to_a_blender(
+    NO_BLENDER_ON_THIS_MACHINE + A_SCENE_FILE_NEEDS_NO_OPEN_BLENDER,
+    NO_WORKSTATION_ANY_MORE,
+)
+
+
+@with_a_way_to_a_snapshot
 def snapshot(options: argparse.Namespace) -> dict[str, Any]:
     storage = chosen_storage(options.storage)
     try:
         return operations.snapshot(
-            storage, project=options.project, force=options.force
+            storage, scene=options.scene, project=options.project, force=options.force
         )
     except PreflightError as error:
         raise operations.not_ready(
@@ -347,7 +364,16 @@ def add_render_commands(commands: Any) -> None:
         "snapshot",
         snapshot,
         "save a packed copy of the scene that is open in Blender to storage",
-        WHICH_BLENDER,
+        WHICH_BLENDER + WHAT_SCENE_SAVES,
+    )
+    command.add_argument(
+        "--scene",
+        type=Path,
+        metavar="FILE",
+        help=(
+            "save the snapshot of this .blend file, in place of the scene that is "
+            "open in Blender"
+        ),
     )
     command.add_argument(
         "--project",

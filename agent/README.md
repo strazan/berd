@@ -150,7 +150,7 @@ That block is for a Blender on the same machine as the AI client. For a Blender 
 
 | Tools | For |
 | --- | --- |
-| `save_snapshot`, `submit_render`, `job_status`, `fetch_preview_frame`, `fetch_video`, `cancel_job` | Taking the open scene to a video. [As MCP tools](../README.md#as-mcp-tools) describes them |
+| `save_snapshot`, `submit_render`, `job_status`, `fetch_preview_frame`, `fetch_video`, `cancel_job` | Taking the open scene, or [a scene file](../README.md#a-snapshot-of-a-scene-file), to a video. [As MCP tools](../README.md#as-mcp-tools) describes them |
 | [`run_python`](../README.md#run_python) | Changing the scene |
 | `start_workstation`, `stop_workstation` | A Blender on Modal, for a machine that has none to open. See [A workstation from the tools](../README.md#a-workstation-from-the-tools) |
 
@@ -179,7 +179,7 @@ There `submit_render` starts Blender and ffmpeg on that machine. It finds the Bl
 
 ## Render flow
 
-`src/berd/agent/render-flow/` is a skill. It teaches an agent the way from the open scene to a video: look at the scene, save a snapshot, submit the render, follow the job, look at a frame of it, fetch the video, cancel. It also says what to ask the user and what to do when a step fails, what to do when a job on Modal is stopped at its estimate, a higher limit or a short job first, and when and how to start a workstation on Modal for a machine that has no Blender to open: what it costs, how a scene file gets into it, that it gets a GPU only when the user asked for one, and when to stop it.
+`src/berd/agent/render-flow/` is a skill. It teaches an agent the way from the open scene to a video: look at the scene, save a snapshot, submit the render, follow the job, look at a frame of it, fetch the video, cancel. A scene file that is rendered as it is takes the same way from the snapshot on, with no Blender open: the skill says when to take it and when a workstation is needed all the same. It also says what to ask the user and what to do when a step fails, what to do when a job on Modal is stopped at its estimate, a higher limit or a short job first, and when and how to start a workstation on Modal for a machine that has no Blender to open: what it costs, how a scene file gets into it, that it gets a GPU only when the user asked for one, and when to stop it.
 
 The fast-preview rule is always in the context of the agent. The skill is not: a client shows the agent its name and description, and the agent reads the rest when the user asks for final frames or a video.
 
