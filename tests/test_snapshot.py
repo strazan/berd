@@ -5,6 +5,7 @@ import subprocess
 import tarfile
 import tempfile
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from fractions import Fraction
 from pathlib import Path
@@ -16,6 +17,7 @@ from berd.core.job import Chunk, JobSpec, frame_key, spec_key
 from berd.core.live_blender import LiveBlender
 from berd.core.local_storage import LocalFolderStorage
 from berd.core.snapshot import (
+    SCENE_NAME,
     Finding,
     Manifest,
     PackedFile,
@@ -29,6 +31,7 @@ from berd.core.snapshot import (
     preflight,
     read_manifest,
     save_snapshot,
+    save_snapshot_of_file,
     scene_key,
 )
 from berd.worker.render_chunk import RENDER_SCRIPT, render_chunk
@@ -146,6 +149,28 @@ with bpy.data.libraries.load(library, link=True) as (_, linked):
 bpy.context.window.scene = linked.scenes[0]
 bpy.ops.wm.save_as_mainfile(filepath=scene_file)
 """
+SAVE_WITH_THE_ENGINE_OF_AN_ADDON = f"""
+import sys
+{USE_ENGINE_OF_AN_ADDON}
+bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
+"""
+SAVE_WITH_A_SECOND_SCENE_THAT_RENDERS = """
+import sys
+
+import bpy
+
+second = bpy.data.scenes.new("Second")
+second.frame_end = 7
+bpy.context.window.scene = second
+bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
+"""
+SCENE_THAT_RENDERS = "berd-scene "
+PRINT_THE_SCENE_THAT_RENDERS = f"""
+import bpy
+
+print({SCENE_THAT_RENDERS!r} + bpy.context.scene.name)
+"""
+DISPLAY_VARIABLES = ("DISPLAY", "WAYLAND_DISPLAY")
 ENGINE_BLENDER_NAMES = """
 import bpy
 
@@ -191,6 +216,46 @@ def blender_with_project(scratch_blender: LiveBlender, scene_file: Path) -> Live
 @pytest.fixture
 def storage(tmp_path: Path) -> RecordsWrites:
     return RecordsWrites(tmp_path / "storage")
+
+
+@pytest.fixture
+def no_display(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in DISPLAY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+
+
+def in_the_background(blender: Path, *arguments: str | Path) -> str:
+    return subprocess.run(
+        [blender, "--background", *arguments],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=BLENDER_TIMEOUT_SECONDS,
+    ).stdout
+
+
+def in_a_new_blender(blender: Path, code: str, *arguments: str | Path) -> str:
+    return in_the_background(
+        blender,
+        "--factory-startup",
+        "--python-exit-code",
+        "1",
+        "--python-expr",
+        code,
+        "--",
+        *arguments,
+    )
+
+
+def but_for_the_copy_of_the_scene(manifest: Manifest) -> Manifest:
+    return replace(
+        manifest,
+        snapshot_id="",
+        created_at="",
+        size=0,
+        sha256="",
+        files=tuple(file for file in manifest.files if file.path != SCENE_NAME),
+    )
 
 
 def files_on_disk(folder: Path) -> dict[str, bytes]:
@@ -824,3 +889,244 @@ def test_manifest_survives_json() -> None:
 def test_text_that_is_not_a_manifest_is_refused(text: str) -> None:
     with pytest.raises(SnapshotError, match=r"manifest\.json is not"):
         Manifest.from_json(text)
+
+
+@pytest.mark.usefixtures("no_display")
+def test_snapshot_of_a_scene_file_is_the_snapshot_of_that_scene_when_it_is_open(
+    blender_with_project: LiveBlender,
+    blender: Path,
+    storage: RecordsWrites,
+    scene_file: Path,
+    blender_version: str,
+) -> None:
+    of_the_open_scene = save_snapshot(storage, blender_with_project)
+    written_for_the_open_scene = len(storage.written)
+
+    of_the_file = save_snapshot_of_file(storage, scene_file, blender)
+
+    assert but_for_the_copy_of_the_scene(of_the_file) == (
+        but_for_the_copy_of_the_scene(of_the_open_scene)
+    )
+    assert (of_the_file.source, of_the_file.blender_version, of_the_file.engine) == (
+        str(scene_file),
+        blender_version,
+        "CYCLES",
+    )
+    assert len(of_the_file.files) == len(of_the_open_scene.files) == 8
+    assert of_the_file.findings == ()
+    assert storage.written[written_for_the_open_scene:] == [
+        files_key(of_the_file.snapshot_id),
+        scene_key(of_the_file.snapshot_id),
+        manifest_key(of_the_file.snapshot_id),
+    ]
+    assert read_manifest(storage, of_the_file.snapshot_id) == of_the_file
+
+
+@pytest.mark.usefixtures("no_display")
+def test_snapshot_of_a_scene_file_renders_like_the_file_from_an_empty_directory(
+    storage: RecordsWrites,
+    project: Path,
+    scene_file: Path,
+    blender: Path,
+    blender_version: str,
+    read_pixels: Callable[[Path], bytes],
+    tmp_path: Path,
+) -> None:
+    in_the_background(
+        blender,
+        "--python-exit-code",
+        "1",
+        "--python",
+        RENDER_SCRIPT,
+        "--",
+        blender_version,
+        scene_file,
+        tmp_path / "reference",
+        "1",
+        "2",
+    )
+
+    manifest = save_snapshot_of_file(storage, scene_file, blender)
+    shutil.rmtree(project)
+    spec = JobSpec(
+        snapshot_id=manifest.snapshot_id,
+        blender_version=manifest.blender_version,
+        frame_start=manifest.frame_start,
+        frame_end=manifest.frame_end,
+        frame_rate=manifest.frame_rate,
+    )
+    storage.put(spec_key(JOB_ID), spec.to_json().encode())
+    assert render_chunk(storage, JOB_ID, Chunk(1, 2), blender=blender) == [1, 2]
+
+    rendered = []
+    for frame in (1, 2):
+        image = tmp_path / f"snapshot-{frame}.png"
+        storage.get_file(frame_key(JOB_ID, frame), image)
+        rendered.append(read_pixels(image))
+    expected = [
+        read_pixels(tmp_path / "reference" / f"{frame}.png") for frame in (1, 2)
+    ]
+    assert rendered == expected
+    assert expected[0] != expected[1]
+
+
+def test_snapshot_of_a_scene_file_leaves_the_file_and_the_files_beside_it_as_they_were(
+    storage: RecordsWrites,
+    project: Path,
+    scene_file: Path,
+    blender: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    temporary = tmp_path / "temporary"
+    temporary.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temporary))
+    files_before = files_on_disk(project)
+
+    save_snapshot_of_file(storage, scene_file, blender)
+
+    assert files_on_disk(project) == files_before
+    assert list(temporary.iterdir()) == []
+
+
+def test_snapshot_of_a_scene_file_is_of_the_scene_that_renders_in_it(
+    storage: RecordsWrites, blender: Path, tmp_path: Path
+) -> None:
+    scene_file = tmp_path / "two-scenes.blend"
+    in_a_new_blender(blender, SAVE_WITH_A_SECOND_SCENE_THAT_RENDERS, scene_file)
+
+    manifest = save_snapshot_of_file(storage, scene_file, blender)
+
+    assert (manifest.scene, manifest.frame_start, manifest.frame_end) == (
+        "Second",
+        1,
+        7,
+    )
+    fetched = fetch_snapshot(storage, manifest.snapshot_id, tmp_path / "fetched")
+    said = in_the_background(
+        blender,
+        "--factory-startup",
+        fetched,
+        "--python-expr",
+        PRINT_THE_SCENE_THAT_RENDERS,
+    )
+    assert f"{SCENE_THAT_RENDERS}Second" in said.splitlines()
+
+
+def test_missing_files_stop_the_snapshot_of_a_scene_file_unless_it_is_forced(
+    storage: RecordsWrites, project: Path, scene_file: Path, blender: Path
+) -> None:
+    missing = project / "textures" / "wood.png"
+    missing.unlink()
+    finding = Finding(
+        severity="error",
+        check="missing_file",
+        message=f"Files the scene uses are missing: {missing}.",
+    )
+
+    with pytest.raises(PreflightError, match=r"wood\.png") as refused:
+        save_snapshot_of_file(storage, scene_file, blender)
+
+    assert refused.value.findings == (finding,)
+    assert stored(storage) == {}
+
+    manifest = save_snapshot_of_file(storage, scene_file, blender, force=True)
+
+    assert manifest.findings == (finding,)
+    assert read_manifest(storage, manifest.snapshot_id) == manifest
+
+
+def test_files_from_outside_a_named_project_folder_are_flagged_for_a_scene_file(
+    storage: RecordsWrites, project: Path, scene_file: Path, blender: Path
+) -> None:
+    manifest = save_snapshot_of_file(
+        storage, scene_file, blender, project=scene_file.parent
+    )
+
+    (finding,) = manifest.findings
+    assert (finding.severity, finding.check) == ("warning", "outside_project")
+    assert str(project / "textures" / "wood.png") in finding.message
+    assert (
+        save_snapshot_of_file(storage, scene_file, blender, project=project).findings
+        == ()
+    )
+
+
+def test_engine_of_an_addon_stops_the_snapshot_of_a_scene_file(
+    storage: RecordsWrites, blender: Path, tmp_path: Path
+) -> None:
+    scene_file = tmp_path / "farmless.blend"
+    in_a_new_blender(blender, SAVE_WITH_THE_ENGINE_OF_AN_ADDON, scene_file)
+
+    with pytest.raises(PreflightError) as refused:
+        save_snapshot_of_file(storage, scene_file, blender)
+
+    assert refused.value.findings == (
+        Finding(
+            severity="error",
+            check="engine",
+            message=(
+                "The render engine FARMLESS comes from an add-on, "
+                "which render workers do not have."
+            ),
+        ),
+    )
+    assert stored(storage) == {}
+
+
+def test_scene_file_named_from_the_folder_it_is_in_is_told_by_its_whole_path(
+    storage: RecordsWrites,
+    scene_file: Path,
+    blender: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(scene_file.parent)
+
+    manifest = save_snapshot_of_file(storage, Path(scene_file.name), blender)
+    with pytest.raises(SnapshotError) as refused:
+        save_snapshot_of_file(storage, Path("no.blend"), blender)
+
+    assert manifest.source == str(scene_file)
+    assert len(manifest.files) == 8
+    assert str(refused.value).startswith(
+        f"{scene_file.with_name('no.blend')} is not a file on this machine"
+    )
+
+
+def test_path_that_is_no_file_is_refused_before_blender_starts(
+    storage: RecordsWrites, tmp_path: Path
+) -> None:
+    for path in (tmp_path / "launch.blend", tmp_path):
+        with pytest.raises(SnapshotError) as refused:
+            save_snapshot_of_file(storage, path, shutil.which("false"))
+
+        assert str(refused.value) == (
+            f"{path} is not a file on this machine, so there is no scene to save "
+            "a snapshot of."
+        )
+    assert stored(storage) == {}
+
+
+def test_file_that_blender_does_not_open_is_refused_with_what_blender_said(
+    storage: RecordsWrites, blender: Path, tmp_path: Path
+) -> None:
+    notes = tmp_path / "notes.blend"
+    notes.write_text("Not a scene.")
+
+    with pytest.raises(SnapshotError) as refused:
+        save_snapshot_of_file(storage, notes, blender)
+
+    assert str(refused.value) == (
+        f"Blender did not open {notes}. It said: "
+        f'File format is not supported in file "{notes}"'
+    )
+    assert stored(storage) == {}
+
+
+def test_blender_that_fails_on_a_scene_file_fails_the_snapshot_with_what_it_said(
+    storage: RecordsWrites, scene_file: Path
+) -> None:
+    with pytest.raises(SnapshotError, match=f"status 1 while opening {scene_file}"):
+        save_snapshot_of_file(storage, scene_file, shutil.which("false"))
+
+    assert stored(storage) == {}

@@ -142,6 +142,13 @@ scene = fetch_snapshot(storage, manifest.snapshot_id, folder)
 2. A second Blender, in the background, finds the files the copy uses with [Blender Asset Tracer](https://projects.blender.org/blender/blender-asset-tracer) and makes every path relative to the scene. It also checks the scene; see pre-flight below.
 3. The scene and its files go to storage. The manifest is written last, so a snapshot that has a manifest is complete.
 
+`save_snapshot_of_file(storage, scene, blender, *, project=None, force=False)` saves the snapshot of a `.blend` file, for [`berd snapshot --scene`](README.md#a-snapshot-of-a-scene-file). It talks to no Blender that is open. Only step 1 differs:
+
+- **The Blender `blender` is started in the background for the copy.** It opens the file with the file's scripts off, in `blender_scripts/copy_scene_file.py`, and saves the copy with `save_copy.py`, the code the running Blender is sent. It starts with the factory settings and needs no display.
+- **Steps 2 and 3 are the same code,** so the packing, the pre-flight check and the manifest are those of the open scene. `source` is the path of the file.
+- **A path that is no file is refused before Blender starts.** A file that Blender does not open is refused with what Blender said. Nothing is stored for either.
+- **`tests/test_snapshot.py` saves one scene both ways** and compares the two manifests: all is the same but the id, the time and the bytes of the copy. It also renders the snapshot of a file beside the file itself, and the frames are the same.
+
 A snapshot that fails while it is stored leaves nothing: what it had written is removed again, within a minute at most. If the storage does not answer for the removal either, files stay under `snapshots/<snapshot id>/` without a manifest, which nothing reads. Saving again is safe either way, because every snapshot gets a new id. When the storage is a Modal Volume that does not answer in time, also one that the first snapshot is about to make, the command says so: `berd snapshot: Modal did not answer within 60 seconds when a write looked up the Volume berd. Try again. No snapshot was saved, and saving again is safe: it makes a new snapshot.` See [Modal Volume](#modal-volume) for the limits.
 
 | Object | Holds |
@@ -159,7 +166,7 @@ A snapshot that fails while it is stored leaves nothing: what it had written is 
 | `snapshot_id` | 12 hex characters |
 | `created_at` | Time of the snapshot in UTC, ISO 8601 |
 | `blender_version` | Version of the Blender that saved the scene, such as `5.2.5` |
-| `source` | Path of the `.blend` that was open, `null` for a scene that was never saved |
+| `source` | Path of the `.blend` that was open, or of the scene file the snapshot was made of. `null` for a scene that was never saved |
 | `scene`, `engine` | Name of the scene that renders, and its render engine as the scene file names it |
 | `frame_start`, `frame_end`, `frame_step` | Frame range of the scene |
 | `frame_rate` | Frames per second, as the job spec takes it |
@@ -251,15 +258,16 @@ A scene file can carry Python that Blender runs by itself: a text that registers
 | --- | --- | --- |
 | The workstation | `blender_scripts/open_scene.py` | The scene of `berd up --scene` and of `start_workstation` with `scene` |
 | A snapshot | `blender_scripts/pack_scene.py` | The copy of the scene that is packed |
+| A snapshot of a scene file | `blender_scripts/copy_scene_file.py` | The file of `berd snapshot --scene` and of `save_snapshot` with `scene` |
 | A render worker | `blender_scripts/render_frames.py` | The scene of the snapshot |
 
-- **Nothing else opens one.** The scripts of a look, `preview.py` and `viewport.py`, show what is open in the Blender they run in, and `save_copy.py` saves it. No command line passes a scene file to Blender itself: the worker and the packing give it to their script after `--`, and the workstation's Blender starts without a file. `blender-asset-tracer` reads the blocks of a file and runs none of it.
+- **Nothing else opens one.** The scripts of a look, `preview.py` and `viewport.py`, show what is open in the Blender they run in, and `save_copy.py` saves it. No command line passes a scene file to Blender itself: the worker, the packing and the snapshot of a scene file give it to their script after `--`, and the workstation's Blender starts without a file. `blender-asset-tracer` reads the blocks of a file and runs none of it.
 - **The call wins over the Blender it runs in.** With the pinned Blender started with `--enable-autoexec`, which tells it to run a file's scripts: the scene of `tests/blender_scripts/build_scene_with_scripts.py` runs all three kinds when Blender opens it by itself and renders a frame, and none of them when it is opened with `use_scripts=False`, also not in a render after it.
 - **Until 30 Nov 2026 the workstation did not say it.** `open_scene.py` called `open_mainfile(filepath=path)`, which takes what the Blender is set to. That is off by Blender's default, so no script ran; in a Blender told to run a file's scripts, all three kinds ran. The worker and the packing said it already.
 - **`tests/test_scene_scripts.py` holds it in two ways.**
   - **By reading the source of the package:** every call of `open_mainfile` has `use_scripts=False`; nothing reads a scene file another way (`revert_mainfile`, `recover_last_session`, `recover_auto_save`, `read_homefile`, `append`, `link`, `libraries.load`); and no command line has `--enable-autoexec` or `-y`.
-  - **With the real Blender told to run a file's scripts:** the render worker renders the scene with scripts and the packing packs it, and none of the three kinds runs. The same for a scene opened in the workstation, in `tests/test_workstation_blender.py`, followed by a render in that Blender. One more test shows that the scene's scripts do run when Blender is left to run them, so the scene proves something.
-  - **Each of the three places, made to stop saying it, fails both.**
+  - **With the real Blender told to run a file's scripts:** the render worker renders the scene with scripts, the packing packs it and a snapshot is saved of it as a scene file, and none of the three kinds runs. The same for a scene opened in the workstation, in `tests/test_workstation_blender.py`, followed by a render in that Blender. One more test shows that the scene's scripts do run when Blender is left to run them, so the scene proves something.
+  - **Each of the four places, made to stop saying it, fails both.**
 
 ## Backends
 

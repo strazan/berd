@@ -114,6 +114,7 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
      scene.render.resolution_percentage = 100
      ```
    - Without a scene file, `start_workstation` and `berd up` show the scene Blender starts with, and `run_python` builds a scene from there.
+   - **A scene file that is rendered as it is needs no workstation.** `berd snapshot --scene FILE`, or `save_snapshot` with `scene`, saves the snapshot from the file on this machine, with no window and for no money on Modal. It stands in for the first three rows of the table. It needs a Blender on the machine, which the setup of step 2 did not download: `berd blender install` first, 366 MB for Linux. A workstation is for seeing the scene or changing it, and so for the short job of a job that was stopped at its estimate. See [A snapshot of a scene file](#a-snapshot-of-a-scene-file).
    - [The render-flow skill](agent/README.md#render-flow), which step 2 installed, says for each step what to read in the answer, what to tell the user and what to do when it fails.
    - The steps in detail: [Workstation on Modal](#workstation-on-modal), [Rendering a scene](#rendering-a-scene) and [As MCP tools](#as-mcp-tools).
 
@@ -231,7 +232,7 @@ skipped    Blender         not installed: this machine has no display and render
 - **Every other machine downloads it as before:** one with a display, one without a token, one whose token Modal refused or could not be asked about, and one that keeps its files in a folder.
 - **A Blender that is there is used.** One of the pinned version that `BERD_BLENDER` names, that `berd blender install` installed or that is on `PATH` is found, gets the add-on and is named in the check, as on every machine.
 - **The token has to be on the machine first.** A `berd setup` without a token downloads Blender, because a machine without a token renders by itself. An agent that was given a token therefore runs [`berd setup --store-token`](#an-agent-with-a-modal-token) as its first setup, with the two variables set.
-- **To get a Blender after all:** `berd blender install`, then `berd setup` for its add-on.
+- **To get a Blender after all:** `berd blender install`, then `berd setup` for its add-on. [A snapshot of a scene file](#a-snapshot-of-a-scene-file) needs that Blender, and not the add-on.
 - **Without a Blender there is no line for the add-on and none for EEVEE** in the check, and the entry of the server names no Blender.
 
 ### An agent with a Modal token
@@ -264,7 +265,7 @@ ok         Modal           token from the environment (MODAL_TOKEN_ID and MODAL_
 
 ## Rendering a scene
 
-`berd` takes the scene that is open in Blender to a video. With a Modal token on the machine and nothing else set, the files go to [Modal](https://modal.com) and the job renders there. See [Where a job renders](#where-a-job-renders).
+`berd` takes the scene that is open in Blender to a video, or [a scene file](#a-snapshot-of-a-scene-file). With a Modal token on the machine and nothing else set, the files go to [Modal](https://modal.com) and the job renders there. See [Where a job renders](#where-a-job-renders).
 
 ```bash
 berd snapshot
@@ -288,6 +289,7 @@ Every command prints one JSON object and exits 0. When it cannot do its work it 
 | Option | Command | Default | Sets |
 | --- | --- | --- | --- |
 | `--storage STORAGE` | all | `BERD_STORAGE`, then the Modal Volume `berd` if the machine has a Modal token, then `~/berd` | Storage that holds snapshots, frames and videos: a folder, or `modal://<name>` for a [Modal Volume](DEVELOPMENT.md#modal-volume). It also decides [where a job renders](#where-a-job-renders) |
+| `--scene FILE` | `snapshot` | none | Saves the snapshot of this `.blend` file, in place of the scene that is open in Blender. See [A snapshot of a scene file](#a-snapshot-of-a-scene-file) |
 | `--project FOLDER` | `snapshot` | none | Adds a warning for each file the scene uses from outside this folder |
 | `--force` | `snapshot` | off | Saves the snapshot although the pre-flight check found an error |
 | `--blender PATH` | `submit` | `BERD_BLENDER`, then the Blender that [`berd blender install`](#installing-blender) installed, then `blender` on `PATH` | Blender that renders a job on this machine. Not used for a job on Modal |
@@ -303,7 +305,7 @@ Every command prints one JSON object and exits 0. When it cannot do its work it 
 | `--output FILE` | `preview` | `berd-previews/<job id>_frame_0001.jpg` in the temporary directory | Where the JPEG is written |
 | `--expires-in MINUTES` | `video` | 60 | How long the link stays valid. A link into a storage folder is a `file://` address and does not expire |
 
-`berd snapshot` takes the Blender that `look` takes, by [one rule](#which-blender-a-tool-or-a-command-takes): a workstation that was named, else a Blender that is open on this machine with an MCP add-on enabled, on the port in `BLENDER_MCP_PORT` (default 9876), else the workstation of this machine while it runs. [`berd blender addon`](#the-add-on-of-berd) puts the add-on of `berd` into a Blender on this machine. When the pre-flight check finds an error, the command prints every finding, saves nothing and exits 1.
+`berd snapshot` takes the Blender that `look` takes, by [one rule](#which-blender-a-tool-or-a-command-takes): a workstation that was named, else a Blender that is open on this machine with an MCP add-on enabled, on the port in `BLENDER_MCP_PORT` (default 9876), else the workstation of this machine while it runs. [`berd blender addon`](#the-add-on-of-berd) puts the add-on of `berd` into a Blender on this machine. With `--scene` it takes none of them: see [A snapshot of a scene file](#a-snapshot-of-a-scene-file). When the pre-flight check finds an error, the command prints every finding, saves nothing and exits 1.
 
 `berd submit` refuses a job that cannot finish, before anything is written or started:
 
@@ -379,6 +381,59 @@ Both are worked out from the times storage keeps for the objects of the job, so 
 
 The same operations are plain functions in `berd.operations`: `snapshot`, `submit`, `status`, `cancel`, `fetch_preview` and `fetch_video`. `berd` only parses the command line, calls them and prints what they return.
 
+### A snapshot of a scene file
+
+```bash
+berd snapshot --scene launch.blend
+berd submit <snapshot id>
+```
+
+`berd snapshot --scene FILE`, or `scene` of the tool `save_snapshot`, saves the snapshot of a `.blend` file of this machine, where `berd snapshot` alone saves the scene that is open in a Blender. No Blender has to be open and the machine needs no display. It is for a person or an agent who has a scene file and wants it rendered as it is. From the snapshot on nothing differs: `berd submit`, `berd status`, `berd preview`, `berd video`.
+
+```console
+$ berd snapshot --scene shots/launch.blend
+{
+  "snapshot_id": "ea7b5f7801c2",
+  "created_at": "2026-11-30T12:15:45+00:00",
+  "blender_version": "5.2.5",
+  "source": "/home/ada/film/shots/launch.blend",
+  "scene": "Scene",
+  "engine": "CYCLES",
+  "frame_start": 1,
+  "frame_end": 124,
+  "frame_step": 1,
+  "frame_rate": 24,
+  "resolution": [
+    4096,
+    3072
+  ],
+  "size": 65892443,
+  "sha256": "c2e77007b911a9493b52c835239e62b3502eb5ae87592cbf434a93fcd99568e6",
+  "findings": []
+}
+```
+
+- **What opens the file.** A Blender of this machine, started in the background for this one snapshot and gone after it: the one `BERD_BLENDER` names, then the one [`berd blender install`](#installing-blender) installed, then `blender` on `PATH`. It opens no window and needs no display. It starts with Blender's factory settings, so the preferences and the add-ons of the user play no part.
+- **The scripts of the file stay off.** A scene file can carry Python that Blender runs by itself: a text that registers, a driver that runs Python, a style module of Freestyle. `berd` opens the file with its scripts off and says so itself, so none of them runs, also in a Blender that was told to run a file's scripts. The check [`scripts`](DEVELOPMENT.md#pre-flight) of the snapshot names such a scene. [How that is held](DEVELOPMENT.md#scripts-of-a-scene-file).
+- **The snapshot is the one of the open scene.** The Blender in the background saves the copy of the scene that an open Blender saves, with the same code. From that copy on there is one way for both: the same packing of the files the scene uses, the same [pre-flight check](DEVELOPMENT.md#pre-flight), the same manifest. `--project` and `--force` mean what they mean without `--scene`. `source` in the answer is the path of the file.
+- **It is the file as it is on disk.** Changes that are open in a Blender and not saved are not in it. The file is not changed, and nothing is written beside it.
+- **The scene that renders** is the one that was in Blender's window when the file was saved, as when Blender opens the file.
+- **No open Blender and no workstation is asked,** also when one is open, or `BERD_WORKSTATION` names a workstation. The storage is the one of every command: with a Modal token and nothing else set, the snapshot goes to the Modal Volume `berd`, and its job renders on Modal. See [Where a job renders](#where-a-job-renders).
+- **A machine without a Blender** gets one line and nothing is stored: ``berd snapshot: Blender was not found as 'blender', and a snapshot of a scene file is made by a Blender on this machine. Run `berd blender install`, which installs the Blender berd is pinned to, or set BERD_BLENDER to a Blender executable.`` That is so on [a machine that only uses Modal](#a-machine-that-only-uses-modal), where `berd setup` downloaded none. `berd blender install` is 366 MB for Linux, and 1.2 GB on disk.
+- **Take the pinned Blender.** A snapshot renders with the Blender version that saved it, and a job on Modal has workers with the pinned version. A file that an older Blender saved goes into the snapshot as the Blender that opens it reads it; the file itself stays as it was.
+- **Errors,** each on one line, with exit 1 and nothing stored:
+
+  | When | The command says |
+  | --- | --- |
+  | The path is no file | `berd snapshot: <path> is not a file on this machine, so there is no scene to save a snapshot of.` |
+  | Blender does not open the file | `berd snapshot: Blender did not open <path>. It said:` and what Blender said, such as `File format is not supported in file "<path>"` |
+  | The pre-flight check finds an error | Every finding, as for the open scene. `--force` and `force` save anyway |
+
+- **A job that was stopped at its estimate** gets its short job from a scene that is open: the short job changes the scene with `run_python`, and a file has no Blender to run it in. Open the file in a workstation, `berd up --scene FILE`, or in a Blender on the machine, and go on from there as [the steps](#an-agent-with-only-a-modal-token) say.
+- **Measured on 30 November 2026,** on a cloud machine with 8 cores and no display, with a scene file of 66 MB that has its images packed, 124 frames at 4096 by 3072 with Cycles: `berd snapshot --scene` took 2.7 seconds to a snapshot in a folder. The same file opened in a Blender with a window on a virtual display, and saved with `berd snapshot`, took 5.1 seconds. Both snapshots name the same scene, engine, frames and size and have no finding. A frame rendered from each, at a tenth of the size, differed in 9 to 14 of 376,689 values, by one step of 255. Renders of one snapshot differed from each other in 6 to 11.
+- **Not shown:** macOS. The tests run this path on Linux with the pinned Blender; on a Mac the same Blender is started the same way, and that has not run yet.
+- **In code.** `operations.snapshot` with `scene`, which calls `save_snapshot_of_file` in `berd.core.snapshot`: see [Snapshot](DEVELOPMENT.md#snapshot).
+
 ### A job on a GPU
 
 `berd submit <snapshot id> --gpu`, or `gpu` of the tool `submit_render`, gives a job on Modal workers with a GPU, an NVIDIA RTX PRO 6000. Without it a job renders on workers without a GPU: no job gets a GPU unless its submit says so.
@@ -448,7 +503,7 @@ The storage decides it, and nothing else does.
 
 | Tool | Command | Arguments | Returns |
 | --- | --- | --- | --- |
-| `save_snapshot` | `berd snapshot` | `project` and `force`, both optional | The JSON object the command prints |
+| `save_snapshot` | `berd snapshot` | `scene`, `project` and `force`, all optional. With `scene`: [a snapshot of a scene file](#a-snapshot-of-a-scene-file) | The JSON object the command prints |
 | `submit_render` | `berd submit` | `snapshot_id`; `gpu`, optional: [a job on a GPU](#a-job-on-a-gpu) | The JSON object the command prints, at once |
 | `job_status` | `berd status` | `job_id`; `wait_seconds`, optional | The JSON object the command prints |
 | `fetch_preview_frame` | `berd preview` | `job_id`; `frame` and `size`, both optional | A JSON object with `job_id`, `frame`, `width` and `height`, then the JPEG as an image the model sees. No file is written |
@@ -464,7 +519,7 @@ The storage decides it, and nothing else does.
 - **Version.** The server tells a client the version of the `berd` package it runs from, as the version of the server `berd`. A client that shows the versions of its servers shows which `berd` answers. In a shell, [`berd --version`](#updating-and-which-berd-is-installed) prints it.
 - **Where the files are.** The tools run on the machine `berd mcp` runs on. With a storage folder, the link of `fetch_video` is a `file://` address on that machine. With a Modal Volume it is an `https://` address that opens anywhere.
 - **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job`, `run_python`, `start_workstation` and `stop_workstation` as destructive: a start with a `scene` replaces what is open in the workstation, and a stop loses it.
-- **Size.** The definitions of all ten tools together stay under 5,100 characters, so they cost a client little context. A test fails when they grow past that. They are at 5,070. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800, 4,800 before `gpu` of `submit_render`, which takes 100, 4,900 before `gpu` of `start_workstation`, which takes 100, and 5,000 before `waiting_for_a_worker` of `job_status`, which takes 73. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
+- **Size.** The definitions of all ten tools together stay under 5,300 characters, so they cost a client little context. A test fails when they grow past that. They are at 5,232. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800, 4,800 before `gpu` of `submit_render`, which takes 100, 4,900 before `gpu` of `start_workstation`, which takes 100, 5,000 before `waiting_for_a_worker` of `job_status`, which takes 73, and 5,100 before `scene` of `save_snapshot`, which takes 162. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
 - **Order.** [The render-flow skill](agent/README.md#render-flow) teaches an agent which tool to call when, from the open scene to the video. [`berd skills`](agent/README.md#installing-the-rule-and-the-skills) installs it for Cursor, Claude Code and Claude Desktop.
 
 ### `run_python`
@@ -503,7 +558,7 @@ berd blender install
 - **Every download is checked.** The package carries the pins in `locks/versions.toml`: the version and, per platform, the archive, its SHA256 and its sources. The command tries each source in order and keeps only an archive with the pinned SHA256, so a mirror serves when blender.org refuses. The archive is deleted once it is unpacked.
 - **It asks nothing**, so an agent can run it. Progress goes to stderr: the source it tries, why it skips one, and every ten seconds how far the download is.
 - **What it prints.** One JSON object: `version`, `blender` (the path of the executable) and `source` (the address the archive came from). It then exits 0.
-- **`berd` then finds that Blender with no setting.** `berd submit`, the tools of `berd mcp` and `berd-worker` take, in this order: the Blender named with `--blender`, the one `BERD_BLENDER` names, the installed one, and `blender` on `PATH`. So a Blender the user points to still wins, and the command says so on stderr when the variable names another Blender than the installed one. The installed Blender is looked up by the pinned version: after an upgrade of `berd` to another pin, run the command again.
+- **`berd` then finds that Blender with no setting.** `berd submit`, the tools of `berd mcp` and `berd-worker` take, in this order: the Blender named with `--blender`, the one `BERD_BLENDER` names, the installed one, and `blender` on `PATH`. `berd snapshot --scene` takes the last three, for [a snapshot of a scene file](#a-snapshot-of-a-scene-file). So a Blender the user points to still wins, and the command says so on stderr when the variable names another Blender than the installed one. The installed Blender is looked up by the pinned version: after an upgrade of `berd` to another pin, run the command again.
 - **A second run does nothing.** It prints the same object with `source` as `null`.
 - **It starts the Blender it installed** with `--version`. When that Blender does not start, the command exits 1 with what Blender said. On Linux it then names the system libraries Blender loads and the `apt-get` line that installs them on Debian and Ubuntu. That line needs root, which the command never asks for. Blender stays installed, and a second run checks it again. The line also has `libegl1`, which Blender starts without and which EEVEE and Workbench draw with on a machine without a display; `berd setup` and `berd submit` say when Blender has nothing to draw with.
 - **macOS.** The build is a disk image. The command mounts it with `hdiutil`, without showing it in Finder, copies `Blender.app` out with `ditto` and detaches it. Both tools are part of macOS. This path has not run on a Mac yet: the tests run it against stand-ins for the two tools.
@@ -795,7 +850,7 @@ The answer gets one more field. For the second command above, in a project with 
 
 ### A workstation from the tools
 
-A machine with no display has no Blender to open: a cloud machine an agent works on, or a server. There the tools `look`, `run_python` and `save_snapshot` say `No Blender is listening`, and add that the tool `start_workstation` starts one on Modal. With the two tools below, an agent whose server has a Modal token goes from nothing to a video through `berd mcp` alone: from there on it needs no command in a shell, no file of its client to edit and no restart. How the token gets to the server, and the app onto Modal, is steps 1 to 4 of [An agent with only a Modal token](#an-agent-with-only-a-modal-token).
+A machine with no display has no Blender to open: a cloud machine an agent works on, or a server. There the tools `look`, `run_python` and `save_snapshot` say `No Blender is listening`, and add that the tool `start_workstation` starts one on Modal. `save_snapshot` adds that a scene file needs none: with `scene` it saves [a snapshot of a scene file](#a-snapshot-of-a-scene-file) on the machine itself. With the two tools below, an agent whose server has a Modal token goes from nothing to a video through `berd mcp` alone: from there on it needs no command in a shell, no file of its client to edit and no restart. How the token gets to the server, and the app onto Modal, is steps 1 to 4 of [An agent with only a Modal token](#an-agent-with-only-a-modal-token).
 
 | Tool | Does |
 | --- | --- |
@@ -863,7 +918,7 @@ berd python -c 'import bpy; bpy.data.objects["Cube"].location.z = 2.5; result = 
 | `berd python` | What the tool [`run_python`](#run_python) does. Prints `result` | The Python once: `-c CODE`, or a file, or `-` to read it from the standard input |
 
 - **Which Blender.** As for the tools: see [Which Blender a tool or a command takes](#which-blender-a-tool-or-a-command-takes). After `berd up` on a machine with no Blender open, the commands find that workstation by themselves.
-- **Errors** are one line on stderr and exit 1, as for the other commands. Code that raises prints Blender's traceback after `berd python:`. When no Blender listens on the machine, `look`, `python` and `snapshot` add that `berd up` starts one on Modal, which costs money while it runs. When the named workstation has ended, they say how to start it and that what was open in it is gone.
+- **Errors** are one line on stderr and exit 1, as for the other commands. Code that raises prints Blender's traceback after `berd python:`. When no Blender listens on the machine, `look`, `python` and `snapshot` add that `berd up` starts one on Modal, which costs money while it runs, and `snapshot` adds that [`berd snapshot --scene FILE`](#a-snapshot-of-a-scene-file) needs none. When the named workstation has ended, they say how to start it and that what was open in it is gone.
 - **`berd python` can do whatever Blender's Python can,** like the tool. Nothing asks before it runs: whoever types the command is the one who decided.
 - **Same code as the tools.** Each command calls the function its tool calls, `operations.look` and `operations.run_python`.
 
@@ -881,6 +936,7 @@ berd python -c 'import bpy; bpy.data.objects["Cube"].location.z = 2.5; result = 
 - **A tool after its server was started again** finds the workstation the same way. Before, it looked only at the machine and said that no Blender is listening, until `start_workstation` was called again.
 - **A Blender on the machine and a workstation that runs:** the tools of a server that called `start_workstation` use the workstation, by step 1. Commands in a shell, and a server that did not call it, use the Blender on the machine, by step 2. `BERD_WORKSTATION` settles it for both.
 - **When Modal does not answer** the look for the workstation within 60 seconds, the tool or the command says so in one line. A token that Modal refuses counts as no workstation.
+- **A snapshot of a scene file takes none of them.** `berd snapshot --scene FILE` and `save_snapshot` with `scene` start a Blender of their own in the background and ask no Blender that is open: see [A snapshot of a scene file](#a-snapshot-of-a-scene-file).
 - **In code.** `chosen_blender()` in `berd.workstation_blender` is the one place that picks; `workstation_of_this_machine()` is step 3.
 
 ### The Blender of a workstation as the Blender of `berd mcp`

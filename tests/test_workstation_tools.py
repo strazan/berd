@@ -821,11 +821,16 @@ def test_tool_that_cannot_start_a_workstation_says_why(modal_here: Modal) -> Non
 
 
 @pytest.mark.parametrize(
-    ("tool", "arguments"),
+    ("tool", "arguments", "also"),
     [
-        ("look", {"mode": "viewport"}),
-        ("run_python", {"code": "result = {}"}),
-        ("save_snapshot", {}),
+        ("look", {"mode": "viewport"}, ""),
+        ("run_python", {"code": "result = {}"}, ""),
+        (
+            "save_snapshot",
+            {},
+            " A snapshot of a scene file needs no Blender that is open: pass the "
+            "file to save_snapshot as scene.",
+        ),
     ],
 )
 def test_tool_without_a_blender_on_the_machine_names_the_tool_that_starts_one(
@@ -834,6 +839,7 @@ def test_tool_without_a_blender_on_the_machine_names_the_tool_that_starts_one(
     monkeypatch: pytest.MonkeyPatch,
     tool: str,
     arguments: dict[str, str],
+    also: str,
     tmp_path: Path,
 ) -> None:
     monkeypatch.setenv(PORT_VARIABLE, str(unused_port))
@@ -846,7 +852,7 @@ def test_tool_without_a_blender_on_the_machine_names_the_tool_that_starts_one(
     assert f"No Blender is listening on 127.0.0.1:{unused_port}." in told
     assert told.endswith(
         " On a machine with no Blender to open, the tool start_workstation starts "
-        "one on Modal, which costs money while it runs."
+        f"one on Modal, which costs money while it runs.{also}"
     )
     assert modal_here.ups == []
 
