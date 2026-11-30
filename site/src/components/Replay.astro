@@ -240,7 +240,7 @@ const tiles = Array.from({ length: FRAMES }, (_, index) => ({
   }
 
   .job__clock {
-    font: 380 clamp(2.6rem, 4.6vw, 4.4rem) / 0.85 var(--serif);
+    font: 380 clamp(2.6rem, calc(4.6 * var(--u)), 4.4rem) / 0.85 var(--serif);
     font-variant-numeric: tabular-nums;
     letter-spacing: -0.045em;
   }
@@ -455,7 +455,7 @@ const tiles = Array.from({ length: FRAMES }, (_, index) => ({
   }
 
   .job__result dt {
-    font: 400 clamp(1.4rem, 2.2vw, 2rem) / 1 var(--serif);
+    font: 400 clamp(1.4rem, calc(2.2 * var(--u)), 2rem) / 1 var(--serif);
     letter-spacing: -0.03em;
   }
 
@@ -465,6 +465,27 @@ const tiles = Array.from({ length: FRAMES }, (_, index) => ({
   }
 
   @media (max-width: 30rem) {
+    .job__frames span {
+      display: none;
+    }
+
+    .job__top {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .job__readout {
+      display: grid;
+      align-items: end;
+      column-gap: 1rem;
+      grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    .job__status {
+      grid-column: 1 / -1;
+    }
+  }
+
+  @container side (max-width: 25rem) {
     .job__frames span {
       display: none;
     }
