@@ -30,6 +30,7 @@ The last column names the fields the steps below use. A result holds more.
 
 - **Use the tools when the server is connected.** They run on the machine Blender runs on, also when that is another machine than yours.
 - **Use the commands only in a shell on the machine Blender runs on.** An optional argument is an option there: `berd snapshot --scene <file> --project <folder> --force`, `berd submit <snapshot id> --gpu`, `berd status <job id> --wait <seconds>`, `berd preview <job id> --frame <frame> --size <pixels>`, `berd video <job id> --expires-in <minutes>`, `berd up --scene <file> --project <folder> --gpu`. Each command explains its options with --help.
+- **One command has no tool:** `berd fetch <job id> <folder>` brings the frames and the video of a job into a folder as files. It prints sentences, not JSON. Step 6 says when to use it.
 - **Tools and commands share one storage** when they run on one machine and `BERD_STORAGE` is the same for both. A job that was submitted one way can then be followed the other way.
 - **Where the job renders is a setting of that machine.** With a Modal token and no storage setting it renders on Modal, also when the machine has a Blender. Otherwise it renders on the machine itself. The steps are the same.
 - **With neither, stop.** Tell the user that the `berd` MCP server is not connected.
@@ -122,8 +123,14 @@ The last column names the fields the steps below use. A result holds more.
 6. **Fetch the video.** When `state` is `done`, call `fetch_video` with the `job_id`. Give the user the `link`, with the `duration` in seconds and the `size` in bytes.
    - **A link that starts with file://** is a file on the machine the tools run on. It keeps working, whatever `expires_at` says. Tell the user when that is not their machine.
    - **Any other link** works until `expires_at`. The video stays: call `fetch_video` again for a new link.
+   - **The frames and the video as files.** Only when the user wants the files themselves, such as every frame for a compositor: the link is enough otherwise. There is no tool for it. `berd fetch <job id> <folder>` brings every frame, as the PNG file the job rendered, and the video into that folder, on the machine the command runs on: the frames into a folder named frames inside it, the video beside that folder.
+     - **With a shell on the machine the files are to be on,** run it there. It needs what the other commands need to find the job: the same storage setting, and for a job in the cloud the Modal token. It first says what it fetches and how much. Frames can be many gigabytes together, so say that amount to the user before a long wait, and give the command the time it needs: it tells how far it is every few seconds.
+     - **Its last line names the folder** and what is in it. Pass that line on to the user.
+     - **Run it again when it ended early.** A file that is in the folder already is left out, so the same command goes on where the last one ended. It ends early when no byte of a file has come for 60 seconds, and says so.
+     - **A job that is not done** has the frames fetched that are rendered so far, and no video. The last line then says that the job is not done, and the same command fetches the rest later.
+     - **Without such a shell,** give the user the command line, with the job id in it, to run on their machine.
 
-7. **Cancel the job.** Call `cancel_job` with the `job_id` when the user wants the job stopped, or when a frame shows that it renders the wrong thing. This is final: a cancelled job gets no video. The frames it rendered stay, and `fetch_preview_frame` still shows them. To render the video after all, submit the snapshot again: the new job starts at the first frame.
+7. **Cancel the job.** Call `cancel_job` with the `job_id` when the user wants the job stopped, or when a frame shows that it renders the wrong thing. This is final: a cancelled job gets no video. The frames it rendered stay: `fetch_preview_frame` still shows them, and `berd fetch <job id> <folder>` still brings them into a folder. To render the video after all, submit the snapshot again: the new job starts at the first frame.
 
 ## When something goes wrong
 

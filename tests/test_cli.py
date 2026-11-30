@@ -73,7 +73,7 @@ SPEC = JobSpec(
     frame_rate=24,
 )
 JPEG_MAGIC = b"\xff\xd8\xff"
-RENDER_VERBS = ["snapshot", "submit", "status", "preview", "video", "cancel"]
+RENDER_VERBS = ["snapshot", "submit", "status", "preview", "video", "fetch", "cancel"]
 DISPLAYS = ("DISPLAY", "WAYLAND_DISPLAY")
 OPEN = """
 import bpy
@@ -530,6 +530,13 @@ def test_open_scene_goes_from_snapshot_to_a_playable_video_through_the_verbs(
             seen.append(berd("status", job_id))
         preview = berd("preview", job_id, "--frame", 12, "--output", tmp_path / "12")
         video = berd("video", job_id)
+        fetched = subprocess.run(
+            [BERD, "fetch", job_id, tmp_path / "fetched"],
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=BERD_TIMEOUT_SECONDS,
+        )
     finally:
         berd("cancel", job_id)
         wait_until(
@@ -605,6 +612,18 @@ def test_open_scene_goes_from_snapshot_to_a_playable_video_through_the_verbs(
         "color_space": "bt709",
     }
     assert (video["size"], video["duration"]) == (played.stat().st_size, 1.001)
+    folder = tmp_path / "fetched"
+    assert fetched.returncode == 0, fetched.stderr
+    assert fetched.stdout == (
+        f"{folder} has all 24 frames and the video of job {job_id}.\n"
+    )
+    assert "Fetching 24 frames and the video, " in fetched.stderr
+    assert {path.name: path.read_bytes() for path in (folder / "frames").iterdir()} == {
+        Path(frame_key(job_id, number)).name: storage.get(frame_key(job_id, number))
+        for number in range(1, 25)
+    }
+    assert (folder / "render.mp4").read_bytes() == played.read_bytes()
+    assert sorted(path.name for path in folder.iterdir()) == ["frames", "render.mp4"]
 
 
 def test_scene_that_is_not_ready_is_not_saved_unless_forced(
