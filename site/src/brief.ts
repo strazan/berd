@@ -66,6 +66,9 @@ export const brief: Block[] = [
         text: '**It returns a link to a video of the scene.** A snapshot of the scene goes to Modal, a job renders every frame and encodes the video, and `fetch_video` gives the link.',
       },
       {
+        text: 'It brings every frame of a job, and its video, into a folder as files, with the command `berd fetch`.',
+      },
+      {
         text: 'It starts a Blender with a window on Modal, for a machine that has none: a workstation. Its `viewer` link opens that window in a browser tab with the mouse and the keyboard, and its `watch` link opens it to look at only.',
       },
       {
@@ -134,7 +137,7 @@ export const brief: Block[] = [
   { type: 'heading', text: 'The ten tools', id: 'tools' },
   {
     type: 'text',
-    text: '`berd mcp` serves ten tools, and each has a command that does the same from a shell. Their definitions together are under 5,300 characters.',
+    text: '`berd mcp` serves ten tools, and each has a command that does the same from a shell. Their definitions together are under 5,300 characters. One more command has no tool: `berd fetch`, under the five steps.',
   },
   {
     type: 'steps',
@@ -247,7 +250,25 @@ export const brief: Block[] = [
   },
   {
     type: 'text',
-    text: 'Every command prints one JSON object and exits 0. When it cannot do its work, it prints the reason on stderr and exits 1.',
+    text: 'Each of the five prints one JSON object and exits 0. When it cannot do its work, it prints the reason on stderr and exits 1.',
+  },
+  {
+    type: 'text',
+    text: '**The frames and the video as files** are one command further: `berd fetch <job id> <folder>`. Use it only when the user wants the files themselves, such as every frame for a compositor. Otherwise the link is enough. It brings every frame, as the PNG file the job stored, to `<folder>/frames/frame_0001.png` and so on, and the video to `<folder>/render.mp4`, on the machine it runs on. Without a folder it is `berd-<job id>`. It prints sentences, not JSON.',
+  },
+  {
+    type: 'bullets',
+    items: [
+      {
+        text: 'With a shell on the machine the files are to be on, run it there. It finds the job as the other commands do: with the same storage setting, and for a job on Modal the Modal token. It first says what it fetches and how much. Tell the user that amount before a long wait. One fetch was measured, on a cloud machine on 30 November 2026: 124 frames at 4096 by 3072 and the video, 7.07 GB, came from Modal in 38.9 seconds, about 180 MB a second. From a local machine it is not measured. Its last line names the folder and what is in it. Pass that line on.',
+      },
+      {
+        text: 'When it ended early, run the same command again: a file that is in the folder already is left out. In that check a run stopped with Ctrl-C left whole frames only, the same command fetched the rest, and a second run of the complete fetch fetched nothing, in 1.4 seconds. Of a job that is not done it fetches the frames rendered so far, and no video.',
+      },
+      {
+        text: 'Without such a shell, give the user the command line, with the job id in it, to run on the machine the files are to be on. That machine needs berd and, for a job on Modal, the Modal token.',
+      },
+    ],
   },
 
   { type: 'heading', text: 'Limits', id: 'limits' },

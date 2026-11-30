@@ -240,6 +240,9 @@ GOES_ON_ALONE = (
 )
 FRAMES_NOT_LOOKED_FOR = "the job process could not look for the first frame:"
 MARKS_NOT_REMOVED = "the marks of the chunks that wait again were not removed:"
+NO_ESTIMATE_AT_THE_END = (
+    "the job has no estimate, and none was made when its chunks had ended:"
+)
 CALLS_NOT_MARKED = (
     "the chunks that were handed out were not marked for the status of the job:"
 )
@@ -930,6 +933,33 @@ def render_on_workers(
         if spec.max_cost is not None and estimates[-1].cost > spec.max_cost:
             raise above_the_limit(estimates[-1], spec.max_cost, gpu)
 
+    def estimate_once_the_chunks_have_ended() -> None:
+        """Gives a job that has no estimate one, when its last chunk has ended.
+
+        The chunks of a short job can all end between two looks for frame
+        times. Nothing is left to render then, so the estimate is what the job
+        has cost and the video, and it stops nothing.
+        """
+        try:
+            stored_after = frame_times()
+            if stored_after is None:
+                return
+            rendered = estimate_from(
+                spec,
+                stored_after,
+                clock() - began,
+                workers,
+                of_a_worker,
+                of_the_job_process,
+                meter.spent,
+                meter.containers,
+                seconds_outside=meter.seconds_outside,
+                frames_left=0,
+            )
+            keep(with_what_is_left(rendered))
+        except Exception as error:
+            say(job_id, f"{NO_ESTIMATE_AT_THE_END} {error!r}")
+
     def each_round(running: int) -> None:
         if to_tell_as_called:
             mark_as_called(list(to_tell_as_called))
@@ -956,13 +986,16 @@ def render_on_workers(
                 call_again_with_no_region(call_id)
 
     try:
-        return results_of(
+        results = results_of(
             start,
             chunks,
             may_be_out,
             each_round=each_round,
             back=to_wait_for_the_estimate,
         )
+        if not estimates and not any(isinstance(got, Exception) for got in results):
+            estimate_once_the_chunks_have_ended()
+        return results
     finally:
         if free:
             free.stop_all()
