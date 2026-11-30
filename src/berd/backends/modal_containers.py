@@ -75,10 +75,6 @@ class Beside:
         wait(self.asked, timeout=seconds)
         self.thread.shutdown(wait=False, cancel_futures=True)
 
-    def settle(self, seconds: float = STOPS_SECONDS) -> None:
-        """Waits until what was asked so far is done, and goes on taking work."""
-        wait(list(self.asked), timeout=seconds)
-
 
 @dataclass
 class TellsItsEnd:
@@ -145,6 +141,7 @@ class WorkersOfAJob:
     of_workers: set[str] = field(default_factory=set, init=False)
     has_a_container: set[str] = field(default_factory=set, init=False)
     lock: threading.Lock = field(default_factory=threading.Lock, init=False)
+    one_at_a_time: threading.Lock = field(default_factory=threading.Lock, init=False)
 
     @property
     def leaves_some(self) -> bool:
@@ -188,13 +185,18 @@ class WorkersOfAJob:
         container held each call. A call it names none for stops nothing and
         is told by `calls_not_named`.
         """
+        calls = self.out_no_longer(call_ids)
+        if calls:
+            self.beside(lambda: self.stop_those_of(calls))
+
+    def out_no_longer(self, call_ids: Collection[str]) -> set[str]:
+        """Takes these calls from the chunks that are out, and gives those that were among them."""
         with self.lock:
             calls = self.out & set(call_ids)
             self.out -= calls
             self.done -= calls
             self.taken |= calls
-        if calls:
-            self.beside(lambda: self.stop_those_of(calls))
+        return calls
 
     def stop_those_of(self, calls: Set[str]) -> None:
         containers = self.listed_for_this_job()
@@ -209,6 +211,22 @@ class WorkersOfAJob:
             {call: containers[call] for call in calls & containers.keys()},
             {c for call in rendering & containers.keys() for c in containers[call]},
         )
+
+    def stop_those_ended(
+        self, call_ids: Collection[str], seconds: float = STOPS_SECONDS
+    ) -> None:
+        """Stops the containers of calls that were ended, and waits until they are stopped.
+
+        For the calls that were ended while another call of their chunk went
+        on: a worker of such a call can still render when every chunk is done,
+        and the video is made next. Modal is asked once which containers hold
+        these calls, and they are stopped before this returns. It waits for
+        nothing else that was asked `beside`, and `seconds` at the most.
+        """
+        self.out_no_longer(call_ids)
+        last = ThreadPoolExecutor(max_workers=1, thread_name_prefix="last-stops")
+        wait([last.submit(self.stop_those_of, set(call_ids))], timeout=seconds)
+        last.shutdown(wait=False)
 
     def calls_not_named(self) -> Set[str]:
         """The calls that were taken back and that Modal named no container for, told once."""
@@ -343,13 +361,20 @@ class WorkersOfAJob:
             return {call: listed[call] for call in ours & listed.keys()}
 
     def stop_all_but(self, containers: Containers, busy: Set[str]) -> None:
-        free = {c for held in containers.values() for c in held} - busy - self.stopped
-        if not free:
-            return
-        self.stopped |= free
-        with ThreadPoolExecutor(max_workers=len(free)) as all_together:
-            for told in all_together.map(self.stopped_or_not, sorted(free)):
-                self.tell(told)
+        """Stops the containers that are not busy, and returns when they are stopped.
+
+        One thread at a time, so that a container another thread is stopping
+        is stopped when this returns.
+        """
+        with self.one_at_a_time:
+            listed = {c for held in containers.values() for c in held}
+            free = listed - busy - self.stopped
+            if not free:
+                return
+            self.stopped |= free
+            with ThreadPoolExecutor(max_workers=len(free)) as all_together:
+                for told in all_together.map(self.stopped_or_not, sorted(free)):
+                    self.tell(told)
 
     def stopped_or_not(self, container: str) -> str:
         try:

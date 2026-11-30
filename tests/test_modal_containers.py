@@ -530,6 +530,102 @@ def test_look_asks_nothing_of_modal_on_the_thread_that_renders() -> None:
     assert job.stopped == ["ta-1"]
 
 
+def test_containers_of_calls_that_were_ended_are_stopped_when_the_wait_for_them_is_over() -> (
+    None
+):
+    """And those alone, though other work was asked beside and is not done."""
+    job = Job(chunks=3)
+    job.workers.beside = later = AsksLater()
+    job.goes_out(FIRST, to="ta-1")
+    job.goes_out(SECOND, to="ta-2")
+    job.goes_out(THIRD, to="ta-3")
+    job.workers.taken_back([SECOND])
+    job.workers.withdrawn(THIRD)
+    job.ends(FIRST)
+    job.workers.stop_all()
+
+    job.workers.stop_those_ended([SECOND, THIRD])
+
+    assert sorted(job.stopped) == ["ta-2", "ta-3"]
+    assert len(later.asked) == 2
+    later.does_it()
+    assert sorted(job.stopped) == ["ta-1", "ta-2", "ta-3"]
+    assert not job.workers.leaves_some
+
+
+def test_container_of_an_ended_call_that_was_not_taken_back_before_is_stopped_in_the_wait() -> (
+    None
+):
+    """Such a call is no chunk that renders, though no result of it came."""
+    job = Job(chunks=2)
+    job.goes_out(FIRST, to="ta-1")
+    job.goes_out(SECOND, to="ta-2")
+    job.ends(FIRST)
+
+    job.workers.stop_those_ended([SECOND])
+
+    assert job.stopped == ["ta-2"]
+
+
+def test_wait_for_the_containers_of_ended_calls_asks_modal_for_its_list_once() -> None:
+    job = Job(chunks=2)
+    asked_of_modal = []
+    job.workers.listed_by_modal = lambda: (
+        asked_of_modal.append("the list") or {FIRST: {"ta-1"}, SECOND: {"ta-2"}}
+    )
+    job.goes_out(FIRST)
+    job.goes_out(SECOND)
+    job.workers.withdrawn(SECOND)
+
+    job.workers.stop_those_ended([SECOND])
+
+    assert asked_of_modal == ["the list"]
+    assert job.stopped == ["ta-2"]
+
+
+def test_wait_for_the_containers_of_ended_calls_ends_after_its_seconds() -> None:
+    job = Job(chunks=2)
+    let_go = threading.Event()
+    job.workers.stop = lambda container: let_go.wait()
+    job.goes_out(FIRST, to="ta-1")
+    job.goes_out(SECOND, to="ta-2")
+    job.workers.withdrawn(SECOND)
+    threading.Timer(2, let_go.set).start()
+
+    began = time.monotonic()
+    job.workers.stop_those_ended([SECOND], seconds=0.05)
+
+    assert 0.05 <= time.monotonic() - began < 2
+    let_go.set()
+
+
+def test_container_that_is_being_stopped_beside_is_stopped_when_the_wait_for_it_is_over() -> (
+    None
+):
+    job = Job(chunks=2)
+    under_way, let_go = threading.Event(), threading.Event()
+    in_turn: list[str] = []
+
+    def stop(container: str) -> None:
+        under_way.set()
+        let_go.wait()
+        in_turn.append(f"{container} is stopped")
+
+    job.workers.stop = stop
+    job.workers.beside = beside = Beside()
+    job.goes_out(FIRST, to="ta-1")
+    job.goes_out(SECOND, to="ta-2")
+    job.workers.taken_back([SECOND])
+    under_way.wait()
+    threading.Timer(0.05, let_go.set).start()
+
+    job.workers.stop_those_ended([SECOND])
+    in_turn.append("the wait is over")
+
+    assert in_turn == ["ta-2 is stopped", "the wait is over"]
+    beside.wait()
+
+
 def test_call_taken_back_asks_nothing_of_modal_on_the_thread_that_renders() -> None:
     job = Job(chunks=2)
     job.workers.beside = later = AsksLater()
@@ -613,38 +709,6 @@ def test_wait_for_work_beside_ends_after_its_seconds_although_the_work_goes_on()
 
     assert 0.05 <= time.monotonic() - began < 2
     let_go.set()
-
-
-def test_settled_work_beside_is_done_and_work_that_comes_after_is_taken() -> None:
-    beside = Beside()
-    done: list[str] = []
-
-    def piece(name: str) -> None:
-        time.sleep(0.02)
-        done.append(name)
-
-    beside(lambda: piece("first"))
-    beside(lambda: piece("second"))
-    beside.settle()
-    by_then = list(done)
-    beside(lambda: piece("third"))
-    beside.wait()
-
-    assert by_then == ["first", "second"]
-    assert done == ["first", "second", "third"]
-
-
-def test_settling_ends_after_its_seconds_although_the_work_goes_on() -> None:
-    beside = Beside()
-    let_go = threading.Event()
-    beside(let_go.wait)
-
-    began = time.monotonic()
-    beside.settle(0.05)
-
-    assert 0.05 <= time.monotonic() - began < 2
-    let_go.set()
-    beside.wait()
 
 
 def test_work_beside_that_fails_does_not_stop_the_work_after_it() -> None:
