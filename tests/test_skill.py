@@ -32,6 +32,7 @@ from berd.core.job import (
     JobSpec,
     JobState,
     WaitingForAWorker,
+    Workers,
     frame_key,
     spec_key,
     video_key,
@@ -499,6 +500,7 @@ def test_skill_names_nothing_that_berd_does_not_have(
         *MODAL_TOKEN_VARIABLES,
         *(state.value for state in JobState),
         *(of_a_wait.name for of_a_wait in fields(WaitingForAWorker)),
+        *(of_the_workers.name for of_the_workers in fields(Workers)),
         *workstation_tools.still_starting("bert", workstation_tools.START_TOOL),
     }
     for tool in asyncio.run(mcp_server.server.list_tools()):

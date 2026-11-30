@@ -16,6 +16,7 @@ from berd.core.job import (
     status_from_keys,
     waiting_for_a_worker,
     with_times,
+    workers_of,
 )
 from berd.core.storage import Storage
 
@@ -50,7 +51,8 @@ def job_status(storage: Storage, job_id: str, now: datetime | None = None) -> Jo
     status = with_times(status, job_id, spec, written, now)
     if status.state is JobState.RENDERING:
         waiting = waiting_for_a_worker(job_id, written, now)
-        status = replace(status, waiting_for_a_worker=waiting)
+        workers = workers_of(job_id, spec, keys)
+        status = replace(status, waiting_for_a_worker=waiting, workers=workers)
     if estimate_key(job_id) not in keys:
         return status
     estimate = Estimate.from_json(storage.get(estimate_key(job_id)))

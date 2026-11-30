@@ -22,6 +22,7 @@ from berd.backends import modal_backend as modal_backend_module
 from berd.backends.backend_choice import backend_for
 from berd.backends.base import CannotRunJobError, RenderBackend, job_status
 from berd.backends.chunk_start import DEFAULT_START_MINUTES
+from berd.backends.job_gpus import OFFERED_GPUS
 from berd.backends.job_process import (
     CANCEL,
     RESULT,
@@ -41,6 +42,7 @@ from berd.backends.modal_app import (
     WORKER_PLATFORM,
     chunk_task_name,
     no_room_for_a_schedule,
+    worker_second,
 )
 from berd.backends.modal_backend import (
     DEFAULT_MAX_COST,
@@ -50,6 +52,7 @@ from berd.backends.modal_backend import (
     MAX_COST_VARIABLE,
     MAX_WORKERS_VARIABLE,
     START_MINUTES_VARIABLE,
+    WORKERS_AT_ANY_LIMIT,
     ModalBackend,
     ModalBackendError,
     call_key,
@@ -759,9 +762,115 @@ def test_more_workers_than_the_app_runs_at_once_are_refused(
         on_modal.backend(storage, max_workers=MAX_WORKERS + 1).check(job())
 
     assert str(refused.value) == (
-        "A job on Modal renders on 10 workers at most, and 11 were asked for. "
-        "Ask for 10 or fewer."
+        "A job on Modal renders on 50 workers at most, and 51 were asked for. "
+        "Ask for 50 or fewer."
     )
+
+
+HEAVY = (4096, 3072)
+MANY_FRAMES = 124
+
+
+def many_frames() -> JobSpec:
+    return replace(job(), frame_end=MANY_FRAMES)
+
+
+def test_fifty_workers_at_the_default_limit_are_refused_with_the_limit_they_need(
+    storage: LocalFolderStorage, on_modal: ModalStandIn
+) -> None:
+    snapshot_that_renders_with(storage, "CYCLES")
+    fifty_cards = on_modal.backend(storage, max_workers=50, gpu="RTX-PRO-6000")
+
+    with pytest.raises(CannotRunJobError) as refused:
+        fifty_cards.check(many_frames())
+
+    assert str(refused.value) == (
+        "The cost limit of $1.00 does not pay for the first minute of the job's 50 "
+        "workers. They hold $0.68 of it for their start and stay, and a minute of "
+        "them costs $2.74, so the job would reach its limit before it has a frame. "
+        "Give it a limit of $3.43 or more, or 10 workers or fewer: `berd submit "
+        "--max-cost` and `--max-workers`, or BERD_MAX_COST and BERD_MAX_WORKERS. "
+        "That limit is the least for so many workers, not what the job costs: its "
+        "estimate says that once it has three frames."
+    )
+    assert on_modal.spawned == []
+    assert list(storage.list("jobs/")) == []
+
+
+@pytest.mark.parametrize(
+    ("gpu", "resolution", "least"),
+    [
+        ("RTX-PRO-6000", (1920, 1080), 3.43),
+        ("RTX-PRO-6000", HEAVY, 3.46),
+        ("L40S", (1920, 1080), 2.30),
+        ("A10", (1920, 1080), 1.42),
+        (None, (1920, 1080), 1.21),
+    ],
+    ids=["RTX PRO 6000", "RTX PRO 6000, large frames", "L40S", "A10", "no GPU"],
+)
+def test_limit_fifty_workers_need_is_what_they_hold_and_a_minute_of_them_at_their_price(
+    storage: LocalFolderStorage,
+    on_modal: ModalStandIn,
+    gpu: str | None,
+    resolution: tuple[int, int],
+    least: float,
+) -> None:
+    snapshot_that_renders_with(storage, "CYCLES", resolution)
+    memory = 12396 if resolution == HEAVY else 8192
+
+    def with_a_limit_of(dollars: float) -> ModalBackend:
+        return on_modal.backend(storage, max_workers=50, gpu=gpu, max_cost=dollars)
+
+    with_a_limit_of(least).check(many_frames())
+    with pytest.raises(CannotRunJobError, match=f"limit of \\${least:.2f} or more"):
+        with_a_limit_of(least - 0.01).check(many_frames())
+    assert least - 0.01 < 50 * 75 * worker_second(gpu, memory) <= least
+
+
+@pytest.mark.parametrize("workers", [1, 4, 10])
+def test_up_to_ten_workers_are_let_through_at_any_limit_and_left_to_the_job_process(
+    storage: LocalFolderStorage, on_modal: ModalStandIn, workers: int
+) -> None:
+    snapshot_that_renders_with(storage, "CYCLES")
+    cheap = on_modal.backend(
+        storage, max_workers=workers, gpu="RTX-PRO-6000", max_cost=0.01
+    )
+
+    cheap.check(many_frames())
+
+
+def test_eleven_workers_are_the_first_that_must_bring_a_limit_for_their_first_minute(
+    storage: LocalFolderStorage, on_modal: ModalStandIn
+) -> None:
+    snapshot_that_renders_with(storage, "CYCLES")
+    eleven_cards = on_modal.backend(
+        storage, max_workers=11, gpu="RTX-PRO-6000", max_cost=0.75
+    )
+
+    with pytest.raises(CannotRunJobError, match="first minute of the job's 11 workers"):
+        eleven_cards.check(many_frames())
+    replace(eleven_cards, max_cost=0.76).check(many_frames())
+    replace(eleven_cards, max_workers=10).check(many_frames())
+
+
+def test_ten_workers_with_the_dearest_card_pay_for_their_first_minute_at_the_default() -> (
+    None
+):
+    dearest = max(worker_second(card) for card in OFFERED_GPUS)
+
+    assert WORKERS_AT_ANY_LIMIT == 10
+    assert 10 * 75 * dearest < DEFAULT_MAX_COST < 11 * 75 * dearest * 2
+
+
+def test_job_with_fewer_frames_than_workers_is_asked_to_pay_for_a_worker_a_frame(
+    storage: LocalFolderStorage, on_modal: ModalStandIn
+) -> None:
+    snapshot_that_renders_with(storage, "CYCLES")
+    fifty_cards = on_modal.backend(storage, max_workers=50, gpu="RTX-PRO-6000")
+
+    fifty_cards.check(job())
+    with pytest.raises(CannotRunJobError, match="first minute of the job's 20 workers"):
+        fifty_cards.check(replace(job(), frame_end=20))
 
 
 def test_gpu_whose_price_is_not_known_is_refused_because_its_cost_has_no_limit(

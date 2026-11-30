@@ -13,7 +13,13 @@ from berd.backends import (
     modal_containers,
     second_try,
 )
-from berd.backends.chunk_start import container_of, mark_started, started_chunks
+from berd.backends.base import job_status
+from berd.backends.chunk_start import (
+    container_of,
+    mark_called,
+    mark_started,
+    started_chunks,
+)
 from berd.backends.job_estimate import (
     first_frame_times,
     keep_frame_times,
@@ -22,7 +28,7 @@ from berd.backends.job_estimate import (
 from berd.backends.job_process import JobFailedError
 from berd.backends.modal_app import render_on_workers
 from berd.backends.modal_regions import LIST_CATCHES_UP_SECONDS, SECOND_TRY_SECONDS
-from berd.core.job import Chunk, Estimate, JobSpec, frame_key
+from berd.core.job import Chunk, Estimate, JobSpec, frame_key, spec_key
 from berd.core.local_storage import LocalFolderStorage
 
 GPU = "RTX-PRO-6000"
@@ -262,6 +268,52 @@ def test_worker_that_ends_its_chunk_takes_a_chunk_that_waits_for_a_container(
     assert (third.container, fourth.container) == (first.container, second.container)
     assert third.taken == pytest.approx(first.ended, abs=1)
     assert sorted(modal.stored) == list(range(1, 33))
+
+
+def test_job_that_asks_for_fifty_workers_and_gets_ten_renders_on_ten_and_its_status_says_so(
+    storage: LocalFolderStorage,
+) -> None:
+    fifty = replace(TEN_WORKERS, chunk_size=2, max_workers=50)
+    modal = FewContainers(storage, Clock(), [0] * 10, seconds_a_frame=100.0)
+    storage.put(spec_key(JOB_ID), fifty.to_json().encode())
+    seen: list[tuple[int, int | None]] = []
+
+    def look() -> None:
+        status = job_status(storage, JOB_ID)
+        waiting = status.waiting_for_a_worker
+        if status.workers:
+            seen.append((status.workers.rendering, waiting and waiting.chunks))
+
+    render_on_workers(
+        storage,
+        JOB_ID,
+        fifty.gpu,
+        fifty,
+        fifty.chunks(),
+        tasks={fifty.blender_version: modal},
+        clock=modal.clock,
+        look_for_the_end=look,
+        started=partial(started_chunks, storage, JOB_ID),
+        start_minutes=10,
+        container=partial(container_of, storage, JOB_ID),
+        containers_listed=modal.listed,
+        stop_worker=modal.stop,
+        called=partial(mark_called, storage, JOB_ID),
+    )
+
+    assert sorted(modal.stored) == list(range(1, 125))
+    assert len(fifty.chunks()) == 62
+    assert max(rendering for rendering, _ in seen) == 10
+    assert (10, 40) in seen
+    assert job_status(storage, JOB_ID).workers is None
+    out_at_once = max(
+        sum(
+            call.called <= at and (call.ended is None or call.ended > at)
+            for call in modal.calls
+        )
+        for at in {call.called for call in modal.calls}
+    )
+    assert out_at_once == 50
 
 
 def test_job_that_gets_no_container_at_all_fails_at_the_start_limit(

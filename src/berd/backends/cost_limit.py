@@ -43,6 +43,20 @@ def too_low_for(limit: float, workers: int, held: float) -> JobFailedError:
     )
 
 
+def until_the_first_look(
+    workers: int, worker_second: float, seconds_at_work: float
+) -> tuple[float, float]:
+    """What the workers of a job hold of its limit, and what they cost until it looks for a frame.
+
+    Each holds `STOPPED_SECONDS` for the start and the stay of its container.
+    `seconds_at_work` later the job process looks whether the job has a frame,
+    and goes on with one worker when it has none. A limit below the two
+    together is reached before that look.
+    """
+    held = outside_chunks(workers, worker_second, STOPPED_SECONDS)
+    return held, workers * worker_second * seconds_at_work
+
+
 def reached(limit: float) -> JobFailedError:
     return JobFailedError(
         f"The job reached its cost limit of {dollars(limit)}, and its workers "

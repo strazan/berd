@@ -294,7 +294,7 @@ berd video <job id>
 | --- | --- | --- |
 | `berd snapshot` | Saves a packed copy of the open scene to storage, unsaved changes included. See [Snapshot](DEVELOPMENT.md#snapshot) | The manifest without its list of files: `snapshot_id`, `size`, `sha256`, frame range, `frame_rate`, `engine`, `resolution`, `findings` |
 | `berd submit <snapshot id>` | Starts a job that renders every frame of the snapshot and encodes the video. Returns at once; the job keeps running in the background | `job_id`, `snapshot_id`, `frame_start`, `frame_end`, `frame_rate`, the [limits of the job](DEVELOPMENT.md#limits-of-a-job), `max_workers` and `max_cost`, and `gpu`: the GPU of [a job on a GPU](#a-job-on-a-gpu), else `null` |
-| `berd status <job id>` | Shows how far the job is | `state` (`rendering`, `stitching`, `done`, `failed` or `cancelled`), `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left`, `rendered_on`, `estimated_seconds`, `estimated_cost`, `gpu`, `waiting_for_a_worker` |
+| `berd status <job id>` | Shows how far the job is | `state` (`rendering`, `stitching`, `done`, `failed` or `cancelled`), `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left`, `rendered_on`, `estimated_seconds`, `estimated_cost`, `gpu`, `waiting_for_a_worker`, `workers` |
 | `berd preview <job id>` | Writes one rendered frame as a JPEG, scaled down to at most 1024 pixels on its longer side | `frame`, `image` (the path of the JPEG), `width`, `height` |
 | `berd video <job id>` | Gives a link to the video of a job that is `done` | `link`, `size` in bytes, `duration` in seconds, `expires_at` |
 | `berd cancel <job id>` | Stops a job. A job that has ended stays as it is | The same as `status` |
@@ -309,7 +309,7 @@ Every command prints one JSON object and exits 0. When it cannot do its work it 
 | `--force` | `snapshot` | off | Saves the snapshot although the pre-flight check found an error |
 | `--blender PATH` | `submit` | `BERD_BLENDER`, then the Blender that [`berd blender install`](#installing-blender) installed, then `blender` on `PATH` | Blender that renders a job on this machine. Not used for a job on Modal |
 | `--ffmpeg PATH` | `submit` | `BERD_FFMPEG`, then `ffmpeg` on `PATH` | ffmpeg that encodes the video of a job on this machine. Not used for a job on Modal |
-| `--max-workers N` | `submit` | `BERD_MAX_WORKERS`, then 4 | Most workers that render a job on Modal at once, 10 at most. See [limits of a job](DEVELOPMENT.md#limits-of-a-job), and [how many an EEVEE job on a GPU wants](#a-job-on-a-gpu) |
+| `--max-workers N` | `submit` | `BERD_MAX_WORKERS`, then 4 | Most workers that render a job on Modal at once, 50 at most. More than 10 need a cost limit that pays for their first minute: the submit says which. See [limits of a job](DEVELOPMENT.md#limits-of-a-job), and [how many an EEVEE job on a GPU wants](#a-job-on-a-gpu) |
 | `--max-cost DOLLARS` | `submit` | `BERD_MAX_COST`, then 1 | Most a job on Modal may cost, in US dollars, before it is stopped. Each worker holds $0.005 of it for the time its container is billed outside its chunks, $0.014 with a GPU. See [limits of a job](DEVELOPMENT.md#limits-of-a-job) |
 | `--gpu [CARD]` | `submit` | off | Renders a job on Modal on workers with a GPU, for a scene that renders with Cycles or EEVEE. `CARD` names the card, `RTX-PRO-6000`, `L40S` or `A10`; `--gpu` alone is the `RTX-PRO-6000`. See [a job on a GPU](#a-job-on-a-gpu) |
 | `--keep-days DAYS` | `submit` | `BERD_KEEP_DAYS`, then 30 | Days after which Modal [removes the old jobs](DEVELOPMENT.md#expiry-of-old-jobs) of this storage |
@@ -357,6 +357,21 @@ Both are worked out from the times storage keeps for the objects of the job, so 
 - It is `null` when no chunk waits, for a job that is not `rendering`, and for a job on this machine.
 - Nothing has to be done. The job goes on when Modal has a worker. A job that got only some of its workers renders on with those: a worker that ends its chunk takes one that waits, and a chunk may wait as long as another renders. The job fails, with a sentence that says so, only when a chunk waits and [for 10 minutes](DEVELOPMENT.md#a-chunk-that-no-worker-starts-on) no worker of the job has rendered. Do not submit again: a second job waits for the same workers.
 - On 28 November 2026 both chunks of a job with a GPU waited 164 seconds for their containers; four minutes later the wait was 15 and 23 seconds.
+
+`workers` says how many workers of a job on Modal render now, and how many the job asked for:
+
+```json
+"workers": {
+  "rendering": 10,
+  "asked": 50
+}
+```
+
+- `rendering` is how many workers have started on a chunk and have frames of it left.
+- `asked` is the `max_workers` of the job: `--max-workers`, 4 unless it is set, 50 at most.
+- **Fewer render than were asked for while Modal has no more to give.** The plan of a Modal workspace says how many GPUs it gets at once, and `berd` cannot read that number. A job that asks for more gets what there is and renders on with it; the chunks without a worker wait, cost nothing, and are counted in `waiting_for_a_worker`.
+- **Fewer render also when the job has fewer chunks than workers.** A job of 124 frames has 16 chunks of 8 frames, so no more than 16 workers render it, whatever it asked for.
+- It is `null` for a job that is not `rendering`, and for a job on this machine.
 
 `estimated_seconds` and `estimated_cost` are what a job on Modal works out for the whole job from the first three frames of one of its chunks: see [test render and estimate](DEVELOPMENT.md#test-render-and-estimate). They are `null` until then, and for a job on this machine. In a job with more chunks than workers they can rise once, a chunk later, when the job has measured how a later chunk starts.
 
@@ -553,7 +568,7 @@ The storage decides it, and nothing else does.
 - **Version.** The server tells a client the version of the `berd` package it runs from, as the version of the server `berd`. A client that shows the versions of its servers shows which `berd` answers. In a shell, [`berd --version`](#updating-and-which-berd-is-installed) prints it.
 - **Where the files are.** The tools run on the machine `berd mcp` runs on. With a storage folder, the link of `fetch_video` is a `file://` address on that machine. With a Modal Volume it is an `https://` address that opens anywhere.
 - **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job`, `run_python`, `start_workstation` and `stop_workstation` as destructive: a start with a `scene` replaces what is open in the workstation, and a stop loses it.
-- **Size.** The definitions of all ten tools together stay under 5,300 characters, so they cost a client little context. A test fails when they grow past that. They are at 5,292. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800, 4,800 before `gpu` of `submit_render`, which takes 100, 4,900 before `gpu` of `start_workstation`, which takes 100, 5,000 before `waiting_for_a_worker` of `job_status`, which takes 73, and 5,100 before `scene` of `save_snapshot`, which takes 162. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
+- **Size.** The definitions of all ten tools together stay under 5,400 characters, so they cost a client little context. A test fails when they grow past that. They are at 5,320. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800, 4,800 before `gpu` of `submit_render`, which takes 100, 4,900 before `gpu` of `start_workstation`, which takes 100, 5,000 before `waiting_for_a_worker` of `job_status`, which takes 73, 5,100 before `scene` of `save_snapshot`, which takes 162, and 5,300 before `workers` of `job_status`, which takes 28. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
 - **Order.** [The render-flow skill](agent/README.md#render-flow) teaches an agent which tool to call when, from the open scene to the video. [`berd skills`](agent/README.md#installing-the-rule-and-the-skills) installs it for Cursor, Claude Code and Claude Desktop.
 
 ### `run_python`
