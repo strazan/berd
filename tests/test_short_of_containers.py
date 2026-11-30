@@ -465,7 +465,7 @@ def test_estimate_counts_what_the_workers_have_done_and_not_what_those_that_wait
     at_first, *_ = render(modal)
 
     assert at_first.cost == pytest.approx(
-        what_the_count_ends_at(modal, TEN_WORKERS), rel=0.02
+        what_the_count_ends_at(modal, TEN_WORKERS), rel=0.04
     )
 
 
@@ -511,8 +511,16 @@ def test_estimate_from_chunks_of_one_frame_takes_what_a_later_chunk_took_for_tho
 
     at_first, with_a_later_chunk = render(modal, chunks_of_one)
 
-    as_the_first_frame = 48 * (BLENDER_STARTS + 30.0) * price
-    as_the_later_ones = (4 * (BLENDER_STARTS + 30.0) + 44 * (2.0 + 30.0)) * price
+    of_its_process = modal_app.JOB_SECOND
+    twelve_rounds_as_the_first = 12 * (BLENDER_STARTS + 30.0)
+    one_round_and_eleven_later_ones = (BLENDER_STARTS + 30.0) + 11 * (2.0 + 30.0)
+    as_the_first_frame = (
+        48 * (BLENDER_STARTS + 30.0) * price
+        + twelve_rounds_as_the_first * of_its_process
+    )
+    as_the_later_ones = (
+        4 * (BLENDER_STARTS + 30.0) + 44 * (2.0 + 30.0)
+    ) * price + one_round_and_eleven_later_ones * of_its_process
     assert at_first.cost == pytest.approx(as_the_first_frame, rel=0.05)
     assert with_a_later_chunk.cost == pytest.approx(as_the_later_ones, rel=0.05)
     assert with_a_later_chunk.cost == pytest.approx(

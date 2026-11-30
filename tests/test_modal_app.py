@@ -129,6 +129,7 @@ from berd.backends.modal_build import build_key, keep_build
 from berd.backends.modal_call import WATCH_SECONDS, EndWatch, call_key
 from berd.backends.modal_containers import calls_to_list, containers_of_calls
 from berd.backends.modal_jobs import NotEnded
+from berd.backends.modal_prices import NOT_PREEMPTIBLE_TIMES
 from berd.backends.modal_regions import JOB_REGION, regions_of_workers
 from berd.backends.modal_registers import APP_TAG
 from berd.backends.modal_sweep import STOPPED_ON_MODAL
@@ -1920,7 +1921,7 @@ def test_worker_that_has_not_started_on_its_chunk_is_not_counted_as_cost(
     started: Callable[[], dict[Chunk, float]] | None,
     reaches_the_limit: bool,
 ) -> None:
-    spec = replace(WIDE_SPEC, frame_end=3, chunk_size=1, max_cost=0.15)
+    spec = replace(WIDE_SPEC, frame_end=3, chunk_size=1, max_cost=0.37)
     clock = SetClock()
     worker = TakesTime(rounds=30, clock=clock, seconds_a_round=60)
 
@@ -1936,12 +1937,12 @@ def test_worker_that_has_not_started_on_its_chunk_is_not_counted_as_cost(
             started=started,
         )
 
-    ten_minutes_of_two_workers = 600 * (JOB_SECOND + 2 * worker_second(None))
-    assert 4000 * JOB_SECOND < 0.15 < ten_minutes_of_two_workers
+    fifteen_minutes_of_two_workers = 900 * (JOB_SECOND + 2 * worker_second(None))
+    assert 4000 * JOB_SECOND < 0.37 < fifteen_minutes_of_two_workers
     if reaches_the_limit:
         with pytest.raises(JobFailedError, match="reached its cost limit"):
             render()
-        assert clock.now < 600
+        assert clock.now < 900
     else:
         assert render() == [[], [], []]
         assert 3000 < clock.now < 4000
@@ -1950,9 +1951,7 @@ def test_worker_that_has_not_started_on_its_chunk_is_not_counted_as_cost(
 def test_chunks_that_end_before_the_job_process_sees_their_start_are_counted_as_cost(
     storage: CountsListings, no_pause: None
 ) -> None:
-    spec = replace(
-        WIDE_SPEC, frame_end=400, chunk_size=1, max_workers=1, max_cost=0.0238
-    )
+    spec = replace(WIDE_SPEC, frame_end=400, chunk_size=1, max_workers=1, max_cost=0.05)
     clock = SetClock()
     a_second_each = TakesTime(rounds=1, clock=clock, seconds_a_round=1)
 
@@ -1965,7 +1964,7 @@ def test_chunks_that_end_before_the_job_process_sees_their_start_are_counted_as_
         }
 
     with pytest.raises(
-        JobFailedError, match=re.escape("reached its cost limit of $0.0238")
+        JobFailedError, match=re.escape("reached its cost limit of $0.05")
     ):
         render_on_workers(
             storage,
@@ -1980,14 +1979,14 @@ def test_chunks_that_end_before_the_job_process_sees_their_start_are_counted_as_
         )
 
     assert chunk_start.LOOK_SECONDS > 1
-    for_the_chunks = 0.0238 - outside_chunks(1, worker_second(None))
-    assert for_the_chunks == pytest.approx(0.0142, abs=0.0001)
+    for_the_chunks = 0.05 - outside_chunks(1, worker_second(None))
+    assert for_the_chunks == pytest.approx(0.0403, abs=0.0001)
     assert (
         400 * JOB_SECOND
         < for_the_chunks
         < 400 * (JOB_SECOND + 0.9 * worker_second(None))
     )
-    assert 30 < len(a_second_each.calls) < 60
+    assert 70 < len(a_second_each.calls) < 100
 
 
 @pytest.mark.parametrize(
@@ -2212,14 +2211,29 @@ def test_worker_with_a_gpu_is_asked_for_in_no_region_and_counted_at_modals_price
     assert worker_second(GPU) == pytest.approx(0.00091216)
 
 
-def test_job_process_is_counted_at_what_a_container_with_a_narrow_region_costs() -> (
+def test_job_process_is_counted_at_what_a_container_in_one_region_that_is_not_preempted_costs() -> (
     None
 ):
     one_core_and_two_gib = 0.0000131 + 2 * 0.00000222
     assert (modal_app.JOB_CPU_CORES, modal_app.JOB_MEMORY_MIB) == (1.0, 2048)
     assert modal_app.JOB_REGION == "us-east"
-    assert pytest.approx(1.75 * one_core_and_two_gib) == JOB_SECOND
-    assert pytest.approx(0.0000307, abs=0.00000001) == JOB_SECOND
+    assert NOT_PREEMPTIBLE_TIMES == 3
+    assert pytest.approx(3 * 1.75 * one_core_and_two_gib) == JOB_SECOND
+    assert pytest.approx(0.0000921, abs=0.0000001) == JOB_SECOND
+    assert pytest.approx(0.33, abs=0.005) == 3600 * JOB_SECOND
+
+
+def test_job_process_alone_is_declared_as_one_modal_does_not_preempt(
+    tmp_path: Path,
+) -> None:
+    assert declared_with("nonpreemptible", tmp_path) == {
+        **{chunk_task_name(version): False for version in CHUNK_TASKS},
+        **{compile_task_name(version): False for version in COMPILE_TASKS},
+        JOB_PROCESS: True,
+        LINKS_FUNCTION: False,
+        SWEEP: False,
+        EXPIRY: False,
+    }
 
 
 def test_worker_is_counted_at_the_memory_it_asks_for() -> None:
@@ -2241,7 +2255,7 @@ def test_job_process_is_counted_at_the_memory_it_asks_for() -> None:
     gib = JOB_MIB_OF_A_LARGE_FRAME / 1024
 
     assert job_second(JOB_MIB_OF_A_LARGE_FRAME) == pytest.approx(
-        1.75 * (0.0000131 + gib * 0.00000222)
+        3 * 1.75 * (0.0000131 + gib * 0.00000222)
     )
     assert job_second(2048) == job_second() == JOB_SECOND
 
@@ -2749,7 +2763,7 @@ def test_job_with_a_gpu_is_estimated_at_the_price_of_its_gpu_and_its_stop_names_
         "The first 3 frames took 0.5 seconds each. At that rate"
     )
     dearer = estimated[GPU].estimated_cost / estimated[None].estimated_cost
-    assert 2.6 < dearer < worker_second(GPU) / worker_second(None) < 2.9
+    assert 2.5 < dearer < worker_second(GPU) / worker_second(None) < 2.9
     assert (estimated[GPU].gpu, estimated[None].gpu) == (GPU, None)
 
 
