@@ -171,6 +171,21 @@ class StartWatch:
         self.started_calls.get(chunk, set()).discard(call)
         self.named_starts.get(chunk, set()).discard(call)
 
+    def has_no_worker(self, chunk: Chunk) -> None:
+        """The worker of a chunk is gone: its call failed, and the chunk stays out.
+
+        Unless a worker has started on another call of the chunk, the chunk
+        waits for a worker again. Its worker rendered until now, so the limit
+        on a job that stands still runs from now.
+        """
+        if chunk not in self.seen or any(
+            self.has_started(chunk, call) for call in self.calls.get(chunk, ())
+        ):
+            return
+        self.seen.discard(chunk)
+        self.started_at.pop(chunk, None)
+        self.rendered_at = self.clock()
+
     def named_its_start(self, chunk: Chunk, call: str | None) -> bool:
         """Whether a start was seen that names this call of the chunk.
 
