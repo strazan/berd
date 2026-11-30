@@ -117,7 +117,11 @@ from berd.backends.modal_memory import (
     chunk_memory_mib,
     job_memory_mib,
 )
-from berd.backends.modal_prices import container_second, times_for_regions
+from berd.backends.modal_prices import (
+    NOT_PREEMPTIBLE_TIMES,
+    container_second,
+    times_for_regions,
+)
 from berd.backends.modal_rate_limit import trying_again_when_made_too_fast
 from berd.backends.modal_regions import (
     JOB_REGION,
@@ -808,8 +812,13 @@ def worker_second(gpu: str | None, memory_mib: int = CHUNK_MEMORY_MIB) -> float:
 
 
 def job_second(memory_mib: int = JOB_MEMORY_MIB) -> float:
-    in_its_region = times_for_regions([JOB_REGION])
-    return container_second(JOB_CPU_CORES, memory_mib, region_times=in_its_region)
+    """What the job process costs for a second.
+
+    Modal multiplies the price of its cores and its memory twice: for the one
+    region it is asked for in, and for not being preempted.
+    """
+    times = times_for_regions([JOB_REGION]) * NOT_PREEMPTIBLE_TIMES
+    return container_second(JOB_CPU_CORES, memory_mib, region_times=times)
 
 
 JOB_SECOND = job_second()
@@ -1975,6 +1984,7 @@ def cancel_the_call(call_id: str) -> None:
     memory=JOB_MEMORY_MIB,
     timeout=int(JOB_TIMEOUT.total_seconds()),
     scaledown_window=IDLE_SECONDS,
+    nonpreemptible=True,
 )
 def run_job(
     storage: Storage,
