@@ -157,6 +157,159 @@ def test_container_of_a_call_this_job_did_not_make_is_never_stopped() -> None:
     assert job.stopped == ["ta-1", "ta-2"]
 
 
+def test_container_of_a_call_that_was_taken_back_is_stopped_while_chunks_wait() -> None:
+    job = Job(chunks=4)
+    job.goes_out(FIRST, to="ta-1")
+    job.goes_out(SECOND, to="ta-2")
+    job.goes_out(THIRD, to="ta-3")
+
+    job.workers.taken_back([SECOND, THIRD])
+
+    assert job.stopped == ["ta-2", "ta-3"]
+    assert job.told == [
+        "the worker container ta-2 has no chunk left and is stopped",
+        "the worker container ta-3 has no chunk left and is stopped",
+    ]
+    assert job.workers.containers_not_named() == 0
+    assert not job.workers.leaves_some
+
+
+def test_free_container_of_another_call_is_not_stopped_with_those_taken_back() -> None:
+    job = Job(chunks=4)
+    job.goes_out(FIRST, to="ta-1")
+    job.goes_out(SECOND, to="ta-2")
+    job.goes_out(THIRD, to="ta-3")
+    job.ends(FIRST)
+
+    job.workers.taken_back([THIRD])
+
+    assert job.stopped == ["ta-3"]
+
+
+def test_call_that_was_taken_back_is_no_chunk_that_is_out() -> None:
+    job = Job(chunks=2)
+    job.goes_out(FIRST, to="ta-1")
+    job.goes_out(SECOND, to="ta-2")
+    job.workers.taken_back([SECOND])
+    job.ends(FIRST)
+
+    job.look_later()
+    assert job.stopped == ["ta-2"]
+
+    job.goes_out(THIRD, to="ta-3")
+    job.look_later()
+
+    assert job.stopped == ["ta-2", "ta-1"]
+
+
+def test_container_that_took_a_call_that_renders_is_not_stopped_for_the_one_taken_back() -> (
+    None
+):
+    job = Job(chunks=3)
+    job.goes_out(FIRST, to="ta-1")
+    job.goes_out(SECOND, to="ta-1")
+
+    job.workers.taken_back([FIRST])
+
+    assert job.stopped == []
+    assert job.workers.containers_not_named() == 0
+
+
+def test_call_that_was_taken_back_and_that_modal_names_no_container_for_is_told_once() -> (
+    None
+):
+    job = Job(chunks=3)
+    job.goes_out(FIRST, to="ta-1")
+    job.goes_out(SECOND)
+    job.goes_out(THIRD)
+
+    job.workers.taken_back([FIRST, SECOND, THIRD])
+
+    assert job.stopped == ["ta-1"]
+    assert job.workers.containers_not_named() == 2
+    assert job.workers.containers_not_named() == 0
+    assert not job.workers.leaves_some
+
+
+def test_container_modal_names_later_for_a_call_that_was_taken_back_is_stopped_at_the_end() -> (
+    None
+):
+    job = Job(chunks=2)
+    job.goes_out(FIRST, to="ta-1")
+    job.goes_out(SECOND)
+    job.workers.taken_back([SECOND])
+    job.listed_by_modal[SECOND] = {"ta-2"}
+
+    job.workers.stop_all()
+    job.workers.stop_all()
+
+    assert job.stopped == ["ta-1", "ta-2"]
+
+
+def test_container_that_was_stopped_for_a_call_taken_back_is_not_stopped_again() -> (
+    None
+):
+    job = Job(chunks=2)
+    job.goes_out(FIRST, to="ta-1")
+    job.goes_out(SECOND, to="ta-2")
+    job.workers.taken_back([SECOND])
+
+    job.workers.stop_all()
+
+    assert job.stopped == ["ta-2", "ta-1"]
+
+
+def test_call_this_job_did_not_make_is_not_taken_back() -> None:
+    job = Job(chunks=2)
+    job.goes_out(FIRST, to="ta-1")
+    job.listed_by_modal["fc-of-another-job"] = {"ta-of-another-job"}
+
+    job.workers.taken_back(["fc-of-another-job"])
+    job.workers.stop_all()
+
+    assert job.stopped == ["ta-1"]
+    assert job.workers.containers_not_named() == 0
+
+
+def test_list_that_modal_does_not_give_for_a_call_taken_back_stops_nothing_and_is_told() -> (
+    None
+):
+    job = Job(chunks=2)
+    job.goes_out(FIRST, to="ta-1")
+    job.goes_out(SECOND, to="ta-2")
+
+    def no_list() -> dict[str, set[str]]:
+        raise RuntimeError("Received :status = '401'")
+
+    job.workers.listed_by_modal = no_list
+
+    job.workers.taken_back([SECOND])
+
+    assert job.stopped == []
+    assert job.told == [
+        "Modal did not list the containers of the workers: Received :status = '401'"
+    ]
+    assert job.workers.leaves_some
+
+
+def test_stop_that_modal_refuses_for_a_call_taken_back_is_told() -> None:
+    job = Job(chunks=2)
+
+    def stop(container: str) -> None:
+        raise RuntimeError("Container not found")
+
+    job.workers.stop = stop
+    job.goes_out(FIRST, to="ta-1")
+    job.goes_out(SECOND, to="ta-2")
+
+    job.workers.taken_back([SECOND])
+
+    assert job.told == [
+        "the worker container ta-2 was not stopped: Container not found"
+    ]
+    assert job.workers.leaves_some
+
+
 def test_containers_are_looked_for_no_more_often_than_every_two_seconds() -> None:
     job = Job(chunks=1)
     job.goes_out(FIRST, to="ta-1")
@@ -362,6 +515,24 @@ def test_look_asks_nothing_of_modal_on_the_thread_that_renders() -> None:
     later.does_it()
     assert asked_of_modal == ["the list", "the list"]
     assert job.stopped == ["ta-1"]
+
+
+def test_call_taken_back_asks_nothing_of_modal_on_the_thread_that_renders() -> None:
+    job = Job(chunks=2)
+    job.workers.beside = later = AsksLater()
+    asked_of_modal = []
+    job.workers.listed_by_modal = lambda: (
+        asked_of_modal.append("the list") or {FIRST: {"ta-1"}, SECOND: {"ta-2"}}
+    )
+    job.goes_out(FIRST)
+    job.goes_out(SECOND)
+
+    job.workers.taken_back([SECOND])
+
+    assert asked_of_modal == [] and job.stopped == []
+    later.does_it()
+    assert asked_of_modal == ["the list"]
+    assert job.stopped == ["ta-2"]
 
 
 def test_look_is_not_asked_for_again_while_the_one_before_is_under_way() -> None:

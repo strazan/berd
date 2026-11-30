@@ -711,6 +711,7 @@ def render_on_workers(
 
     to_tell_as_called: list[Chunk] = []
     calls: dict[Chunk, tuple[str, bool]] = {}
+    cancelled_calls: list[str] = []
     looked_for_a_frame: list[float] = []
     alone: list[Chunk] = []
 
@@ -820,11 +821,9 @@ def render_on_workers(
         for chunk in others:
             call_id, in_regions = calls.pop(chunk)
             ended(call_id, in_regions)
-            if free:
-                free.withdrawn(call_id)
+            cancelled_calls.append(call_id)
             if starts:
                 starts.came_back(chunk)
-        meter.set_aside(len(others))
         try:
             forget(others)
         except Exception as error:
@@ -884,6 +883,10 @@ def render_on_workers(
         if not settled():
             estimate()
         if free:
+            if cancelled_calls:
+                free.taken_back(list(cancelled_calls))
+                cancelled_calls.clear()
+            meter.set_aside(free.containers_not_named())
             free.look()
             if free.leaves_some:
                 meter.left_alone()
