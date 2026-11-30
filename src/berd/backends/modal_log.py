@@ -1,4 +1,5 @@
 import os
+import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime
 
@@ -9,8 +10,10 @@ NO_REGION = "a region Modal does not name"
 
 
 def say(job_id: str, what: str) -> None:
+    """Writes a line to Modal's log, whole: threads that say something at once do not mix their lines."""
     now = datetime.now(UTC).isoformat(timespec="milliseconds")
-    print(f"{now} berd job {job_id}: {what}", flush=True)
+    sys.stdout.write(f"{now} berd job {job_id}: {what}\n")
+    sys.stdout.flush()
 
 
 def region_of_this_container(environment: Mapping[str, str] = os.environ) -> str:
