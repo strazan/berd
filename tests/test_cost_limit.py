@@ -431,6 +431,10 @@ def test_meter_goes_on_from_what_an_earlier_one_kept_and_what_came_since(
         "containers": 2,
         "containers_a_second": pytest.approx(0.02),
         "worker_seconds": pytest.approx(27.0),
+        "for_workers": pytest.approx(2 * 15 * 0.01 + 7 * 0.01 + 10 * 2 * 0.01),
+        "measured_until": 0.0,
+        "taken_off": 0.0,
+        "share": 1.0,
     }
     assert after.spent == pytest.approx(before.spent + 0.05)
     assert (after.containers, after.seconds_outside) == (2, 15.0)
@@ -526,3 +530,208 @@ def test_job_counted_at_the_most_that_is_at_its_limit_is_stopped_there(
     meter.at_the_most(seconds=80.0, workers=4)
     with pytest.raises(JobFailedError, match=r"reached its cost limit of \$4\.00"):
         meter.at_the_most(seconds=90.0, workers=4)
+
+
+def test_measure_takes_off_what_was_counted_for_workers_until_the_measure_before_it(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(None, JOB_SECOND, WORKER_SECOND, clock)
+    meter.count(0)
+    clock.after(10)
+    meter.count(2)
+
+    meter.measured(0.4)
+    after_the_first = meter.spent
+    clock.after(10)
+    meter.count(2)
+    meter.measured(0.4)
+
+    counted = 20 * (0.001 + 2 * 0.01)
+    assert after_the_first == pytest.approx(10 * (0.001 + 2 * 0.01))
+    assert meter.spent == pytest.approx(counted - 0.6 * 10 * 2 * 0.01)
+    assert meter.taken_off == pytest.approx(0.6 * 0.2)
+    assert (meter.for_workers, meter.measured_until) == (
+        pytest.approx(0.4),
+        pytest.approx(0.4),
+    )
+    assert meter.share == 0.4
+
+
+def test_measure_takes_nothing_off_what_the_job_process_itself_costs(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(None, JOB_SECOND, WORKER_SECOND, clock)
+    meter.count(0)
+    clock.after(100)
+    meter.count(0)
+
+    meter.measured(0.25)
+    meter.measured(0.25)
+
+    assert meter.spent == pytest.approx(100 * 0.001)
+    assert (meter.for_workers, meter.taken_off) == (0.0, 0.0)
+
+
+def test_everything_that_is_counted_for_a_worker_is_what_a_measure_takes_off_from(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(None, JOB_SECOND, WORKER_SECOND, clock, seconds_outside=15.0)
+    meter.count(0)
+    meter.add_containers(2)
+    meter.add(7.0)
+    meter.set_aside(1)
+    meter.took_a_cancelled_call(1)
+    clock.after(10)
+    meter.count(2)
+    meter.left_alone()
+
+    for_workers = (2 * 15 + 7 + 15 + 40 + 10 * 2 + 2 * 15) * 0.01
+    assert meter.for_workers == pytest.approx(for_workers)
+    assert meter.spent == pytest.approx(for_workers + 10 * 0.001)
+    meter.measured(0.5)
+    meter.measured(0.5)
+    assert meter.spent == pytest.approx(for_workers / 2 + 10 * 0.001)
+
+
+def test_measure_that_has_grown_puts_back_what_was_taken_off_too_much(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(None, JOB_SECOND, WORKER_SECOND, clock)
+    meter.count(0)
+    clock.after(10)
+    meter.count(2)
+    meter.measured(0.25)
+    meter.measured(0.25)
+    with_a_quarter = meter.spent
+
+    meter.measured(0.75)
+
+    assert with_a_quarter == pytest.approx(10 * (0.001 + 0.25 * 0.02))
+    assert meter.spent == pytest.approx(10 * (0.001 + 0.75 * 0.02))
+    assert meter.taken_off == pytest.approx(0.25 * 0.2)
+
+
+def test_measure_above_what_a_worker_is_counted_at_takes_nothing_off_and_adds_nothing(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(None, JOB_SECOND, WORKER_SECOND, clock)
+    meter.count(0)
+    clock.after(10)
+    meter.count(2)
+
+    meter.measured(1.2)
+    meter.measured(1.2)
+
+    assert meter.spent == pytest.approx(10 * (0.001 + 0.02))
+    assert (meter.taken_off, meter.share) == (0.0, 1.0)
+
+
+def test_job_is_stopped_at_its_limit_by_what_is_left_after_the_measure(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(0.7, JOB_SECOND, WORKER_SECOND, clock)
+    meter.count(0)
+    for _ in range(4):
+        clock.after(10)
+        meter.count(2)
+        meter.measured(0.5)
+    assert meter.spent == pytest.approx(40 * 0.001 + 0.5 * 0.6 + 0.2)
+
+    clock.after(1)
+    meter.count(2)
+    meter.measured(1.0)
+
+    assert meter.spent == pytest.approx(41 * (0.001 + 0.02))
+    with pytest.raises(JobFailedError, match="reached its cost limit"):
+        meter.count(2)
+
+
+def test_what_is_left_after_a_measure_is_never_below_the_measured_share_of_what_was_counted(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(None, JOB_SECOND, WORKER_SECOND, clock)
+    meter.count(0)
+    for share in (0.3, 0.8, 0.5, 0.25, 1.0, 0.4):
+        clock.after(7)
+        meter.count(3)
+        meter.measured(share)
+
+        of_the_job_process = meter.spent - meter.for_workers + meter.taken_off
+        assert meter.spent >= of_the_job_process + share * meter.for_workers - 1e-12
+        assert meter.spent <= of_the_job_process + meter.for_workers + 1e-12
+
+
+def test_meter_that_goes_on_keeps_what_a_measure_took_off_and_takes_off_no_more_for_it(
+    clock: Clock,
+) -> None:
+    before = CostMeter(None, JOB_SECOND, WORKER_SECOND, clock)
+    before.count(0)
+    for _ in range(3):
+        clock.after(10)
+        before.count(2)
+        before.measured(0.5)
+    kept = before.kept()
+    after = CostMeter(None, JOB_SECOND, WORKER_SECOND, Clock())
+
+    after.go_on_from(kept, more=0.5, of_it_for_workers=0.45)
+
+    assert kept["taken_off"] == pytest.approx(0.5 * 0.4)
+    assert (kept["measured_until"], kept["for_workers"], kept["share"]) == (
+        pytest.approx(0.6),
+        pytest.approx(0.6),
+        0.5,
+    )
+    assert after.spent == pytest.approx(before.spent + 0.5)
+    assert after.for_workers == pytest.approx(0.6 + 0.45)
+    assert (after.taken_off, after.measured_until, after.share) == (
+        before.taken_off,
+        before.measured_until,
+        0.5,
+    )
+    after.measured(0.5)
+    assert after.spent == pytest.approx(before.spent + 0.5 - 0.5 * 0.2)
+    assert after.measured_until == pytest.approx(1.05)
+
+
+def test_meter_that_goes_on_from_a_count_kept_without_a_measure_has_nothing_taken_off(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(None, JOB_SECOND, WORKER_SECOND, clock)
+
+    meter.go_on_from(
+        {
+            "spent": 0.4,
+            "seconds_outside": 15.0,
+            "containers": 2,
+            "containers_a_second": 0.02,
+            "worker_seconds": 30.0,
+        }
+    )
+    as_it_went_on = (meter.for_workers, meter.taken_off, meter.share)
+    meter.measured(0.25)
+    meter.measured(0.25)
+
+    assert as_it_went_on == (0.0, 0.0, 1.0)
+    assert meter.spent == 0.4
+    assert (meter.for_workers, meter.taken_off, meter.share) == (0.0, 0.0, 0.25)
+
+
+def test_job_counted_at_the_most_has_nothing_taken_off_until_it_is_measured_again(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(None, JOB_SECOND, WORKER_SECOND, clock)
+    meter.count(0)
+    clock.after(10)
+    meter.count(2)
+    meter.measured(0.5)
+    meter.measured(0.5)
+
+    meter.at_the_most(100.0, 3)
+
+    for_workers = 100 * 3 * 0.01 + 3 * 30 * 0.01
+    assert meter.spent == pytest.approx(100 * 0.001 + for_workers)
+    assert (meter.for_workers, meter.taken_off, meter.measured_until) == (
+        pytest.approx(for_workers),
+        0.0,
+        0.0,
+    )
