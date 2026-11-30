@@ -12,6 +12,10 @@
   --pad: clamp(1.1rem, 3vw, 2.75rem);
   --bar: 3rem;
   --strip: 2.75rem;
+  --u: 1vw;
+  --split: 66.667;
+  --least: 22rem;
+  --human: clamp(var(--least), calc(var(--split) * 1%), calc(100% - var(--least)));
 }
 
 *,
@@ -27,6 +31,7 @@ html {
 }
 
 body {
+  position: relative;
   margin: 0;
   background: var(--lime);
   color: var(--navy);
@@ -97,7 +102,7 @@ html:not(.js) .copy {
   display: grid;
   height: var(--bar);
   font: 500 0.72rem/1 var(--mono);
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: var(--human) minmax(0, 1fr);
 }
 
 .heads__human,
@@ -121,8 +126,10 @@ html:not(.js) .copy {
 }
 
 .heads__to {
+  flex: none;
   letter-spacing: 0.1em;
   text-transform: uppercase;
+  white-space: nowrap;
 }
 
 .heads__human .status {
@@ -130,6 +137,7 @@ html:not(.js) .copy {
 }
 
 .heads__file {
+  flex: none;
   margin-left: auto;
   font-weight: 600;
 }
@@ -148,8 +156,8 @@ html:not(.js) .copy {
 .pair {
   position: relative;
   display: grid;
-  background: linear-gradient(90deg, var(--lime) 50%, var(--blue) 50%);
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  background: linear-gradient(90deg, var(--lime) var(--human), var(--blue) var(--human));
+  grid-template-columns: var(--human) minmax(0, 1fr);
 }
 
 .pair__flip,
@@ -175,6 +183,72 @@ html.js .pair__side {
 .pair__agent ::selection {
   background: var(--lime);
   color: var(--navy);
+}
+
+.divide {
+  display: none;
+  user-select: none;
+}
+
+.divide::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(50% - 1px);
+  width: 2px;
+  background: var(--navy);
+  content: '';
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+
+.divide:hover::before,
+.divide:focus-visible::before,
+.is-dividing .divide::before {
+  opacity: 1;
+}
+
+.divide:focus-visible {
+  outline: 0;
+}
+
+.divide__grip {
+  position: sticky;
+  top: calc(50vh - 1.75rem);
+  display: grid;
+  width: 0.9rem;
+  height: 3.5rem;
+  border-radius: 99px;
+  margin-inline: auto;
+  background: var(--navy);
+  box-shadow: 0 0 0 2px var(--lime);
+  place-items: center;
+  touch-action: none;
+  transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.divide__grip::before {
+  width: 0.3rem;
+  height: 1.3rem;
+  border-inline: 1px solid var(--lime);
+  content: '';
+}
+
+.divide:hover .divide__grip,
+.is-dividing .divide__grip {
+  transform: scaleY(1.15);
+}
+
+.divide:focus-visible .divide__grip {
+  box-shadow:
+    0 0 0 2px var(--lime),
+    0 0 0 4px var(--navy),
+    0 0 0 6px var(--white);
+}
+
+.is-dividing {
+  cursor: col-resize;
+  user-select: none;
 }
 
 .kicker {
@@ -204,7 +278,7 @@ html.js .pair__side {
 .display {
   margin: clamp(1.2rem, 2.4vw, 2.2rem) 0 0 -0.04em;
   color: var(--blue);
-  font: 360 clamp(2.5rem, 4.9vw, 5.2rem) / 0.92 var(--serif);
+  font: 360 clamp(2.5rem, calc(4.9 * var(--u)), 5.2rem) / 0.92 var(--serif);
   letter-spacing: -0.045em;
   text-wrap: balance;
 }
@@ -215,7 +289,7 @@ html.js .pair__side {
 }
 
 .display--hero {
-  font-size: clamp(3.5rem, 9.4vw, 11rem);
+  font-size: clamp(3.5rem, calc(9.4 * var(--u)), 11rem);
   line-height: 0.86;
   text-wrap: wrap;
 }
@@ -226,14 +300,14 @@ html.js .pair__side {
 }
 
 .display--end {
-  font-size: clamp(3.2rem, 7.6vw, 9rem);
+  font-size: clamp(3.2rem, calc(7.6 * var(--u)), 9rem);
   line-height: 0.86;
 }
 
 .lede {
   max-width: 36ch;
   margin-top: clamp(1.1rem, 2vw, 1.8rem);
-  font: 400 clamp(1.15rem, 1.5vw, 1.45rem) / 1.3 var(--serif);
+  font: 400 clamp(1.15rem, calc(1.5 * var(--u)), 1.45rem) / 1.3 var(--serif);
   letter-spacing: -0.01em;
 }
 
@@ -241,7 +315,7 @@ html.js .pair__side {
   max-width: 30ch;
   margin-top: clamp(1.6rem, 3vw, 2.6rem);
   color: var(--blue);
-  font: italic 400 clamp(1.3rem, 1.9vw, 1.8rem) / 1.15 var(--serif);
+  font: italic 400 clamp(1.3rem, calc(1.9 * var(--u)), 1.8rem) / 1.15 var(--serif);
   letter-spacing: -0.02em;
 }
 
@@ -298,19 +372,19 @@ html.js .pair__side {
 
 .figs dt {
   color: var(--blue);
-  font: 380 clamp(1.8rem, 2.9vw, 2.7rem) / 1 var(--serif);
+  font: 380 clamp(1.8rem, calc(2.9 * var(--u)), 2.7rem) / 1 var(--serif);
   letter-spacing: -0.045em;
   white-space: nowrap;
 }
 
 .figs dt.figs__flag {
-  font: 500 clamp(1.25rem, 1.9vw, 1.7rem) / 1.3 var(--mono);
+  font: 500 clamp(1.25rem, calc(1.9 * var(--u)), 1.7rem) / 1.3 var(--mono);
   letter-spacing: -0.04em;
 }
 
 .figs dd {
   margin: 0;
-  font: 400 clamp(0.98rem, 1.15vw, 1.08rem) / 1.42 var(--serif);
+  font: 400 clamp(0.98rem, calc(1.15 * var(--u)), 1.08rem) / 1.42 var(--serif);
 }
 
 .races {
@@ -405,7 +479,7 @@ html.js .pair__side {
   background: var(--blue);
   color: var(--lime);
   cursor: pointer;
-  font: 500 clamp(1rem, 1.35vw, 1.25rem) / 1.2 var(--mono);
+  font: 500 clamp(1rem, calc(1.35 * var(--u)), 1.25rem) / 1.2 var(--mono);
   gap: 1rem;
   letter-spacing: -0.02em;
   text-align: left;
@@ -452,7 +526,7 @@ html.js .pair__side {
 .sheet {
   --gutter: 2.7rem;
   margin: clamp(1.2rem, 2.4vw, 2.2rem) 0 0 calc(var(--gutter) * -0.35);
-  font: 400 clamp(1.02rem, 1.22vw, 1.2rem) / 1.5 var(--serif);
+  font: 400 clamp(1.02rem, calc(1.22 * var(--u)), 1.2rem) / 1.5 var(--serif);
 }
 
 .sheet h2,
@@ -508,12 +582,12 @@ html.js .pair__side {
 }
 
 .row--title .row__text {
-  font: 500 clamp(2.2rem, 3.6vw, 3.4rem) / 1 var(--serif);
+  font: 500 clamp(2.2rem, calc(3.6 * var(--u)), 3.4rem) / 1 var(--serif);
   letter-spacing: -0.04em;
 }
 
 .row--summary .row__text {
-  font: 400 clamp(1.3rem, 1.75vw, 1.7rem) / 1.25 var(--serif);
+  font: 400 clamp(1.3rem, calc(1.75 * var(--u)), 1.7rem) / 1.25 var(--serif);
   letter-spacing: -0.018em;
 }
 
@@ -521,14 +595,14 @@ html.js .pair__side {
   max-width: none;
   padding-block: clamp(1rem, 2.4vw, 2.2rem) clamp(0.5rem, 1.2vw, 1rem);
   margin-left: -0.05em;
-  font: italic 330 clamp(3.6rem, 8.6vw, 10rem) / 0.88 var(--serif);
+  font: italic 330 clamp(2.4rem, var(--salute, 8.6vw), 10rem) / 0.88 var(--serif);
   letter-spacing: -0.055em;
   white-space: nowrap;
 }
 
 .row--sign .row__text {
   padding-top: 1.6rem;
-  font: italic 380 clamp(1.8rem, 3vw, 2.8rem) / 1.05 var(--serif);
+  font: italic 380 clamp(1.8rem, calc(3 * var(--u)), 2.8rem) / 1.05 var(--serif);
   letter-spacing: -0.03em;
 }
 
@@ -542,7 +616,7 @@ html.js .pair__side {
 
 .row--heading .row__text {
   max-width: none;
-  font: 480 clamp(1.7rem, 2.7vw, 2.6rem) / 1.05 var(--serif);
+  font: 480 clamp(1.7rem, calc(2.7 * var(--u)), 2.6rem) / 1.05 var(--serif);
   letter-spacing: -0.035em;
   text-wrap: balance;
 }
@@ -641,7 +715,7 @@ html.js .pair__side {
 }
 
 .row--figure .lead {
-  font: 380 clamp(1.5rem, 2.1vw, 2rem) / 1 var(--serif);
+  font: 380 clamp(1.5rem, calc(2.1 * var(--u)), 2rem) / 1 var(--serif);
   letter-spacing: -0.04em;
   white-space: nowrap;
 }
@@ -649,7 +723,7 @@ html.js .pair__side {
 .rows--code .row__text {
   padding: 0 1.1rem;
   background: rgba(4, 7, 52, 0.46);
-  font: 400 clamp(0.74rem, 0.9vw, 0.86rem) / 1.85 var(--mono);
+  font: 400 clamp(0.74rem, calc(0.9 * var(--u)), 0.86rem) / 1.85 var(--mono);
   white-space: pre-wrap;
 }
 
@@ -732,6 +806,55 @@ html.js .pair__side {
   from {
     opacity: 0;
     transform: translateX(1.5rem);
+  }
+}
+
+@media (min-width: 64rem) {
+  .pair__side {
+    container: side / inline-size;
+  }
+
+  .pair__content {
+    --u: calc(100cqi / 44);
+    --salute: calc((100cqi - 1.5rem) / 4.95);
+  }
+
+  .figs dd {
+    max-width: 70ch;
+  }
+
+  html.js .divide {
+    position: absolute;
+    z-index: 6;
+    top: 0;
+    bottom: 0;
+    left: var(--human);
+    display: block;
+    width: 1.5rem;
+    margin-left: -0.75rem;
+    cursor: col-resize;
+    touch-action: pan-y;
+  }
+
+  @container side (max-width: 26rem) {
+    .sheet {
+      --gutter: 2.1rem;
+      margin-left: -0.7rem;
+    }
+
+    .row::before {
+      padding-right: 0.6rem;
+      font-size: 0.58rem;
+    }
+
+    .row--figure .row__text {
+      grid-template-columns: minmax(0, 1fr);
+      row-gap: 0.4rem;
+    }
+
+    .figs div {
+      grid-template-columns: minmax(0, 6.2rem) minmax(0, 1fr);
+    }
   }
 }
 
@@ -932,6 +1055,6 @@ html.js .pair__side {
   *,
   *::before,
   *::after {
-    transition-duration: 0.01ms !important;
+    transition: none !important;
   }
 }

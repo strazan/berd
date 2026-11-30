@@ -56,7 +56,7 @@ const counts = Number.isInteger(slowSeconds);
   }
 
   .race__title {
-    font: 420 clamp(1.4rem, 2vw, 1.8rem) / 1.1 var(--serif);
+    font: 420 clamp(1.4rem, calc(2 * var(--u)), 1.8rem) / 1.1 var(--serif);
     letter-spacing: -0.02em;
   }
 
@@ -83,13 +83,13 @@ const counts = Number.isInteger(slowSeconds);
     align-items: center;
     margin: 0.3rem 0 0;
     gap: 0.9rem;
-    grid-template-columns: minmax(0, 1fr) clamp(5.2rem, 8vw, 7rem);
+    grid-template-columns: minmax(0, 1fr) clamp(5.2rem, calc(8 * var(--u)), 7rem);
   }
 
   .race__track {
     position: relative;
     display: block;
-    height: clamp(1.4rem, 2.2vw, 2rem);
+    height: clamp(1.4rem, calc(2.2 * var(--u)), 2rem);
     border-bottom: 1px solid var(--ink-rule);
     background: repeating-linear-gradient(
       90deg,
@@ -111,7 +111,7 @@ const counts = Number.isInteger(slowSeconds);
   }
 
   .race__value {
-    font: 400 clamp(1.5rem, 2.4vw, 2.2rem) / 1 var(--serif);
+    font: 400 clamp(1.5rem, calc(2.4 * var(--u)), 2.2rem) / 1 var(--serif);
     font-variant-numeric: tabular-nums;
     letter-spacing: -0.03em;
     white-space: nowrap;

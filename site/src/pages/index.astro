@@ -27,7 +27,7 @@ if (paired !== lines.length) {
   );
 }
 
-const plateSizes = '(min-width: 64rem) 46vw, 86vw';
+const plateSizes = '(min-width: 64rem) 61vw, 86vw';
 ---
 
 <Page>
@@ -54,6 +54,17 @@ const plateSizes = '(min-width: 64rem) 46vw, 86vw';
     </div>
   </header>
 
+  <div
+    class="divide"
+    data-divide
+    role="separator"
+    tabindex="0"
+    aria-orientation="vertical"
+    aria-label="Width of the two sides of the page"
+  >
+    <span class="divide__grip" aria-hidden="true"></span>
+  </div>
+
   <main>
     <Pair id="top" verb="For you" subject="what berd is" heard="For your agent" lines={told('top')}>
       <h1 class="display display--hero">
@@ -76,7 +87,7 @@ const plateSizes = '(min-width: 64rem) 46vw, 86vw';
         <Image
           src={liveView}
           alt="Blender's window in a browser tab: a grid of monkey heads in the 3D viewport, with the timeline playing"
-          widths={[480, 720, 960, 1280]}
+          widths={[480, 720, 960, 1280, 1600]}
           sizes={plateSizes}
           quality={68}
         />
@@ -160,7 +171,7 @@ const plateSizes = '(min-width: 64rem) 46vw, 86vw';
         <Image
           src={shelf}
           alt="A plywood charging shelf with batteries and chargers, rendered in Blender"
-          widths={[480, 720, 960, 1280]}
+          widths={[480, 720, 960, 1280, 1600]}
           sizes={plateSizes}
           quality={72}
         />
@@ -317,4 +328,5 @@ const plateSizes = '(min-width: 64rem) 46vw, 86vw';
 <script>
   import '../scripts/handover';
   import '../scripts/spread';
+  import '../scripts/divide';
 </script>
