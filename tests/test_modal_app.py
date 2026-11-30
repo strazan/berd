@@ -32,6 +32,7 @@ from modal.exception import (
     ResourceExhaustedError,
 )
 from modal.volume import _VolumeMountOptions
+from modal_proto import api_pb2
 
 from berd.backends import (
     chunk_calls,
@@ -143,6 +144,7 @@ from berd.backends.modal_regions import JOB_REGION, regions_of_workers
 from berd.backends.modal_registers import APP_TAG, counts_of
 from berd.backends.modal_sweep import STOPPED_ON_MODAL
 from berd.backends.modal_sweep import sweep as sweep_jobs
+from berd.backends.worker_leaves import LeavesAfterItsJob, end_this_process
 from berd.cli import main
 from berd.core import modal_storage, storage_setting
 from berd.core.blender_lock import PinnedBlender, pinned_blenders
@@ -180,7 +182,12 @@ from berd.core.modal_storage import (
     volume_named,
     volume_to_hand_on,
 )
-from berd.core.snapshot import Manifest, PackedFile, manifest_key
+from berd.core.snapshot import (
+    SNAPSHOTS_FOLDER,
+    Manifest,
+    PackedFile,
+    manifest_key,
+)
 from berd.core.storage import Storage, StoredObject
 from berd.worker.kernel_caches import (
     NONE_KEPT,
@@ -4408,6 +4415,199 @@ def test_worker_given_a_chunk_of_a_job_that_has_ended_starts_no_blender_and_fail
     )
 
 
+class ToldOfItsCalls:
+    """Stands in for what ends a worker container after its job, and keeps what it is told."""
+
+    def __init__(self) -> None:
+        self.told: list[str] = []
+        self.looks: list[Callable[[], bool]] = []
+        self.tells: list[Callable[[str], object]] = []
+
+    def call_came(self) -> None:
+        self.told.append("a call came")
+
+    def call_ended(
+        self, has_ended: Callable[[], bool], tell: Callable[[str], object]
+    ) -> None:
+        self.told.append("the call ended")
+        self.looks.append(has_ended)
+        self.tells.append(tell)
+
+
+def test_worker_says_when_a_call_comes_and_ends_and_how_to_look_for_the_end_of_its_job(
+    storage: CountsListings, spec: JobSpec, capsys: pytest.CaptureFixture[str]
+) -> None:
+    job_id = open_job(storage, spec)
+    leaves = ToldOfItsCalls()
+    seen_by_the_render: list[list[str]] = []
+
+    def render(storage: Storage, job_id: str, chunk: Chunk, **settings: Any) -> list:
+        seen_by_the_render.append(list(leaves.told))
+        return [1, 2]
+
+    assert rendered_chunk(storage, job_id, Chunk(1, 2), render, leaves=leaves) == [1, 2]
+
+    assert seen_by_the_render == [["a call came"]]
+    assert leaves.told == ["a call came", "the call ended"]
+    [look], [tell] = leaves.looks, leaves.tells
+    assert not look()
+    assert claim(storage, job_id, RESULT)
+    assert look()
+    tell("the worker says this")
+    assert lines_of(capsys.readouterr().out, job_id)[-1] == (
+        "frames 1 to 2: the worker says this"
+    )
+
+
+def test_worker_says_that_a_call_ended_when_its_job_had_ended_and_when_it_failed(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    job_id = open_job(storage, spec)
+    of_another_build = open_job(storage, spec)
+    keep_build(storage, of_another_build, BUILD_BEFORE)
+    assert claim(storage, job_id, CANCEL)
+    leaves = ToldOfItsCalls()
+
+    assert rendered_chunk(storage, job_id, Chunk(1, 2), leaves=leaves) == []
+    with pytest.raises(JobFailedError):
+        rendered_chunk(storage, of_another_build, Chunk(1, 2), leaves=leaves)
+
+    assert leaves.told == ["a call came", "the call ended"] * 2
+    assert [look() for look in leaves.looks] == [True, False]
+
+
+def test_worker_that_modal_stops_in_a_call_says_that_the_call_ended(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    job_id = open_job(storage, spec)
+    leaves = ToldOfItsCalls()
+
+    def stopped_by_modal(*args: Any, **settings: Any) -> list[int]:
+        raise InputCancellation
+
+    with pytest.raises(InputCancellation):
+        rendered_chunk(storage, job_id, Chunk(1, 2), stopped_by_modal, leaves=leaves)
+
+    assert leaves.told == ["a call came", "the call ended"]
+
+
+class FiredByTheTest:
+    """Stands in for the wait of a worker after a call: the test says when it is over."""
+
+    def __init__(self, seconds: float, work: Callable[[], object]) -> None:
+        self.seconds = seconds
+        self.fire = work
+
+    def start(self) -> None:
+        pass
+
+    def cancel(self) -> None:
+        pass
+
+
+def test_worker_whose_call_modal_stopped_stays_while_its_job_goes_on_and_leaves_once_it_has_ended(
+    storage: CountsListings, spec: JobSpec, capsys: pytest.CaptureFixture[str]
+) -> None:
+    job_id = open_job(storage, spec)
+    waits: list[FiredByTheTest] = []
+    left: list[str] = []
+
+    def wait(seconds: float, work: Callable[[], object]) -> FiredByTheTest:
+        waits.append(FiredByTheTest(seconds, work))
+        return waits[-1]
+
+    def stopped_by_modal(*args: Any, **settings: Any) -> list[int]:
+        raise InputCancellation
+
+    leaves = LeavesAfterItsJob(leave=lambda: left.append("left"), wait=wait)
+
+    with pytest.raises(InputCancellation):
+        rendered_chunk(storage, job_id, Chunk(1, 2), stopped_by_modal, leaves=leaves)
+    waits[-1].fire()
+    assert left == []
+
+    with pytest.raises(InputCancellation):
+        rendered_chunk(storage, job_id, Chunk(3, 4), stopped_by_modal, leaves=leaves)
+    assert claim(storage, job_id, RESULT)
+    waits[-1].fire()
+
+    assert left == ["left"]
+    assert [wait.seconds for wait in waits] == [2.0, 2.0]
+    assert lines_of(capsys.readouterr().out, job_id)[-1] == (
+        "frames 3 to 4: the job has ended and no call came since, so this worker "
+        "container ends itself"
+    )
+
+
+def test_worker_looks_for_the_end_of_its_job_on_its_mount(
+    storage: CountsListings, spec: JobSpec, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_id = open_job(storage, spec)
+    on_the_mount = CountsListings(storage.root.parent / "what the mount holds")
+    asked_for: list[tuple[object, ...]] = []
+
+    def its_mount(*asked: object) -> Storage:
+        asked_for.append(asked)
+        return on_the_mount
+
+    monkeypatch.setattr(modal_app, "on_its_mount_alone", its_mount)
+    leaves = ToldOfItsCalls()
+    rendered_chunk(
+        storage,
+        job_id,
+        Chunk(1, 2),
+        lambda storage, job_id, chunk, **settings: [1, 2],
+        volume="the Volume",
+        leaves=leaves,
+    )
+    asked_for.clear()
+
+    [look] = leaves.looks
+    assert not look()
+    assert claim(on_the_mount, job_id, RESULT)
+    assert look()
+
+    assert (
+        asked_for == [(storage, "the Volume", f"jobs/{job_id}", [SNAPSHOTS_FOLDER])] * 2
+    )
+
+
+def test_worker_on_modal_with_the_folder_of_its_job_ends_itself_after_its_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    in_a_container = [False]
+    monkeypatch.setattr(modal_app.modal, "is_local", lambda: not in_a_container[0])
+    here = modal_app.leaves_after_its_job("the Volume")
+    in_a_container[0] = True
+
+    assert here is None
+    assert modal_app.leaves_after_its_job(None) is None
+    there = modal_app.leaves_after_its_job("the Volume")
+    assert there is modal_app.LEAVES_AFTER_ITS_JOB
+    assert isinstance(there, LeavesAfterItsJob)
+    assert (there.leave, there.seconds) == (end_this_process, 2.0)
+
+
+def test_worker_task_hands_on_what_ends_its_container_after_its_job(
+    storage: CountsListings, spec: JobSpec, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_id = open_job(storage, spec)
+    assert claim(storage, job_id, CANCEL)
+    leaves = ToldOfItsCalls()
+    asked_with: list[object] = []
+
+    def for_this_volume(volume: object) -> ToldOfItsCalls:
+        asked_with.append(volume)
+        return leaves
+
+    monkeypatch.setattr(modal_app, "leaves_after_its_job", for_this_volume)
+
+    assert modal_app.render_chunk_task(storage, job_id, 1, 2, "the Volume") == []
+
+    assert asked_with == ["the Volume"]
+    assert leaves.told == ["a call came", "the call ended"]
+
+
 def test_worker_names_its_call_in_the_start_it_writes(
     storage: CountsListings, spec: JobSpec
 ) -> None:
@@ -6032,6 +6232,77 @@ def test_worker_on_modal_refuses_a_chunk_of_a_job_that_was_cancelled_after_it_mo
         frame_key(job_id, 1),
         frame_key(job_id, 2),
     ]
+
+
+LASTS_AT_MOST_SECONDS = 15.0
+
+
+def wait_until(holds: Callable[[], bool], at_most: float) -> None:
+    began = time.monotonic()
+    while not holds():
+        assert time.monotonic() - began < at_most
+        time.sleep(0.5)
+
+
+@synchronizer.create_blocking
+async def kept_of_the_container(container: str) -> api_pb2.TaskInfo:
+    """What Modal keeps of a container: when it started, when it ended and how."""
+    client = await _Client.from_env()
+    answer = await client._stub.TaskGetInfo(
+        api_pb2.TaskGetInfoRequest(task_id=container)
+    )
+    return answer.info
+
+
+def has_its_answer(call: modal.FunctionCall) -> bool:
+    try:
+        call.get(timeout=0)
+    except TimeoutError:
+        return False
+    except Exception:
+        return True
+    return True
+
+
+@pytest.mark.modal
+def test_worker_on_modal_that_comes_for_calls_of_a_job_that_has_ended_is_gone_within_seconds(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    scene_file: Path,
+) -> None:
+    storage = modal_volume_storage
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    job_id = open_job(storage, spec)
+    worker = worker_of_a_job(
+        modal.Function.from_name(deployed_app, chunk_task_name(spec.blender_version)),
+        storage,
+        None,
+        job_id,
+        spec.snapshot_id,
+        workers=1,
+    )
+    volume = volume_to_hand_on(storage)
+    cancel_job(storage, job_id)
+    before = job_status(storage, job_id)
+
+    waiting = [
+        worker.spawn(storage, job_id, first, first + 1, volume) for first in (1, 3)
+    ]
+    for call in waiting:
+        call.cancel()
+    wait_until(lambda: all(has_its_answer(call) for call in waiting), at_most=240)
+    [container] = set().union(*containers_of_calls(worker.object_id, 10).values())
+    wait_until(lambda: kept_of_the_container(container).finished_at > 0, at_most=120)
+
+    kept = kept_of_the_container(container)
+    assert kept.finished_at - kept.started_at < LASTS_AT_MOST_SECONDS
+    assert kept.result.status == api_pb2.GenericResult.GENERIC_STATUS_SUCCESS
+    assert worker.get_current_stats().backlog == 0
+    assert job_status(storage, job_id) == before
+    assert storage.list(frames_prefix(job_id)) == []
+    with pytest.raises(JobError, match="is cancelled"):
+        worker.remote(storage, job_id, 3, 4, volume)
 
 
 @pytest.mark.modal
