@@ -44,6 +44,7 @@ from berd.backends import (
     modal_rate_limit,
 )
 from berd.backends.base import job_status
+from berd.backends.chunk_calls import Together
 from berd.backends.chunk_start import (
     container_of,
     mark_called,
@@ -99,6 +100,7 @@ from berd.backends.modal_app import (
     ChunkTimedOutError,
     KernelsForLaterJobs,
     ScheduleLimitError,
+    Way,
     chunk_task_name,
     compile_task_name,
     fetch_blender,
@@ -107,12 +109,14 @@ from berd.backends.modal_app import (
     kernel_set_missing_key,
     kernel_sets_volume,
     no_checkout_for_git,
+    of_one_among,
     render_and_stitch,
     render_on_workers,
     rendered_chunk,
     renders_with_kernels,
     run_job_on_workers,
     the_kernels_berd_compiled,
+    together,
     with_its_volume,
     with_the_folder_of_its_job,
     worker_of_a_job,
@@ -2066,6 +2070,38 @@ def test_function_is_asked_for_with_more_memory_than_it_has_and_no_less(
     assert with_its_own.asked_for == with_less.asked_for == []
 
 
+def test_way_to_ask_for_a_worker_makes_its_function_when_it_is_first_used_and_once() -> (
+    None
+):
+    made: list[WorkerStandIn] = []
+
+    def make() -> WorkerStandIn:
+        made.append(WorkerStandIn())
+        return made[-1]
+
+    way = Way("with no region", 0.001, make)
+
+    assert (made, way.made) == ([], [])
+    assert way.function is way.function is made[0]
+    assert (len(made), way.made) == (1, made)
+
+
+def test_workers_cost_together_what_each_costs_and_those_of_one_price_that_price_times_them() -> (
+    None
+):
+    assert together([]) == 0
+    assert together([0.1, 0.1, 0.1]) == 3 * 0.1
+    assert together([0.0009, 0.0006, 0.0009]) == pytest.approx(0.0024)
+
+
+def test_price_of_one_worker_among_several_is_their_mean_and_exactly_theirs_when_all_agree() -> (
+    None
+):
+    assert of_one_among([], 0.5) == 0.5
+    assert of_one_among([0.1, 0.1, 0.1], 0.5) == 0.1
+    assert of_one_among([0.0009, 0.0006, 0.0006], 0.5) == pytest.approx(0.0007)
+
+
 def test_function_is_asked_for_in_a_region_also_when_it_mounts_no_volume(
     storage: CountsListings,
 ) -> None:
@@ -2538,6 +2574,71 @@ def test_job_whose_chunks_write_no_frame_times_renders_without_an_estimate(
     assert job_status(storage, job_id).estimated_cost is None
 
 
+class TellsWhereItIsAsked(WorkerStandIn):
+    """A worker whose calls keep the name of the thread each was asked on."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked_on: list[str] = []
+
+    def spawn(self, *arguments: Any, **settings: Any) -> "AskedSomewhere":
+        return AskedSomewhere(self.asked_on)
+
+
+class AskedSomewhere:
+    def __init__(self, asked_on: list[str]) -> None:
+        self.asked_on = asked_on
+
+    def get(self, timeout: float) -> object:
+        self.asked_on.append(threading.current_thread().name)
+        return []
+
+    def cancel(self) -> None:
+        pass
+
+
+def test_job_process_asks_the_calls_of_its_chunks_together_and_closes_the_threads(
+    storage: CountsListings,
+    spec: JobSpec,
+    monkeypatch: pytest.MonkeyPatch,
+    no_pause: None,
+) -> None:
+    made: list[Together] = []
+    closed: list[Together] = []
+
+    class Kept(Together):
+        def __init__(self) -> None:
+            super().__init__()
+            made.append(self)
+
+        def close(self) -> None:
+            closed.append(self)
+            super().close()
+
+    monkeypatch.setattr(modal_app, "Together", Kept)
+    worker = TellsWhereItIsAsked()
+    job_id = open_job(storage, replace(spec, max_workers=2))
+
+    run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+
+    assert len(worker.asked_on) == 2
+    assert all(name.startswith("asks") for name in worker.asked_on)
+    assert len(made) == 1
+    assert closed == made
+
+
+def test_chunks_are_asked_in_turn_where_nothing_says_to_ask_them_together(
+    storage: CountsListings, no_pause: None
+) -> None:
+    worker = TellsWhereItIsAsked()
+
+    render_on_workers(
+        storage, "job-a", None, WIDE_SPEC, WIDE_SPEC.chunks(), tasks={"5.2.5": worker}
+    )
+
+    assert worker.asked_on == [threading.current_thread().name] * 2
+
+
 def test_job_process_tells_each_chunk_it_called_once_and_those_of_a_round_together(
     storage: CountsListings, no_pause: None
 ) -> None:
@@ -2692,9 +2793,10 @@ def test_frame_times_are_looked_for_every_two_seconds_until_they_are_there(
 
 
 @pytest.mark.parametrize(
-    ("asked", "frames", "written"), [(True, 4, 3), (True, 2, 0), (False, 4, 0)]
+    ("asked", "frames", "written"),
+    [(True, 4, 3), (True, 3, 3), (True, 2, 2), (True, 1, 1), (False, 4, 0)],
 )
-def test_worker_that_is_asked_writes_when_it_stored_its_first_three_frames(
+def test_worker_that_is_asked_writes_when_it_stored_its_first_three_frames_or_all_it_has(
     storage: CountsListings, asked: bool, frames: int, written: int
 ) -> None:
     def render(storage: Storage, job_id: str, chunk: Chunk, **settings: Any) -> list:
