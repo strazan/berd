@@ -1022,7 +1022,7 @@ Snapshots, frames and videos are objects in a storage, each under a key such as 
 | `put(key, data)`, `put_file(key, file)` | Writes an object and replaces the one that is there |
 | `put_all(objects)` | Writes several objects, each as `put` does. When one of the keys is not a key, none is written. On a mounted Modal Volume all of them take two commits together; elsewhere it is one `put` after the other |
 | `create(key, data)` | Writes an object only where there is none, and raises `ObjectExistsError` otherwise. Of several calls for one key at the same time, one succeeds |
-| `get(key)`, `get_file(key, file)` | Reads an object |
+| `get(key)`, `get_file(key, file)` | Reads an object. `get_file(key, file, arrived)` calls `arrived` while the bytes come, each time with how many have come since its last call: a caller can count them, and see when a read stands still. An error that `arrived` raises ends the read |
 | `rename(source, destination)` | Moves an object and replaces the one at the destination |
 | `delete(key)` | Removes an object. The key can be written and created again afterwards |
 | `link(key, expires_in)` | Gives an address that serves this one object |

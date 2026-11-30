@@ -68,6 +68,10 @@ SAVE_AGAIN = "No snapshot was saved, and saving again is safe: it makes a new sn
 OF_A_SNAPSHOT = "snapshots/[0-9a-f]{12}/"
 
 
+class Stopped(Exception):
+    pass
+
+
 class ModalStandIn:
     def __init__(self) -> None:
         self.files: dict[str, bytes] = {}
@@ -326,6 +330,57 @@ def test_get_file_that_modal_never_answers_keeps_the_file_that_was_there_and_add
 
     assert destination.read_bytes() == b"what was there"
     assert [path.name for path in tmp_path.iterdir()] == ["destination"]
+
+
+def test_get_file_counts_each_piece_that_modal_reports(
+    storage: ModalVolumeStorage, tmp_path: Path
+) -> None:
+    counts: list[int] = []
+
+    storage.get_file(KEY, tmp_path / "destination", counts.append)
+
+    assert counts == [PIECE] * (len(CONTENT) // PIECE)
+    assert (tmp_path / "destination").read_bytes() == CONTENT
+
+
+def test_get_file_counts_an_object_that_only_the_dict_holds_as_one_piece(
+    storage: ModalVolumeStorage, tmp_path: Path
+) -> None:
+    counts: list[int] = []
+
+    storage.get_file(CREATED_KEY, tmp_path / "destination", counts.append)
+
+    assert counts == [len(b"result")]
+    assert (tmp_path / "destination").read_bytes() == b"result"
+
+
+def test_get_file_that_is_stopped_by_what_counts_its_bytes_keeps_the_file_that_was_there(
+    storage: ModalVolumeStorage, tmp_path: Path
+) -> None:
+    def stop(count: int) -> None:
+        raise Stopped
+
+    destination = tmp_path / "destination"
+    destination.write_bytes(b"what was there")
+
+    with pytest.raises(Stopped):
+        storage.get_file(KEY, destination, stop)
+
+    assert destination.read_bytes() == b"what was there"
+    assert [path.name for path in tmp_path.iterdir()] == ["destination"]
+
+
+def test_bytes_that_are_counted_keep_a_read_going_as_long_as_they_move(
+    storage: ModalVolumeStorage, on_modal: ModalStandIn, tmp_path: Path
+) -> None:
+    on_modal.seconds_between_pieces = PATIENCE / 2
+    counts: list[int] = []
+    began = time.monotonic()
+
+    storage.get_file(KEY, tmp_path / "destination", counts.append)
+
+    assert time.monotonic() - began > 2 * PATIENCE
+    assert sum(counts) == len(CONTENT)
 
 
 def test_rename_whose_removal_modal_never_answers_is_completed_by_the_same_rename(

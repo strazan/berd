@@ -232,6 +232,24 @@ def test_only_one_container_creates_a_key(
     assert decides_here.created == {"jobs/a/claim": b"result"}
 
 
+def test_container_counts_the_bytes_of_a_file_and_of_an_object_only_the_dict_holds(
+    containers: tuple[Container, Container],
+    decides_here: ModalVolumeStorage,
+    tmp_path: Path,
+) -> None:
+    writer, reader = containers
+    writer.put("jobs/a/frames/frame_0001.png", b"frame")
+    decides_here._decide("jobs/a/claim", b"cancel")
+    counts: list[int] = []
+
+    reader.get_file("jobs/a/frames/frame_0001.png", tmp_path / "frame", counts.append)
+    reader.get_file("jobs/a/claim", tmp_path / "claim", counts.append)
+
+    assert counts == [len(b"frame"), len(b"cancel")]
+    assert (tmp_path / "frame").read_bytes() == b"frame"
+    assert (tmp_path / "claim").read_bytes() == b"cancel"
+
+
 def test_object_created_elsewhere_is_read_before_its_file_is_in_the_volume(
     containers: tuple[Container, Container],
     decides_here: ModalVolumeStorage,
@@ -438,6 +456,19 @@ def test_container_that_reaches_only_its_mount_commits_every_write(
         StoredObject("jobs/a/video/render.mp4", 11),
     ]
     assert other.volume.did == [RELOAD]
+
+
+def test_container_that_reaches_only_its_mount_counts_the_bytes_of_a_file(
+    cut_off_containers: tuple[MountOnlyStorage, MountOnlyStorage], tmp_path: Path
+) -> None:
+    writer, reader = cut_off_containers
+    writer.put("jobs/a/frames/frame_0001.png", b"frame")
+    counts: list[int] = []
+
+    reader.get_file("jobs/a/frames/frame_0001.png", tmp_path / "frame", counts.append)
+
+    assert counts == [len(b"frame")]
+    assert (tmp_path / "frame").read_bytes() == b"frame"
 
 
 def test_container_that_reaches_only_its_mount_reloads_for_an_object_it_has_not(
