@@ -24,7 +24,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from berd.worker.kernel_caches import Folders, megabytes, pack, unpack
+from berd.worker.kernel_caches import Folders, megabytes, name_of, pack, unpack
 
 SETS_FOLDER = "/var/lib/berd/kernel-sets"
 SET_MARKER = "berd-kernel-set "
@@ -62,14 +62,6 @@ def driver_version(
     if not versions:
         raise NoKernelsError("nvidia-smi named no driver version")
     return versions[0]
-
-
-def name_of(part: str) -> str:
-    """A part of the path of a set: no folder of its own, nothing above it."""
-    kept = "".join(
-        letter if letter.isalnum() or letter in "._-" else "_" for letter in part
-    )
-    return kept.strip(".") or "_"
 
 
 @dataclass(frozen=True)

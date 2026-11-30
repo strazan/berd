@@ -912,12 +912,12 @@ def test_container_with_the_folder_of_a_job_fetches_and_keeps_its_kernel_caches_
     (compiled_earlier["optix"] / "optix7cache.db").write_bytes(b"compiled earlier")
     pack(compiled_earlier, tmp_path / "kernels.tar")
     in_the_job = LocalFolderStorage(tmp_path / "renders" / "jobs" / "a")
-    in_the_job.put_file("kernels-kept-OPTIX.tar", tmp_path / "kernels.tar")
+    in_the_job.put_file("kernels-kept-OPTIX-A10.tar", tmp_path / "kernels.tar")
     handed.commit()
     of_the_driver = {"optix": tmp_path / "container" / "optix"}
     told = []
     alone = on_its_mount_alone(renders, handed, "jobs/a", ["snapshots"])
-    caches = KernelCaches(alone, "a", "OPTIX", of_the_driver, told.append)
+    caches = KernelCaches(alone, "a", "OPTIX", "A10", of_the_driver, told.append)
 
     caches.fetch()
     fetched = (of_the_driver["optix"] / "optix7cache.db").read_bytes()
@@ -929,8 +929,10 @@ def test_container_with_the_folder_of_a_job_fetches_and_keeps_its_kernel_caches_
         "the kernel caches are fetched from storage",
         "the kernel caches are kept in storage",
     ]
-    assert sorted(files_under(tmp_path / "volume")) == ["jobs/a/kernels-kept-OPTIX.tar"]
-    assert (tmp_path / "volume" / "jobs/a/kernels-kept-OPTIX.tar").read_bytes() != (
+    assert sorted(files_under(tmp_path / "volume")) == [
+        "jobs/a/kernels-kept-OPTIX-A10.tar"
+    ]
+    assert (tmp_path / "volume" / "jobs/a/kernels-kept-OPTIX-A10.tar").read_bytes() != (
         tmp_path / "kernels.tar"
     ).read_bytes()
 
@@ -949,7 +951,7 @@ def test_container_with_the_folder_of_a_job_that_has_no_kernel_caches_compiles(
         ModalVolumeStorage("renders"), handed, "jobs/a", ["snapshots"]
     )
 
-    KernelCaches(alone, "a", "OPTIX", of_the_driver, told.append).fetch()
+    KernelCaches(alone, "a", "OPTIX", "A10", of_the_driver, told.append).fetch()
 
     assert told == [NONE_KEPT]
     assert not of_the_driver["optix"].exists()
@@ -959,17 +961,18 @@ def test_job_process_removes_on_its_mount_the_kernel_caches_a_worker_kept(
     containers: tuple[Container, Container],
 ) -> None:
     worker, job_process = containers
-    worker.put("jobs/a/kernels-kept-OPTIX.tar", b"kept first")
-    seen_while_the_job_ran = job_process.get("jobs/a/kernels-kept-OPTIX.tar")
-    worker.put("jobs/a/kernels-kept-OPTIX.tar", b"kept last")
-    worker.put("jobs/b/kernels-kept-OPTIX.tar", b"of another job")
+    worker.put("jobs/a/kernels-kept-OPTIX-A10.tar", b"kept first")
+    seen_while_the_job_ran = job_process.get("jobs/a/kernels-kept-OPTIX-A10.tar")
+    worker.put("jobs/a/kernels-kept-OPTIX-A10.tar", b"kept last")
+    worker.put("jobs/a/kernels-kept-OPTIX-L40S.tar", b"kept on another card")
+    worker.put("jobs/b/kernels-kept-OPTIX-A10.tar", b"of another job")
     job_process.did.clear()
 
     remove_the_kernels_of_the_job(job_process, "a", "OPTIX")
 
     assert seen_while_the_job_ran == b"kept first"
-    assert job_process.did == [RELOAD, COMMIT]
-    assert files_in(job_process.volume) == {"jobs/b/kernels-kept-OPTIX.tar"}
+    assert job_process.did == [RELOAD, COMMIT, COMMIT]
+    assert files_in(job_process.volume) == {"jobs/b/kernels-kept-OPTIX-A10.tar"}
 
 
 def test_job_process_whose_workers_kept_no_kernel_caches_only_looks(

@@ -144,7 +144,7 @@ from berd.core.storage_setting import on_its_mount, on_its_mount_alone
 from berd.worker.kernel_caches import (
     Folders,
     KernelCaches,
-    kept_key,
+    kept_prefix,
     megabytes,
 )
 from berd.worker.kernel_sets import (
@@ -246,6 +246,9 @@ NO_VOLUME_MOUNTED = "no Volume is mounted, storage goes through requests"
 START_WRITTEN = "the start of the chunk is written to storage"
 SNAPSHOT_COPIED = "the snapshot is copied into the folder of the job"
 KERNELS_NOT_REMOVED = "the kernel caches the workers of the job kept were not removed:"
+CARD_NOT_NAMED = (
+    "the worker was not told its card, so it fetches and keeps no kernel caches"
+)
 KERNELS_ARE_COMPILED = "berd compiles the kernels of the"
 KERNELS_NOT_ASKED_FOR = "berd was not asked to compile the kernels of the"
 SET_IS_THERE = "the kernels are compiled already for"
@@ -481,7 +484,9 @@ def rendered_chunk(
                 raise job_has_ended(job_id)
 
         kernels = None
-        if gpu_backend and renders_with_kernels(here, job_id, tell):
+        if gpu_backend and not card:
+            tell(CARD_NOT_NAMED)
+        if gpu_backend and card and renders_with_kernels(here, job_id, tell):
             folders = kernel_folders or folders_of_the_driver()
             from_berd = compiled_by_berd(
                 kernel_sets or Path(SETS_FOLDER),
@@ -491,7 +496,13 @@ def rendered_chunk(
                 tell,
             )
             kernels = KernelCaches(
-                here, job_id, gpu_backend, folders, tell, compiled_by_berd=from_berd
+                here,
+                job_id,
+                gpu_backend,
+                card,
+                folders,
+                tell,
+                compiled_by_berd=from_berd,
             )
             kernels.fetch()
             if from_berd and from_berd.missing:
@@ -879,14 +890,14 @@ def copy_the_snapshot_into_the_job(
 def remove_the_kernels_of_the_job(storage: Storage, job_id: str, backend: str) -> None:
     """Removes what the workers of a closed job kept of their kernels.
 
-    It served the workers of that job alone. No later job reads it: a render
-    worker wrote it, and a render worker opens a scene a user gave. The job
-    stays closed when this fails, and its expiry removes what is left.
+    It served the workers of that job alone, one archive for each card. No
+    later job reads it: a render worker wrote it, and a render worker opens a
+    scene a user gave. The archives are listed and removed, and none is opened.
+    The job stays closed when this fails, and its expiry removes what is left.
     """
-    kept = kept_key(job_id, backend)
     try:
-        if kept in [stored.key for stored in storage.list(kept)]:
-            storage.delete(kept)
+        for kept in list(storage.list(kept_prefix(job_id, backend))):
+            storage.delete(kept.key)
     except Exception as error:
         say(job_id, f"{KERNELS_NOT_REMOVED} {error!r}")
 

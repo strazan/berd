@@ -19,7 +19,8 @@ TIME_OF_LAST_USE = "timestamp"
 
 HELD_ALREADY = "this container holds kernel caches already, none is fetched"
 NONE_KEPT = (
-    "no worker of the job has kept kernel caches, the driver compiles its kernels"
+    "no worker of the job has kept kernel caches for this card, "
+    "the driver compiles its kernels"
 )
 NOT_CHANGED = "the kernel caches did not change, none is kept"
 NOT_FETCHED = "the kernel caches were not fetched, the driver compiles its kernels:"
@@ -34,8 +35,26 @@ class TakenFromBerd(Protocol):
     def unpack_into(self, folders: Folders) -> bool: ...
 
 
-def kept_key(job_id: str, backend: str) -> str:
-    return f"{job_prefix(job_id)}kernels-kept-{backend}.tar"
+def name_of(part: str) -> str:
+    """A part of a path or a key: no folder of its own, nothing above it."""
+    kept = "".join(
+        letter if letter.isalnum() or letter in "._-" else "_" for letter in part
+    )
+    return kept.strip(".") or "_"
+
+
+def kept_prefix(job_id: str, backend: str) -> str:
+    """Where the workers of a job keep their kernel caches, one archive a card."""
+    return f"{job_prefix(job_id)}kernels-kept-{backend}-"
+
+
+def kept_key(job_id: str, backend: str, card: str) -> str:
+    """What the workers of a job with one card kept, for the workers with that card.
+
+    The driver compiles for its card. A container that started with what a
+    worker with another card kept would not take the set of its own card.
+    """
+    return f"{kept_prefix(job_id, backend)}{name_of(card)}.tar"
 
 
 def files_of(folders: Folders) -> list[tuple[str, Path]]:
@@ -128,6 +147,7 @@ class KernelCaches:
     storage: Storage
     job_id: str
     backend: str
+    card: str
     folders: Folders
     tell: Callable[[str], object]
     clock: Callable[[], float] = time.monotonic
@@ -159,7 +179,7 @@ class KernelCaches:
         self.compiled_by_berd.unpack_into(self.folders)
 
     def _fetch_what_the_job_kept(self) -> bool:
-        key = kept_key(self.job_id, self.backend)
+        key = kept_key(self.job_id, self.backend, self.card)
         began = self.clock()
         with tempfile.TemporaryDirectory() as scratch:
             archive = Path(scratch) / "kernels.tar"
@@ -183,7 +203,8 @@ class KernelCaches:
         with tempfile.TemporaryDirectory() as scratch:
             archive = Path(scratch) / "kernels.tar"
             pack(self.folders, archive)
-            self.storage.put_file(kept_key(self.job_id, self.backend), archive)
+            kept = kept_key(self.job_id, self.backend, self.card)
+            self.storage.put_file(kept, archive)
             self.tell(
                 f"the kernel caches are kept in storage: {megabytes(archive)} "
                 f"in {self.clock() - began:.2f} seconds"
