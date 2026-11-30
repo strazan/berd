@@ -74,8 +74,10 @@ class CostMeter:
     seconds_outside: float = LEFT_ALONE_SECONDS
     counted_until: float | None = field(default=None, init=False)
     containers: int = field(default=0, init=False)
+    worker_seconds: float = field(default=0.0, init=False)
 
     def add(self, worker_seconds: float) -> None:
+        self.worker_seconds += worker_seconds
         self.spent += worker_seconds * self.worker_second
 
     def held_for(self, containers: int) -> float:
@@ -111,6 +113,7 @@ class CostMeter:
         now = self.clock()
         if self.counted_until is not None:
             seconds = now - self.counted_until
+            self.worker_seconds += seconds * workers
             self.spent += seconds * (self.job_second + workers * self.worker_second)
         self.counted_until = now
         if self.limit is not None and self.spent >= self.limit:
