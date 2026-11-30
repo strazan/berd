@@ -158,13 +158,7 @@ const shell = [
         </ul>
       </div>
       <p class="fine">
-        {release.released ? (
-          <>
-            The code is in <a href={release.repoUrl}>the repository</a>.
-          </>
-        ) : (
-          'The repository is private.'
-        )}
+        {!release.released && 'The repository is private. '}
         The setup never prints or logs a token. A second run changes nothing, and every file it
         changes is backed up first.
       </p>
@@ -178,8 +172,8 @@ const shell = [
         <div>
           <dt>10</dt>
           <dd>
-            Tools, for an AI client with or without a shell. Their definitions together are 5,325
-            characters, and a test fails when they grow past 5,400.
+            Tools, for an AI client with or without a shell. Their definitions together stay under
+            5,700 characters: a test fails when they grow past that.
           </dd>
         </div>
         <div>
