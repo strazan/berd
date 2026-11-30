@@ -12,6 +12,7 @@ class PinnedBlender:
     version: str
     archive: str
     sha256: str
+    size: int
     urls: tuple[str, ...]
 
 
@@ -41,6 +42,7 @@ def pinned_blenders(platform: str) -> list[PinnedBlender]:
             version=lock["version"],
             archive=build["archive"],
             sha256=build["sha256"],
+            size=build["size"],
             urls=tuple(build["urls"]),
         )
     ]

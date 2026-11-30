@@ -39,6 +39,7 @@ from berd.blender_executable import (
     BLENDER_VARIABLE,
     FORMATS,
     LIBRARIES_STEP,
+    MEGABYTE,
     REPORTED_VERSION,
     START_SECONDS,
     InstallError,
@@ -107,6 +108,20 @@ NO_DISPLAY_AND_NO_CLIENT = (
     'token". An AI client that is installed later does the same with the tool '
     "start_workstation; the render-flow skill says when and how."
 )
+SCENE_FILE = (
+    "A scene file that is rendered as it is needs no Blender on Modal: `berd "
+    "snapshot --scene FILE` saves its snapshot with a Blender of this machine, and "
+    "`berd submit` with the snapshot id starts its job. The tool save_snapshot "
+    "takes the file as scene."
+)
+JOB_RENDERS_HERE = "Without a Modal token the job renders on this machine."
+NO_BLENDER_YET = "This machine has no Blender yet:"
+INSTALL_STEP = "berd blender install, a download of {megabytes} MB"
+BRINGS_BLENDER = (
+    "`berd blender install` brings Blender {version}, a download of {megabytes} "
+    "MB, and asks nothing."
+)
+ITS_LINE_SAYS = "the line Blender above says what to do."
 IN_A_SHELL = "In a shell,"
 IN_A_SHELL_WITH_A_TOKEN = "Once Modal has a token, in a shell,"
 OPEN_BLENDER = (
@@ -404,6 +419,14 @@ def uses_no_blender(modal: Part, home: Path) -> bool:
     )
 
 
+def blender_to_install(told: str) -> str:
+    try:
+        build = pinned_build()
+    except InstallError as error:
+        return str(error)
+    return told.format(version=build.version, megabytes=build.size // MEGABYTE)
+
+
 def blender_part(modal: Part, home: Path) -> tuple[Part, Path | None]:
     try:
         blender = blender_with_the_pinned_version()
@@ -413,8 +436,8 @@ def blender_part(modal: Part, home: Path) -> tuple[Part, Path | None]:
                 Part(
                     "Blender",
                     SKIPPED,
-                    f"not installed: {ONLY_MODAL}. For a render on this machine: "
-                    "berd blender install",
+                    f"not installed: {ONLY_MODAL}. For a snapshot of a scene file "
+                    f"or a render on this machine: {blender_to_install(INSTALL_STEP)}",
                 ),
                 None,
             )
@@ -635,18 +658,35 @@ def without_a_display(modal_is_missing: bool, clients: Sequence[str]) -> str:
     )
 
 
-def next_step(
+def what_brings_a_blender(state: str) -> str:
+    brings = blender_to_install(BRINGS_BLENDER) if state == SKIPPED else ITS_LINE_SAYS
+    return f"{NO_BLENDER_YET} {brings}"
+
+
+def from_a_scene_file(blender: Path | None, states: Mapping[str, str]) -> str:
+    told = [
+        SCENE_FILE,
+        JOB_RENDERS_HERE if states["Modal"] == MISSING else None,
+        what_brings_a_blender(states["Blender"]) if blender is None else None,
+    ]
+    return " ".join(filter(None, told))
+
+
+def next_steps(
     blender: Path | None, parts: Sequence[Part], clients: Sequence[str]
-) -> str | None:
+) -> list[str]:
     states = {part.name: part.state for part in parts}
     if not has_a_display():
-        return without_a_display(states["Modal"] == MISSING, clients)
+        return [
+            without_a_display(states["Modal"] == MISSING, clients),
+            from_a_scene_file(blender, states),
+        ]
     if blender is None:
-        return None
+        return []
     way, does = way_to_open(blender), what_the_client_does(states)
     if clients:
-        return OPEN_BLENDER.format(way=way, clients=listed(clients), does=does)
-    return OPEN_BLENDER_AND_NO_CLIENT.format(way=way, does=does)
+        return [OPEN_BLENDER.format(way=way, clients=listed(clients), does=does)]
+    return [OPEN_BLENDER_AND_NO_CLIENT.format(way=way, does=does)]
 
 
 def run(options: argparse.Namespace) -> int:
@@ -676,11 +716,11 @@ def run(options: argparse.Namespace) -> int:
         say(f"{part.state:<{len(UNCHECKED)}}  {part.name:<{width}}  {part.detail}")
     missing = [part.name for part in parts if part.state == MISSING]
     closing = [
-        not_set_up(missing) if missing else None,
-        next_step(blender, parts, clients_found(cursor, claude_desktop, parts)),
+        *([not_set_up(missing)] if missing else []),
+        *next_steps(blender, parts, clients_found(cursor, claude_desktop, parts)),
     ]
     say("")
-    for line in filter(None, closing):
+    for line in closing:
         say(line)
     return 1 if missing else 0
 
@@ -695,7 +735,8 @@ def add_command(commands: Any) -> None:
             "with Cursor, Claude Desktop and Claude Code, installs the rule and "
             "the skills, finds the pinned Blender or installs it, and puts the "
             "add-on of berd into it. A machine with no display that renders on "
-            "Modal gets no Blender. Ends with a line per part that says "
+            "Modal gets no Blender, and is told what brings one for a snapshot "
+            "of a scene file. Ends with a line per part that says "
             "whether it works. With a Modal token it asks nothing, and a second "
             "run changes nothing."
         ),
