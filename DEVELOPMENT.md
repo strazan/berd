@@ -215,6 +215,14 @@ berd-worker stitch --job <job id>
 - **A scene that is set to the CPU lists no device** and renders on the CPU as before.
 - The first render on a GPU compiles kernels, which took three minutes on an Apple M5 Max with Metal, and 6 to 7 seconds in a new container with an RTX PRO 6000 and OptiX on Modal. A job waits for them inside its first frame, so `frames_done` stays 0 meanwhile. [A look](agent/README.md#the-first-render-on-a-gpu) does not wait for them.
 
+**A chunk renders the image of a frame, and not the passes the scene has on.** A job writes each frame as a PNG of the image, and nothing of a job reads a pass. So before its first frame `render-chunk` switches off, in every view layer of the scene: Cryptomatte, the light groups, the AOVs, the stored denoising passes, and the data and light passes.
+
+- **What it saves.** Measured on 30 November 2026 with a scene of 4096 by 3072 that has Cryptomatte, seven light groups and stored denoising passes on, 17 passes in all, on a CPU of 8 cores with the denoiser on the CPU: the Blender of a chunk held 5.9 GiB at its peak, where it held 11.8 GiB, and a frame at one sample took 33 seconds, where it took 40.
+- **The image stays the same, pixel for pixel.** Three passes stay as the scene has them, because Cycles renders another image once they are off: Vector, in a scene without motion blur; Environment, in a scene with a transparent film or a shadow catcher; Shadow Catcher, in a scene with a shadow catcher.
+- **A scene whose frame goes through its compositor or its sequencer keeps every pass.** Its compositor may read them. That is a scene with compositing on and a compositing node group, or with the sequencer on and a strip in it.
+- **A setting that is off is not written,** so a scene without passes is rendered as it is.
+- **Nothing is saved:** the snapshot keeps its passes.
+
 **Storing a frame does not hold up the next one.** Blender renders on while a frame is stored, and `render-chunk` stores the frames that came in the meantime together, with one `put_all` of the [storage](#storage).
 
 - **One at a time while storing is faster than rendering.** A frame that comes while nothing else waits is stored at once, so the frames of a slow render reach storage one by one, as before.
