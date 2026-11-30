@@ -795,6 +795,68 @@ def test_mark_of_a_chunk_whose_two_calls_have_started_is_not_read_again() -> Non
     assert len(watch.newly_started()) == 2
 
 
+def test_start_that_names_its_call_is_told_apart_from_one_that_names_none() -> None:
+    watch, started, marks, clock = out_with_two_calls()
+    started.started[FIRST] = 1.0
+    clock.now += LOOK_SECONDS
+    watch.look(out=1)
+    after_a_mark_with_no_call = (
+        watch.has_started(FIRST, "fc-2"),
+        watch.named_its_start(FIRST, "fc-2"),
+    )
+
+    marks.names[FIRST] = "fc-1"
+    clock.now += LOOK_SECONDS
+    watch.is_of_its_call(FIRST)
+    asked_and_not_looked = watch.named_its_start(FIRST, "fc-1")
+    watch.look(out=1)
+
+    assert after_a_mark_with_no_call == (True, False)
+    assert asked_and_not_looked is False
+    assert watch.named_its_start(FIRST, "fc-1")
+    assert watch.has_started(FIRST, "fc-1")
+    watch.is_out_no_longer(FIRST, "fc-1")
+    assert not watch.named_its_start(FIRST, "fc-1")
+    watch.went(FIRST, "fc-3")
+    assert not watch.named_its_start(FIRST, "fc-2")
+
+
+def test_start_written_for_a_call_that_was_ended_tells_nothing() -> None:
+    watch, started, marks, clock = out_with_two_calls()
+    started.started[FIRST] = 1.0
+    marks.names[FIRST] = "fc-1"
+    clock.now += LOOK_SECONDS
+    watch.look(out=1)
+    watch.newly_started()
+
+    watch.is_out_no_longer(FIRST, "fc-2")
+    marks.names[FIRST] = "fc-2"
+    clock.now += LOOK_SECONDS
+    watch.look(out=1)
+
+    assert watch.calls[FIRST] == ["fc-1"]
+    assert watch.newly_started() == []
+    assert not watch.has_started(FIRST, "fc-2")
+    assert watch.has_started(FIRST, "fc-1")
+    assert watch.waiting == 0
+
+
+def test_call_that_had_started_and_was_ended_has_started_no_longer() -> None:
+    watch, started, marks, clock = out_with_two_calls()
+    started.started[FIRST] = 1.0
+    for named in ("fc-2", "fc-1"):
+        marks.names[FIRST] = named
+        clock.now += LOOK_SECONDS
+        watch.look(out=1)
+
+    watch.is_out_no_longer(FIRST, "fc-2")
+
+    assert watch.calls[FIRST] == ["fc-1"]
+    assert not watch.has_started(FIRST, "fc-2")
+    assert watch.has_started(FIRST, "fc-1")
+    assert watch.is_of_its_call(FIRST)
+
+
 def test_call_in_the_place_of_two_leaves_the_chunk_waiting_for_its_worker() -> None:
     watch, started, marks, clock = out_with_two_calls()
     started.started[FIRST] = 1.0

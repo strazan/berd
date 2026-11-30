@@ -492,6 +492,29 @@ def test_chunk_out_with_two_calls_that_have_no_result_is_still_out() -> None:
     assert [call.asked for call in calls] == [2, 2]
 
 
+def test_call_that_failed_is_the_failure_of_its_chunk_and_the_other_calls_are_cancelled() -> (
+    None
+):
+    ended: list[CallOut] = []
+    failure = RenderError("no scene")
+    waits, failed, beside = Call(TimeoutError()), Call(failure), Call(TimeoutError())
+    out = ChunkOut(
+        [
+            CallOut(f"fc-{at}", at, call)
+            for at, call in enumerate((waits, failed, beside))
+        ],
+        ended.append,
+    )
+
+    with pytest.raises(RenderError) as raised:
+        out.get(timeout=0)
+
+    assert raised.value is failure
+    assert ended == []
+    assert (waits.cancelled, failed.cancelled, beside.cancelled) == (1, 0, 1)
+    assert beside.asked == 0
+
+
 def test_cancel_of_a_chunk_cancels_every_call_it_is_out_with_though_one_cannot_be() -> (
     None
 ):
