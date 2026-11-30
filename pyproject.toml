@@ -53,6 +53,9 @@ build-backend = "uv_build"
 [tool.uv]
 required-version = "==0.13.10"
 
+[tool.uv.build-backend]
+source-include = ["GUIDE.md"]
+
 [tool.ruff]
 src = ["src", "tests"]
 

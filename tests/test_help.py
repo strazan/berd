@@ -3,18 +3,18 @@ from pathlib import Path
 
 from berd.cli import command_line
 
-README = Path(__file__).resolve().parent.parent / "README.md"
+GUIDE = Path(__file__).resolve().parent.parent / "GUIDE.md"
 LINK = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 
 
-def first_paragraph_of_the_readme() -> str:
-    title, paragraph, _ = README.read_text().split("\n\n", 2)
-    assert title == "# berd"
+def first_paragraph_of_the_guide() -> str:
+    title, paragraph, _ = GUIDE.read_text().split("\n\n", 2)
+    assert title == "# berd: the guide"
     return LINK.sub(r"\1", paragraph).replace("`", "")
 
 
-def test_help_of_berd_opens_with_the_first_paragraph_of_the_readme() -> None:
-    assert command_line().description == first_paragraph_of_the_readme()
+def test_help_of_berd_opens_with_the_first_paragraph_of_the_guide() -> None:
+    assert command_line().description == first_paragraph_of_the_guide()
 
 
 def test_help_of_berd_says_that_a_job_on_modal_can_render_on_a_gpu() -> None:
