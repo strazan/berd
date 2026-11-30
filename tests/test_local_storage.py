@@ -8,6 +8,7 @@ from typing import BinaryIO
 
 import pytest
 
+from berd.core import local_storage
 from berd.core.local_storage import LocalFolderStorage
 from berd.core.storage import (
     InvalidKeyError,
@@ -52,6 +53,30 @@ def test_an_object_is_a_file_at_its_key_under_the_root(
 
     assert (root / "jobs" / "a" / "job.json").read_bytes() == b"{}"
     assert files_under(root) == ["jobs/a/job.json"]
+
+
+def test_file_is_read_in_pieces_and_each_piece_is_counted(
+    storage: LocalFolderStorage, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(local_storage, "PIECE_BYTES", 4)
+    counts: list[int] = []
+    storage.put("jobs/a/frames/frame_0001.png", b"ten bytes!")
+
+    storage.get_file("jobs/a/frames/frame_0001.png", tmp_path / "frame", counts.append)
+
+    assert counts == [4, 4, 2]
+    assert (tmp_path / "frame").read_bytes() == b"ten bytes!"
+
+
+def test_file_of_an_object_is_not_read_onto_itself(
+    storage: LocalFolderStorage, root: Path
+) -> None:
+    storage.put("jobs/a/job.json", b"{}")
+
+    with pytest.raises(shutil.SameFileError):
+        storage.get_file("jobs/a/job.json", root / "jobs" / "a" / "job.json")
+
+    assert storage.get("jobs/a/job.json") == b"{}"
 
 
 def test_a_write_that_fails_midway_leaves_only_the_previous_object(
