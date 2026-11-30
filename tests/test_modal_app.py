@@ -4224,6 +4224,32 @@ def test_job_given_to_the_deployed_app_renders_on_its_workers_and_ends_with_a_vi
     assert probe_video(tmp_path / "render.mp4")["nb_read_frames"] == "4"
 
 
+@pytest.mark.modal
+def test_job_on_modal_whose_frames_ask_for_more_memory_starts_and_ends_with_a_video(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    scene_file: Path,
+) -> None:
+    """The scene is small. Its manifest says 4096 by 3072, and the memory follows that."""
+    storage = modal_volume_storage
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    job_id = job_of_a_scene_that_renders_with(storage, spec, "CYCLES", LARGE_FRAME)
+    job_process = with_its_volume(
+        modal.Function.from_name(deployed_app, JOB_PROCESS),
+        storage,
+        region=JOB_REGION,
+        memory_mib=JOB_MIB_OF_A_LARGE_FRAME,
+    )
+
+    job_process.remote(storage, job_id)
+
+    assert job_status(storage, job_id) == JobStatus(JobState.DONE, 4, 4)
+    assert video_key(job_id) in [
+        found.key for found in storage.list(job_prefix(job_id))
+    ]
+
+
 def wait_for(done: Callable[[], bool], seconds: float, what: str) -> None:
     deadline = time.monotonic() + seconds
     while not done():
