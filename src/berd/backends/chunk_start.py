@@ -105,6 +105,7 @@ class StartWatch:
     later: set[Chunk] = field(default_factory=set, init=False)
     started_at: dict[Chunk, float] = field(default_factory=dict, init=False)
     rendered_at: float | None = field(default=None, init=False)
+    came_at: float | None = field(default=None, init=False)
 
     def went(self, chunk: Chunk) -> None:
         self.went_out[chunk] = self.clock()
@@ -131,6 +132,10 @@ class StartWatch:
         """The chunks seen to have started since this was last asked, each told once."""
         started, self.not_told = self.not_told, []
         return started
+
+    def came(self, at: float) -> None:
+        """A new container started on a chunk then. `came_at` is when one last did."""
+        self.came_at = at if self.came_at is None else max(self.came_at, at)
 
     def started_in(self, chunk: Chunk, container: str | None) -> bool:
         """Takes note of the container of a chunk, and says whether it is a new one."""
@@ -160,6 +165,8 @@ class StartWatch:
                 new = self.started_in(chunk, self.container(chunk))
                 self.seen.add(chunk)
                 at_work = min(seconds_ago, now - self.went_out[chunk])
+                if new:
+                    self.came(now - at_work)
                 self.not_told.append(Started(chunk, at_work, new))
                 self.started_at[chunk] = now - at_work
         if self.minutes is None:
