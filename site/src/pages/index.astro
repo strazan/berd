@@ -2,6 +2,7 @@
 import { Image } from 'astro:assets';
 import liveView from '../assets/media/live-view.jpg';
 import { brief, pairOfSection, type PairId } from '../brief';
+import Command from '../components/Command.astro';
 import Example from '../components/Example.astro';
 import Handover from '../components/Handover.astro';
 import Pair from '../components/Pair.astro';
@@ -146,16 +147,12 @@ const shell = [
         <ul class="card__lines">
           <li>
             <span class="card__who">On a local machine with macOS</span>
-            <code>
-              <i aria-hidden="true">$</i> {release.installMac}
-            </code>
+            <Command line={release.installMac} />
             {!release.released && <span class="card__tag">planned</span>}
           </li>
           <li>
             <span class="card__who">On an agent's machine</span>
-            <code>
-              <i aria-hidden="true">$</i> {release.installAgent}
-            </code>
+            <Command line={release.installAgent} />
             {!release.released && <span class="card__tag">planned</span>}
           </li>
         </ul>
@@ -215,15 +212,7 @@ const shell = [
           {shell.map((line) => (
             <li>
               <span class="card__who">{line.does}</span>
-              <code>
-                <i aria-hidden="true">$</i>
-                {line.command.split(' ').map((word, index) => (
-                  <>
-                    {index > 0 && ' '}
-                    <span>{word}</span>
-                  </>
-                ))}
-              </code>
+              <Command line={line.command} />
             </li>
           ))}
         </ul>

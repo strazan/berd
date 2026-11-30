@@ -804,8 +804,8 @@ def test_container_that_takes_a_cancelled_call_is_stopped_and_counted(
     )
     assert TAKEN_LATE_SECONDS == 40
     assert (
-        "a container took a call after it was cancelled, is stopped, and is counted "
-        f"as one that rendered nothing: the call {cancelled.object_id}"
+        "a container came for a call after it was ended, is stopped, and is "
+        f"counted as one that rendered nothing: {cancelled.container}"
     ) in capsys.readouterr().out
 
 

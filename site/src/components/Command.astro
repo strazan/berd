@@ -1,0 +1,22 @@
+---
+interface Props {
+  line: string;
+}
+
+const { line } = Astro.props;
+const parts = line.split(' ').reduce<string[]>((kept, word) => {
+  const before = kept.at(-1);
+  const takesValue = before?.startsWith('--') && !before.includes(' ') && !word.startsWith('-');
+  return takesValue ? [...kept.slice(0, -1), `${before} ${word}`] : [...kept, word];
+}, []);
+---
+
+<code>
+  <i aria-hidden="true">$</i>
+  {parts.map((part, index) => (
+    <>
+      {index > 0 && ' '}
+      <span>{part}</span>
+    </>
+  ))}
+</code>

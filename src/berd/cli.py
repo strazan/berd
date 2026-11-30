@@ -40,7 +40,7 @@ from berd.backends.modal_backend import (
     START_MINUTES_VARIABLE,
 )
 from berd.backends.modal_expiry import DEFAULT_KEEP_DAYS
-from berd.core.job import JobError, frame_name, frames_asked
+from berd.core.job import JobError, frame_name, frames_asked, resolution_asked
 from berd.core.live_blender import BlenderError
 from berd.core.look import Mode
 from berd.core.modal_sign_in import not_signed_in
@@ -195,7 +195,9 @@ def submit(options: argparse.Namespace) -> dict[str, Any]:
         options.start_minutes,
         options.gpu,
     )
-    return operations.submit(storage, backend, options.snapshot, options.frames)
+    return operations.submit(
+        storage, backend, options.snapshot, options.frames, options.resolution
+    )
 
 
 def status(options: argparse.Namespace) -> dict[str, Any]:
@@ -345,6 +347,14 @@ def frames_of_a_job(value: str) -> str:
     return value
 
 
+def resolution_of_the_frames(value: str) -> str:
+    try:
+        resolution_asked(value)
+    except JobError as error:
+        raise argparse.ArgumentTypeError(f"{error}.") from error
+    return value
+
+
 def add_scene_commands(commands: Any) -> None:
     command = commands.add_parser(
         "look",
@@ -451,6 +461,16 @@ def add_render_commands(commands: Any) -> None:
         help=(
             "the frames the job renders: one frame, as 37, or a range, as 1-24, "
             "among the frames of the scene (default: every frame of the scene)"
+        ),
+    )
+    command.add_argument(
+        "--resolution",
+        type=resolution_of_the_frames,
+        metavar="RESOLUTION",
+        help=(
+            "the resolution the job renders its frames at: a share of the "
+            "scene's, as 50%%, or a width and a height in pixels, as 1280x720 "
+            "(default: the resolution of the scene)"
         ),
     )
     command.add_argument(
@@ -624,7 +644,9 @@ def command_line() -> argparse.ArgumentParser:
         prog="berd",
         description=(
             "Render Blender scenes into videos on Modal, driven from an AI client. "
-            "A job on Modal renders on CPUs today: a GPU there is not built yet."
+            "A job on Modal renders on CPU workers, or on workers with a GPU when "
+            "it is submitted with --gpu, which is for a scene that renders with "
+            "Cycles or EEVEE."
         ),
     )
     parser.add_argument("--version", action=Version)

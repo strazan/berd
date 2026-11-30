@@ -35,11 +35,13 @@ from berd.core.job import (
     frame_name,
     frames_asked,
     frames_prefix,
+    is_a_frame,
     job_prefix,
     left_by_the_estimate_too,
     new_job_id,
     rendered_frames,
     rendered_on,
+    resolution_asked,
     spec_key,
     started_key,
     status_from_keys,
@@ -109,6 +111,8 @@ def test_job_json_holds_the_spec_fields() -> None:
         "max_workers": 1,
         "max_cost": None,
         "gpu": None,
+        "width": None,
+        "height": None,
     }
 
 
@@ -122,6 +126,8 @@ def test_spec_survives_a_round_trip_through_job_json() -> None:
         max_workers=4,
         max_cost=1.5,
         gpu="RTX-PRO-6000",
+        width=1280,
+        height=720,
     )
 
     assert JobSpec.from_json(spec.to_json()) == spec
@@ -133,6 +139,52 @@ def test_job_that_names_no_chunk_size_says_so_in_job_json_and_is_read_back() -> 
 
     assert json.loads(spec.to_json())["chunk_size"] is None
     assert JobSpec.from_json(spec.to_json()) == spec
+
+
+def test_job_that_names_a_resolution_has_it_as_two_whole_numbers_in_job_json() -> None:
+    spec = replace(SPEC, width=1351, height=1013)
+
+    told = json.loads(spec.to_json())
+    assert (told["width"], told["height"]) == (1351, 1013)
+    assert spec.resolution == (1351, 1013)
+    assert JobSpec.from_json(spec.to_json()).resolution == (1351, 1013)
+
+
+def test_job_json_without_a_resolution_is_a_job_at_the_resolution_of_its_scene() -> (
+    None
+):
+    fields = asdict(SPEC)
+    del fields["width"], fields["height"]
+
+    spec = JobSpec.from_json(json.dumps(fields))
+
+    assert spec == SPEC
+    assert spec.resolution is None
+
+
+@pytest.mark.parametrize(
+    "size",
+    [
+        {"width": 1280},
+        {"height": 720},
+        {"width": 3, "height": 720},
+        {"width": 1280, "height": 0},
+        {"width": 65537, "height": 720},
+        {"width": -1280, "height": 720},
+        {"width": 1280.0, "height": 720},
+        {"width": "1280", "height": "720"},
+        {"width": True, "height": True},
+        {"width": [1280, 720], "height": 720},
+        {"width": "../frames", "height": 720},
+    ],
+)
+def test_spec_rejects_a_resolution_that_is_not_the_width_and_height_of_a_frame(
+    size: dict[str, Any],
+) -> None:
+    with pytest.raises(JobError, match="width and height must be whole numbers"):
+        replace(SPEC, **size)
+    with pytest.raises(JobError, match="width and height must be whole numbers"):
+        JobSpec.from_json(json.dumps({**asdict(SPEC), **size}))
 
 
 def test_job_json_without_a_chunk_size_gets_the_default() -> None:
@@ -503,6 +555,123 @@ def test_frames_that_end_before_they_begin_are_refused_with_the_range_the_other_
     assert str(refused.value) == (
         "The frames 24-1 end before they begin. Name the first frame first, as 1-24"
     )
+
+
+@pytest.mark.parametrize(
+    ("asked", "size"),
+    [
+        ("50%", 50),
+        ("1%", 1),
+        ("100%", 100),
+        ("200%", 200),
+        ("050%", 50),
+        ("9999%", 9999),
+        ("1280x720", (1280, 720)),
+        ("4x4", (4, 4)),
+        ("65536x65536", (65536, 65536)),
+        ("01280x00720", (1280, 720)),
+    ],
+)
+def test_resolution_a_submit_asks_for_is_a_share_of_the_scene_or_a_width_and_a_height(
+    asked: str, size: tuple[int, int] | int
+) -> None:
+    assert resolution_asked(asked) == size
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        "",
+        "50",
+        " 50%",
+        "50% ",
+        "50 %",
+        "%50",
+        "50%%",
+        "-50%",
+        "+50%",
+        "50.5%",
+        "12345%",
+        "half",
+        "1280",
+        "1280x",
+        "x720",
+        "1280X720",
+        "1280*720",
+        "1280 x 720",
+        "1280x720x3",
+        "1280x-720",
+        "1280.0x720",
+        "123456x720",
+        "1e3x720",
+        "0x500x0x2d0",
+        "\uff15\uff10%",
+        "1280\u00d7720",
+        "50%x720",
+        "../snapshots",
+        "50%; rm -rf /",
+        "1280x720\n",
+    ],
+)
+def test_resolution_that_is_no_share_and_no_width_and_height_is_refused(
+    asked: str,
+) -> None:
+    with pytest.raises(JobError) as refused:
+        resolution_asked(asked)
+
+    assert str(refused.value) == (
+        "A resolution is a share of the scene's, as 50%, or a width and a height in "
+        f"pixels, as 1280x720, got {asked!r}"
+    )
+
+
+@pytest.mark.parametrize("asked", ["0%", "00%", "0000%"])
+def test_share_that_leaves_nothing_of_a_frame_is_refused(asked: str) -> None:
+    with pytest.raises(JobError) as refused:
+        resolution_asked(asked)
+
+    assert str(refused.value) == f"{asked} of a frame is no frame. Ask for 1% or more"
+
+
+@pytest.mark.parametrize(
+    ("asked", "named"),
+    [
+        ("3x720", "3 by 720"),
+        ("1280x3", "1280 by 3"),
+        ("0x0", "0 by 0"),
+        ("65537x720", "65537 by 720"),
+        ("1280x99999", "1280 by 99999"),
+    ],
+)
+def test_resolution_that_blender_renders_no_frame_of_is_refused(
+    asked: str, named: str
+) -> None:
+    with pytest.raises(JobError) as refused:
+        resolution_asked(asked)
+
+    assert str(refused.value) == (
+        f"A frame is 4 to 65536 pixels wide and high, and {named} is not"
+    )
+
+
+@pytest.mark.parametrize(
+    ("width", "height", "is_one"),
+    [
+        (4, 4, True),
+        (65536, 65536, True),
+        (1920, 1080, True),
+        (3, 1080, False),
+        (1920, 65537, False),
+        (1920.0, 1080, False),
+        ("1920", 1080, False),
+        (True, True, False),
+        (None, None, False),
+    ],
+)
+def test_frame_is_four_to_65536_pixels_wide_and_high(
+    width: object, height: object, is_one: bool
+) -> None:
+    assert is_a_frame(width, height) is is_one
 
 
 def test_job_files_live_under_the_job_prefix() -> None:
