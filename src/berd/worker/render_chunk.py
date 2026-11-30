@@ -190,6 +190,7 @@ def render_chunk(
                     if spec.resolution
                     else []
                 ),
+                *(["--samples", str(spec.samples)] if spec.samples else []),
                 spec.blender_version,
                 str(scene),
                 str(Path(directory) / "frames"),

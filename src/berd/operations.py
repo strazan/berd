@@ -13,7 +13,7 @@ from modal.exception import AuthError
 from PIL import Image
 
 from berd.backends.base import CannotRunJobError, RenderBackend, job_status
-from berd.blender_executable import BLENDER_VARIABLE
+from berd.blender_executable import BLENDER_VARIABLE, ENGINES_THAT_DRAW
 from berd.blender_executable import chosen_blender as chosen_executable
 from berd.core.job import (
     RUNNING,
@@ -22,10 +22,12 @@ from berd.core.job import (
     JobSpec,
     JobState,
     JobStatus,
+    are_samples,
     frame_key,
     frames_asked,
     frames_prefix,
     is_a_frame,
+    not_samples,
     rendered_frames,
     resolution_asked,
     spec_key,
@@ -55,6 +57,8 @@ from berd.workstation_blender import (
     chosen_blender,
 )
 
+ENGINES_WITH_SAMPLES = ("CYCLES", "BLENDER_EEVEE")
+WORKBENCH = "BLENDER_WORKBENCH"
 DEFAULT_LINK_LIFETIME = timedelta(hours=1)
 PREVIEW_SIZES = range(512, 1025)
 DEFAULT_PREVIEW_SIZE = PREVIEW_SIZES[-1]
@@ -218,17 +222,44 @@ def resolution_of_the_job(
     return width, height
 
 
+def samples_of_the_job(manifest: Manifest, asked: int | None) -> int | None:
+    """The samples a job renders with, when it is another number than the scene's.
+
+    Cycles and EEVEE render with a number of samples. A snapshot that renders
+    with another engine takes none.
+    """
+    if not asked:
+        return None
+    if not are_samples(asked):
+        raise OperationError(f"{not_samples(asked)}.")
+    if manifest.engine not in ENGINES_WITH_SAMPLES:
+        engine = ENGINES_THAT_DRAW.get(manifest.engine, manifest.engine)
+        why = (
+            "Workbench has no such number"
+            if manifest.engine == WORKBENCH
+            else "berd knows the samples of no other engine"
+        )
+        raise OperationError(
+            f"Snapshot {manifest.snapshot_id} renders with {engine}, and a job is "
+            f"given a number of samples for Cycles and EEVEE only: {why}. "
+            "Submit the snapshot without samples."
+        )
+    return asked
+
+
 def submit(
     storage: Storage,
     backend: RenderBackend,
     snapshot_id: str,
     frames: str | None = None,
     resolution: str | None = None,
+    samples: int | None = None,
 ) -> dict[str, Any]:
     """Starts a job that renders a snapshot.
 
     It renders every frame of the scene, or the `frames` asked for, at the
-    resolution of the scene, or at the `resolution` asked for.
+    resolution of the scene, or at the `resolution` asked for, with the samples
+    of the scene, or with the `samples` asked for.
     """
     try:
         manifest = read_manifest(storage, snapshot_id)
@@ -253,6 +284,7 @@ def submit(
         chunk_size=None,
         width=width,
         height=height,
+        samples=samples_of_the_job(manifest, samples),
     )
     try:
         backend.check(spec)
@@ -274,6 +306,7 @@ def submit(
         "frame_end": spec.frame_end,
         "frame_rate": spec.frame_rate,
         "resolution": list(spec.resolution or manifest.resolution),
+        "samples": spec.samples,
         "max_workers": spec.max_workers,
         "max_cost": spec.max_cost,
         "gpu": spec.gpu,
