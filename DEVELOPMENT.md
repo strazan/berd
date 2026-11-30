@@ -1197,3 +1197,16 @@ One setting picks the storage: the `--storage` option of a command, or `BERD_STO
 - `berd` and the tools of `berd mcp` call `chosen_storage`, the commands with their `--storage` option.
 - `berd-worker` has no default. It takes its `--storage` option, or else the variable, to `storage_named`.
 - A backend builds no storage. `LocalBackend` works on the one it is given and hands that one to the process of the job.
+
+### The files of a job in a folder
+
+`fetch(storage, job_id, folder, say)` in `berd.job_fetch` is what [`berd fetch`](README.md#the-frames-and-the-video-in-a-folder) calls. It brings the frames and the video of a job into a folder, tells `say` what it does, one line at a time, and returns the line that ends the command.
+
+- **It reaches the files through `Storage` only:** one `get` of `job.json`, one `list` of `jobs/<job id>/`, and a `get_file` for each file. So it works on every storage, and a test runs it against each of them.
+- **What it fetches comes from that one listing:** the frames of the job's range that are stored, with their sizes, and the video when it is stored. The state it tells is the one `status_from_keys` gives for the same listing, so the two cannot disagree.
+- **A file that is there is one with the name and the size of the listing.** No byte is compared and nothing is hashed: a listing has no checksum.
+- **Each file is written aside and then moved.** A folder `.fetching-` and some letters, made inside the destination folder so that the move is a rename, takes the files while they come, and is removed when `fetch` returns or raises. A storage writes straight to the path it is given, and a folder or Azure Blob would otherwise leave half a file under its name when it fails.
+- **Four files at once,** `FETCHED_AT_ONCE`, each on a thread of its own.
+- **The time limit is the fetch's own, for every storage.** Each `get_file` runs under `within` of `berd.core.time_limit` with `SILENT_SECONDS`, 60, and the `arrived` of `get_file` tells it that bytes moved. For a Modal Volume the storage's own 60 seconds then do not apply: an operation that its caller runs under a limit is [left to that limit](#modal-volume). A read that got no bytes goes on in a thread that ends with the command.
+- **A fetch that ends early stops the files that are coming.** `arrived` raises for them the next time bytes of them arrive, which ends their read. The fetch waits up to 5 seconds, `STOP_SECONDS`, for those reads, removes the folder it wrote aside in, and raises what the first file raised.
+- **Not tried on Modal.** A worker without a token wrote it. Against the real service these are still to run: `tests/test_job_fetch.py::test_fetch_brings_the_files_of_a_job_from_every_storage[modal]` and the three `[modal]` tests of `get_file` in `tests/test_storage.py`. Read from the source of the Modal client (1.6.4) and not tried: an error that `arrived` raises ends a read only after the client has tried the block five times, about 1.5 seconds.
