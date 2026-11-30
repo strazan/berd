@@ -170,7 +170,7 @@ def test_container_of_a_call_that_was_taken_back_is_stopped_while_chunks_wait() 
         "the worker container ta-2 has no chunk left and is stopped",
         "the worker container ta-3 has no chunk left and is stopped",
     ]
-    assert job.workers.containers_not_named() == 0
+    assert job.workers.calls_not_named() == set()
     assert not job.workers.leaves_some
 
 
@@ -212,7 +212,7 @@ def test_container_that_took_a_call_that_renders_is_not_stopped_for_the_one_take
     job.workers.taken_back([FIRST])
 
     assert job.stopped == []
-    assert job.workers.containers_not_named() == 0
+    assert job.workers.calls_not_named() == set()
 
 
 def test_call_that_was_taken_back_and_that_modal_names_no_container_for_is_told_once() -> (
@@ -226,8 +226,8 @@ def test_call_that_was_taken_back_and_that_modal_names_no_container_for_is_told_
     job.workers.taken_back([FIRST, SECOND, THIRD])
 
     assert job.stopped == ["ta-1"]
-    assert job.workers.containers_not_named() == 2
-    assert job.workers.containers_not_named() == 0
+    assert job.workers.calls_not_named() == {SECOND, THIRD}
+    assert job.workers.calls_not_named() == set()
     assert not job.workers.leaves_some
 
 
@@ -268,7 +268,7 @@ def test_call_this_job_did_not_make_is_not_taken_back() -> None:
     job.workers.stop_all()
 
     assert job.stopped == ["ta-1"]
-    assert job.workers.containers_not_named() == 0
+    assert job.workers.calls_not_named() == set()
 
 
 def test_list_that_modal_does_not_give_for_a_call_taken_back_stops_nothing_and_is_told() -> (
