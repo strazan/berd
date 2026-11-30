@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from importlib.metadata import version
 from pathlib import Path
+from types import TracebackType
 from typing import Any, get_args
 
 import modal
@@ -632,6 +633,23 @@ def command_line() -> argparse.ArgumentParser:
     return parser
 
 
+def no_traceback_of_ctrl_c(
+    kind: type[BaseException], error: BaseException, traceback: TracebackType | None
+) -> None:
+    """Stands in for sys.excepthook once Ctrl-C has ended a command.
+
+    Python then ends the process as before: what is registered for the exit
+    runs, and the process ends by the signal, so a shell that waits for the
+    command ends the loop or the script it was in.
+    """
+    if not issubclass(kind, KeyboardInterrupt):
+        sys.__excepthook__(kind, error, traceback)
+
+
 def main(arguments: Sequence[str] | None = None) -> int:
     options = command_line().parse_args(arguments)
-    return options.run(options)
+    try:
+        return options.run(options)
+    except KeyboardInterrupt:
+        sys.excepthook = no_traceback_of_ctrl_c
+        raise
