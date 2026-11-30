@@ -1940,7 +1940,10 @@ def test_cost_of_the_estimate_is_made_again_by_card_when_a_chunk_on_the_second_c
     ] == [(FIRST, [FAST]), (SECOND, [SLOW])]
     [(since, _)] = rendering[1].workers
     left_of_the_slow_chunk = A_SLOW_CHUNK - since
-    spent = given[8]
+    spent, containers = given[8:10]
+    assert spent > 100 * worker_second(FAST)
+    assert containers == 2
+    assert given[14] == STOPPED_SECONDS
     assert cost == pytest.approx(
         spent
         + left_of_the_slow_chunk * worker_second(SLOW)
@@ -2032,13 +2035,36 @@ def test_estimate_made_after_a_second_card_has_told_has_its_cost_by_card(
         return 3.0 if workers.clock.now >= 200 else None
 
     kept, _ = estimates_by_card(
-        storage, monkeypatch, workers, spec=THREE_CHUNKS, later_start=later_start
+        storage,
+        monkeypatch,
+        workers,
+        spec=THREE_CHUNKS,
+        later_start=later_start,
+        write_seconds=lambda: 2.5,
     )
 
     when_the_slow_one_told, with_a_later_start = made
-    assert when_the_slow_one_told[0][12] == 0.0
-    assert with_a_later_start[0][12] == 3.0
+    assert when_the_slow_one_told[0][11:14] == ([THIRD], 0.0, 2.5)
+    assert with_a_later_start[0][11:14] == ([THIRD], 3.0, 2.5)
     assert kept[-1].cost == round(with_a_later_start[1], 4)
+
+
+def test_job_of_which_one_card_alone_tells_has_no_cost_by_card(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = costs_by_card(monkeypatch)
+    workers = TellsByCard(Clock(), {FAST: 0.0, SLOW: NEVER}, rounds=300)
+
+    def later_start(later: Any, first: Any) -> float | None:
+        return 3.0 if workers.clock.now >= 200 else None
+
+    kept, cards = estimates_by_card(
+        storage, monkeypatch, workers, spec=THREE_CHUNKS, later_start=later_start
+    )
+
+    assert cards[-1] == {FAST: FAST_TOLD}
+    assert len({estimate.cost for estimate in kept}) == 2
+    assert made == []
 
 
 def test_frame_times_of_chunks_are_read_only_while_a_card_that_has_not_told_renders(
