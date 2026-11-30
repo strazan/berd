@@ -154,8 +154,6 @@ class KernelCaches:
         if fingerprint(self.folders) is not None:
             self.tell(HELD_ALREADY)
             return
-        # What a worker of this job kept holds what it was given and what it
-        # compiled besides, so it comes first. Then what berd compiled itself.
         if self._fetch_from_storage(kept_key(self.job_id, self.backend)):
             return
         if self.compiled_by_berd and self.compiled_by_berd.unpack_into(self.folders):

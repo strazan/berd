@@ -26,17 +26,12 @@ from pathlib import Path
 
 from berd.worker.kernel_caches import Folders, megabytes, pack, unpack
 
-# Where a container has the place of the sets: a worker to read, the function
-# that compiles to write.
 SETS_FOLDER = "/var/lib/berd/kernel-sets"
 SET_MARKER = "berd-kernel-set "
 DRIVER_QUERY = ("nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader")
 QUERY_SECONDS = 30
 MOTION_BLUR = "motion_blur"
 RAY_TRACING = "ray_tracing"
-# What is compiled for a card: a scene with or without motion blur, with or
-# without a ray-tracing shader. Hair, point clouds and caustics are left to the
-# worker that meets them, which compiles as it did before.
 SETS: tuple[tuple[str, ...], ...] = (
     (),
     (MOTION_BLUR,),
@@ -112,7 +107,6 @@ class CompiledByBerd:
     tell: Callable[[str], object]
     driver: Callable[[], str] = driver_version
     clock: Callable[[], float] = time.monotonic
-    # The set this machine looked for and did not find.
     missing: KernelSet | None = None
 
     def unpack_into(self, folders: Folders) -> bool:

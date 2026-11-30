@@ -173,12 +173,8 @@ FFMPEG = "ffmpeg"
 # Where the NVIDIA driver is told to keep the kernels it compiles for OptiX.
 KERNEL_CACHE = "/var/cache/berd/kernels"
 OPTIX_CACHE = f"{KERNEL_CACHE}/optix"
-# The Volume of the kernels berd compiles itself. A render worker mounts it to
-# read; only the function that compiles them writes to it.
 KERNEL_SETS_VOLUME = "berd-kernel-sets"
 COMPILE_SCRIPT = Path(__file__).parent.parent / "blender_scripts" / "compile_kernels.py"
-# Four sets took 160 seconds on an A10. Nothing counts what this function
-# costs against the limit of a job, so its time is short.
 COMPILE_TIMEOUT = timedelta(minutes=10)
 BLENDER_LIBRARIES = (
     "libegl1",
@@ -613,8 +609,6 @@ COMPILE_TASKS: dict[str, modal.Function] = {
         timeout=int(COMPILE_TIMEOUT.total_seconds()),
         max_containers=1,
         scaledown_window=IDLE_SECONDS,
-        # A card and a driver are compiled once, so no second call comes. Without
-        # this Modal kept the container and its GPU for 37 seconds after a call.
         single_use_containers=True,
         restrict_modal_access=True,
         block_network=True,
@@ -1309,7 +1303,6 @@ def run_job_on_workers(
 ) -> None:
     here = on_its_mount(storage)
     stops = Beside()
-    # Workers have the place of berd's own kernels only beside a Modal Volume.
     if kernels_for_later is None and isinstance(storage, ModalVolumeStorage):
         kernels_for_later = KernelsForLaterJobs(job_id)
 
