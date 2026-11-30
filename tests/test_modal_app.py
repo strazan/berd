@@ -2512,13 +2512,15 @@ def test_job_whose_chunks_write_no_frame_times_renders_without_an_estimate(
 
 
 class TellsWhereItIsAsked(WorkerStandIn):
-    """A worker whose calls keep the name of the thread each was asked on."""
+    """A worker that keeps the name of the thread each call was started and asked on."""
 
     def __init__(self) -> None:
         super().__init__()
         self.asked_on: list[str] = []
+        self.started_on: list[str] = []
 
     def spawn(self, *arguments: Any, **settings: Any) -> "AskedSomewhere":
+        self.started_on.append(threading.current_thread().name)
         return AskedSomewhere(self.asked_on)
 
 
@@ -2534,7 +2536,7 @@ class AskedSomewhere:
         pass
 
 
-def test_job_process_asks_the_calls_of_its_chunks_together_and_closes_the_threads(
+def test_job_process_starts_and_asks_its_calls_together_and_closes_the_threads(
     storage: CountsListings,
     spec: JobSpec,
     monkeypatch: pytest.MonkeyPatch,
@@ -2556,12 +2558,60 @@ def test_job_process_asks_the_calls_of_its_chunks_together_and_closes_the_thread
     worker = TellsWhereItIsAsked()
     job_id = open_job(storage, replace(spec, max_workers=2))
 
-    run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+    run_job_on_workers(
+        storage, job_id, tasks={spec.blender_version: worker}, together=True
+    )
 
     assert len(worker.asked_on) == 2
     assert all(name.startswith("asks") for name in worker.asked_on)
+    assert len(worker.started_on) == 2
+    assert all(name.startswith("asks") for name in worker.started_on)
     assert len(made) == 1
     assert closed == made
+
+
+def test_job_process_starts_and_asks_its_calls_in_turn_unless_it_is_told_otherwise(
+    storage: CountsListings,
+    spec: JobSpec,
+    monkeypatch: pytest.MonkeyPatch,
+    no_pause: None,
+) -> None:
+    def no_threads() -> Together:
+        raise AssertionError("The job process made threads to ask on")
+
+    monkeypatch.setattr(modal_app, "Together", no_threads)
+    worker = TellsWhereItIsAsked()
+    job_id = open_job(storage, replace(spec, max_workers=2))
+
+    run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+
+    here = threading.current_thread().name
+    assert (worker.started_on, worker.asked_on) == ([here] * 2, [here] * 2)
+
+
+def test_job_process_on_modal_starts_and_asks_its_calls_together(
+    storage: CountsListings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    monkeypatch.setattr(
+        modal_app,
+        "run_job_on_workers",
+        lambda *arguments, **settings: given.append((arguments, settings)),
+    )
+
+    modal_app.run_job.local(storage, "job-a", GPU, 3.0, 12.0)
+
+    assert given == [
+        (
+            (storage, "job-a", GPU),
+            {
+                "start_minutes": 3.0,
+                "containers_listed": containers_of_calls,
+                "second_try_seconds": 12.0,
+                "together": True,
+            },
+        )
+    ]
 
 
 def test_chunks_are_asked_in_turn_where_nothing_says_to_ask_them_together(
@@ -2574,6 +2624,7 @@ def test_chunks_are_asked_in_turn_where_nothing_says_to_ask_them_together(
     )
 
     assert worker.asked_on == [threading.current_thread().name] * 2
+    assert worker.started_on == [threading.current_thread().name] * 2
 
 
 def test_job_process_tells_each_chunk_it_called_once_and_those_of_a_round_together(

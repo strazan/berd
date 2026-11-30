@@ -25,6 +25,32 @@ def test_line_for_the_log_starts_with_the_time_in_utc_and_names_the_job(
     assert written.groups()[1:] == ("5c07d2e9a1b4", "the chunk is received")
 
 
+class KeepsWrites:
+    def __init__(self) -> None:
+        self.writes: list[str] = []
+        self.flushed_after: list[int] = []
+
+    def write(self, text: str) -> int:
+        self.writes.append(text)
+        return len(text)
+
+    def flush(self) -> None:
+        self.flushed_after.append(len(self.writes))
+
+
+def test_line_for_the_log_is_written_whole_with_its_end_and_then_flushed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log = KeepsWrites()
+    monkeypatch.setattr("sys.stdout", log)
+
+    say("5c07d2e9a1b4", "frames 1 to 8: the call of the chunk is started, fc-1")
+
+    (line,) = log.writes
+    assert LINE.fullmatch(line)
+    assert log.flushed_after == [1]
+
+
 @pytest.mark.parametrize(
     ("environment", "region"),
     [
