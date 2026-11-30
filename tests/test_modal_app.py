@@ -2498,6 +2498,29 @@ def test_job_process_tells_each_chunk_it_called_once_and_those_of_a_round_togeth
     ]
 
 
+def test_job_that_names_no_chunk_size_has_every_worker_at_a_chunk_in_each_round(
+    storage: CountsListings, no_pause: None
+) -> None:
+    spec = replace(WIDE_SPEC, frame_end=48, chunk_size=None, max_workers=4)
+    of_eight = replace(spec, chunk_size=8)
+    told: dict[JobSpec, list[list[Chunk]]] = {spec: [], of_eight: []}
+
+    for job in (spec, of_eight):
+        render_on_workers(
+            storage,
+            "job-a",
+            None,
+            job,
+            job.chunks(),
+            tasks={"5.2.5": SlowWorker(rounds=3)},
+            called=told[job].append,
+        )
+
+    assert [len(round_of) for round_of in told[spec]] == [4, 4]
+    assert [len(round_of) for round_of in told[of_eight]] == [4, 2]
+    assert [chunk for round_of in told[spec] for chunk in round_of] == spec.chunks()
+
+
 def test_job_goes_on_when_the_chunks_it_called_cannot_be_marked_and_says_so(
     storage: CountsListings,
     no_pause: None,

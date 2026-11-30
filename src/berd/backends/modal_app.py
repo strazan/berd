@@ -730,6 +730,9 @@ def render_on_workers(
     looked: list[float] = []
     starts = StartWatch(start_minutes, started, clock, container) if started else None
     later_chunks = starts is not None and len(chunks) > workers
+    no_chunk_tells_its_frame_times = all(
+        len(chunk.frames) < TEST_FRAMES for chunk in chunks
+    )
 
     def settled() -> bool:
         return len(estimates) > (1 if later_chunks else 0)
@@ -865,7 +868,7 @@ def render_on_workers(
             looked_for_a_frame
             or estimates
             or len(rendering) < 2
-            or spec.chunk_size < TEST_FRAMES
+            or no_chunk_tells_its_frame_times
             or not meter.has_spent(SHARE_WITH_ALL_WORKERS)
         ):
             return ()

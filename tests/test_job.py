@@ -1,3 +1,4 @@
+import heapq
 import json
 import math
 from collections.abc import Iterable
@@ -8,6 +9,7 @@ from typing import Any
 import pytest
 
 from berd.core.job import (
+    DEFAULT_CHUNK_SIZE,
     MAX_FRAME,
     NO_GPU,
     SET_TO_THE_GPU,
@@ -124,6 +126,13 @@ def test_spec_survives_a_round_trip_through_job_json() -> None:
     assert JobSpec.from_json(spec.to_json().encode()) == spec
 
 
+def test_job_that_names_no_chunk_size_says_so_in_job_json_and_is_read_back() -> None:
+    spec = replace(SPEC, chunk_size=None, max_workers=4)
+
+    assert json.loads(spec.to_json())["chunk_size"] is None
+    assert JobSpec.from_json(spec.to_json()) == spec
+
+
 def test_job_json_without_a_chunk_size_gets_the_default() -> None:
     fields = asdict(SPEC)
     del fields["chunk_size"]
@@ -166,6 +175,10 @@ def test_job_json_without_a_gpu_is_a_job_without_one() -> None:
         {"frame_rate": math.inf},
         {"frame_rate": math.nan},
         {"chunk_size": 0},
+        {"chunk_size": -1},
+        {"chunk_size": 2.0},
+        {"chunk_size": "8"},
+        {"chunk_size": True},
         {"max_workers": 0},
         {"max_workers": 2.0},
         {"max_cost": 0},
@@ -247,6 +260,123 @@ def test_chunks_cover_every_frame_once_and_only_the_last_is_short() -> None:
 
 def test_default_chunk_size_splits_300_frames_into_38_chunks() -> None:
     assert len(replace(SPEC, frame_end=300).chunks()) == 38
+
+
+def frames_of(chunks: list[Chunk]) -> list[int]:
+    return [len(chunk.frames) for chunk in chunks]
+
+
+def ends_of_workers(chunks: list[Chunk], workers: int) -> list[int]:
+    """When each worker that had a chunk ends, in frames, where all are alike.
+
+    A worker takes the next chunk in line when it is free, as the workers of a
+    job on Modal do, and a chunk takes as long as it has frames.
+    """
+    free_at = [0] * workers
+    for chunk in chunks:
+        heapq.heapreplace(free_at, free_at[0] + len(chunk.frames))
+    return [end for end in free_at if end]
+
+
+@pytest.mark.parametrize(
+    ("frames", "workers", "expected"),
+    [
+        (124, 10, [7] * 4 + [6] * 16),
+        (400, 50, [8] * 50),
+        (401, 50, [5] + [4] * 99),
+        (1000, 50, [7] * 100 + [6] * 50),
+        (48, 4, [6] * 8),
+        (80, 10, [8] * 10),
+        (81, 10, [5] + [4] * 19),
+        (250, 4, [8] * 26 + [7] * 6),
+        (20, 1, [7, 7, 6]),
+        (8, 1, [8]),
+    ],
+)
+def test_job_that_names_no_chunk_size_has_a_chunk_for_each_worker_in_every_round(
+    frames: int, workers: int, expected: list[int]
+) -> None:
+    spec = replace(SPEC, frame_end=frames, chunk_size=None, max_workers=workers)
+
+    chunks = spec.chunks()
+
+    assert frames_of(chunks) == expected
+    assert len(chunks) % workers == 0
+
+
+@pytest.mark.parametrize(
+    ("frames", "workers", "expected"),
+    [
+        (124, 50, [4] * 31),
+        (150, 50, [5] * 2 + [4] * 35),
+        (39, 10, [5, 5, 5, 4, 4, 4, 4, 4, 4]),
+        (16, 10, [4, 4, 4, 4]),
+        (15, 4, [5, 5, 5]),
+        (10, 4, [5, 5]),
+        (8, 4, [4, 4]),
+        (7, 4, [7]),
+        (2, 4, [2]),
+        (1, 10, [1]),
+    ],
+)
+def test_job_with_fewer_than_four_frames_for_each_worker_has_chunks_for_fewer_workers(
+    frames: int, workers: int, expected: list[int]
+) -> None:
+    spec = replace(SPEC, frame_end=frames, chunk_size=None, max_workers=workers)
+
+    assert frames_of(spec.chunks()) == expected
+
+
+def test_chunks_that_fit_the_workers_cover_every_frame_once_in_whole_rounds() -> None:
+    for frame_start in (0, 5):
+        for frame_count in (*range(1, 201), 399, 400, 401, 1000):
+            for workers in (*range(1, 11), 31, 50, 64):
+                spec = replace(
+                    SPEC,
+                    frame_start=frame_start,
+                    frame_end=frame_start + frame_count - 1,
+                    chunk_size=None,
+                    max_workers=workers,
+                )
+                chunks = spec.chunks()
+                sizes = frames_of(chunks)
+                at_once = max(1, min(workers, frame_count // 4))
+
+                covered = [frame for chunk in chunks for frame in chunk.frames]
+                assert covered == list(spec.frames)
+                assert len(chunks) % at_once == 0
+                assert sizes == sorted(sizes, reverse=True)
+                assert sizes[0] - sizes[-1] <= 1
+                assert sizes[0] <= DEFAULT_CHUNK_SIZE
+                assert sizes[-1] >= min(4, frame_count)
+                assert (len(chunks) - at_once) * DEFAULT_CHUNK_SIZE < frame_count
+
+
+def test_workers_of_a_job_that_names_no_chunk_size_end_within_a_frame_of_each_other() -> (
+    None
+):
+    for frame_count in (*range(1, 401), 1000, 5000):
+        for workers in (*range(1, 11), 31, 50, 64):
+            spec = replace(
+                SPEC, frame_end=frame_count, chunk_size=None, max_workers=workers
+            )
+
+            ends = ends_of_workers(spec.chunks(), workers)
+
+            assert max(ends) - min(ends) <= 1, (frame_count, workers)
+            assert len(ends) == min(workers, max(1, frame_count // 4))
+
+
+def test_workers_of_a_job_with_chunks_of_one_size_can_end_a_chunk_apart() -> None:
+    of_eight = replace(SPEC, frame_end=48, chunk_size=8, max_workers=4)
+    of_two = replace(SPEC, frame_end=124, chunk_size=2, max_workers=10)
+
+    assert ends_of_workers(of_eight.chunks(), 4) == [8, 8, 16, 16]
+    assert sorted(ends_of_workers(of_two.chunks(), 10)) == [12] * 8 + [14] * 2
+    assert (
+        sorted(ends_of_workers(replace(of_two, chunk_size=None).chunks(), 10))
+        == [12] * 6 + [13] * 4
+    )
 
 
 def test_job_files_live_under_the_job_prefix() -> None:

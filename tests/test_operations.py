@@ -82,6 +82,7 @@ SPEC = JobSpec(
     frame_start=3,
     frame_end=10,
     frame_rate=24 / 1.001,
+    chunk_size=None,
 )
 WAIT_SECONDS = 120
 AT_ONCE_SECONDS = 0.5
