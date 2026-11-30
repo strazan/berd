@@ -2614,9 +2614,10 @@ def test_frame_times_are_looked_for_every_two_seconds_until_they_are_there(
 
 
 @pytest.mark.parametrize(
-    ("asked", "frames", "written"), [(True, 4, 3), (True, 2, 0), (False, 4, 0)]
+    ("asked", "frames", "written"),
+    [(True, 4, 3), (True, 3, 3), (True, 2, 2), (True, 1, 1), (False, 4, 0)],
 )
-def test_worker_that_is_asked_writes_when_it_stored_its_first_three_frames(
+def test_worker_that_is_asked_writes_when_it_stored_its_first_three_frames_or_all_it_has(
     storage: CountsListings, asked: bool, frames: int, written: int
 ) -> None:
     def render(storage: Storage, job_id: str, chunk: Chunk, **settings: Any) -> list:

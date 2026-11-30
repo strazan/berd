@@ -36,11 +36,11 @@ from berd.backends.frame_prefetch import frames_fetched_as_they_come
 from berd.backends.job_estimate import (
     SECONDS_WITH_ALL_WORKERS,
     SHARE_WITH_ALL_WORKERS,
-    TEST_FRAMES,
     above_the_limit,
     estimate_from,
     first_frame_times,
     frame_times_to_keep,
+    frames_to_tell,
     has_a_frame,
     longest_write,
     start_of_a_later_chunk,
@@ -374,7 +374,7 @@ def rendered_chunk(
             stored.append(frame)
             stored_after.append(rendered_at - began)
             waited.append(clock() - rendered_at)
-            if frame_times and len(stored_after) == TEST_FRAMES:
+            if frame_times and len(stored_after) == frames_to_tell(chunk):
                 to_store.update(
                     frame_times_to_keep(job_id, chunk, stored_after, max(waited))
                 )
@@ -672,7 +672,9 @@ def render_on_workers(
     started: Callable[[], Mapping[Chunk, float]] | None = None,
     start_minutes: float | None = None,
     container: Callable[[Chunk], str | None] = lambda chunk: None,
-    later_start: Callable[[Collection[Chunk]], float | None] = lambda later: None,
+    later_start: Callable[
+        [Collection[Chunk], Sequence[float]], float | None
+    ] = lambda later, first: None,
     write_seconds: Callable[[], float] = lambda: 0.0,
     containers_listed: Callable[[str, int], Containers] | None = None,
     stop_worker: Callable[[str], object] = stop_container,
@@ -727,12 +729,10 @@ def render_on_workers(
     began = clock()
     estimates: list[Estimate] = []
     first: list[Callable[..., Estimate]] = []
+    told: list[Sequence[float]] = []
     looked: list[float] = []
     starts = StartWatch(start_minutes, started, clock, container) if started else None
     later_chunks = starts is not None and len(chunks) > workers
-    no_chunk_tells_its_frame_times = all(
-        len(chunk.frames) < TEST_FRAMES for chunk in chunks
-    )
 
     def settled() -> bool:
         return len(estimates) > (1 if later_chunks else 0)
@@ -841,8 +841,16 @@ def render_on_workers(
         calls[chunk] = (again_id, False)
         held.ended = lambda: ended(again_id, in_regions=False)
 
+    def tells_what_later_chunks_take() -> bool:
+        """Whether the estimate can say what the chunks to come take.
+
+        One made from a chunk of one frame cannot: that frame had the start of
+        a new container in it. It can once a later chunk has told its time.
+        """
+        return bool(estimates) and (estimates[-1].frames > 1 or len(estimates) > 1)
+
     def may_be_out() -> int:
-        return 1 if alone and not estimates else workers
+        return 1 if alone and not tells_what_later_chunks_take() else workers
 
     def longest_at_work(rendering: Sequence[Chunk]) -> tuple[Chunk, float] | None:
         if starts:
@@ -869,7 +877,6 @@ def render_on_workers(
             looked_for_a_frame
             or estimates
             or len(rendering) < 2
-            or no_chunk_tells_its_frame_times
             or not meter.has_spent(SHARE_WITH_ALL_WORKERS)
         ):
             return ()
@@ -906,7 +913,7 @@ def render_on_workers(
             return
         looked.append(clock())
         if first:
-            start = later_start(starts.later)
+            start = later_start(starts.later, told[0])
             if start is None:
                 return
             estimates.append(
@@ -916,6 +923,7 @@ def render_on_workers(
             stored_after = frame_times()
             if stored_after is None:
                 return
+            told.append(stored_after)
             first.append(
                 partial(
                     estimate_from,
@@ -934,7 +942,12 @@ def render_on_workers(
             )
             estimates.append(with_what_is_left(first[0](write=write_seconds())))
         keep(estimates[-1])
-        if spec.max_cost is not None and estimates[-1].cost > spec.max_cost:
+        may_stop = not later_chunks or tells_what_later_chunks_take()
+        if (
+            may_stop
+            and spec.max_cost is not None
+            and estimates[-1].cost > spec.max_cost
+        ):
             raise above_the_limit(estimates[-1], spec.max_cost, gpu)
 
     def estimate_once_the_chunks_have_ended() -> None:
