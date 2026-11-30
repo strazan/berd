@@ -60,7 +60,7 @@ function body(line: Line): string {
 
 function attributes(line: Line, modifiers: string[]): string {
   const classes = ['row', `row--${line.kind}`, ...modifiers.map((name) => `row--${name}`)];
-  const id = line.id ? ` id="${escapeHtml(line.id)}"` : '';
+  const id = line.id ? ` id="${escapeHtml(`brief-${line.id}`)}"` : '';
   return `class="${classes.join(' ')}"${id} data-n="${String(line.n)}" style="--i:${String(line.n % 24)}"`;
 }
 
