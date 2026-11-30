@@ -1,0 +1,90 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  PINNED_UV_VERSION: "0.13.10"
+  PINNED_UV_SHA256: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: ${{ env.PINNED_UV_VERSION }}
+          checksum: ${{ env.PINNED_UV_SHA256 }}
+          enable-cache: false
+      - name: Refuse a tag that is not v and the version of the package, or whose commit is not on main
+        run: |
+          version="$(uv version --short)"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME and pyproject.toml says version $version. A release of $version is tagged v$version."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::The commit of $GITHUB_REF_NAME is not on main. A release is tagged on a commit of main."
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Build the wheel and the source archive
+        run: |
+          uv build
+          ls -l dist
+          test -f "dist/berd-$VERSION-py3-none-any.whl"
+          test -f "dist/berd-$VERSION.tar.gz"
+          test "$(find dist -maxdepth 1 -type f ! -name '.*' | wc -l)" = 2
+      - name: Install the wheel alone and the source archive alone, and ask each berd for its version
+        run: |
+          for built in "dist/berd-$VERSION-py3-none-any.whl" "dist/berd-$VERSION.tar.gz"; do
+            said="$(cd "$RUNNER_TEMP" && uv run --isolated --no-project --python 3.13 --with "$GITHUB_WORKSPACE/$built" berd --version)"
+            echo "$built: $said"
+            case "$said" in
+              "berd $VERSION (source "*")") ;;
+              *)
+                echo "::error::berd of $built does not say that it is berd $VERSION."
+                exit 1
+                ;;
+            esac
+            (cd "$RUNNER_TEMP" && uv run --isolated --no-project --python 3.13 --with "$GITHUB_WORKSPACE/$built" berd-worker --help) > /dev/null
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: ${{ env.PINNED_UV_VERSION }}
+          checksum: ${{ env.PINNED_UV_SHA256 }}
+          enable-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dist
+          path: dist/
+      - name: Upload the wheel and the source archive to PyPI, as the trusted publisher of the project berd
+        run: uv publish --trusted-publishing always dist/*
