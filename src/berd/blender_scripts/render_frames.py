@@ -107,6 +107,7 @@ def render_no_pass_but_the_image(scene: bpy.types.Scene) -> None:
 def options() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--gpu-backend")
+    parser.add_argument("--resolution", nargs=2, type=int, metavar=("WIDTH", "HEIGHT"))
     parser.add_argument("blender_version")
     parser.add_argument("scene_file")
     parser.add_argument("output_directory")
@@ -132,6 +133,9 @@ def main() -> None:
         scene.cycles.denoising_use_gpu = True
     elif scene_device == GPU_COMPUTE:
         enable_gpus(preferences)
+    if asked.resolution:
+        scene.render.resolution_x, scene.render.resolution_y = asked.resolution
+        scene.render.resolution_percentage = 100
     scene.render.image_settings.media_type = "IMAGE"
     scene.render.image_settings.file_format = "PNG"
     scene.render.use_file_extension = False

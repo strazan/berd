@@ -295,7 +295,7 @@ berd fetch <job id> <folder>
 | Command | Does | Prints |
 | --- | --- | --- |
 | `berd snapshot` | Saves a packed copy of the open scene to storage, unsaved changes included. See [Snapshot](DEVELOPMENT.md#snapshot) | The manifest without its list of files: `snapshot_id`, `size`, `sha256`, frame range, `frame_rate`, `engine`, `resolution`, `findings` |
-| `berd submit <snapshot id>` | Starts a job that renders the frames of the snapshot and encodes the video: every frame of the scene, or [the ones `--frames` names](#the-frames-of-a-job). Returns at once; the job keeps running in the background | `job_id`, `snapshot_id`, `frame_start`, `frame_end`, `frame_rate`, the [limits of the job](DEVELOPMENT.md#limits-of-a-job), `max_workers` and `max_cost`, and `gpu`: the GPU of [a job on a GPU](#a-job-on-a-gpu), else `null` |
+| `berd submit <snapshot id>` | Starts a job that renders the frames of the snapshot and encodes the video: every frame of the scene, or [the ones `--frames` names](#the-frames-of-a-job), at the resolution of the scene, or at [the one `--resolution` names](#the-resolution-of-a-job). Returns at once; the job keeps running in the background | `job_id`, `snapshot_id`, `frame_start`, `frame_end`, `frame_rate`, `resolution`, the [limits of the job](DEVELOPMENT.md#limits-of-a-job), `max_workers` and `max_cost`, and `gpu`: the GPU of [a job on a GPU](#a-job-on-a-gpu), else `null` |
 | `berd status <job id>` | Shows how far the job is | `state` (`rendering`, `stitching`, `done`, `failed` or `cancelled`), `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left`, `rendered_on`, `estimated_seconds`, `estimated_cost`, `gpu`, `waiting_for_a_worker`, `workers` |
 | `berd preview <job id>` | Writes one rendered frame as a JPEG, scaled down to at most 1024 pixels on its longer side | `frame`, `image` (the path of the JPEG), `width`, `height` |
 | `berd video <job id>` | Gives a link to the video of a job that is `done` | `link`, `size` in bytes, `duration` in seconds, `expires_at` |
@@ -321,6 +321,7 @@ A command that is stopped with Ctrl-C prints no traceback of Python. It ends by 
 | `--start-minutes MINUTES` | `submit` | `BERD_START_MINUTES`, then 10 | Minutes a chunk of a job on Modal may wait for a worker while no worker of the job renders, before [the job is stopped](DEVELOPMENT.md#a-chunk-that-no-worker-starts-on) |
 | `--wait SECONDS` | `status` | 0 | Answers when the state of the job changes, or when its estimate is there or changes, and otherwise after this many seconds, with the frames done as they are then. 0 to 30. A job that has ended is answered at once |
 | `--frames FRAMES` | `submit` | Every frame of the scene | [The frames the job renders](#the-frames-of-a-job): one frame, as `37`, or a range, as `1-24` |
+| `--resolution RESOLUTION` | `submit` | The resolution of the scene | [The resolution the job renders at](#the-resolution-of-a-job): a share of the scene's, as `50%`, or a width and a height in pixels, as `1280x720` |
 | `--frame N` | `preview` | The last frame rendered so far | Frame to show |
 | `--size PIXELS` | `preview` | 1024 | Longer side of the image at most, 512 to 1024. A smaller frame is not enlarged |
 | `--output FILE` | `preview` | `berd-previews/<job id>_frame_0001.jpg` in the temporary directory | Where the JPEG is written |
@@ -334,6 +335,7 @@ A command that is stopped with Ctrl-C prints no traceback of Python. It ends by 
 - The snapshot must be complete in storage.
 - The scene must render every frame of its range. A frame step other than 1 is refused.
 - With `--frames`: the frames must be among those of the scene. See [the frames of a job](#the-frames-of-a-job).
+- With `--resolution`: the width and the height it comes to must be 4 to 65536 pixels each. See [the resolution of a job](#the-resolution-of-a-job).
 - For a job on this machine: the Blender executable must exist and be the version that saved the snapshot, and ffmpeg must exist and have the `libx264` encoder. On Linux, for a scene that renders with EEVEE or Workbench, that Blender must also get something to draw with when it runs in the background: `berd submit` starts it once to ask, which takes about a second. The refusal says what Blender said, names the libraries to install, and says that a scene set to Cycles needs none of them.
 - For a job on Modal: Modal must have a worker with the Blender version that saved the snapshot. `berd submit` deploys the app that renders when it is missing or older than this `berd`. See [the Modal backend](DEVELOPMENT.md#the-modal-backend).
 - With `--gpu`: the job must render on Modal, and its scene with Cycles or EEVEE. See [a job on a GPU](#a-job-on-a-gpu).
@@ -438,6 +440,30 @@ berd submit <snapshot id> --frames 1-24
 - **Fewer frames, fewer workers.** The frames that were asked for are split [as those of any job](DEVELOPMENT.md#limits-of-a-job): 7 frames or fewer are one chunk on one worker, and 24 frames on four workers are four chunks of 6.
 - **The estimate and the cost limit.** A job with one chunk has its [estimate](DEVELOPMENT.md#test-render-and-estimate) after the first three frames of that chunk, and is stopped there when the whole job would cost more than its limit. A job of one or two frames has it when those are stored: it tells what the job has cost, with only the video still to make. The cost limit holds for every job by the count of what its workers have used: a still that costs more than `--max-cost` is stopped when the limit is reached, without a frame.
 - **Not run on Modal.** A job of one frame and one of a range were rendered on this machine and with stand-ins for the workers of Modal.
+
+### The resolution of a job
+
+A job renders at the resolution of its scene, unless the submit names another: a share of the scene's for a quick look, or a width and a height.
+
+```bash
+berd submit <snapshot id> --resolution 50%
+berd submit <snapshot id> --resolution 1280x720
+berd submit <snapshot id> --frames 1-24 --resolution 50%
+```
+
+`submit_render` takes the same as `resolution`, as the text `"50%"` or `"1280x720"`.
+
+- **What it takes.** A whole number of percent, or a width and a height in pixels with an `x` between them. Anything else is refused before a job is made: `A resolution is a share of the scene's, as 50%, or a width and a height in pixels, as 1280x720, got '720p'.`
+- **A share is of the scene's resolution as the snapshot has it:** `resolution` in what `berd snapshot` prints, which is the scene's X and Y at its own Resolution %. Each side is rounded down, as Blender rounds its own percentage: 33% of 4096 by 3072 is 1351 by 1013. More than 100% is a larger frame.
+- **A frame is 4 to 65536 pixels wide and high,** which is what Blender takes. Anything else is refused before a job is made: `A frame is 4 to 65536 pixels wide and high, and 2 by 2 is not.`, and for a share `1% of the 320 by 180 of snapshot 4f9c2a7d1e3b is 3 by 1, and a frame is 4 to 65536 pixels wide and high. Ask for another share, or for a width and a height, as 1280x720.`
+- **What reaches a worker is two whole numbers.** The submit turns what was asked for into a width and a height. They are `width` and `height` in the `job.json` of the job, and the worker sets them as the scene's X and Y, at 100%. The snapshot is the same for every such job, so nothing is packed or uploaded again for another resolution.
+- **The answer names it.** `resolution` of what `berd submit` prints is the width and the height the job renders at, also when none was asked for.
+- **It is the frame Blender renders at that resolution, not the whole frame made smaller.** A width and a height in another proportion than the scene's change what the camera frames, as they do in Blender. What a scene measures in pixels, such as a blur in the compositor, stays that many pixels at every resolution. Tried with Blender 5.2.5 on a scene with a blur of 40 pixels: half the resolution asked for this way gave the same picture, pixel for pixel, as the scene's own Resolution % at 50.
+- **An odd side.** A video has even sides. So a job at 1351 by 1013 has frames of that size and a video of 1352 by 1014, as a scene of that resolution has.
+- **Time and cost.** The frames take what they take at that resolution, and the [estimate](DEVELOPMENT.md#test-render-and-estimate) of the job comes from its own frames. It says nothing exact about the same scene at another resolution. On Modal the [memory](DEVELOPMENT.md#memory-of-a-job) a worker and the job process ask for follows the resolution of the job, not the scene's: a worker asks for 8,192 MiB up to 1920 by 1080 and for 400 MiB more for each million pixels above, so 12,396 MiB at 4096 by 3072 and 8,621 MiB at half of that. The price of a second moves little with it: $0.000921 against $0.000913 for a worker with an RTX PRO 6000. What a lower resolution saves is seconds.
+- **The cost limit holds as for every job.** A job is stopped when it has cost `--max-cost`, whatever its resolution. A job on more than ten workers is refused when its limit does not pay for their first minute, and that minute is priced at the resolution of the job: fifty workers with an RTX PRO 6000 need $3.43 up to 1920 by 1080 and $3.46 at 4096 by 3072.
+- **A resolution too large for Modal is not known before the job is made.** `berd` holds no most that Modal gives a container, and neither does Modal's client, so a resolution that Blender takes is not refused for its memory. The requests grow with the pixels: at 16384 by 16384 a worker asks for 114,737 MiB and the job process for 174,996. From 27 million pixels on the job process asks for more than a worker, and it is asked for when the job is submitted. If Modal refuses it, `berd submit` says `Modal did not start the job, so nothing renders. Modal said: …`, then `The job process was asked for with 174,996 MiB of memory, for the video of frames of 16384 by 16384.`, and the job is cancelled. If Modal took that request and refused a worker's, the job would fail in its first seconds with what Modal said as `last_error`. The same holds for a scene whose own resolution is that large. What Modal says, and whether it says it then, is not tried.
+- **Not run on Modal.** Jobs at 50%, at 33% and at a width and a height of their own were rendered on this machine, and the memory was asked of stand-ins for Modal.
 
 ### The frames and the video in a folder
 
@@ -633,7 +659,7 @@ The storage decides it, and nothing else does.
 | Tool | Command | Arguments | Returns |
 | --- | --- | --- | --- |
 | `save_snapshot` | `berd snapshot` | `scene`, `project` and `force`, all optional. With `scene`: [a snapshot of a scene file](#a-snapshot-of-a-scene-file) | The JSON object the command prints |
-| `submit_render` | `berd submit` | `snapshot_id`; `frames`, optional: [the frames of a job](#the-frames-of-a-job); `gpu`, optional: [a job on a GPU](#a-job-on-a-gpu) | The JSON object the command prints, at once |
+| `submit_render` | `berd submit` | `snapshot_id`; `frames`, optional: [the frames of a job](#the-frames-of-a-job); `resolution`, optional: [the resolution of a job](#the-resolution-of-a-job); `gpu`, optional: [a job on a GPU](#a-job-on-a-gpu) | The JSON object the command prints, at once |
 | `job_status` | `berd status` | `job_id`; `wait_seconds`, optional | The JSON object the command prints |
 | `fetch_preview_frame` | `berd preview` | `job_id`; `frame` and `size`, both optional | A JSON object with `job_id`, `frame`, `width` and `height`, then the JPEG as an image the model sees. No file is written |
 | `fetch_video` | `berd video` | `job_id`; `expires_in_minutes`, optional | The JSON object the command prints |
@@ -653,7 +679,7 @@ The storage decides it, and nothing else does.
   - **What an agent mostly needs it has:** the link of `fetch_video`.
   - **Every tool costs every client context.** The definitions are close to the 5,300 characters they may take, as Size says below, and a draft of this tool's took 440.
 - **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job`, `run_python`, `start_workstation` and `stop_workstation` as destructive: a start with a `scene` replaces what is open in the workstation, and a stop loses it.
-- **Size.** The definitions of all ten tools together stay under 5,400 characters, so they cost a client little context. A test fails when they grow past that. They are at 5,396. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800, 4,800 before `gpu` of `submit_render`, which takes 100, 4,900 before `gpu` of `start_workstation`, which takes 100, 5,000 before `waiting_for_a_worker` of `job_status`, which takes 73, 5,100 before `scene` of `save_snapshot`, which takes 162, 5,300 before `workers` of `job_status`, which takes 28, and it is still 5,400 with `frames` of `submit_render`, which takes 71: 20 of them came off the words of that tool. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
+- **Size.** The definitions of all ten tools together stay under 5,700 characters, so they cost a client little context. A test fails when they grow past that. They are at 5,515. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800, 4,800 before `gpu` of `submit_render`, which takes 100, 4,900 before `gpu` of `start_workstation`, which takes 100, 5,000 before `waiting_for_a_worker` of `job_status`, which takes 73, 5,100 before `scene` of `save_snapshot`, which takes 162, 5,300 before `workers` of `job_status`, which takes 28, 5,400 with `frames` of `submit_render`, which takes 71, 20 of which came off the words of that tool, and it is 5,700 since `resolution` of `submit_render`, which takes 119, so that the next argument has room as well. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
 - **Order.** [The render-flow skill](agent/README.md#render-flow) teaches an agent which tool to call when, from the open scene to the video. [`berd skills`](agent/README.md#installing-the-rule-and-the-skills) installs it for Cursor, Claude Code and Claude Desktop.
 
 ### `run_python`

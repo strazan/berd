@@ -26,7 +26,7 @@ from berd.operations import OperationError
 
 BERD = Path(sys.executable).with_name("berd")
 MAX_DEFINITION_CHARACTERS = 800
-MAX_CHARACTERS_OF_ALL_DEFINITIONS = 5400
+MAX_CHARACTERS_OF_ALL_DEFINITIONS = 5700
 PING_SECONDS = 5
 REQUIRED_ARGUMENTS = {
     "look": ["mode"],
@@ -373,7 +373,69 @@ def test_submit_render_passes_on_the_frames_it_is_asked_for(
     arguments = {"snapshot_id": "launch", **asked}
     asyncio.run(mcp_server.server.call_tool("submit_render", arguments))
 
-    assert passed_on == [("launch", frames)]
+    assert passed_on == [("launch", frames, "")]
+
+
+def test_submit_render_takes_the_resolution_of_a_job_and_renders_at_the_scene_s_unless_given_one(
+    unused_port: int,
+) -> None:
+    listing = in_session(unused_port, lambda session: session.list_tools())
+
+    submit_render = {tool.name: tool for tool in listing.tools}["submit_render"]
+    assert submit_render.inputSchema["properties"]["resolution"] == {
+        "default": "",
+        "type": "string",
+    }
+    assert list(submit_render.inputSchema["properties"]) == [
+        "snapshot_id",
+        "frames",
+        "resolution",
+        "gpu",
+    ]
+    assert (
+        "resolution: of the frames, as 50% or 1280x720. Default: the scene's."
+        in submit_render.description
+    )
+
+
+@pytest.mark.parametrize(
+    ("asked", "frames", "resolution"),
+    [
+        ({"resolution": "50%"}, "", "50%"),
+        ({"resolution": "1280x720", "gpu": True}, "", "1280x720"),
+        ({"frames": "1-24", "resolution": "50%"}, "1-24", "50%"),
+    ],
+)
+def test_submit_render_passes_on_the_resolution_it_is_asked_for(
+    monkeypatch: pytest.MonkeyPatch,
+    asked: dict[str, Any],
+    frames: str,
+    resolution: str,
+) -> None:
+    passed_on: list[tuple[Any, ...]] = []
+
+    def submit(storage: object, backend: object, *of_the_job: Any) -> dict[str, Any]:
+        passed_on.append(of_the_job)
+        return {}
+
+    monkeypatch.setattr(mcp_server, "chosen_storage", lambda: None)
+    monkeypatch.setattr(mcp_server, "backend_for", lambda storage, gpu: None)
+    monkeypatch.setattr(mcp_server.operations, "submit", submit)
+
+    arguments = {"snapshot_id": "launch", **asked}
+    asyncio.run(mcp_server.server.call_tool("submit_render", arguments))
+
+    assert passed_on == [("launch", frames, resolution)]
+
+
+@pytest.mark.parametrize("resolution", [50, 0.5, [1280, 720], {"width": 1280}])
+def test_submit_render_refuses_a_resolution_that_is_no_text(resolution: object) -> None:
+    with pytest.raises(ToolError, match="resolution"):
+        asyncio.run(
+            mcp_server.server.call_tool(
+                "submit_render", {"snapshot_id": "launch", "resolution": resolution}
+            )
+        )
 
 
 @pytest.mark.parametrize("frames", [5, 1.5, ["1", "24"], {"first": 1}])

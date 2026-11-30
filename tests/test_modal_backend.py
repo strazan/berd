@@ -1245,6 +1245,68 @@ def test_job_process_of_a_job_with_large_frames_is_started_with_the_memory_its_v
     assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None, 10.0)]
 
 
+def test_job_process_of_a_job_that_names_a_resolution_is_started_with_the_memory_of_that(
+    storage: LocalFolderStorage, on_modal: ModalStandIn, backend: ModalBackend
+) -> None:
+    snapshot_that_renders_with(storage, "CYCLES", (1920, 1080))
+
+    job_id = backend.submit(job(width=4096, height=3072))
+
+    in_its_region = {"gpu": None, "volumes": {}, "region": "us-east"}
+    assert on_modal.options == [{**in_its_region, **named(job_id), "memory": 8691}]
+    assert JobSpec.from_json(storage.get(spec_key(job_id))).resolution == (4096, 3072)
+
+
+def test_job_process_of_a_job_at_a_small_resolution_of_a_large_scene_is_started_as_a_small_one(
+    storage: LocalFolderStorage, on_modal: ModalStandIn, backend: ModalBackend
+) -> None:
+    snapshot_that_renders_with(storage, "CYCLES", (4096, 3072))
+
+    job_id = backend.submit(job(width=1920, height=1080))
+
+    assert on_modal.options == [
+        {"gpu": None, "volumes": {}, "region": "us-east", **named(job_id)}
+    ]
+
+
+def test_limit_fifty_workers_need_follows_the_resolution_a_job_names(
+    storage: LocalFolderStorage, on_modal: ModalStandIn
+) -> None:
+    snapshot_that_renders_with(storage, "CYCLES", (1920, 1080))
+    large = replace(many_frames(), width=HEAVY[0], height=HEAVY[1])
+
+    def with_a_limit_of(dollars: float) -> ModalBackend:
+        return on_modal.backend(
+            storage, max_workers=50, gpu="RTX-PRO-6000", max_cost=dollars
+        )
+
+    with_a_limit_of(3.43).check(many_frames())
+    with_a_limit_of(3.46).check(large)
+    with pytest.raises(CannotRunJobError, match=r"limit of \$3\.46 or more"):
+        with_a_limit_of(3.45).check(large)
+
+
+def test_job_that_modal_does_not_start_says_what_memory_its_job_process_was_asked_for_with(
+    storage: LocalFolderStorage, on_modal: ModalStandIn, backend: ModalBackend
+) -> None:
+    snapshot_that_renders_with(storage, "CYCLES", (1920, 1080))
+    on_modal.starts_nothing = InvalidError("Modal has no container of that memory.")
+
+    with pytest.raises(ModalBackendError) as failed:
+        backend.submit(job(width=65536, height=65536))
+
+    assert str(failed.value) == (
+        "Modal did not start the job, so nothing renders. "
+        "Modal said: Modal has no container of that memory. "
+        "The job process was asked for with 2,792,241 MiB of memory, for the video "
+        "of frames of 65536 by 65536."
+    )
+    (job_id,) = {stored.key.split("/")[1] for stored in storage.list("jobs/")}
+    assert backend.status(job_id).state is JobState.CANCELLED
+    assert closed_key(job_id) in keys_of(storage, job_id)
+    assert on_modal.spawned == []
+
+
 @pytest.mark.parametrize("resolution", [(1920, 1080), (16, 16)])
 def test_job_process_of_a_job_with_small_frames_is_started_as_it_was_before(
     storage: LocalFolderStorage,
