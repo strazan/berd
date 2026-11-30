@@ -25,6 +25,7 @@ from berd.backends.cost_limit import LEFT_ALONE_SECONDS, STOPPED_SECONDS
 from berd.backends.job_estimate import (
     SECONDS_WITH_ALL_WORKERS,
     SHARE_WITH_ALL_WORKERS,
+    estimate_from,
     first_frame_times,
     has_a_frame,
     keep_frame_times,
@@ -560,6 +561,30 @@ def test_container_modal_names_for_no_call_that_was_taken_back_is_counted_30_sec
     assert estimate.cost == pytest.approx(all_named + fifteen_seconds_more, abs=0.0002)
 
 
+def test_chunk_that_was_taken_back_before_a_worker_had_it_is_one_that_starts_again(
+    storage: LocalFolderStorage, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    told: list[dict[str, Any]] = []
+
+    def estimate(*given: Any, **settings: Any) -> Estimate:
+        told.append(settings)
+        return estimate_from(*given, **settings)
+
+    monkeypatch.setattr(modal_app, "estimate_from", estimate)
+    workers = PacedWorkers(
+        storage, clock, seconds_a_frame=200.0, container_starts={3: NEVER}
+    )
+
+    with pytest.raises(JobFailedError, match="The first 3 frames took 200 seconds"):
+        render(storage, workers)
+
+    assert [call.stopped is not None for call in workers.calls] == [True] * 4
+    assert workers.calls[3].rendered == 0
+    assert told[0]["to_start_again"] == 3
+    the_one_that_was_kept = BLENDER_STARTS + 3 * 200.0
+    assert told[0]["at_work"] == pytest.approx(the_one_that_was_kept, abs=4)
+
+
 def refuses(container: str) -> None:
     if container == "container 2":
         raise RuntimeError("Container not found")
@@ -652,6 +677,21 @@ def test_job_whose_chunks_are_too_short_for_an_estimate_keeps_all_its_workers(
 
     assert len(workers.calls) == 4
     assert {call.stopped for call in workers.calls} == {clock.now}
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    [{"chunk_size": 3}, {"frame_end": 10}, {"frame_end": 16, "chunk_size": None}],
+    ids=["of-three-frames", "a-last-one-of-two-frames", "split-to-the-workers"],
+)
+def test_job_with_a_chunk_long_enough_for_an_estimate_goes_on_with_one_worker(
+    storage: LocalFolderStorage, clock: Clock, chunks: dict[str, int | None]
+) -> None:
+    workers = PacedWorkers(storage, clock, seconds_a_frame=200.0)
+    job = replace(AT_THE_DEFAULTS, **chunks)
+
+    with pytest.raises(JobFailedError, match="The first 3 frames took 200 seconds"):
+        render(storage, workers, job)
 
 
 def test_job_of_two_workers_goes_on_with_one_when_a_quarter_of_its_limit_is_spent(

@@ -80,6 +80,22 @@ def test_meter_counts_the_job_process_and_each_worker_for_the_time_between_count
     assert meter.spent == pytest.approx(10 * (0.001 + 3 * 0.01) + 5 * 0.001)
 
 
+def test_meter_keeps_the_seconds_it_has_seen_workers_at_work(clock: Clock) -> None:
+    meter = CostMeter(None, JOB_SECOND, WORKER_SECOND, clock)
+
+    meter.count(3)
+    clock.now += 10
+    meter.count(3)
+    clock.now += 5
+    meter.count(1)
+    meter.add(2.5)
+    clock.now += 100
+    meter.count(0)
+    meter.add_containers(4)
+
+    assert meter.worker_seconds == 3 * 10 + 1 * 5 + 2.5
+
+
 def test_meter_stops_the_job_when_the_limit_is_reached_and_says_how_to_raise_it(
     clock: Clock,
 ) -> None:

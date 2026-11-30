@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from importlib.metadata import version
 from pathlib import Path
+from types import TracebackType
 from typing import Any, get_args
 
 import modal
@@ -29,7 +30,7 @@ from berd.backends.backend_choice import backend_for
 from berd.backends.chunk_start import DEFAULT_START_MINUTES
 from berd.backends.job_gpus import DEFAULT_GPU, job_gpu, offered
 from berd.backends.local import BLENDER_VARIABLE, FFMPEG_VARIABLE
-from berd.backends.modal_app import PACKAGE, source_fingerprint
+from berd.backends.modal_app import MAX_WORKERS, PACKAGE, source_fingerprint
 from berd.backends.modal_backend import (
     DEFAULT_MAX_COST,
     DEFAULT_MAX_WORKERS,
@@ -457,8 +458,8 @@ def add_render_commands(commands: Any) -> None:
         type=workers,
         metavar="N",
         help=(
-            "most workers that render a job on Modal at once "
-            f"(default: ${MAX_WORKERS_VARIABLE}, then {DEFAULT_MAX_WORKERS})"
+            f"most workers that render a job on Modal at once, {MAX_WORKERS} at "
+            f"most (default: ${MAX_WORKERS_VARIABLE}, then {DEFAULT_MAX_WORKERS})"
         ),
     )
     command.add_argument(
@@ -632,6 +633,23 @@ def command_line() -> argparse.ArgumentParser:
     return parser
 
 
+def no_traceback_of_ctrl_c(
+    kind: type[BaseException], error: BaseException, traceback: TracebackType | None
+) -> None:
+    """Stands in for sys.excepthook once Ctrl-C has ended a command.
+
+    Python then ends the process as before: what is registered for the exit
+    runs, and the process ends by the signal, so a shell that waits for the
+    command ends the loop or the script it was in.
+    """
+    if not issubclass(kind, KeyboardInterrupt):
+        sys.__excepthook__(kind, error, traceback)
+
+
 def main(arguments: Sequence[str] | None = None) -> int:
     options = command_line().parse_args(arguments)
-    return options.run(options)
+    try:
+        return options.run(options)
+    except KeyboardInterrupt:
+        sys.excepthook = no_traceback_of_ctrl_c
+        raise

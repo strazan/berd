@@ -43,6 +43,20 @@ def too_low_for(limit: float, workers: int, held: float) -> JobFailedError:
     )
 
 
+def until_the_first_look(
+    workers: int, worker_second: float, seconds_at_work: float
+) -> tuple[float, float]:
+    """What the workers of a job hold of its limit, and what they cost until it looks for a frame.
+
+    Each holds `STOPPED_SECONDS` for the start and the stay of its container.
+    `seconds_at_work` later the job process looks whether the job has a frame,
+    and goes on with one worker when it has none. A limit below the two
+    together is reached before that look.
+    """
+    held = outside_chunks(workers, worker_second, STOPPED_SECONDS)
+    return held, workers * worker_second * seconds_at_work
+
+
 def reached(limit: float) -> JobFailedError:
     return JobFailedError(
         f"The job reached its cost limit of {dollars(limit)}, and its workers "
@@ -67,11 +81,13 @@ class CostMeter:
     counted_until: float | None = field(default=None, init=False)
     containers: int = field(default=0, init=False)
     containers_a_second: float = field(default=0.0, init=False)
+    worker_seconds: float = field(default=0.0, init=False)
 
     def price(self, worker_second: float | None) -> float:
         return self.worker_second if worker_second is None else worker_second
 
     def add(self, worker_seconds: float, worker_second: float | None = None) -> None:
+        self.worker_seconds += worker_seconds
         self.spent += worker_seconds * self.price(worker_second)
 
     def held_for(self, containers: int, worker_second: float | None = None) -> float:
@@ -115,6 +131,7 @@ class CostMeter:
         now = self.clock()
         if self.counted_until is not None:
             seconds = now - self.counted_until
+            self.worker_seconds += seconds * workers
             if workers_a_second is None:
                 workers_a_second = workers * self.worker_second
             self.spent += seconds * (self.job_second + workers_a_second)

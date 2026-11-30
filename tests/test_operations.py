@@ -82,6 +82,7 @@ SPEC = JobSpec(
     frame_start=3,
     frame_end=10,
     frame_rate=24 / 1.001,
+    chunk_size=None,
 )
 WAIT_SECONDS = 120
 AT_ONCE_SECONDS = 0.5
@@ -208,6 +209,7 @@ def progress(status: dict[str, Any]) -> dict[str, Any]:
         "estimated_cost",
         "gpu",
         "waiting_for_a_worker",
+        "workers",
     )
     return {name: value for name, value in status.items() if name not in beside}
 
@@ -617,6 +619,7 @@ def test_cancel_asks_the_backend_and_returns_the_status_it_gives() -> None:
         "estimated_cost": None,
         "gpu": None,
         "waiting_for_a_worker": None,
+        "workers": None,
     }
     assert backend.asked == [("cancel", JOB_ID), ("status", JOB_ID)]
 
@@ -734,6 +737,23 @@ def test_status_of_a_job_that_ended_tells_of_no_chunk_that_waits(
 
     assert found["state"] in ("failed", "cancelled")
     assert found["waiting_for_a_worker"] is None
+    assert found["workers"] is None
+
+
+def test_status_of_a_job_that_renders_tells_how_many_workers_render_and_were_asked_for(
+    storage: Storage,
+) -> None:
+    store_job(storage)
+    before = operations.status(storage, JOB_ID)
+    storage.put_all({called_key(JOB_ID, chunk): b"" for chunk in SPEC.chunks()})
+    called = operations.status(storage, JOB_ID)
+    storage.put(started_key(JOB_ID, SPEC.chunks()[0]), b"a container")
+    started = operations.status(storage, JOB_ID)
+
+    assert before["workers"] is None
+    assert called["workers"] == {"rendering": 0, "asked": SPEC.max_workers}
+    assert started["workers"] == {"rendering": 1, "asked": SPEC.max_workers}
+    assert json.loads(json.dumps(started)) == started
 
 
 def test_status_tells_the_gpu_of_a_job_from_its_job_json(storage: Storage) -> None:

@@ -7,6 +7,7 @@ import pytest
 
 from berd.backends.base import job_status
 from berd.backends.job_estimate import (
+    SHARE_WITH_ALL_WORKERS,
     TEST_FRAMES,
     above_the_limit,
     estimate_from,
@@ -20,6 +21,7 @@ from berd.backends.job_estimate import (
 )
 from berd.backends.job_process import open_job
 from berd.core.job import (
+    FEWEST_FRAMES_IN_A_CHUNK,
     VIDEO_SECONDS,
     VIDEO_SECONDS_A_FRAME,
     Chunk,
@@ -107,7 +109,7 @@ def test_job_that_went_on_with_one_worker_is_estimated_with_the_others_still_to_
         job_second=0.0001,
         spent=0.07,
         containers=4,
-        at_work=1,
+        to_start_again=3,
     )
 
     frames_left = 240 - 3
@@ -122,20 +124,120 @@ def test_job_that_went_on_with_one_worker_is_estimated_with_the_others_still_to_
     assert (estimate.seconds, estimate.cost) == (685, 2.652)
 
 
-def test_job_with_fewer_chunks_than_workers_has_no_more_at_work_than_it_has_chunks() -> (
+def test_job_with_fewer_chunks_than_workers_has_no_more_to_start_again_than_it_has_chunks() -> (
     None
 ):
     two_chunks = replace(SPEC, frame_end=26)
     told = ([5.0, 6.0, 7.0], 10.0, 10, 0.001, 0.0)
 
     all_at_work = estimate_from(two_chunks, *told, containers=2)
-    as_many_as_chunks = estimate_from(two_chunks, *told, containers=2, at_work=5)
-    one = estimate_from(two_chunks, *told, containers=2, at_work=1)
+    one = estimate_from(two_chunks, *told, containers=2, to_start_again=1)
+    both = estimate_from(two_chunks, *told, containers=2, to_start_again=2)
+    more_than_it_has = estimate_from(two_chunks, *told, containers=2, to_start_again=9)
 
-    assert as_many_as_chunks == all_at_work
     a_start_and_three_frames = 4.0 + 3 * 1.0
     assert one.cost == pytest.approx(
         all_at_work.cost + (a_start_and_three_frames + 30) * 0.001, abs=0.0001
+    )
+    assert both.cost == pytest.approx(
+        all_at_work.cost + 2 * (a_start_and_three_frames + 30) * 0.001, abs=0.0001
+    )
+    assert more_than_it_has == both
+
+
+def test_job_is_estimated_at_the_whole_of_it_less_what_its_workers_have_done() -> None:
+    told = {
+        "stored_after": [30.0, 40.0, 50.0],
+        "elapsed": 65.0,
+        "workers": 4,
+        "worker_second": 0.001,
+        "job_second": 0.0,
+        "spent": 0.07,
+        "containers": 4,
+    }
+    as_far_as_the_first = 4 * (20.0 + 3 * 10.0)
+
+    not_told = estimate_from(SPEC, **told)
+    all_as_far = estimate_from(SPEC, **told, at_work=as_far_as_the_first)
+    two_wait_for_a_container = estimate_from(
+        SPEC, **told, at_work=as_far_as_the_first / 2
+    )
+    two_started_a_frame_later = estimate_from(
+        SPEC, **told, at_work=as_far_as_the_first - 2 * 10.0
+    )
+    nothing_seen = estimate_from(SPEC, **told, at_work=0.0)
+
+    assert all_as_far == not_told
+    two_starts_and_six_frames = 2 * (20.0 + 3 * 10.0) * 0.001
+    assert two_wait_for_a_container.cost == pytest.approx(
+        not_told.cost + two_starts_and_six_frames
+    )
+    assert two_started_a_frame_later.cost == pytest.approx(not_told.cost + 0.02)
+    the_whole_job = (240 * 10.0 + 4 * 20.0) * 0.001
+    assert nothing_seen.cost == pytest.approx(0.07 + the_whole_job)
+
+
+def test_workers_that_have_done_more_than_the_whole_job_leave_nothing_to_render() -> (
+    None
+):
+    one_chunk = replace(SPEC, frame_end=13)
+
+    estimate = estimate_from(
+        one_chunk, [5.0, 6.0, 7.0], 10.0, 4, 0.001, 0.0, 0.02, 1, at_work=500.0
+    )
+
+    assert estimate.cost == 0.02
+
+
+def test_chunks_that_start_again_are_counted_although_the_work_seen_covers_the_job() -> (
+    None
+):
+    estimate = estimate_from(
+        replace(SPEC, frame_end=26),
+        [5.0, 6.0, 7.0],
+        10.0,
+        2,
+        0.001,
+        0.0,
+        containers=2,
+        at_work=500.0,
+        to_start_again=1,
+    )
+
+    a_start, a_container = 4.0, 30
+    assert estimate.cost == pytest.approx((a_start + a_container) * 0.001)
+
+
+def test_job_whose_chunks_have_all_ended_is_estimated_at_what_it_cost_and_its_video() -> (
+    None
+):
+    estimate = estimate_from(
+        SPEC,
+        stored_after=[30.0, 40.0, 50.0],
+        elapsed=400.0,
+        workers=4,
+        worker_second=0.001,
+        job_second=0.0001,
+        spent=2.0,
+        containers=4,
+        later_start=20.0,
+        write=3.0,
+        frames_left=0,
+    )
+
+    the_video = 5 + 240 * 0.03
+    what_ends_the_chunks = (30 - 4) * 20.0 + 30 * 3.0
+    left = what_ends_the_chunks / 4 + the_video
+    cost = 2.0 + what_ends_the_chunks * 0.001 + left * 0.0001
+    assert estimate == Estimate(
+        seconds=round(400 + left), cost=round(cost, 4), frames=3, seconds_per_frame=10.0
+    )
+    nothing_else = estimate_from(
+        SPEC, [30.0, 40.0, 50.0], 400.0, 4, 0.001, 0.0001, 2.0, 4, frames_left=0
+    )
+    assert (nothing_else.seconds, nothing_else.cost) == (
+        round(400 + the_video),
+        round(2.0 + the_video * 0.0001, 4),
     )
 
 
@@ -351,6 +453,41 @@ def test_estimate_above_the_limit_of_a_job_with_a_gpu_names_the_gpu() -> None:
         "RTX-PRO-6000. At that rate the whole job costs about $3.17, which is "
         "above its cost limit of $1.00, so the job was stopped."
     )
+
+
+def test_chunk_of_a_job_split_to_its_workers_has_the_frames_an_estimate_needs() -> None:
+    assert FEWEST_FRAMES_IN_A_CHUNK >= TEST_FRAMES
+
+    for workers in (*range(1, 11), 50):
+        spec = replace(
+            SPEC,
+            frame_start=1,
+            frame_end=FEWEST_FRAMES_IN_A_CHUNK * workers,
+            chunk_size=None,
+            max_workers=workers,
+        )
+
+        assert [len(chunk.frames) for chunk in spec.chunks()] == (
+            [FEWEST_FRAMES_IN_A_CHUNK] * workers
+        )
+
+
+def test_job_split_to_its_workers_that_has_no_frame_at_the_look_costs_more_than_its_limit() -> (
+    None
+):
+    """Each worker has had its share of the quarter, and a frame costs more than that."""
+    for workers in (*range(1, 11), 50):
+        for frame_count in range(FEWEST_FRAMES_IN_A_CHUNK, 501):
+            spec = replace(
+                SPEC,
+                frame_start=1,
+                frame_end=frame_count,
+                chunk_size=None,
+                max_workers=workers,
+            )
+            out = min(workers, len(spec.chunks()))
+
+            assert frame_count * SHARE_WITH_ALL_WORKERS >= out
 
 
 def test_frame_times_a_worker_keeps_are_the_ones_the_job_process_finds(
