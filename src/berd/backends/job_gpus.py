@@ -40,10 +40,11 @@ container has taken after `NEXT_CARD_SECONDS` is called again with the next,
 and a worker that is free takes its next chunk with the card it has.
 
 - **Why the job process does this itself.** Modal takes a list of cards for a
-  function where it is deployed, and not for one job: `with_options`, which
-  gives a job its card, takes one. And the job process has to know the card
-  of each worker to count what it costs, which it does of a call it made
-  with one card. Whether Modal's own list would serve was never tried.
+  function where it is declared, and not for one job: `with_options`, which
+  gives a job its card, takes one. Such a list works: a function declared
+  with one had three containers within 13 seconds. But the job process has
+  to know the card of each worker, to count what it costs and to tell it
+  which kernels to take, and it knows that of a call it made with one card.
 - **Why a minute.** A container with an RTX PRO 6000 that Modal had to give
   came within 15, 23, 46 and 48 seconds of its call in the jobs of 28 November
   2026. When Modal was short of a card, it came after 164 seconds, after 4 to
