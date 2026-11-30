@@ -15,7 +15,7 @@ def files_not_there(files_of_sequences: FilesOfSequences) -> list[str]:
 
 
 def open_scene(path: str, files_of_sequences: FilesOfSequences) -> dict[str, object]:
-    bpy.ops.wm.open_mainfile(filepath=path)
+    bpy.ops.wm.open_mainfile(filepath=path, use_scripts=False)
     scene = bpy.context.scene
     render = scene.render
     return {

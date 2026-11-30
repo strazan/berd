@@ -233,6 +233,24 @@ Both print one line of JSON and exit 0 when they succeed, exit 1 with the reason
 | Blender executable | `--blender` | `BERD_BLENDER` | The Blender that `berd blender install` installed, then `blender` on `PATH` |
 | ffmpeg executable | `--ffmpeg` | | `ffmpeg` on `PATH` |
 
+## Scripts of a scene file
+
+A scene file can carry Python that Blender runs by itself: a text that registers, a driver that runs Python, a style module of Freestyle. A scene may be hostile, so berd opens every scene file with the file's scripts off and says so in the call: `bpy.ops.wm.open_mainfile(filepath=…, use_scripts=False)`. It does not lean on Blender's default, which is off, nor on how the Blender it runs in was started.
+
+| Where | The script that opens it | What it opens |
+| --- | --- | --- |
+| The workstation | `blender_scripts/open_scene.py` | The scene of `berd up --scene` and of `start_workstation` with `scene` |
+| A snapshot | `blender_scripts/pack_scene.py` | The copy of the scene that is packed |
+| A render worker | `blender_scripts/render_frames.py` | The scene of the snapshot |
+
+- **Nothing else opens one.** The scripts of a look, `preview.py` and `viewport.py`, show what is open in the Blender they run in, and `save_copy.py` saves it. No command line passes a scene file to Blender itself: the worker and the packing give it to their script after `--`, and the workstation's Blender starts without a file. `blender-asset-tracer` reads the blocks of a file and runs none of it.
+- **The call wins over the Blender it runs in.** With the pinned Blender started with `--enable-autoexec`, which tells it to run a file's scripts: the scene of `tests/blender_scripts/build_scene_with_scripts.py` runs all three kinds when Blender opens it by itself and renders a frame, and none of them when it is opened with `use_scripts=False`, also not in a render after it.
+- **Until 30 Nov 2026 the workstation did not say it.** `open_scene.py` called `open_mainfile(filepath=path)`, which takes what the Blender is set to. That is off by Blender's default, so no script ran; in a Blender told to run a file's scripts, all three kinds ran. The worker and the packing said it already.
+- **`tests/test_scene_scripts.py` holds it in two ways.**
+  - **By reading the source of the package:** every call of `open_mainfile` has `use_scripts=False`; nothing reads a scene file another way (`revert_mainfile`, `recover_last_session`, `recover_auto_save`, `read_homefile`, `append`, `link`, `libraries.load`); and no command line has `--enable-autoexec` or `-y`.
+  - **With the real Blender told to run a file's scripts:** the render worker renders the scene with scripts and the packing packs it, and none of the three kinds runs. The same for a scene opened in the workstation, in `tests/test_workstation_blender.py`, followed by a render in that Blender. One more test shows that the scene's scripts do run when Blender is left to run them, so the scene proves something.
+  - **Each of the three places, made to stop saying it, fails both.**
+
 ## Backends
 
 A render backend takes a job, runs it somewhere and can be asked how far it is. `RenderBackend` in `berd.backends.base` is the interface: `check(job)`, `submit(job) -> job id`, `status(job id)` and `cancel(job id)`. The status is always computed from what storage holds for the job, the time the job has run included. A job that has `jobs/<job id>/cancelled` in storage reads `cancelled`, also when a video is in storage.
