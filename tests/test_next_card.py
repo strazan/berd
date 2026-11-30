@@ -1949,7 +1949,7 @@ def test_chunk_that_the_fast_card_took_over_tells_the_card_of_the_worker_that_wr
     storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     one_chunk = replace(SPEC, frame_end=2, max_workers=1)
-    workers = TellsByCard(Clock(), {FAST: 100.0, SLOW: 5.0}, rounds=300)
+    workers = TellsByCard(Clock(), {FAST: 60.0, SLOW: 5.0}, rounds=300)
 
     _, cards = estimates_by_card(storage, monkeypatch, workers, spec=one_chunk)
 
