@@ -757,6 +757,40 @@ def test_estimate_that_cannot_be_read_is_left_out_of_the_status(
     assert (status.estimated_seconds, status.estimated_cost) == (None, None)
 
 
+@pytest.mark.parametrize(
+    ("seconds", "said"),
+    [
+        (133.976, "134"),
+        (1004.38, "1004"),
+        (1234567.8, "1234568"),
+        (100.0, "100"),
+        (99.96, "100"),
+        (12.449, "12.4"),
+        (12.0, "12"),
+        (10.0, "10"),
+        (9.996, "10"),
+        (2.716, "2.72"),
+        (0.5, "0.5"),
+        (0.234, "0.23"),
+        (0.007, "0.01"),
+        (0.004, "under 0.01"),
+        (0.0, "0"),
+    ],
+)
+def test_stop_at_the_estimate_says_the_seconds_of_a_frame_to_three_figures(
+    seconds: float, said: str
+) -> None:
+    estimate = Estimate(seconds=600, cost=5.4, frames=3, seconds_per_frame=seconds)
+    one = Estimate(seconds=600, cost=5.4, frames=1, seconds_per_frame=seconds)
+
+    assert str(above_the_limit(estimate, 1.0)).startswith(
+        f"The first 3 frames took {said} seconds each. At that rate"
+    )
+    assert str(above_the_limit(one, 1.0)).startswith(
+        f"The first frame took {said} seconds. At that rate"
+    )
+
+
 def test_last_chunk_ends_with_the_worker_that_has_longest_to_go() -> None:
     at_work = [[AtWork(40.0, 10.0)], [AtWork(95.0, 10.0)], [AtWork(12.0, 10.0)]]
 

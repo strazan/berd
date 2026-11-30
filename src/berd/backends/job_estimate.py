@@ -304,15 +304,24 @@ def estimate_from(
     )
 
 
+def told(seconds: float) -> str:
+    """The seconds of a frame as a sentence says them: to three figures, two places at the most."""
+    places = 0 if seconds >= 100 else 1 if seconds >= 10 else 2
+    rounded = f"{round(seconds, places):.{places}f}"
+    if "." in rounded:
+        rounded = rounded.rstrip("0").rstrip(".")
+    return "under 0.01" if rounded == "0" and seconds > 0 else rounded
+
+
 def above_the_limit(
     estimate: Estimate, limit: float, gpus: Sequence[str] = ()
 ) -> JobFailedError:
     on_a_gpu = f" on workers with {in_words(gpus)}" if gpus else ""
     took = (
-        f"The first frame took {estimate.seconds_per_frame:g} seconds"
+        f"The first frame took {told(estimate.seconds_per_frame)} seconds"
         if estimate.frames == 1
         else f"The first {estimate.frames} frames took "
-        f"{estimate.seconds_per_frame:g} seconds each"
+        f"{told(estimate.seconds_per_frame)} seconds each"
     )
     return JobFailedError(
         f"{took}{on_a_gpu}. At that rate the whole job costs about "
