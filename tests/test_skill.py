@@ -5,7 +5,7 @@ import json
 import re
 import shlex
 import tempfile
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any, get_args
 
@@ -52,8 +52,8 @@ WAITING_FOR_A_MACHINE = "waiting_for_a_machine"
 NEVER_STARTED = "| The workstation never started |"
 SKILLS = sorted(AGENT_DIR.glob("*/SKILL.md"))
 GUIDE = AGENT_DIR.parent.parent.parent / "GUIDE.md"
-CODE_OF_THE_SHORT_JOB = " " * 11
-FIRST_LINE_OF_A_CODE = "import bpy\n"
+THE_SHORT_JOB = "berd submit <snapshot id> --frames 1-24 --resolution 50%"
+WHAT_THE_TOOL_OF_THE_SHORT_JOB_TAKES = '`frames` "1-24" and `resolution` "50%"'
 WHAT_THE_SHORT_JOB_RESTS_ON = [
     "stopped at its estimate",
     "24 frames at half the size",
@@ -66,17 +66,6 @@ WHAT_THE_SHORT_JOB_RESTS_ON = [
 ]
 STOPPED_AT_ITS_ESTIMATE = "**A job that was stopped at its estimate.**"
 WHAT_SUCH_A_JOB_SAYS = ["the whole job costs", "its cost limit"]
-SCENE_TO_SHORTEN = """
-import bpy
-scene = bpy.context.scene
-result = {"before": [scene.frame_start, scene.frame_end, scene.render.resolution_percentage]}
-scene.frame_start, scene.frame_end, scene.render.resolution_percentage = %s
-"""
-LENGTH_AND_SIZE = """
-import bpy
-scene = bpy.context.scene
-result = {"now": [scene.frame_start, scene.frame_end, scene.render.resolution_percentage]}
-"""
 HOST = BlenderHost("host", "user", 22, None, "berd", "blender-mcp")
 COLUMNS = ["Step", "Tool", "Arguments", "Command", "Returns"]
 CODE = re.compile(r"`([^`]+)`")
@@ -390,37 +379,23 @@ def test_tool_and_command_of_a_step_return_the_fields_the_skill_names(
             assert step.returns <= set(answer_of_command(step, capsys)), step.command
 
 
-def codes_of_the_short_job(text: str) -> list[str]:
-    lines = [
-        line.removeprefix(CODE_OF_THE_SHORT_JOB)
-        for line in text.splitlines()
-        if line.startswith(CODE_OF_THE_SHORT_JOB)
-    ]
-    _, *codes = "\n".join(lines).split(FIRST_LINE_OF_A_CODE)
-    return [f"{FIRST_LINE_OF_A_CODE}\n{code.strip()}\n" for code in codes]
+def test_short_job_of_the_skill_is_24_frames_at_half_the_resolution_of_the_same_snapshot() -> (
+    None
+):
+    body = skill()[1]
+    whole = replace(MANIFEST, frame_start=1, frame_end=250, resolution=(1920, 1080))
 
+    asked = cli.command_line().parse_args(arguments_of(THE_SHORT_JOB))
 
-def test_short_job_of_the_skill_shortens_the_scene_and_puts_it_back(
-    live_blender: LiveBlender,
-) -> None:
-    shorten, put_back = codes_of_the_short_job(skill()[1])
-    before = live_blender.run(SCENE_TO_SHORTEN % "11, 130, 80")["before"]
-
-    try:
-        changed = live_blender.run(shorten)
-        short = live_blender.run(LENGTH_AND_SIZE)["now"]
-        live_blender.run(
-            put_back.replace("250", str(changed["frame_end"])).replace(
-                "100", str(changed["percentage"])
-            )
-        )
-        back = live_blender.run(LENGTH_AND_SIZE)["now"]
-    finally:
-        live_blender.run(SCENE_TO_SHORTEN % repr(tuple(before)))
-
-    assert changed == {"frame_end": 130, "percentage": 80}
-    assert short == [11, 34, 40]
-    assert back == [11, 130, 80]
+    assert f"`{THE_SHORT_JOB}`" in body
+    assert WHAT_THE_TOOL_OF_THE_SHORT_JOB_TAKES in body
+    assert asked.snapshot == SNAPSHOT_ID
+    assert operations.frames_of_the_job(whole, asked.frames) == (1, 24)
+    assert operations.resolution_of_the_job(whole, asked.resolution) == (960, 540)
+    assert (
+        "run_python"
+        not in body.split(STOPPED_AT_ITS_ESTIMATE)[1].split("**A long job.**")[0]
+    )
 
 
 def test_skill_knows_a_job_that_was_stopped_at_its_estimate_by_what_it_says() -> None:
@@ -464,11 +439,10 @@ def test_guide_gives_the_short_job_as_the_skill_does() -> None:
     body, guide = skill()[1], GUIDE.read_text()
     said, read = " ".join(body.split()), " ".join(guide.split())
 
-    codes = codes_of_the_short_job(body)
-    assert len(codes) == 2
-    for code in codes:
-        fenced = "".join(f"     {line}".rstrip() + "\n" for line in code.splitlines())
-        assert f"     ```python\n{fenced}     ```\n" in guide
+    for text in (said, read):
+        assert f"`{THE_SHORT_JOB}`" in text
+        assert WHAT_THE_TOOL_OF_THE_SHORT_JOB_TAKES in text
+        assert "no second snapshot is saved" in text
     for figure in WHAT_THE_SHORT_JOB_RESTS_ON:
         assert figure in said, figure
         assert figure in read, figure

@@ -80,7 +80,7 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
    | Save a snapshot of the scene | `save_snapshot` | `berd snapshot` |
    | Start the job, of the whole scene: with a GPU when the scene renders with Cycles or EEVEE | `submit_render`, with `gpu` for Cycles and EEVEE | `berd submit <snapshot id>`, with `--gpu` for Cycles and EEVEE |
    | Follow it until it has its estimate, `estimated_cost`, or has ended | `job_status`, with `wait_seconds` 30 | `berd status <job id> --wait 30` |
-   | Only for a job that was stopped at its estimate: save a snapshot of a short job, and start that | `run_python`, `save_snapshot`, `run_python`, with the two codes below, then `submit_render` | `berd python FILE`, `berd snapshot`, `berd python FILE`, with a code in each file, then `berd submit <snapshot id>` |
+   | Only for a job that was stopped at its estimate: start a short job of the same snapshot | `submit_render`, with `frames` and `resolution` | `berd submit <snapshot id> --frames 1-24 --resolution 50%` |
    | Stop the workstation, which the job no longer needs | `stop_workstation` | `berd down` |
    | Follow the job until it has ended, which is `state` `done` when it went well | `job_status`, with `wait_seconds` 30 | `berd status <job id> --wait 30` |
    | Look at a frame | `fetch_preview_frame` | `berd preview <job id>` |
@@ -95,30 +95,12 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
    - **A long scene is submitted whole.** A job on Modal is stopped when it has cost $1, unless its limit is set to another amount. It need not be made short beforehand: from its first three frames the job works out what the whole scene costs, `estimated_cost` in its status, and when that is above the limit it stops itself there, for the cost of those frames. A scene so heavy that the limit would be gone before each of four workers had three frames gets them from one: when a quarter of the limit is spent and no frame is stored, the job goes on with one worker until it has its estimate. With more than four workers that share is larger, 81% for fifty, so that many workers are not stopped before a first frame can come. With $1 and an RTX PRO 6000 that reaches a frame of about four and a half minutes, where it was 80 seconds; worked out, not measured on Modal. A light scene keeps all its workers all the time. The scene Blender starts with has 250 frames at 1920 by 1080 and renders with EEVEE. Measured on Modal on 27 November 2026, on one CPU worker: it rendered at 6.3 seconds a frame, and the estimate of its job for the whole scene was 40 minutes of a worker and $0.72, which on the four workers a job has is about 10 minutes and $0.68. So for a scene as simple as a new one, at 1920 by 1080 with EEVEE, each frame is about 10 seconds of a worker and $0.003, the starts of Blender counted in, and four workers take a quarter of the time. A scene with more in it takes longer for each frame. Those are CPU workers: with a GPU a frame of that scene drew in 0.2 to 0.3 seconds, and what its whole job then takes and costs is not measured yet.
    - **A job that was stopped at its estimate** is `failed`, and its `last_error` says what the whole job costs and that this is above its cost limit. [The render-flow skill](agent/README.md#render-flow) has an agent do this then, and only then:
      - **Offer the two ways on:** a higher limit, which is the user's decision, or a short job first, 24 frames at half the size. An agent with nobody to ask renders the short job, and says so.
-     - **The workstation stays until then.** A short job needs the scene once more, so the workstation is stopped once the job has its estimate or has ended, not before.
+     - **The short job is a job of the same snapshot,** with [its frames](#the-frames-of-a-job) and [its resolution](#the-resolution-of-a-job) named: `submit_render` with `frames` "1-24" and `resolution` "50%", or `berd submit <snapshot id> --frames 1-24 --resolution 50%`. That is the first 24 frames of a scene that starts at frame 1, at half its width and half its height. For another first frame the frames are `frame_start` to `frame_start` plus 23 of what the snapshot printed, and a scene of 24 frames or fewer is rendered whole, with `frames` left out. Nothing in the scene is changed, no second snapshot is saved, and nothing is packed or uploaded again. The snapshot is still the whole scene, for a job with a higher limit.
+     - **The short job needs no workstation.** It renders from the snapshot, so the workstation is stopped once the first job has its estimate or has ended, whether a short job follows or not.
      - **When the short job is done,** `seconds_running` and `estimated_cost` in its status say how long it ran and about what it cost. The whole scene has so many times its frames, at four times the pixels.
-     - **The short job is a second snapshot.** The first code below shortens the scene and returns the two values it changed. After the snapshot, the second puts them back, with the two values in the place of 250 and 100. The scene is then as it was. The first snapshot is the whole scene, for a job with a higher limit. From a shell, `berd python` runs each code, from a file or after `-c`.
-
-     ```python
-     import bpy
-
-     scene = bpy.context.scene
-     render = scene.render
-     result = {"frame_end": scene.frame_end, "percentage": render.resolution_percentage}
-     scene.frame_end = scene.frame_start + 23
-     render.resolution_percentage = max(1, render.resolution_percentage // 2)
-     ```
-
-     ```python
-     import bpy
-
-     scene = bpy.context.scene
-     scene.frame_end = 250
-     scene.render.resolution_percentage = 100
-     ```
    - Without a scene file, `start_workstation` and `berd up` show the scene Blender starts with, and `run_python` builds a scene from there.
    - **The frames and the video as files** are one command further, which has no tool: `berd fetch <job id> <folder>` brings them into a folder on the machine it runs on. See [the frames and the video in a folder](#the-frames-and-the-video-in-a-folder).
-   - **A scene file that is rendered as it is needs no workstation.** `berd snapshot --scene FILE`, or `save_snapshot` with `scene`, saves the snapshot from the file on this machine, with no window and for no money on Modal. It stands in for the first three rows of the table. It needs a Blender on the machine, which the setup of step 2 did not download: `berd blender install` first, 366 MB for Linux. The last line of that setup says so. A workstation is for seeing the scene or changing it, and so for the short job of a job that was stopped at its estimate. See [A snapshot of a scene file](#a-snapshot-of-a-scene-file).
+   - **A scene file that is rendered as it is needs no workstation.** `berd snapshot --scene FILE`, or `save_snapshot` with `scene`, saves the snapshot from the file on this machine, with no window and for no money on Modal. It stands in for the first three rows of the table. It needs a Blender on the machine, which the setup of step 2 did not download: `berd blender install` first, 366 MB for Linux. The last line of that setup says so. A workstation is for seeing the scene or changing it. See [A snapshot of a scene file](#a-snapshot-of-a-scene-file).
    - [The render-flow skill](agent/README.md#render-flow), which step 2 installed, says for each step what to read in the answer, what to tell the user and what to do when it fails.
    - The steps in detail: [Workstation on Modal](#workstation-on-modal), [Rendering a scene](#rendering-a-scene) and [As MCP tools](#as-mcp-tools).
 
@@ -574,7 +556,7 @@ $ berd snapshot --scene shots/launch.blend
   | Blender does not open the file | `berd snapshot: Blender did not open <path>. It said:` and what Blender said, such as `File format is not supported in file "<path>"` |
   | The pre-flight check finds an error | Every finding, as for the open scene. `--force` and `force` save anyway |
 
-- **A job that was stopped at its estimate** gets its short job from a scene that is open: the short job changes the scene with `run_python`, and a file has no Blender to run it in. Open the file in a workstation, `berd up --scene FILE`, or in a Blender on the machine, and go on from there as [the steps](#an-agent-with-only-a-modal-token) say.
+- **A job that was stopped at its estimate** gets its short job from the same snapshot, as [the steps](#an-agent-with-only-a-modal-token) say: `berd submit <snapshot id> --frames 1-24 --resolution 50%`. No Blender has to be open for it, and the file is not read again.
 - **Measured on 30 November 2026,** on a cloud machine with 8 cores and no display, with a scene file of 66 MB that has its images packed, 124 frames at 4096 by 3072 with Cycles: `berd snapshot --scene` took 2.7 seconds to a snapshot in a folder. The same file opened in a Blender with a window on a virtual display, and saved with `berd snapshot`, took 5.1 seconds. Both snapshots name the same scene, engine, frames and size and have no finding. A frame rendered from each, at a tenth of the size, differed in 9 to 14 of 376,689 values, by one step of 255. Renders of one snapshot differed from each other in 6 to 11.
 - **Not shown:** macOS. The tests run this path on Linux with the pinned Blender; on a Mac the same Blender is started the same way, and that has not run yet.
 - **In code.** `operations.snapshot` with `scene`, which calls `save_snapshot_of_file` in `berd.core.snapshot`: see [Snapshot](DEVELOPMENT.md#snapshot).
