@@ -52,14 +52,16 @@ from berd.worker.render_chunk import (
 
 JOB_ID = "3f9a1c0b77e2"
 SPLIT_JOB_ID = "8d41e6a2c905"
-RESOLUTION_JOB_ID = "2b7e91c04f3a"
-SCENE_AT_HALF = "launch-at-half-20261130"
-SAVE_AT_HALF_THE_PERCENTAGE = """
+OTHER_JOB_ID = "2b7e91c04f3a"
+CHANGED_SCENE = "launch-changed-20261130"
+SCENE_WITH_A_LAYER_OF_ITS_OWN = "launch-layer-20261130"
+SAVE_CHANGED = """
 import sys
 
 import bpy
 
-bpy.context.scene.render.resolution_percentage = 50
+scene = bpy.context.scene
+{changes}
 bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
 """
 SNAPSHOT_ID = "launch-20261125"
@@ -465,6 +467,25 @@ def test_chunk_of_a_job_that_names_a_resolution_renders_its_frames_at_that_resol
         assert int(FRAME_STAMP.search(image)[1]) == frame
 
 
+def saved_with(blender: Path, scene: Path, changed: Path, changes: str) -> Path:
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            scene,
+            "--python-exit-code",
+            "1",
+            "--python-expr",
+            SAVE_CHANGED.format(changes=changes),
+            "--",
+            changed,
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return changed
+
+
 def test_resolution_of_a_job_is_the_size_of_its_frames_whatever_percentage_the_scene_has(
     storage: Storage,
     spec: JobSpec,
@@ -472,33 +493,93 @@ def test_resolution_of_a_job_is_the_size_of_its_frames_whatever_percentage_the_s
     blender: Path,
     tmp_path: Path,
 ) -> None:
-    at_half = tmp_path / "at-half.blend"
-    subprocess.run(
-        [
-            blender,
-            "--background",
-            scene_file,
-            "--python-exit-code",
-            "1",
-            "--python-expr",
-            SAVE_AT_HALF_THE_PERCENTAGE,
-            "--",
-            at_half,
-        ],
-        check=True,
-        capture_output=True,
+    at_half = saved_with(
+        blender,
+        scene_file,
+        tmp_path / "at-half.blend",
+        "scene.render.resolution_percentage = 50",
     )
-    storage.put_file(scene_key(SCENE_AT_HALF), at_half)
-    of_that_scene = replace(spec, snapshot_id=SCENE_AT_HALF)
+    storage.put_file(scene_key(CHANGED_SCENE), at_half)
+    of_that_scene = replace(spec, snapshot_id=CHANGED_SCENE)
     named = replace(of_that_scene, width=24, height=10)
     storage.put(spec_key(SPLIT_JOB_ID), of_that_scene.to_json().encode())
-    storage.put(spec_key(RESOLUTION_JOB_ID), named.to_json().encode())
+    storage.put(spec_key(OTHER_JOB_ID), named.to_json().encode())
 
     render_chunk(storage, SPLIT_JOB_ID, Chunk(2, 2), blender=blender)
-    render_chunk(storage, RESOLUTION_JOB_ID, Chunk(2, 2), blender=blender)
+    render_chunk(storage, OTHER_JOB_ID, Chunk(2, 2), blender=blender)
 
     assert png_size(storage.get(frame_key(SPLIT_JOB_ID, 2))) == (48, 27)
-    assert png_size(storage.get(frame_key(RESOLUTION_JOB_ID, 2))) == (24, 10)
+    assert png_size(storage.get(frame_key(OTHER_JOB_ID, 2))) == (24, 10)
+
+
+@pytest.fixture
+def frame_two_of(
+    storage: Storage,
+    spec: JobSpec,
+    blender: Path,
+    read_pixels: Callable[[Path], bytes],
+    tmp_path: Path,
+) -> Callable[..., bytes]:
+    """The pixels of frame 2 of a new job of a snapshot, with what the job names."""
+    jobs: list[str] = []
+
+    def rendered(snapshot_id: str = SNAPSHOT_ID, **named: int) -> bytes:
+        job_id = f"{len(jobs) + 1:012x}"
+        jobs.append(job_id)
+        job = replace(spec, snapshot_id=snapshot_id, **named)
+        storage.put(spec_key(job_id), job.to_json().encode())
+        render_chunk(storage, job_id, Chunk(2, 2), blender=blender)
+        image = tmp_path / f"{job_id}.png"
+        storage.get_file(frame_key(job_id, 2), image)
+        return read_pixels(image)
+
+    return rendered
+
+
+def test_job_that_names_samples_renders_what_its_scene_renders_with_that_number(
+    storage: Storage,
+    scene_file: Path,
+    blender: Path,
+    tmp_path: Path,
+    frame_two_of: Callable[..., bytes],
+) -> None:
+    with_one = saved_with(
+        blender, scene_file, tmp_path / "one.blend", "scene.cycles.samples = 1"
+    )
+    storage.put_file(scene_key(CHANGED_SCENE), with_one)
+
+    asked_for_one = frame_two_of(samples=1)
+
+    assert asked_for_one == frame_two_of(CHANGED_SCENE)
+    assert asked_for_one != frame_two_of()
+    assert frame_two_of(samples=4) == frame_two_of()
+
+
+def test_samples_of_a_job_are_those_of_a_view_layer_that_has_a_number_of_its_own_too(
+    storage: Storage,
+    scene_file: Path,
+    blender: Path,
+    tmp_path: Path,
+    frame_two_of: Callable[..., bytes],
+) -> None:
+    with_one = saved_with(
+        blender, scene_file, tmp_path / "one.blend", "scene.cycles.samples = 1"
+    )
+    layer_with_two = saved_with(
+        blender,
+        scene_file,
+        tmp_path / "layer.blend",
+        "scene.view_layers[0].samples = 2",
+    )
+    storage.put_file(scene_key(CHANGED_SCENE), with_one)
+    storage.put_file(scene_key(SCENE_WITH_A_LAYER_OF_ITS_OWN), layer_with_two)
+
+    as_the_layer_has_it = frame_two_of(SCENE_WITH_A_LAYER_OF_ITS_OWN)
+    asked_for_one = frame_two_of(SCENE_WITH_A_LAYER_OF_ITS_OWN, samples=1)
+
+    assert as_the_layer_has_it != frame_two_of()
+    assert asked_for_one == frame_two_of(CHANGED_SCENE)
+    assert asked_for_one != as_the_layer_has_it
 
 
 def test_job_that_names_the_resolution_of_its_scene_renders_what_a_job_that_names_none_does(
@@ -531,14 +612,23 @@ def test_job_that_names_the_resolution_of_its_scene_renders_what_a_job_that_name
     [
         ({}, None, []),
         ({"width": 1351, "height": 1013}, None, ["--resolution", "1351", "1013"]),
+        ({"samples": 250}, None, ["--samples", "250"]),
         (
-            {"width": 1351, "height": 1013},
+            {"width": 1351, "height": 1013, "samples": 250},
             "OPTIX",
-            ["--gpu-backend", "OPTIX", "--resolution", "1351", "1013"],
+            [
+                "--gpu-backend",
+                "OPTIX",
+                "--resolution",
+                "1351",
+                "1013",
+                "--samples",
+                "250",
+            ],
         ),
     ],
 )
-def test_render_script_is_given_the_resolution_of_a_job_as_two_numbers(
+def test_render_script_is_given_the_resolution_and_the_samples_of_a_job_as_numbers(
     storage: Storage,
     spec: JobSpec,
     tmp_path: Path,

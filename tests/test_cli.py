@@ -607,6 +607,7 @@ def test_open_scene_goes_from_snapshot_to_a_playable_video_through_the_verbs(
         "frame_end": 24,
         "frame_rate": 24 / 1.001,
         "resolution": [width, height],
+        "samples": None,
         "max_workers": 1,
         "max_cost": None,
         "gpu": None,
@@ -1086,7 +1087,7 @@ def test_frames_of_submit_go_to_the_job_as_they_were_asked_for(
     monkeypatch.setattr(cli.operations, "submit", submit)
 
     assert main(["submit", *arguments]) == 0
-    assert passed_on == [(SNAPSHOT_ID, frames, None)]
+    assert passed_on == [(SNAPSHOT_ID, frames, None, None)]
 
 
 @pytest.mark.parametrize(
@@ -1115,7 +1116,99 @@ def test_resolution_of_submit_goes_to_the_job_as_it_was_asked_for(
     monkeypatch.setattr(cli.operations, "submit", submit)
 
     assert main(["submit", *arguments]) == 0
-    assert passed_on == [(SNAPSHOT_ID, frames, resolution)]
+    assert passed_on == [(SNAPSHOT_ID, frames, resolution, None)]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "frames", "resolution", "samples"),
+    [
+        ([SNAPSHOT_ID, "--samples", "250"], None, None, 250),
+        ([SNAPSHOT_ID, "--samples", "1"], None, None, 1),
+        (
+            ["--samples", "64", "--resolution", "50%", "--frames", "1-24", SNAPSHOT_ID],
+            "1-24",
+            "50%",
+            64,
+        ),
+        ([SNAPSHOT_ID, "--gpu", "--samples", "16"], None, None, 16),
+    ],
+)
+def test_samples_of_submit_go_to_the_job_as_a_number(
+    storage: Storage,
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: list[str],
+    frames: str | None,
+    resolution: str | None,
+    samples: int,
+) -> None:
+    passed_on: list[tuple[Any, ...]] = []
+
+    def submit(storage: Storage, backend: object, *of_the_job: Any) -> dict[str, Any]:
+        passed_on.append(of_the_job)
+        return {}
+
+    monkeypatch.setattr(cli, "backend_for", lambda storage, *settings: None)
+    monkeypatch.setattr(cli.operations, "submit", submit)
+
+    assert main(["submit", *arguments]) == 0
+    assert passed_on == [(SNAPSHOT_ID, frames, resolution, samples)]
+
+
+@pytest.mark.parametrize(
+    ("samples", "refusal"),
+    [
+        ("many", "Samples are one whole number, as 250, got 'many'."),
+        ("2.5", "Samples are one whole number, as 250, got '2.5'."),
+        ("250%", "Samples are one whole number, as 250, got '250%'."),
+        ("0", "A job renders with 1 to 16777216 samples, not with 0."),
+        ("16777217", "A job renders with 1 to 16777216 samples, not with 16777217."),
+    ],
+)
+def test_submit_refuses_samples_that_are_no_number_of_samples_and_starts_no_job(
+    storage: Storage,
+    capsys: pytest.CaptureFixture[str],
+    samples: str,
+    refusal: str,
+) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        main(["submit", SNAPSHOT_ID, "--samples", samples])
+
+    assert stopped.value.code == 2
+    assert capsys.readouterr().err.endswith(
+        f"berd submit: error: argument --samples: {refusal}\n"
+    )
+    assert list(storage.list()) == []
+
+
+def test_submit_refuses_samples_for_a_snapshot_that_renders_with_workbench_and_starts_no_job(
+    storage: Storage, berd: Berd, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store_snapshot(storage, "5.2.5")
+    manifest = read_manifest(storage, SNAPSHOT_ID)
+    drawn = replace(manifest, engine="BLENDER_WORKBENCH")
+    storage.put(manifest_key(SNAPSHOT_ID), drawn.to_json().encode())
+
+    assert berd("submit", SNAPSHOT_ID, "--samples", "250") == (
+        1,
+        "",
+        f"berd submit: Snapshot {SNAPSHOT_ID} renders with Workbench, and a job is "
+        "given a number of samples for Cycles and EEVEE only: Workbench has no such "
+        "number. Submit the snapshot without samples.\n",
+    )
+    assert storage.list("jobs/") == []
+
+
+def test_help_of_submit_says_what_samples_a_job_renders_with(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        main(["submit", "--help"])
+
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert (
+        "--samples N the samples the job renders each frame with, for a scene that "
+        "renders with Cycles or EEVEE (default: the samples of the scene)"
+    ) in help_text
 
 
 @pytest.mark.parametrize(
