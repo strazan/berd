@@ -57,8 +57,10 @@ from berd.backends.cost_limit import (
     STOPPED_SECONDS,
     CostMeter,
     about,
+    dollars,
     outside_chunks,
 )
+from berd.backends.job_count import CountOfAJob, Kept, made_at
 from berd.backends.job_estimate import (
     estimate_from,
     first_frame_times,
@@ -126,10 +128,14 @@ from berd.backends.modal_app import (
 )
 from berd.backends.modal_build import build_key, keep_build
 from berd.backends.modal_call import WATCH_SECONDS, EndWatch, call_key
-from berd.backends.modal_containers import calls_to_list, containers_of_calls
+from berd.backends.modal_containers import (
+    calls_to_list,
+    containers_of_calls,
+    stop_container,
+)
 from berd.backends.modal_jobs import NotEnded
 from berd.backends.modal_regions import JOB_REGION, regions_of_workers
-from berd.backends.modal_registers import APP_TAG
+from berd.backends.modal_registers import APP_TAG, counts_of
 from berd.backends.modal_sweep import STOPPED_ON_MODAL
 from berd.backends.modal_sweep import sweep as sweep_jobs
 from berd.cli import main
@@ -213,6 +219,7 @@ SCHEDULE_LIMIT_OF_MODAL = (
 )
 NEVER_STARTS = "never_starts"
 CANNOT_START_SECONDS = 120
+SECOND_START_SECONDS = 300
 HALF_A_MINUTE = 0.5
 TAG_MODAL_TAKES = re.compile(r"[A-Za-z0-9._-]{1,63}")
 IMPORTED = """
@@ -1583,6 +1590,585 @@ def no_pause(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(chunk_calls, "POLL_SECONDS", 0)
 
 
+NOW = 1_796_061_600.0
+LETTERS_OF_AN_ID = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+
+def call_made_at(moment: float) -> str:
+    """An id as Modal gives a call it made then: its first ten letters are the time."""
+    milliseconds, letters = round(moment * 1000), ""
+    for _ in range(10):
+        milliseconds, letter = divmod(milliseconds, 32)
+        letters = LETTERS_OF_AN_ID[letter] + letters
+    return f"fc-{letters}N6VN78HFF1SECT3E"
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class KeepsEveryWrite(dict):
+    """The counts of an app, with every count that was kept there, in order."""
+
+    def __init__(self, *arguments: Any) -> None:
+        super().__init__(*arguments)
+        self.written: list[Kept] = []
+
+    def __setitem__(self, key: str, value: str) -> None:
+        self.written.append(Kept.from_json(value))
+        super().__setitem__(key, value)
+
+
+class NamesItsCalls(SlowWorker):
+    """A slow worker whose calls have ids, and each look at a call takes half a second."""
+
+    def __init__(self, rounds: int, clock: Clock | None = None) -> None:
+        super().__init__(rounds)
+        self.clock = clock or Clock()
+        self.happened: list[tuple[str, Any]] = []
+
+    def spawn(self, *arguments: Any, **settings: Any) -> "SlowCall":
+        call = super().spawn(*arguments, **settings)
+        call.object_id = f"fc-{len(self.calls)}"
+        self.happened.append(("chunk", arguments[2]))
+        get = call.get
+
+        def get_and_tick(timeout: float) -> object:
+            self.clock.now += 0.5
+            return get(timeout)
+
+        call.get = get_and_tick
+        return call
+
+    def cancel_call(self, call_id: str) -> None:
+        self.happened.append(("cancel", call_id))
+
+
+A_SECOND_OF_BOTH = JOB_SECOND + 2 * worker_second(None)
+COUNT_BEFORE = Kept(
+    at=NOW - 10.0,
+    seconds=50.0,
+    meter={
+        "spent": 0.02,
+        "seconds_outside": LEFT_ALONE_SECONDS,
+        "containers": 2,
+        "containers_a_second": 2 * worker_second(None),
+        "worker_seconds": 80.0,
+    },
+    calls=("fc-before-1", "fc-before-2"),
+    calls_a_second=2 * worker_second(None),
+)
+
+
+def count_in(counts: dict[str, str]) -> CountOfAJob:
+    return CountOfAJob(counts, "job-a", now=lambda: NOW, pause=lambda seconds: None)
+
+
+def test_job_process_keeps_its_count_before_it_hands_out_its_first_chunk(
+    storage: CountsListings, no_pause: None
+) -> None:
+    counts = KeepsEveryWrite()
+    kept_at_each_call: list[int] = []
+
+    class LooksAtTheCounts(NamesItsCalls):
+        def spawn(self, *arguments: Any, **settings: Any) -> "SlowCall":
+            kept_at_each_call.append(len(counts.written))
+            return super().spawn(*arguments, **settings)
+
+    render_on_workers(
+        storage,
+        "job-a",
+        None,
+        WIDE_SPEC,
+        WIDE_SPEC.chunks(),
+        tasks={"5.2.5": LooksAtTheCounts(rounds=2)},
+        clock=Clock(),
+        count=count_in(counts),
+    )
+
+    assert kept_at_each_call == [1, 1]
+    assert counts.written[0] == Kept(
+        at=NOW,
+        seconds=0.0,
+        meter={
+            "spent": 0.0,
+            "seconds_outside": LEFT_ALONE_SECONDS,
+            "containers": 0,
+            "containers_a_second": 0.0,
+            "worker_seconds": 0.0,
+        },
+    )
+
+
+def test_job_process_keeps_its_count_every_five_seconds_with_the_calls_that_are_out(
+    storage: CountsListings, no_pause: None
+) -> None:
+    counts = KeepsEveryWrite()
+    clock = Clock()
+
+    render_on_workers(
+        storage,
+        "job-a",
+        None,
+        WIDE_SPEC,
+        WIDE_SPEC.chunks(),
+        tasks={"5.2.5": NamesItsCalls(rounds=22, clock=clock)},
+        clock=clock,
+        count=count_in(counts),
+    )
+
+    at_the_start, *while_it_renders, on_the_way_out = counts.written
+    assert (at_the_start.seconds, at_the_start.calls) == (0.0, ())
+    assert [kept.seconds for kept in while_it_renders] == [5.0, 10.0, 15.0, 20.0]
+    for kept in while_it_renders:
+        assert kept.calls == ("fc-1", "fc-2")
+        assert kept.calls_a_second == pytest.approx(2 * worker_second(None))
+        assert kept.meter["spent"] == pytest.approx(
+            (kept.seconds - 1) * A_SECOND_OF_BOTH
+        )
+        assert kept.meter["worker_seconds"] == (kept.seconds - 1) * 2
+    assert (on_the_way_out.calls, on_the_way_out.calls_a_second) == ((), 0.0)
+    assert on_the_way_out.meter["spent"] == pytest.approx(22 * A_SECOND_OF_BOTH)
+
+
+def test_job_process_that_is_started_again_goes_on_from_the_count_that_was_kept(
+    storage: CountsListings, no_pause: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    counts = KeepsEveryWrite({"job-a": COUNT_BEFORE.to_json()})
+    worker = NamesItsCalls(rounds=2)
+
+    results = render_on_workers(
+        storage,
+        "job-a",
+        None,
+        WIDE_SPEC,
+        WIDE_SPEC.chunks(),
+        tasks={"5.2.5": worker},
+        clock=worker.clock,
+        count=count_in(counts),
+        cancel_call=worker.cancel_call,
+    )
+
+    assert results == [[], []]
+    assert worker.happened == [
+        ("cancel", "fc-before-1"),
+        ("cancel", "fc-before-2"),
+        ("chunk", 1),
+        ("chunk", 3),
+    ]
+    goes_on_at = 0.02 + 10 * A_SECOND_OF_BOTH
+    assert counts.written[0] == Kept(
+        at=NOW,
+        seconds=60.0,
+        meter={**COUNT_BEFORE.meter, "spent": pytest.approx(goes_on_at)},
+    )
+    at_the_end = counts.written[-1]
+    assert at_the_end.seconds == 63.0
+    assert at_the_end.meter["spent"] == pytest.approx(goes_on_at + 2 * A_SECOND_OF_BOTH)
+    assert at_the_end.meter["worker_seconds"] == 80.0 + 2 * 2
+    assert lines_of(capsys.readouterr().out, "job-a")[0] == (
+        "Modal started the job process again. $0.02 was counted 10 seconds ago, "
+        f"and the count goes on at {dollars(goes_on_at)}. 2 calls were out then: "
+        "they are cancelled, and their chunks are called again"
+    )
+
+
+def test_job_whose_count_is_at_its_limit_when_it_is_started_again_calls_no_chunk(
+    storage: CountsListings, no_pause: None
+) -> None:
+    worker = NamesItsCalls(rounds=2)
+    goes_on_at = 0.02 + 10 * A_SECOND_OF_BOTH
+    below, at_it = (
+        replace(WIDE_SPEC, max_cost=limit) for limit in (goes_on_at + 0.01, goes_on_at)
+    )
+
+    def started_again(spec: JobSpec) -> list[object]:
+        return render_on_workers(
+            storage,
+            "job-a",
+            None,
+            spec,
+            spec.chunks(),
+            tasks={"5.2.5": worker},
+            clock=worker.clock,
+            count=count_in({"job-a": COUNT_BEFORE.to_json()}),
+            cancel_call=worker.cancel_call,
+        )
+
+    assert started_again(below) == [[], []]
+    worker.happened.clear()
+    with pytest.raises(JobFailedError, match="reached its cost limit"):
+        started_again(at_it)
+
+    assert worker.happened == [("cancel", "fc-before-1"), ("cancel", "fc-before-2")]
+
+
+def test_count_that_cannot_be_read_is_taken_as_all_workers_at_work_since_the_submit(
+    storage: CountsListings, no_pause: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    counts = KeepsEveryWrite({"job-a": "not a count"})
+    worker = NamesItsCalls(rounds=2)
+
+    render_on_workers(
+        storage,
+        "job-a",
+        None,
+        replace(WIDE_SPEC, frame_end=12, max_workers=3),
+        replace(WIDE_SPEC, frame_end=12).chunks(),
+        tasks={"5.2.5": worker},
+        clock=worker.clock,
+        count=count_in(counts),
+        own_call=lambda: call_made_at(NOW - 100),
+        cancel_call=worker.cancel_call,
+    )
+
+    of_a_worker = worker_second(None)
+    at_the_most = 100 * (JOB_SECOND + 3 * of_a_worker) + 3 * 30 * of_a_worker
+    assert counts.written[0] == Kept(
+        at=NOW,
+        seconds=100.0,
+        meter={
+            "spent": pytest.approx(at_the_most),
+            "seconds_outside": LEFT_ALONE_SECONDS,
+            "containers": 3,
+            "containers_a_second": pytest.approx(3 * of_a_worker),
+            "worker_seconds": 300.0,
+        },
+    )
+    assert [what for what, _ in worker.happened] == ["chunk"] * 6
+    assert lines_of(capsys.readouterr().out, "job-a")[0] == (
+        "Modal started the job process again, and what the job had cost could not "
+        'be read: CountNotReadError("what is kept is no count: '
+        "JSONDecodeError('Expecting value: line 1 column 1 (char 0)')\"). So the "
+        "job counts as if all its workers had rendered since it was submitted, "
+        "100 seconds ago"
+    )
+
+
+def test_job_counted_at_the_most_that_is_above_its_limit_calls_no_chunk(
+    storage: CountsListings, no_pause: None
+) -> None:
+    worker = NamesItsCalls(rounds=2)
+    at_the_most = 100 * A_SECOND_OF_BOTH + 2 * 30 * worker_second(None)
+
+    with pytest.raises(JobFailedError, match="reached its cost limit"):
+        render_on_workers(
+            storage,
+            "job-a",
+            None,
+            replace(WIDE_SPEC, max_cost=round(at_the_most, 4) - 0.0001),
+            WIDE_SPEC.chunks(),
+            tasks={"5.2.5": worker},
+            count=count_in({"job-a": "not a count"}),
+            own_call=lambda: call_made_at(NOW - 100),
+        )
+
+    assert worker.happened == []
+
+
+@pytest.mark.parametrize("own_call", [None, "fc-", "a call Modal names otherwise"])
+def test_job_whose_count_and_time_of_submit_are_both_lost_counts_its_whole_limit(
+    storage: CountsListings, no_pause: None, own_call: str | None
+) -> None:
+    worker = NamesItsCalls(rounds=2)
+
+    with pytest.raises(JobFailedError) as failed:
+        render_on_workers(
+            storage,
+            "job-a",
+            None,
+            replace(WIDE_SPEC, max_cost=2.5),
+            WIDE_SPEC.chunks(),
+            tasks={"5.2.5": worker},
+            count=count_in({"job-a": "not a count"}),
+            own_call=lambda: own_call,
+        )
+
+    assert str(failed.value) == (
+        "Modal started the job process again, and neither what the job had cost "
+        "by then nor when it was submitted could be read. So the whole cost limit "
+        "of $2.50 counts as spent, and the job was stopped. Submit the snapshot "
+        "again."
+    )
+    assert worker.happened == []
+
+
+def test_job_without_a_cost_limit_whose_count_is_lost_goes_on_and_says_so(
+    storage: CountsListings, no_pause: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    counts = KeepsEveryWrite({"job-a": "not a count"})
+    worker = NamesItsCalls(rounds=2)
+    assert WIDE_SPEC.max_cost is None
+
+    results = render_on_workers(
+        storage,
+        "job-a",
+        None,
+        WIDE_SPEC,
+        WIDE_SPEC.chunks(),
+        tasks={"5.2.5": worker},
+        count=count_in(counts),
+    )
+
+    assert results == [[], []]
+    assert counts.written[0].meter["spent"] == 0.0
+    assert lines_of(capsys.readouterr().out, "job-a")[0].startswith(
+        "Modal started the job process again, and neither what the job had cost "
+        "nor when it was submitted could be read. The job has no cost limit, so "
+        "it goes on: CountNotReadError("
+    )
+
+
+def test_call_of_the_start_before_that_cannot_be_cancelled_is_told_and_the_next_is(
+    storage: CountsListings, no_pause: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    worker = NamesItsCalls(rounds=1)
+
+    def refuses_the_first(call_id: str) -> None:
+        if call_id == "fc-before-1":
+            raise ConnectionError("Could not connect to the Modal server.")
+        worker.cancel_call(call_id)
+
+    render_on_workers(
+        storage,
+        "job-a",
+        None,
+        WIDE_SPEC,
+        WIDE_SPEC.chunks(),
+        tasks={"5.2.5": worker},
+        count=count_in({"job-a": COUNT_BEFORE.to_json()}),
+        cancel_call=refuses_the_first,
+    )
+
+    assert worker.happened[0] == ("cancel", "fc-before-2")
+    assert lines_of(capsys.readouterr().out, "job-a")[1] == (
+        "a call of the start before was not cancelled, fc-before-1: "
+        "ConnectionError('Could not connect to the Modal server.')"
+    )
+
+
+class TakesNoCount(dict):
+    def __setitem__(self, key: str, value: str) -> None:
+        raise ConnectionError("Could not connect to the Modal server.")
+
+
+def test_job_whose_count_cannot_be_kept_renders_and_says_so_each_time(
+    storage: CountsListings, no_pause: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    worker = NamesItsCalls(rounds=12)
+
+    results = render_on_workers(
+        storage,
+        "job-a",
+        None,
+        WIDE_SPEC,
+        WIDE_SPEC.chunks(),
+        tasks={"5.2.5": worker},
+        clock=worker.clock,
+        count=count_in(TakesNoCount()),
+    )
+
+    assert results == [[], []]
+    said = (
+        "what the job has cost so far was not kept for a later start: "
+        "ConnectionError('Could not connect to the Modal server.')"
+    )
+    at_the_start_twice_meanwhile_and_on_the_way_out = 4
+    assert (
+        lines_of(capsys.readouterr().out, "job-a").count(said)
+        == at_the_start_twice_meanwhile_and_on_the_way_out
+    )
+
+
+def test_job_process_that_is_ended_from_outside_leaves_its_count_with_the_calls_it_stopped(
+    storage: CountsListings, spec: JobSpec, no_pause: None
+) -> None:
+    counts = KeepsEveryWrite()
+    worker = NamesItsCalls(rounds=1_000)
+    job_id = open_job(storage, replace(spec, max_workers=2))
+    looks: list[int] = []
+
+    def modal_ends_the_container() -> str:
+        looks.append(len(worker.calls))
+        if len(looks) > 6:
+            raise KeyboardInterrupt
+        return call_made_at(NOW)
+
+    with pytest.raises(KeyboardInterrupt):
+        run_job_on_workers(
+            storage,
+            job_id,
+            tasks={
+                spec.blender_version: EndsWhenAsked(worker, modal_ends_the_container)
+            },
+            counts=counts,
+        )
+
+    assert list(counts) == [job_id]
+    left = counts.written[-1]
+    assert (left.calls, left.calls_a_second) == (("fc-1", "fc-2"), 0.0)
+    assert len(worker.stopped) == 2
+    assert closed_key(job_id) not in [stored.key for stored in storage.list()]
+
+
+class EndsWhenAsked:
+    """Workers of which a look at a call ends the job process, as Modal ends a container."""
+
+    def __init__(self, worker: NamesItsCalls, look: Callable[[], object]) -> None:
+        self.worker = worker
+        self.look = look
+
+    def with_options(self, **options: Any) -> "EndsWhenAsked":
+        return self
+
+    def spawn(self, *arguments: Any, **settings: Any) -> "SlowCall":
+        call = self.worker.spawn(*arguments, **settings)
+        get = call.get
+
+        def get_or_end(timeout: float) -> object:
+            self.look()
+            return get(timeout)
+
+        call.get = get_or_end
+        return call
+
+
+def test_job_process_forgets_the_count_of_its_job_once_the_job_is_closed(
+    storage: CountsListings, spec: JobSpec, no_pause: None
+) -> None:
+    counts = KeepsEveryWrite({"another-job": COUNT_BEFORE.to_json()})
+    job_id = open_job(storage, spec)
+
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={spec.blender_version: WorkerStandIn([[], []])},
+        counts=counts,
+    )
+
+    assert len(counts.written) >= 2
+    assert list(counts) == ["another-job"]
+    assert closed_key(job_id) in [stored.key for stored in storage.list()]
+
+
+def test_job_process_takes_up_the_count_of_its_job_with_its_own_call_and_its_cancel(
+    storage: CountsListings, spec: JobSpec, no_pause: None
+) -> None:
+    worker = NamesItsCalls(rounds=1)
+    worker.with_options = lambda **options: worker
+    kept, unreadable = open_job(storage, spec), open_job(storage, spec)
+    counts = KeepsEveryWrite({kept: COUNT_BEFORE.to_json(), unreadable: "no count"})
+    submitted = time.time() - 100
+
+    for job_id in (kept, unreadable):
+        run_job_on_workers(
+            storage,
+            job_id,
+            tasks={spec.blender_version: worker},
+            own_call=lambda: call_made_at(submitted),
+            counts=counts,
+            cancel_call=worker.cancel_call,
+        )
+
+    assert worker.happened[:2] == [
+        ("cancel", "fc-before-1"),
+        ("cancel", "fc-before-2"),
+    ]
+    first_of_the_unreadable = next(
+        written for written in counts.written if written.meter["containers"] == 1
+    )
+    assert first_of_the_unreadable.seconds == pytest.approx(100, abs=5)
+    assert counts == {}
+
+
+class NotesItsReads(CountsListings):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.read: list[str] = []
+
+    def get(self, key: str) -> bytes:
+        self.read.append(key)
+        return super().get(key)
+
+
+def test_count_a_render_worker_wrote_into_the_folder_of_its_job_is_never_read(
+    tmp_path: Path, spec: JobSpec, no_pause: None
+) -> None:
+    """A worker can write in the folder of its job, and nothing there is a count."""
+    storage = NotesItsReads(tmp_path / "storage")
+    job_id = open_job(storage, spec)
+    planted = [
+        f"jobs/{job_id}/{name}"
+        for name in ("count", "cost", job_id, f"counts/{job_id}")
+    ]
+    for key in planted:
+        storage.put(key, COUNT_BEFORE.to_json().encode())
+    counts = KeepsEveryWrite()
+    cancelled: list[str] = []
+
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={spec.blender_version: WorkerStandIn([[], []])},
+        counts=counts,
+        cancel_call=cancelled.append,
+    )
+
+    assert counts.written[0].meter["spent"] == 0.0
+    assert counts.written[0].seconds < 5
+    assert cancelled == []
+    assert not set(planted) & set(storage.read)
+    assert not [prefix for prefix in storage.listed if "count" in prefix]
+
+
+def test_job_process_on_modal_keeps_its_counts_in_a_dict_of_its_app(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    opened: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(modal_app.app, "get_tags", lambda: {APP_TAG: "render-farm"})
+    monkeypatch.setattr(
+        modal.Dict,
+        "from_name",
+        lambda name, **settings: opened.append((name, settings)) or "the Dict",
+    )
+
+    assert modal_app.counts_of_this_app("job-a") == "the Dict"
+    assert opened == [("render-farm-counts", {"create_if_missing": True})]
+    assert counts_of("berd") == "berd-counts"
+
+    monkeypatch.setattr(modal_app.app, "get_tags", lambda: {})
+    assert modal_app.counts_of_this_app("job-a") is None
+    assert lines_of(capsys.readouterr().out, "job-a") == [
+        "what the job costs is not kept for a later start, because the counts of "
+        "this app could not be opened: UnnamedAppError('This app on Modal has no "
+        "stamp that names it, so it cannot tell which registers are its own, and "
+        "it left every register alone. Deploy the app again: berd deploy')"
+    ]
+
+
+def test_call_of_a_start_before_is_cancelled_on_modal_by_its_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    done: list[tuple[str, str]] = []
+
+    class CallOnModal:
+        def __init__(self, call_id: str) -> None:
+            self.call_id = call_id
+
+        def cancel(self) -> None:
+            done.append(("cancel", self.call_id))
+
+    monkeypatch.setattr(modal.FunctionCall, "from_id", CallOnModal)
+
+    modal_app.cancel_the_call("fc-before-1")
+
+    assert done == [("cancel", "fc-before-1")]
+
+
 @pytest.mark.parametrize(
     ("max_workers", "at_once"),
     [(1, 1), (3, 3), (11, 11), (50, 50), (80, MAX_WORKERS)],
@@ -2707,6 +3293,10 @@ def test_job_process_on_modal_starts_and_asks_its_calls_together(
         lambda *arguments, **settings: given.append((arguments, settings)),
     )
 
+    monkeypatch.setattr(
+        modal_app, "counts_of_this_app", lambda job_id: f"the counts for {job_id}"
+    )
+
     modal_app.run_job.local(storage, "job-a", GPU, 3.0, 12.0)
 
     assert given == [
@@ -2717,6 +3307,8 @@ def test_job_process_on_modal_starts_and_asks_its_calls_together(
                 "containers_listed": containers_of_calls,
                 "second_try_seconds": 12.0,
                 "together": True,
+                "counts": "the counts for job-a",
+                "cancel_call": modal_app.cancel_the_call,
             },
         )
     ]
@@ -4809,6 +5401,59 @@ def wait_for(done: Callable[[], bool], seconds: float, what: str) -> None:
         time.sleep(1)
 
 
+@pytest.mark.modal(seconds=420)
+def test_job_process_on_modal_whose_container_is_stopped_starts_again_and_goes_on_with_its_count(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    slow_scene_file: Path,
+) -> None:
+    """Modal starts a call again when the container it ran in is ended, as at a preemption."""
+    storage = modal_volume_storage
+    storage.put_file(scene_key(SNAPSHOT_ID), slow_scene_file)
+    frames = 16
+    one_long_chunk = replace(spec, frame_end=frames, chunk_size=frames, max_cost=0.5)
+    counts = modal.Dict.from_name(counts_of(deployed_app), create_if_missing=True)
+    job_id = open_job(storage, one_long_chunk)
+
+    def count() -> Kept | None:
+        kept = counts.get(job_id)
+        return None if kept is None else Kept.from_json(kept)
+
+    def counts_a_frame() -> bool:
+        kept = count()
+        rendered = job_status(storage, job_id).frames_done
+        return bool(kept and kept.calls and kept.meter["spent"] > 0 and rendered)
+
+    submitted = time.time()
+    run_job = job_process_of(deployed_app, storage)
+    job_process = run_job.spawn(storage, job_id)
+    wait_for(counts_a_frame, 120, "a count of the job with a frame rendered")
+    before = count()
+    (its_container,) = containers_of_calls(run_job.object_id, 20)[job_process.object_id]
+    stop_container(its_container)
+
+    def goes_on_with_another_call() -> bool:
+        kept = count()
+        return bool(kept and kept.calls and kept.calls != before.calls)
+
+    wait_for(goes_on_with_another_call, 120, "a count of the second start")
+    after = count()
+
+    assert made_at(job_process.object_id, time.time()) == pytest.approx(
+        submitted, abs=30
+    )
+    assert after.meter["spent"] > before.meter["spent"]
+    assert after.meter["worker_seconds"] > before.meter["worker_seconds"]
+    assert after.seconds > before.seconds
+    assert after.seconds == pytest.approx(after.at - submitted, abs=40)
+    with pytest.raises(Exception, match=r"(?i)cancel"):
+        modal.FunctionCall.from_id(before.calls[0]).get(timeout=PROGRAM_SECONDS)
+    assert job_process.get(timeout=SECOND_START_SECONDS) is None
+    assert job_status(storage, job_id) == JobStatus(JobState.DONE, frames, frames)
+    assert counts.get(job_id) is None
+
+
 @pytest.mark.modal
 def test_job_on_modal_whose_submitter_kept_no_call_stops_on_a_cancel_in_storage(
     deployed_app: str,
@@ -5174,6 +5819,12 @@ def test_worker_on_modal_reaches_the_folder_of_its_job_and_nothing_else_of_the_w
                 "a new Dict": lambda: modal.Dict.from_name(
                     made, create_if_missing=True
                 ).put("made", b"by the worker"),
+                "the count of its job": lambda: modal.Dict.from_name(
+                    counts_of(deployed_app)
+                ).get("a"),
+                "a count for its job": lambda: modal.Dict.from_name(
+                    counts_of(deployed_app), create_if_missing=True
+                ).put("a", "from the worker"),
                 "a new Volume": lambda: list(
                     modal.Volume.from_name(made, create_if_missing=True).listdir("/")
                 ),
@@ -5206,6 +5857,8 @@ def test_worker_on_modal_reaches_the_folder_of_its_job_and_nothing_else_of_the_w
         "FileNotFoundError: [Errno 2] No such file or directory: "
         f"'/mnt/modal-volume-{storage.volume}/{{}}'"
     )
+    counts = modal.Dict.from_name(counts_of(deployed_app), create_if_missing=True)
+    counts["a"] = "kept by the job process"
     try:
         other.put("jobs/b/job.json", b"of another Volume")
         with pytest.raises(JobError) as told:
@@ -5229,6 +5882,8 @@ def test_worker_on_modal_reaches_the_folder_of_its_job_and_nothing_else_of_the_w
             "the Dict of its Volume": refused,
             "another Volume": refused,
             "a new Dict": refused,
+            "the count of its job": refused,
+            "a count for its job": refused,
             "a new Volume": refused,
             "the job process of its app": refused,
             "a name on the network": (
@@ -5246,6 +5901,7 @@ def test_worker_on_modal_reaches_the_folder_of_its_job_and_nothing_else_of_the_w
             "snapshots/s/scene.blend",
         ]
         assert storage.get("jobs/b/job.json") == b"of another job"
+        assert dict(counts.items()) == {"a": "kept by the job process"}
     finally:
         for name in (other.volume, made):
             modal.Volume.objects.delete(name, allow_missing=True)

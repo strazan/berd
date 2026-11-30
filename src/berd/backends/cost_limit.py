@@ -1,5 +1,5 @@
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 from berd.backends.job_process import JobFailedError
@@ -57,6 +57,24 @@ def until_the_first_look(
     return held, workers * worker_second * seconds_at_work
 
 
+KEPT = (
+    "spent",
+    "seconds_outside",
+    "containers",
+    "containers_a_second",
+    "worker_seconds",
+)
+
+
+def count_lost(limit: float) -> JobFailedError:
+    return JobFailedError(
+        "Modal started the job process again, and neither what the job had cost "
+        "by then nor when it was submitted could be read. So the whole cost limit "
+        f"of {dollars(limit)} counts as spent, and the job was stopped. Submit "
+        "the snapshot again."
+    )
+
+
 def reached(limit: float) -> JobFailedError:
     return JobFailedError(
         f"The job reached its cost limit of {dollars(limit)}, and its workers "
@@ -85,6 +103,35 @@ class CostMeter:
 
     def price(self, worker_second: float | None) -> float:
         return self.worker_second if worker_second is None else worker_second
+
+    def kept(self) -> dict[str, float]:
+        """What is counted so far, as numbers that can be kept outside this process."""
+        return {name: getattr(self, name) for name in KEPT}
+
+    def go_on_from(self, kept: Mapping[str, float], more: float = 0.0) -> None:
+        """Goes on from what an earlier process of the job had counted, and `more` dollars.
+
+        That process is gone, and so is its clock: the time between its last
+        count and now is not counted here. Whoever knows it gives it as `more`.
+        """
+        for name in KEPT:
+            setattr(self, name, type(getattr(self, name))(kept[name]))
+        self.spent += more
+        self.stop_at_the_limit()
+
+    def at_the_most(self, seconds: float, workers: int) -> None:
+        """Counts a job of which no count is left as dearly as it can have been.
+
+        Its process and all its workers at work for these seconds, each worker
+        in a container of its own.
+        """
+        self.worker_seconds = seconds * workers
+        self.containers = workers
+        self.containers_a_second = workers * self.worker_second
+        self.spent = seconds * (
+            self.job_second + workers * self.worker_second
+        ) + self.held_for(workers)
+        self.stop_at_the_limit()
 
     def add(self, worker_seconds: float, worker_second: float | None = None) -> None:
         self.worker_seconds += worker_seconds
@@ -136,5 +183,8 @@ class CostMeter:
                 workers_a_second = workers * self.worker_second
             self.spent += seconds * (self.job_second + workers_a_second)
         self.counted_until = now
+        self.stop_at_the_limit()
+
+    def stop_at_the_limit(self) -> None:
         if self.limit is not None and self.spent >= self.limit:
             raise reached(self.limit)
