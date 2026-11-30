@@ -21,9 +21,15 @@ WAIT_LONGER = (
 
 
 def mark_started(
-    storage: Storage, job_id: str, chunk: Chunk, container: str = THIS_CONTAINER
+    storage: Storage,
+    job_id: str,
+    chunk: Chunk,
+    container: str = THIS_CONTAINER,
+    call: str | None = None,
 ) -> None:
-    storage.put(started_key(job_id, chunk), container.encode())
+    """Writes that a worker started on a chunk: in which container, and for which call."""
+    mark = f"{container}\n{call}" if call else container
+    storage.put(started_key(job_id, chunk), mark.encode())
 
 
 def mark_called(storage: Storage, job_id: str, chunks: Collection[Chunk]) -> None:
@@ -39,12 +45,23 @@ def forget_marks(storage: Storage, job_id: str, chunks: Collection[Chunk]) -> No
                 storage.delete(key)
 
 
+def lines_of_the_mark(storage: Storage, job_id: str, chunk: Chunk) -> list[str]:
+    try:
+        return storage.get(started_key(job_id, chunk)).decode().splitlines()
+    except (ObjectNotFoundError, UnicodeDecodeError):
+        return []
+
+
 def container_of(storage: Storage, job_id: str, chunk: Chunk) -> str | None:
     """The container that started on a chunk, or None when its mark does not say."""
-    try:
-        return storage.get(started_key(job_id, chunk)).decode() or None
-    except (ObjectNotFoundError, UnicodeDecodeError):
-        return None
+    lines = lines_of_the_mark(storage, job_id, chunk)
+    return lines[0] if lines and lines[0] else None
+
+
+def call_named(storage: Storage, job_id: str, chunk: Chunk) -> str | None:
+    """The call the start mark of a chunk names, or None when it names none."""
+    lines = lines_of_the_mark(storage, job_id, chunk)
+    return lines[1] if len(lines) > 1 and lines[1] else None
 
 
 def started_chunks(
@@ -97,7 +114,9 @@ class StartWatch:
     started: Callable[[], Mapping[Chunk, float]]
     clock: Callable[[], float] = time.monotonic
     container: Callable[[Chunk], str | None] = lambda chunk: None
+    named: Callable[[Chunk], str | None] = lambda chunk: None
     went_out: dict[Chunk, float] = field(default_factory=dict, init=False)
+    calls: dict[Chunk, str | None] = field(default_factory=dict, init=False)
     seen: set[Chunk] = field(default_factory=set, init=False)
     looked: float | None = field(default=None, init=False)
     not_told: list[Started] = field(default_factory=list, init=False)
@@ -107,14 +126,32 @@ class StartWatch:
     rendered_at: float | None = field(default=None, init=False)
     came_at: float | None = field(default=None, init=False)
 
-    def went(self, chunk: Chunk) -> None:
+    def went(self, chunk: Chunk, call: str | None = None) -> None:
+        """A chunk went out now, with this call. It waits for the worker of that call."""
         self.went_out[chunk] = self.clock()
+        self.calls[chunk] = call
+        self.seen.discard(chunk)
+        self.started_at.pop(chunk, None)
 
     def came_back(self, chunk: Chunk) -> None:
         """A chunk that was taken from its worker waits again from its next call."""
         self.went_out.pop(chunk, None)
+        self.calls.pop(chunk, None)
         self.seen.discard(chunk)
         self.started_at.pop(chunk, None)
+
+    def is_of_its_call(self, chunk: Chunk) -> bool:
+        """Whether the start mark of a chunk is of the call the chunk is out with.
+
+        A worker names its call in the mark. A container can take a call
+        seconds after that call was cancelled, and writes its mark then: that
+        mark is of an earlier call, and no worker has the chunk. A mark that
+        names no call counts for the call that is out.
+        """
+        if chunk in self.seen or self.calls.get(chunk) is None:
+            return True
+        named = self.named(chunk)
+        return named is None or named == self.calls[chunk]
 
     def longest_at_work(self, chunks: Sequence[Chunk]) -> tuple[Chunk, float] | None:
         """The one of these chunks whose worker started first, and its seconds since."""
@@ -161,7 +198,11 @@ class StartWatch:
             return
         self.looked = now
         for chunk, seconds_ago in self.started().items():
-            if chunk in self.went_out and chunk not in self.seen:
+            if (
+                chunk in self.went_out
+                and chunk not in self.seen
+                and self.is_of_its_call(chunk)
+            ):
                 new = self.started_in(chunk, self.container(chunk))
                 self.seen.add(chunk)
                 at_work = min(seconds_ago, now - self.went_out[chunk])

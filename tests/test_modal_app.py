@@ -46,6 +46,7 @@ from berd.backends import (
 from berd.backends.base import job_status
 from berd.backends.chunk_calls import Together
 from berd.backends.chunk_start import (
+    call_named,
     container_of,
     mark_called,
     mark_started,
@@ -1988,6 +1989,48 @@ def test_job_process_fails_a_job_whose_chunks_no_worker_marks_as_started(
     assert worker.stopped == worker.calls == [(storage, job_id, 1, 2, None)]
 
 
+def test_job_process_takes_no_start_from_a_mark_that_names_another_call(
+    storage: CountsListings,
+    spec: JobSpec,
+    no_pause: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(chunk_start, "LOOK_SECONDS", 0)
+    longer_than_the_limit = 0.2
+    job_id = open_job(storage, spec)
+
+    class MarkedForAnEarlierCall(SlowWorker):
+        def spawn(self, storage: Storage, job_id: str, *frames: Any, **more: Any):
+            earlier = "fc-of-an-earlier-call"
+            mark_started(storage, job_id, Chunk(*frames[:2]), call=earlier)
+            call = super().spawn(storage, job_id, *frames, **more)
+            ends = time.monotonic() + longer_than_the_limit
+            call.rounds_left = 1
+            still_running = call.get
+
+            def get(timeout: float) -> object:
+                call.rounds_left = time.monotonic() < ends
+                return still_running(timeout)
+
+            call.get = get
+            return call
+
+    worker = MarkedForAnEarlierCall(rounds=1)
+
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={spec.blender_version: worker},
+        start_minutes=longer_than_the_limit / 60 / 4,
+    )
+
+    failed = job_status(storage, job_id)
+    assert failed.state is JobState.FAILED
+    assert failed.last_error.startswith(
+        "The worker for frames 1 to 2 never started: no worker took the chunk within "
+    )
+
+
 def test_job_process_takes_the_marks_in_storage_for_the_start_of_its_chunks(
     storage: CountsListings,
     spec: JobSpec,
@@ -3289,6 +3332,24 @@ def test_worker_given_a_chunk_of_a_job_that_has_ended_starts_no_blender_and_fail
     assert lines_of(capsys.readouterr().out, job_id)[-1] == (
         "frames 3 to 4: the job has ended, so the chunk stops after 0 frames"
     )
+
+
+def test_worker_names_its_call_in_the_start_it_writes(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    job_id = open_job(storage, spec)
+    assert claim(storage, job_id, CANCEL)
+
+    rendered_chunk(storage, job_id, Chunk(1, 2), own_call=lambda: "fc-of-this-worker")
+    rendered_chunk(storage, job_id, Chunk(3, 4), own_call=lambda: None)
+
+    assert storage.get(started_key(job_id, Chunk(1, 2))) == (
+        f"{chunk_start.THIS_CONTAINER}\nfc-of-this-worker".encode()
+    )
+    assert call_named(storage, job_id, Chunk(1, 2)) == "fc-of-this-worker"
+    assert container_of(storage, job_id, Chunk(1, 2)) == chunk_start.THIS_CONTAINER
+    assert call_named(storage, job_id, Chunk(3, 4)) is None
+    assert container_of(storage, job_id, Chunk(3, 4)) == chunk_start.THIS_CONTAINER
 
 
 class CountsReads(LocalFolderStorage):
@@ -4709,11 +4770,13 @@ def test_worker_on_modal_refuses_a_chunk_of_a_job_that_was_cancelled_after_it_mo
 
     volume = volume_to_hand_on(storage)
 
-    worker.remote(storage, job_id, 1, 2, volume)
+    first = worker.spawn(storage, job_id, 1, 2, volume)
+    first.get(timeout=240)
     cancel_job(storage, job_id)
     with pytest.raises(JobError, match="is cancelled"):
         worker.remote(storage, job_id, 3, 4, volume)
 
+    assert call_named(storage, job_id, Chunk(1, 2)) == first.object_id
     assert sorted(stored.key for stored in storage.list(frames_prefix(job_id))) == [
         frame_key(job_id, 1),
         frame_key(job_id, 2),
