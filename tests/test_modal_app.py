@@ -52,10 +52,12 @@ from berd.backends.chunk_start import (
 from berd.backends.cost_limit import (
     LEFT_ALONE_SECONDS,
     STOPPED_SECONDS,
+    CostMeter,
     about,
     outside_chunks,
 )
 from berd.backends.job_estimate import (
+    estimate_from,
     first_frame_times,
     keep_frame_times,
     longest_write,
@@ -2134,6 +2136,53 @@ def test_estimate_counts_the_slow_start_once_for_a_worker_and_then_what_a_later_
         at_first.seconds,
         with_the_later_start.seconds,
     )
+
+
+@pytest.mark.parametrize(
+    ("size", "worker_mib", "job_mib"),
+    [
+        (LARGE_FRAME, WORKER_MIB_OF_A_LARGE_FRAME, JOB_MIB_OF_A_LARGE_FRAME),
+        ((1920, 1080), 8192, 2048),
+        (None, 8192, 2048),
+    ],
+)
+def test_cost_count_and_estimate_take_each_container_at_the_memory_it_asks_for(
+    storage: CountsListings,
+    looks_every_round: None,
+    monkeypatch: pytest.MonkeyPatch,
+    size: tuple[int, int] | None,
+    worker_mib: int,
+    job_mib: int,
+) -> None:
+    counted_at: list[tuple[float, float]] = []
+    estimated_at: list[tuple[float, float]] = []
+
+    def meter(
+        limit: float | None, job: float, worker: float, *more: Any, **named: Any
+    ) -> CostMeter:
+        counted_at.append((job, worker))
+        return CostMeter(limit, job, worker, *more, **named)
+
+    def estimate(*given: Any, **named: Any) -> Estimate:
+        worker, job = given[4:6]
+        estimated_at.append((job, worker))
+        return estimate_from(*given, **named)
+
+    monkeypatch.setattr(modal_app, "CostMeter", meter)
+    monkeypatch.setattr(modal_app, "estimate_from", estimate)
+    worker = RendersInContainers(
+        rounds=3,
+        containers=2,
+        in_a_new_one=[12.4, 12.9, 13.4],
+        in_one_that_rendered=[2.5, 3.0, 3.5],
+    )
+
+    estimates_of(storage, worker, frame_size=size)
+
+    asked_for = (job_second(job_mib), worker_second(None, worker_mib))
+    assert counted_at == [asked_for]
+    assert set(estimated_at) == {asked_for}
+    assert len(estimated_at) == 2
 
 
 def test_estimate_of_a_job_with_large_frames_counts_the_memory_they_ask_for(
