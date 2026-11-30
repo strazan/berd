@@ -10,35 +10,26 @@ export interface Licence {
   shareAlike: boolean;
 }
 
-export interface Source {
-  name: string;
-  url: string;
-}
-
 export interface Loop {
   video: string;
   width: number;
   height: number;
-  made: string;
 }
 
 export interface Job {
   frames: string;
-  size: string;
-  engine: string;
-  date: string;
   workers: string;
   time: string;
-  until: string;
   billed: string;
   beside: string | null;
+  date: string;
 }
 
 export interface Example {
   title: string;
   author: string;
   licence: Licence;
-  source: Source;
+  source: string;
   picture: ImageMetadata;
   alt: string;
   loop: Loop | null;
@@ -57,10 +48,7 @@ const BY: Licence = {
   shareAlike: false,
 };
 
-const DEMO_FILES: Source = {
-  name: "Blender's demo files",
-  url: 'https://www.blender.org/download/demo-files/',
-};
+const DEMO_FILES = 'https://www.blender.org/download/demo-files/';
 
 const MEASURED_ON = '30 November 2026';
 
@@ -73,15 +61,12 @@ export const splashFoxExample: Example = {
   alt: 'A fox painted in strokes of red, yellow and blue, among glowing yellow flowers against deep blue',
   loop: null,
   job: {
-    frames: 'One frame',
-    size: '2,560 by 1,440',
-    engine: 'EEVEE at 16 samples',
-    date: MEASURED_ON,
-    workers: 'one worker with an A10',
-    time: '100 seconds',
-    until: 'the frame',
+    frames: 'One EEVEE frame, 2560 × 1440',
+    workers: 'one A10 worker',
+    time: '100 s',
     billed: '$0.02',
     beside: null,
+    date: MEASURED_ON,
   },
 };
 
@@ -96,19 +81,14 @@ export const redForestExample: Example = {
     video: redForestLoop,
     width: 1280,
     height: 720,
-    made: "The loop plays the job's 100 frames forward and then back, in a file put together from them afterwards.",
   },
   job: {
-    frames: '100 frames',
-    size: '1,920 by 1,080',
-    engine: 'EEVEE at 64 samples',
-    date: MEASURED_ON,
-    workers: '25 workers with an A10',
-    time: '1 minute 51 seconds',
-    until: 'the video',
+    frames: '100 EEVEE frames, 1920 × 1080, played forward then back',
+    workers: '25 A10 workers',
+    time: '1 min 51 s',
     billed: '$0.72',
-    beside:
-      'On four such workers the same frames took 6 minutes 36 seconds and Modal billed $0.57.',
+    beside: 'on four workers 6 min 36 s and $0.57',
+    date: MEASURED_ON,
   },
 };
 
@@ -121,14 +101,11 @@ export const singularityExample: Example = {
   alt: 'A small glowing yellow creature on a rock, among swirls of blue ice, with purple birds around it',
   loop: null,
   job: {
-    frames: 'One frame',
-    size: '2,560 by 1,440',
-    engine: 'Cycles at 150 samples',
-    date: MEASURED_ON,
-    workers: 'one worker with an A10',
-    time: '17 minutes 46 seconds',
-    until: 'the frame',
+    frames: 'One Cycles frame, 2560 × 1440',
+    workers: 'one A10 worker',
+    time: '17 min 46 s',
     billed: '$0.46',
     beside: null,
+    date: MEASURED_ON,
   },
 };
