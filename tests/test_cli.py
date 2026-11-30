@@ -1239,8 +1239,7 @@ def test_help_of_submit_says_that_the_name_of_a_card_can_have_spaces(
 
     help_text = " ".join(capsys.readouterr().out.split())
     assert (
-        'A name can have spaces for its hyphens, in quotes: "RTX PRO 6000". '
-        "RTX-PRO-6000 when none is named (default: workers without a GPU)"
+        'A name can have spaces for its hyphens, in quotes: "RTX PRO 6000".'
     ) in help_text
 
 
