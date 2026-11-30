@@ -990,6 +990,25 @@ def test_scene_file_is_copied_into_a_folder_of_its_own_in_the_workstation_and_op
     assert SANDBOX.scenes == "/root/scenes"
 
 
+def test_scene_opened_in_the_workstation_runs_none_of_its_scripts_though_its_blender_would(
+    listening_blender_told_to_run_scripts: LiveBlender,
+    scene_with_scripts: Path,
+    scripts_that_ran: Callable[[], set[str]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    here = SandboxOnThisMachine(listening_blender_told_to_run_scripts.port)
+    monkeypatch.setattr(workstation_blender, "running", lambda app, name: here)
+    machine = replace(SANDBOX, scenes=str(tmp_path / "scenes of the workstation"))
+    monkeypatch.setattr(workstation_blender, "SANDBOX", machine)
+
+    opened = WorkstationBlender("bert").open_scene(scene_with_scripts)
+    WorkstationBlender("bert").run("import bpy\nbpy.ops.render.render()\n")
+
+    assert (opened["engine"], opened["missing_files"]) == ("CYCLES", [])
+    assert scripts_that_ran() == set()
+
+
 def test_file_from_beside_the_scene_is_sent_after_it_and_a_packed_one_is_not(
     sandbox_for_scenes: SandboxOnThisMachine, scene_with_a_monkey: Path
 ) -> None:
