@@ -6,7 +6,13 @@ from typing import Any
 
 import pytest
 
-from berd.backends import chunk_calls, chunk_start, modal_containers, second_try
+from berd.backends import (
+    chunk_calls,
+    chunk_start,
+    modal_app,
+    modal_containers,
+    second_try,
+)
 from berd.backends.modal_app import render_on_workers
 from berd.backends.modal_regions import (
     LIST_CATCHES_UP_SECONDS,
@@ -657,6 +663,33 @@ def test_chunk_no_worker_took_in_its_regions_is_called_again_with_no_region(
         "frames 3 to 4: the job process starts the call of the chunk",
         "frames 3 to 4: the call of the chunk is started, fc-3",
     ]
+
+
+def test_workers_a_chunk_is_called_again_on_have_room_for_it_and_are_capped_when_a_chunk_ends(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(modal_app, "volume_to_hand_on", lambda storage: "the Volume")
+    clock = Clock()
+    worker = WorkersInRegionsAndOut(
+        clock, lambda start: NEVER if start == 3 else 2.0, rounds=60
+    )
+    caps: list[tuple[str, int, float]] = []
+
+    rendered(
+        storage,
+        worker,
+        set_cap=lambda function, containers: caps.append(
+            (function.object_id, containers, clock.now)
+        ),
+    )
+
+    again = worker.calls[2]
+    assert (again.start, again.on) == (3, ANYWHERE)
+    assert SPEC.max_workers == 2
+    in_the_regions, anywhere = caps
+    assert in_the_regions == (IN_REGIONS, 1, pytest.approx(again.went, abs=1.5))
+    assert anywhere[:2] == (ANYWHERE, 1)
+    assert anywhere[2] > again.went + 10
 
 
 def test_chunk_that_is_called_again_with_no_region_asks_for_the_memory_of_its_frames(
