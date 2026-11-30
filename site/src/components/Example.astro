@@ -1,0 +1,84 @@
+---
+import { Image, getImage } from 'astro:assets';
+import type { Example } from '../data/examples';
+
+interface Props {
+  example: Example;
+  figure: number;
+  sizes: string;
+  first?: boolean;
+}
+
+const WIDTHS = [480, 720, 960, 1280, 1600];
+const POSTER_WIDTH = 1280;
+const { example, figure, sizes, first = false } = Astro.props;
+const { title, author, licence, source, picture, alt, loop, job } = example;
+const poster = loop
+  ? await getImage({ src: picture, width: POSTER_WIDTH, format: 'webp', quality: 74 })
+  : null;
+const thing = loop ? 'loop' : 'picture';
+const rendered = `${job.frames}, ${job.size}, ${job.engine}, by a berd job on Modal on ${job.date}, on ${job.workers}: ${job.time} from the submit to ${job.until}, and Modal billed ${job.billed}.`;
+---
+
+<figure class="plate">
+  {loop && poster ? (
+    <video
+      class="plate__loop"
+      data-loop
+      src={loop.video}
+      poster={poster.src}
+      width={loop.width}
+      height={loop.height}
+      controls
+      muted
+      loop
+      playsinline
+      preload="none"
+      aria-label={alt}
+    />
+  ) : (
+    <Image
+      src={picture}
+      alt={alt}
+      widths={WIDTHS}
+      sizes={sizes}
+      quality={74}
+      loading={first ? 'eager' : 'lazy'}
+      fetchpriority={first ? 'high' : 'auto'}
+    />
+  )}
+  <figcaption>
+    <b>Fig. {figure}</b>
+    {title}, a scene by {author},
+    {licence.deed ? <a href={licence.deed}>{licence.name}</a> : licence.name}, from
+    <a href={source.url}>{source.name}</a>, rendered at 16:9. {rendered}
+    {job.beside}
+    {loop?.made}
+    {licence.shareAlike && `This ${thing} is offered under ${licence.name}.`}
+  </figcaption>
+</figure>
+
+<script>
+  const loops = Array.from(document.querySelectorAll<HTMLVideoElement>('video[data-loop]'));
+  const still = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+  if (loops.length > 0 && 'IntersectionObserver' in window && !still.matches) {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const video = entry.target as HTMLVideoElement;
+          if (entry.isIntersecting) {
+            void video.play().catch(() => undefined);
+          } else {
+            video.pause();
+          }
+        }
+      },
+      { threshold: 0.25 },
+    );
+    loops.forEach((video) => {
+      video.controls = false;
+      observer.observe(video);
+    });
+  }
+</script>

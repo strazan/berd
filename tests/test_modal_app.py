@@ -91,13 +91,9 @@ from berd.backends.modal_app import (
     JOB_SECOND,
     KERNEL_CACHE,
     KERNEL_SETS_VOLUME,
-    KERNELS_COPIED,
-    KERNELS_NOT_COPIED,
-    KERNELS_NOT_TAKEN_OVER,
-    KERNELS_TAKEN_OVER,
+    KERNELS_NOT_REMOVED,
     MAX_WORKERS,
     NO_ESTIMATE_AT_THE_END,
-    NO_KERNELS_TO_COPY,
     PYTHON_VERSION,
     REQUIREMENTS,
     SWEEP,
@@ -108,7 +104,6 @@ from berd.backends.modal_app import (
     Way,
     chunk_task_name,
     compile_task_name,
-    copy_the_kernels_into_the_job,
     fetch_blender,
     frame_size_of,
     job_second,
@@ -175,10 +170,9 @@ from berd.core.modal_storage import (
 from berd.core.snapshot import Manifest, PackedFile, manifest_key
 from berd.core.storage import Storage, StoredObject
 from berd.worker.kernel_caches import (
-    NONE_IN_STORAGE,
+    NONE_KEPT,
     NOT_CHANGED,
     kept_key,
-    kernels_key,
     pack,
 )
 from berd.worker.kernel_sets import SETS_FOLDER
@@ -189,6 +183,7 @@ from .test_stitch import png
 SNAPSHOT_ID = "launch-20261127"
 OTHER_BLENDER_VERSION = "4.5.0"
 GPU = "RTX-PRO-6000"
+OF_EARLIER_JOBS = "kernels/OPTIX.tar"
 LARGE_FRAME = (4096, 3072)
 WORKER_MIB_OF_A_LARGE_FRAME = 12396
 JOB_MIB_OF_A_LARGE_FRAME = 8691
@@ -1021,7 +1016,7 @@ def test_worker_of_a_job_with_a_gpu_keeps_what_its_driver_compiled_for_the_next_
         kept_key("job-a", "OPTIX")
     ]
     told = lines_of(capsys.readouterr().out, "job-a")
-    assert f"frames 1 to 2: {NONE_IN_STORAGE}" in told
+    assert f"frames 1 to 2: {NONE_KEPT}" in told
     assert any(
         line.startswith("frames 1 to 2: the kernel caches are kept in storage: ")
         for line in told
@@ -1105,12 +1100,13 @@ def test_job_process_asks_for_workers_as_before_where_the_snapshot_has_small_fra
     assert worker.asked_for == [{"gpu": None, "volumes": {}, "region": ["us", "eu"]}]
 
 
-def put_kernels_compiled_earlier(storage: Storage, tmp_path: Path) -> None:
+def put_kernels_compiled_earlier(storage: Storage, job_id: str, tmp_path: Path) -> None:
+    """What a worker of the job kept, in the folder of the job."""
     compiled_earlier = kernel_folders_of(tmp_path / "earlier")
     compiled_earlier["optix"].mkdir(parents=True)
     (compiled_earlier["optix"] / "optix7cache.db").write_bytes(b"compiled earlier")
     pack(compiled_earlier, tmp_path / "kernels.tar")
-    storage.put_file(kernels_key("OPTIX"), tmp_path / "kernels.tar")
+    storage.put_file(kept_key(job_id, "OPTIX"), tmp_path / "kernels.tar")
 
 
 @pytest.mark.parametrize(
@@ -1151,7 +1147,7 @@ def test_worker_of_a_job_with_a_gpu_leaves_the_kernel_caches_alone_for_a_scene_b
     engine: str,
 ) -> None:
     job_id = job_of_a_scene_that_renders_with(storage, spec, engine)
-    put_kernels_compiled_earlier(storage, tmp_path)
+    put_kernels_compiled_earlier(storage, job_id, tmp_path)
     folders = kernel_folders_of(tmp_path / "container")
     found_at_the_render = []
 
@@ -1171,7 +1167,10 @@ def test_worker_of_a_job_with_a_gpu_leaves_the_kernel_caches_alone_for_a_scene_b
     )
 
     assert found_at_the_render == [False]
-    assert list(storage.list(f"{job_prefix(job_id)}kernels-kept")) == []
+    assert (
+        storage.get(kept_key(job_id, "OPTIX"))
+        == (tmp_path / "kernels.tar").read_bytes()
+    )
     assert not any(
         "kernel" in line for line in lines_of(capsys.readouterr().out, job_id)
     )
@@ -1184,7 +1183,7 @@ def test_worker_of_a_job_with_a_gpu_fetches_the_kernel_caches_for_a_cycles_scene
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     job_id = job_of_a_scene_that_renders_with(storage, spec, "CYCLES")
-    put_kernels_compiled_earlier(storage, tmp_path)
+    put_kernels_compiled_earlier(storage, job_id, tmp_path)
     folders = kernel_folders_of(tmp_path / "container")
     found_at_the_render = []
 
@@ -1206,16 +1205,13 @@ def test_worker_of_a_job_with_a_gpu_fetches_the_kernel_caches_for_a_cycles_scene
     assert not any(ENGINE_NOT_READ in line for line in told)
 
 
-@pytest.mark.parametrize(
-    ("engine", "copied"), [("CYCLES", 1), ("BLENDER_EEVEE", 0), (None, 1)]
-)
-def test_job_process_copies_the_kernel_caches_for_a_cycles_scene_and_reads_that_on_its_mount(
+@pytest.mark.parametrize("engine", ["CYCLES", "BLENDER_EEVEE", None])
+def test_job_process_copies_no_kernel_caches_of_earlier_jobs_into_a_job(
     modal_volume: tuple[ModalVolumeStorage, list],
     tmp_path: Path,
     spec: JobSpec,
     monkeypatch: pytest.MonkeyPatch,
     engine: str | None,
-    copied: int,
 ) -> None:
     through_the_sdk, copies = modal_volume
     on_the_mount = CountsListings(tmp_path / "mount")
@@ -1229,11 +1225,16 @@ def test_job_process_copies_the_kernel_caches_for_a_cycles_scene_and_reads_that_
     worker.with_options = lambda **options: worker
 
     run_job_on_workers(
-        through_the_sdk, job_id, GPU, tasks={spec.blender_version: worker}
+        through_the_sdk,
+        job_id,
+        GPU,
+        tasks={spec.blender_version: worker},
+        kernels_for_later=KernelsForLaterJobs(
+            job_id, lambda card, blender: True, lambda *call: None
+        ),
     )
 
-    in_the_job = [("kernels/OPTIX.tar", f"jobs/{job_id}/kernels/OPTIX.tar")]
-    assert copies == in_the_job * copied
+    assert copies == []
 
 
 def test_worker_of_a_job_without_a_gpu_fetches_and_keeps_no_kernel_caches(
@@ -1253,7 +1254,7 @@ def test_worker_of_a_job_without_a_gpu_fetches_and_keeps_no_kernel_caches(
     assert not any("kernel" in line for line in told)
 
 
-def test_worker_reads_the_kernel_caches_and_the_snapshot_from_the_folder_of_its_job(
+def test_worker_reads_the_snapshot_from_the_folder_of_its_job_and_no_kernel_caches_beside_it(
     storage: CountsListings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     asked = []
@@ -1268,7 +1269,7 @@ def test_worker_reads_the_kernel_caches_and_the_snapshot_from_the_folder_of_its_
 
     rendered_chunk(storage, "job-a", Chunk(1, 2), lambda *a, **b: [1, 2])
 
-    assert asked == [("jobs/job-a", ["snapshots", "kernels"])]
+    assert asked == [("jobs/job-a", ["snapshots"])]
 
 
 def test_driver_keeps_its_caches_where_the_image_tells_it_and_in_its_home() -> None:
@@ -1343,7 +1344,7 @@ class KeepsKernels(WorkerStandIn):
         return super().spawn(storage, job_id, *more, **settings)
 
 
-def test_kernel_caches_a_worker_kept_are_in_storage_for_the_next_job_with_a_gpu(
+def test_kernel_caches_a_worker_kept_are_removed_with_the_end_of_its_job_and_reach_no_later_job(
     storage: CountsListings, spec: JobSpec, capsys: pytest.CaptureFixture[str]
 ) -> None:
     job_id = open_job(storage, spec)
@@ -1352,9 +1353,12 @@ def test_kernel_caches_a_worker_kept_are_in_storage_for_the_next_job_with_a_gpu(
 
     run_job_on_workers(storage, job_id, GPU, tasks={spec.blender_version: worker})
 
-    assert storage.get(kernels_key("OPTIX")) == b"what a worker kept"
+    assert len(worker.calls) == 2
     assert list(storage.list(f"{job_prefix(job_id)}kernels-kept")) == []
-    assert KERNELS_TAKEN_OVER in lines_of(capsys.readouterr().out, job_id)
+    assert list(storage.list("kernels/")) == []
+    assert not any(
+        "kernel" in line for line in lines_of(capsys.readouterr().out, job_id)
+    )
 
 
 def test_job_whose_workers_kept_no_kernel_caches_says_nothing_of_them(
@@ -1371,39 +1375,34 @@ def test_job_whose_workers_kept_no_kernel_caches_says_nothing_of_them(
     )
 
 
-class TakesOverOnItsMount(CountsListings):
+class RemovesOnItsMount(CountsListings):
     def __init__(self, root: Path) -> None:
         super().__init__(root)
-        self.took_over: list[tuple[str, str, list[str]]] = []
+        self.removed: list[tuple[str, list[str]]] = []
 
-    def rename(self, source: str, destination: str) -> None:
-        if destination.startswith("kernels/"):
-            job = [stored.key for stored in super().list("jobs/")]
-            self.took_over.append((source, destination, job))
-        super().rename(source, destination)
-
-
-class TakesNothingOver(CountsListings):
-    def rename(self, source: str, destination: str) -> None:
-        if destination.startswith("kernels/"):
-            raise AssertionError("The kernel caches go through the SDK")
-        super().rename(source, destination)
-
-    def get_file(self, key: str, destination: Path) -> None:
+    def delete(self, key: str) -> None:
         if "kernels" in key:
-            raise AssertionError("The kernel caches go through the SDK")
-        super().get_file(key, destination)
+            job = [stored.key for stored in super().list("jobs/")]
+            self.removed.append((key, job))
+        super().delete(key)
 
 
-def test_kernel_caches_are_taken_over_on_the_mount_and_after_the_video(
+class RemovesNoKernels(CountsListings):
+    def delete(self, key: str) -> None:
+        if "kernels" in key:
+            raise AssertionError("The kernel caches are removed on the mount")
+        super().delete(key)
+
+
+def test_kernel_caches_of_a_job_are_removed_on_the_mount_and_after_the_video(
     tmp_path: Path,
     spec: JobSpec,
     scene_file: Path,
     blender: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    through_the_sdk = TakesNothingOver(tmp_path / "storage")
-    on_the_mount = TakesOverOnItsMount(tmp_path / "storage")
+    through_the_sdk = RemovesNoKernels(tmp_path / "storage")
+    on_the_mount = RemovesOnItsMount(tmp_path / "storage")
     monkeypatch.setattr(modal_app, "on_its_mount", lambda storage: on_the_mount)
     through_the_sdk.put_file(scene_key(SNAPSHOT_ID), scene_file)
     job_id = open_job(through_the_sdk, spec)
@@ -1417,42 +1416,43 @@ def test_kernel_caches_are_taken_over_on_the_mount_and_after_the_video(
         through_the_sdk, job_id, GPU, tasks={spec.blender_version: worker}
     )
 
-    ((kept, taken_as, job_then),) = on_the_mount.took_over
-    assert (kept, taken_as) == (kept_key(job_id, "OPTIX"), "kernels/OPTIX.tar")
+    ((removed, job_then),) = on_the_mount.removed
+    assert removed == kept_key(job_id, "OPTIX")
     assert {video_key(job_id), closed_key(job_id)} <= set(job_then)
-    assert through_the_sdk.get(kernels_key("OPTIX")) == b"what a worker kept"
+    assert list(through_the_sdk.list("kernels/")) == []
 
 
-def test_job_with_a_gpu_whose_workers_kept_no_kernel_caches_leaves_storage_as_it_is(
+def test_kernel_caches_an_earlier_berd_left_for_later_jobs_are_left_as_they_are_and_not_read(
     storage: CountsListings, spec: JobSpec, capsys: pytest.CaptureFixture[str]
 ) -> None:
     job_id = open_job(storage, spec)
-    storage.put(kernels_key("OPTIX"), b"of an earlier job")
+    storage.put(OF_EARLIER_JOBS, b"of an earlier job")
     worker = WorkerStandIn([[], []])
 
     run_job_on_workers(storage, job_id, GPU, tasks={spec.blender_version: worker})
 
-    assert storage.get(kernels_key("OPTIX")) == b"of an earlier job"
+    assert storage.get(OF_EARLIER_JOBS) == b"of an earlier job"
+    assert list(storage.list(f"{job_prefix(job_id)}kernels")) == []
     assert not any(
         "kernel" in line for line in lines_of(capsys.readouterr().out, job_id)
     )
 
 
-class CannotStoreKernels(CountsListings):
-    def rename(self, source: str, destination: str) -> None:
-        if destination.startswith("kernels/"):
+class CannotRemoveKernels(CountsListings):
+    def delete(self, key: str) -> None:
+        if "kernels" in key:
             raise OSError("The connection was lost")
-        super().rename(source, destination)
+        super().delete(key)
 
 
-def test_job_ends_with_its_video_although_its_kernel_caches_could_not_be_taken_over(
+def test_job_ends_with_its_video_although_its_kernel_caches_could_not_be_removed(
     tmp_path: Path,
     spec: JobSpec,
     scene_file: Path,
     blender: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    storage = CannotStoreKernels(tmp_path / "storage")
+    storage = CannotRemoveKernels(tmp_path / "storage")
     storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
     job_id = open_job(storage, spec)
     storage.put(kept_key(job_id, "OPTIX"), b"what a worker kept")
@@ -1468,7 +1468,7 @@ def test_job_ends_with_its_video_although_its_kernel_caches_could_not_be_taken_o
     assert storage.get(kept_key(job_id, "OPTIX")) == b"what a worker kept"
     assert (
         lines_of(capsys.readouterr().out, job_id).count(
-            f"{KERNELS_NOT_TAKEN_OVER} OSError('The connection was lost')"
+            f"{KERNELS_NOT_REMOVED} OSError('The connection was lost')"
         )
         == 1
     )
@@ -1477,7 +1477,7 @@ def test_job_ends_with_its_video_although_its_kernel_caches_could_not_be_taken_o
 @pytest.fixture
 def modal_volume(monkeypatch: pytest.MonkeyPatch) -> tuple[ModalVolumeStorage, list]:
     copies = []
-    holds = {kernels_key("OPTIX"): 31_000_000}
+    holds = {OF_EARLIER_JOBS: 31_000_000}
 
     def listed(self: ModalVolumeStorage, prefix: str = "") -> list[StoredObject]:
         return [
@@ -1494,63 +1494,17 @@ def modal_volume(monkeypatch: pytest.MonkeyPatch) -> tuple[ModalVolumeStorage, l
     return ModalVolumeStorage("renders"), copies
 
 
-def test_kernel_caches_of_a_volume_are_copied_into_the_folder_of_a_job_inside_modal(
-    modal_volume: tuple[ModalVolumeStorage, list], capsys: pytest.CaptureFixture[str]
-) -> None:
-    storage, copies = modal_volume
-
-    copy_the_kernels_into_the_job(storage, "job-a", "OPTIX")
-    copy_the_kernels_into_the_job(storage, "job-a", "CUDA")
-
-    assert copies == [("kernels/OPTIX.tar", "jobs/job-a/kernels/OPTIX.tar")]
-    assert lines_of(capsys.readouterr().out, "job-a") == [
-        KERNELS_COPIED,
-        NO_KERNELS_TO_COPY,
-    ]
-
-
-@pytest.mark.parametrize(("gpu", "copied"), [(GPU, 1), (None, 0)])
-def test_job_process_copies_the_kernel_caches_for_the_workers_of_a_job_with_a_gpu_only(
-    modal_volume: tuple[ModalVolumeStorage, list], gpu: str | None, copied: int
+@pytest.mark.parametrize("gpu", [GPU, None])
+def test_workers_of_a_job_are_made_with_no_copy_of_kernel_caches_into_the_job(
+    modal_volume: tuple[ModalVolumeStorage, list], gpu: str | None
 ) -> None:
     storage, copies = modal_volume
     worker = WorkerStandIn()
 
     worker_of_a_job(worker, storage, gpu, "job-a", SNAPSHOT_ID)
 
-    in_the_job = [("kernels/OPTIX.tar", "jobs/job-a/kernels/OPTIX.tar")]
-    assert copies == in_the_job * copied
+    assert copies == []
     assert [options["gpu"] for options in worker.asked_for] == [gpu]
-
-
-def test_kernel_caches_that_modal_does_not_copy_do_not_fail_the_job(
-    modal_volume: tuple[ModalVolumeStorage, list],
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    storage, _ = modal_volume
-
-    def refuse(self: ModalVolumeStorage, source: str, destination: str) -> None:
-        raise ModalStorageError("Modal did not answer")
-
-    monkeypatch.setattr(ModalVolumeStorage, "copy", refuse)
-
-    copy_the_kernels_into_the_job(storage, "job-a", "OPTIX")
-
-    assert lines_of(capsys.readouterr().out, "job-a") == [
-        f"{KERNELS_NOT_COPIED} ModalStorageError('Modal did not answer')"
-    ]
-
-
-def test_folder_storage_gets_no_copy_of_its_kernel_caches_into_the_job(
-    storage: CountsListings, capsys: pytest.CaptureFixture[str]
-) -> None:
-    storage.put(kernels_key("OPTIX"), b"of an earlier job")
-
-    copy_the_kernels_into_the_job(storage, "job-a", "OPTIX")
-
-    assert list(storage.list("jobs/")) == []
-    assert lines_of(capsys.readouterr().out, "job-a") == []
 
 
 @pytest.mark.parametrize("gpu_backend", ["OPTIX", None])
@@ -4793,8 +4747,7 @@ def test_worker_on_modal_without_a_gpu_fails_a_chunk_that_is_to_render_with_opti
     storage = modal_volume_storage
     storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
     job_id = open_job(storage, spec)
-    storage.put(kernels_key("OPTIX"), b"not an archive of kernel caches")
-    copy_the_kernels_into_the_job(storage, job_id, "OPTIX")
+    storage.put(kept_key(job_id, "OPTIX"), b"not an archive of kernel caches")
     worker = worker_of_a_job(
         modal.Function.from_name(deployed_app, chunk_task_name(spec.blender_version)),
         storage,
@@ -4807,7 +4760,7 @@ def test_worker_on_modal_without_a_gpu_fails_a_chunk_that_is_to_render_with_opti
     with pytest.raises(RenderError, match="Blender finds no OPTIX device on this"):
         worker.remote(storage, job_id, 1, 2, volume, gpu_backend="OPTIX")
 
-    in_the_job = f"{job_prefix(job_id)}{kernels_key('OPTIX')}"
+    in_the_job = kept_key(job_id, "OPTIX")
     assert storage.get(in_the_job) == b"not an archive of kernel caches"
     assert list(storage.list(frames_prefix(job_id))) == []
     assert list(storage.list(devices_prefix(job_id))) == []

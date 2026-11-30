@@ -15,7 +15,7 @@ from berd.core.local_storage import LocalFolderStorage
 from berd.core.storage import Storage
 from berd.worker.kernel_caches import (
     HELD_ALREADY,
-    NONE_IN_STORAGE,
+    NONE_KEPT,
     NOT_CHANGED,
     NOT_FETCHED,
     NOT_KEPT,
@@ -23,13 +23,13 @@ from berd.worker.kernel_caches import (
     KernelCaches,
     fingerprint,
     kept_key,
-    kernels_key,
     pack,
 )
 
 JOB_ID = "3f9a1c0b77e2"
 OTHER_JOB_ID = "8d41e6a2c905"
 BACKEND = "OPTIX"
+OF_EARLIER_JOBS = "kernels/OPTIX.tar"
 OPTIX_DATABASE = b"optix" * 1000
 COMPILED_KERNEL = b"kernel" * 5000
 AS_ON_MODAL = {
@@ -152,10 +152,7 @@ def archive_of(tmp_path: Path, members: dict[str, bytes | None]) -> Path:
     return archive
 
 
-def test_kernel_caches_live_beside_the_jobs_and_a_job_keeps_its_own_below_itself() -> (
-    None
-):
-    assert kernels_key("OPTIX") == "kernels/OPTIX.tar"
+def test_job_keeps_its_kernel_caches_below_itself() -> None:
     assert kept_key(JOB_ID, "OPTIX") == "jobs/3f9a1c0b77e2/kernels-kept-OPTIX.tar"
 
 
@@ -172,38 +169,25 @@ def test_what_one_container_compiled_is_what_the_next_container_of_the_job_start
 
     assert held_by(second) == AS_ON_MODAL
     assert storage.written == [kept_key(JOB_ID, BACKEND)]
-    assert told[0] == NONE_IN_STORAGE
+    assert told[0] == NONE_KEPT
     assert told[1].startswith("the kernel caches are kept in storage: 0.1 MB in ")
     assert told[2].startswith("the kernel caches are fetched from storage: 0.1 MB in ")
 
 
-def test_container_of_another_job_starts_with_the_caches_of_storage(
+def test_container_of_another_job_starts_with_nothing_a_worker_kept(
     storage: CountsWrites, container: Callable[[], Folders], tmp_path: Path
 ) -> None:
     compiled_earlier, new, told = container(), container(), []
     compile_kernels(compiled_earlier)
     pack(compiled_earlier, tmp_path / "kernels.tar")
-    storage.put_file(kernels_key(BACKEND), tmp_path / "kernels.tar")
+    storage.put_file(kept_key(JOB_ID, BACKEND), tmp_path / "kernels.tar")
+    storage.put_file(OF_EARLIER_JOBS, tmp_path / "kernels.tar")
+    storage.put_file(f"jobs/{OTHER_JOB_ID}/{OF_EARLIER_JOBS}", tmp_path / "kernels.tar")
 
     caches_of(storage, new, told, OTHER_JOB_ID).fetch()
 
-    assert held_by(new) == AS_ON_MODAL
-
-
-def test_caches_a_worker_of_the_job_kept_come_before_those_of_storage(
-    storage: CountsWrites, container: Callable[[], Folders], tmp_path: Path
-) -> None:
-    older, newer, new = container(), container(), container()
-    compile_kernels(older, {"optix/optix7cache.db": b"older"})
-    compile_kernels(newer, {"optix/optix7cache.db": b"newer"})
-    pack(older, tmp_path / "older.tar")
-    pack(newer, tmp_path / "newer.tar")
-    storage.put_file(kernels_key(BACKEND), tmp_path / "older.tar")
-    storage.put_file(kept_key(JOB_ID, BACKEND), tmp_path / "newer.tar")
-
-    caches_of(storage, new, []).fetch()
-
-    assert held_by(new) == {"optix/optix7cache.db": b"newer"}
+    assert held_by(new) == {}
+    assert told == [NONE_KEPT]
 
 
 class SetOfBerd:
@@ -229,13 +213,14 @@ def with_the_set_of_berd(
     )
 
 
-def test_container_starts_with_the_kernels_berd_compiled_and_not_with_those_of_storage(
+def test_container_starts_with_the_kernels_berd_compiled_and_not_with_those_of_another_job(
     storage: CountsWrites, container: Callable[[], Folders], tmp_path: Path
 ) -> None:
     of_a_job, new, told = container(), container(), []
     compile_kernels(of_a_job, {"optix/optix7cache.db": b"kept by a worker"})
     pack(of_a_job, tmp_path / "of-a-job.tar")
-    storage.put_file(kernels_key(BACKEND), tmp_path / "of-a-job.tar")
+    storage.put_file(kept_key(OTHER_JOB_ID, BACKEND), tmp_path / "of-a-job.tar")
+    storage.put_file(OF_EARLIER_JOBS, tmp_path / "of-a-job.tar")
     of_berd = SetOfBerd({"optix/optix7cache.db": b"compiled by berd"})
 
     with_the_set_of_berd(storage, new, told, of_berd).fetch()
@@ -259,32 +244,32 @@ def test_what_a_worker_of_the_job_kept_comes_before_the_kernels_berd_compiled(
     assert of_berd.asked == 0
 
 
-def test_container_whose_card_has_no_kernels_of_berd_starts_with_those_of_storage(
+def test_container_whose_card_has_no_kernels_of_berd_starts_with_none(
     storage: CountsWrites, container: Callable[[], Folders], tmp_path: Path
 ) -> None:
     of_a_job, new, told = container(), container(), []
     compile_kernels(of_a_job)
     pack(of_a_job, tmp_path / "of-a-job.tar")
-    storage.put_file(kernels_key(BACKEND), tmp_path / "of-a-job.tar")
+    storage.put_file(kept_key(OTHER_JOB_ID, BACKEND), tmp_path / "of-a-job.tar")
+    storage.put_file(OF_EARLIER_JOBS, tmp_path / "of-a-job.tar")
     of_berd = SetOfBerd(None)
 
     with_the_set_of_berd(storage, new, told, of_berd).fetch()
 
-    assert held_by(new) == AS_ON_MODAL
+    assert held_by(new) == {}
     assert of_berd.asked == 1
-    assert len(told) == 1
-    assert told[0].startswith("the kernel caches are fetched from storage: ")
+    assert told == []
 
 
-def test_container_with_no_kernels_from_anywhere_says_that_the_driver_compiles(
+def test_container_with_no_kernels_of_its_job_and_no_place_of_berd_says_that_the_driver_compiles(
     storage: CountsWrites, container: Callable[[], Folders]
 ) -> None:
     new, told = container(), []
 
-    with_the_set_of_berd(storage, new, told, SetOfBerd(None)).fetch()
+    caches_of(storage, new, told).fetch()
 
     assert held_by(new) == {}
-    assert told == [NONE_IN_STORAGE]
+    assert told == [NONE_KEPT]
 
 
 def test_container_that_holds_caches_already_asks_for_no_kernels_of_berd(
@@ -307,7 +292,7 @@ def test_container_that_holds_caches_already_fetches_none(
     in_storage, warm, told = container(), container(), []
     compile_kernels(in_storage)
     pack(in_storage, tmp_path / "kernels.tar")
-    storage.put_file(kernels_key(BACKEND), tmp_path / "kernels.tar")
+    storage.put_file(kept_key(JOB_ID, BACKEND), tmp_path / "kernels.tar")
     compile_kernels(warm, {"optix/optix7cache.db": b"of this container"})
 
     caches_of(storage, warm, told).fetch()
@@ -461,7 +446,7 @@ def test_render_that_compiled_nothing_keeps_nothing_although_the_driver_wrote_th
     compile_kernels(of_job_1, AS_ON_MODAL)
     compile_kernels(of_job_1, {"optix/optix7cache.db": real_database(KEPT_BY_JOB_1)})
     pack(of_job_1, tmp_path / "of-job-1.tar")
-    storage.put_file(kernels_key(BACKEND), tmp_path / "of-job-1.tar")
+    storage.put_file(kept_key(JOB_ID, BACKEND), tmp_path / "of-job-1.tar")
     storage.written.clear()
     folders = container()
     caches = caches_of(storage, folders, told)
@@ -574,7 +559,7 @@ def test_archive_puts_nothing_outside_the_folders_of_the_driver(
             "optix/optix7cache.db": OPTIX_DATABASE,
         },
     )
-    storage.put_file(kernels_key(BACKEND), archive)
+    storage.put_file(kept_key(JOB_ID, BACKEND), archive)
 
     caches_of(storage, folders, told).fetch()
 
@@ -592,7 +577,7 @@ def test_archive_that_cannot_be_read_is_told_and_replaced_by_what_the_render_com
     first, second, told = container(), container(), []
     broken = tmp_path / "broken.tar"
     broken.write_bytes(b"not a tar archive")
-    storage.put_file(kernels_key(BACKEND), broken)
+    storage.put_file(kept_key(JOB_ID, BACKEND), broken)
     caches = caches_of(storage, first, told)
 
     caches.fetch()
