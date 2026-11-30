@@ -139,6 +139,7 @@ def estimate_from(
     write: float = 0.0,
     seconds_outside: float = LEFT_ALONE_SECONDS,
     at_work: int | None = None,
+    frames_left: int | None = None,
 ) -> Estimate:
     """The whole job, from the first frames of a chunk.
 
@@ -146,13 +147,17 @@ def estimate_from(
     one. `at_work` is how many are: as many as the job has workers, unless the
     job went on with fewer until it had its estimate. The others then start
     again, each as that chunk started, in a container of its own.
+
+    `frames_left` says how many frames are still to render where that is
+    known: none, for a job whose chunks have all ended.
     """
     per_frame = seconds_a_frame(stored_after)
     chunks = len(spec.chunks())
     at_once = min(workers, chunks)
     at_work = at_once if at_work is None else min(at_work, at_once)
     to_come = at_once - at_work
-    frames_left = max(0, len(spec.frames) - at_work * len(stored_after))
+    if frames_left is None:
+        frames_left = max(0, len(spec.frames) - at_work * len(stored_after))
     rendering = (
         frames_left * per_frame
         + to_come * start_of_a_chunk(stored_after)
