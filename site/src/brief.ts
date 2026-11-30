@@ -161,7 +161,7 @@ export const brief: Block[] = [
       },
       {
         lead: '`submit_render`, `berd submit`',
-        text: 'starts a job that renders every frame of the snapshot and encodes the video. It returns the `job_id` at once.',
+        text: 'starts a job that renders the snapshot and encodes the video, and returns the `job_id` at once. It renders every frame, unless `frames` names one frame or a range, as "37" or "1-24"; at the size of the scene, unless `resolution` names a share of it or a width and a height, as "50%" or "1280x720"; and with the samples of the scene, unless `samples` names a whole number, which a submit takes for Cycles and EEVEE and refuses for Workbench. In a shell they are `--frames`, `--resolution` and `--samples`.',
       },
       {
         lead: '`job_status`, `berd status`',
