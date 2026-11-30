@@ -280,6 +280,11 @@ CALLS_NOT_MARKED = (
     "the chunks that were handed out were not marked for the status of the job:"
 )
 NO_WORKER_TOOK_IT = "no worker took the chunk within"
+TAKEN_MEANWHILE = "a worker has started on the chunk by now"
+STARTS_NOT_READ = (
+    "the job process could not read which chunks have started, so it calls none "
+    "again for now:"
+)
 JOB_PROCESS_RUNS = "the job process runs, its call is"
 JOB_PROCESS_IN = "the job process is in"
 CALL_ID_WRITTEN = "the id of the call is written to storage"
@@ -1131,7 +1136,13 @@ def render_on_workers(
         else None
     )
     second = (
-        SecondTry(second_try_seconds, lambda: listed_for(ways[:-1]), clock, beside)
+        SecondTry(
+            second_try_seconds,
+            lambda: listed_for(ways[:-1]),
+            clock,
+            beside,
+            came=lambda: starts.came_at if starts else None,
+        )
         if containers_listed and len(ways) > 1
         else None
     )
@@ -1194,23 +1205,68 @@ def render_on_workers(
             second.ended(call_id)
         out.pop(call_id, None)
 
-    def call_again_the_next_way(call_id: str) -> None:
-        if call_id not in out or out[call_id][1].has_ended():
+    def started_by_now() -> Collection[Chunk] | None:
+        """The chunks a worker wrote that it started on, read now. None when that cannot be read."""
+        if not started:
+            return ()
+        try:
+            return set(started())
+        except Exception as error:
+            say(job_id, f"{STARTS_NOT_READ} {error!r}")
+            return None
+
+    def call_again_the_next_way(call_ids: Sequence[str]) -> None:
+        """Calls again the chunks that no worker took, and leaves the others where they are.
+
+        Modal's list is some seconds behind, so right before the calls are
+        withdrawn the job process reads which chunks a worker wrote that it
+        started on. Such a chunk stays with its worker. A worker that writes
+        this of a chunk it does not have keeps that chunk waiting for a worker
+        the way it was asked for, in its own job, and does nothing else.
+
+        All the calls are withdrawn first and then made again, so that a
+        worker has as little time as can be to take one in between.
+        """
+        waiting = [
+            call_id
+            for call_id in call_ids
+            if call_id in out and not out[call_id][1].has_ended()
+        ]
+        if not waiting:
             return
-        chunk, held = out.pop(call_id)
-        way = on_way[chunk]
-        say(
-            job_id,
-            of_chunk(
-                chunk,
-                f"{NO_WORKER_TOOK_IT} {second_try_seconds:g} seconds "
-                f"{ways[way].asked}, so it is called again {ways[way + 1].asked}",
-            ),
-        )
-        stop([held.call])
-        if free:
-            free.withdrawn(call_id)
-        goes_out(chunk, way + 1, held)
+        have_started = started_by_now()
+        if have_started is None:
+            for call_id in waiting:
+                second.waits_again(call_id)
+            return
+        again: list[tuple[Chunk, int, ChunkOut]] = []
+        for call_id in waiting:
+            chunk, held = out.pop(call_id)
+            way = on_way[chunk]
+            if chunk in have_started:
+                say(
+                    job_id,
+                    of_chunk(
+                        chunk,
+                        f"{TAKEN_MEANWHILE}, so it is not called again "
+                        f"{ways[way + 1].asked}",
+                    ),
+                )
+                continue
+            say(
+                job_id,
+                of_chunk(
+                    chunk,
+                    f"{NO_WORKER_TOOK_IT} {second_try_seconds:g} seconds "
+                    f"{ways[way].asked}, so it is called again {ways[way + 1].asked}",
+                ),
+            )
+            stop([held.call])
+            if free:
+                free.withdrawn(call_id)
+            again.append((chunk, way + 1, held))
+        for chunk, way, held in again:
+            goes_out(chunk, way, held)
 
     def ways_at_work() -> list[int]:
         """The way of each chunk that is out and that a worker has started on."""
@@ -1390,8 +1446,7 @@ def render_on_workers(
             if free.leaves_some:
                 meter.left_alone()
         if second:
-            for call_id in second.to_call_again():
-                call_again_the_next_way(call_id)
+            call_again_the_next_way(second.to_call_again())
 
     try:
         results = results_of(
