@@ -862,15 +862,20 @@ def test_ten_workers_with_the_dearest_card_pay_for_their_first_minute_at_the_def
     assert 10 * 75 * dearest < DEFAULT_MAX_COST < 11 * 75 * dearest * 2
 
 
-def test_job_with_fewer_frames_than_workers_is_asked_to_pay_for_a_worker_a_frame(
+def test_job_with_fewer_chunks_than_workers_is_asked_to_pay_for_a_worker_a_chunk(
     storage: LocalFolderStorage, on_modal: ModalStandIn
 ) -> None:
     snapshot_that_renders_with(storage, "CYCLES")
     fifty_cards = on_modal.backend(storage, max_workers=50, gpu="RTX-PRO-6000")
+    ten_chunks, twenty_chunks = (
+        replace(job(), frame_end=20),
+        replace(job(), frame_end=40),
+    )
 
-    fifty_cards.check(job())
+    fifty_cards.check(ten_chunks)
     with pytest.raises(CannotRunJobError, match="first minute of the job's 20 workers"):
-        fifty_cards.check(replace(job(), frame_end=20))
+        fifty_cards.check(twenty_chunks)
+    assert (len(ten_chunks.chunks()), len(twenty_chunks.chunks())) == (10, 20)
 
 
 def test_gpu_whose_price_is_not_known_is_refused_because_its_cost_has_no_limit(

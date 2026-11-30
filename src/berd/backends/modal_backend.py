@@ -325,7 +325,7 @@ class ModalBackend:
         workers at the default limit pay for that minute with every card, so
         for them the limit is left to the job process.
         """
-        workers = min(self.max_workers, len(job.frames))
+        workers = min(self.max_workers, len(self._with_limits(job).chunks()))
         if workers <= WORKERS_AT_ANY_LIMIT:
             return
         size = self._ask(partial(self._frame_size, job.snapshot_id))
