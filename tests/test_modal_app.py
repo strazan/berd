@@ -67,6 +67,7 @@ from berd.backends.job_count import CountOfAJob, Kept, made_at
 from berd.backends.job_estimate import (
     estimate_from,
     first_frame_times,
+    frame_times_of_chunks,
     keep_frame_times,
     longest_write,
     start_of_a_later_chunk,
@@ -1561,6 +1562,25 @@ def test_job_process_removes_what_was_kept_for_each_card_it_asked_its_workers_wi
     assert [
         stored.key for stored in storage.list(f"{job_prefix(job_id)}kernels-kept")
     ] == [kept_key(job_id, "OPTIX", "T4")]
+
+
+def test_job_process_reads_the_frame_times_of_chunks_from_the_folder_of_its_job(
+    storage: CountsListings, spec: JobSpec, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_id = open_job(storage, spec)
+    chunk = Chunk(1, 2)
+    keep_frame_times(storage, job_id, chunk, [12.0, 22.0], call="fc-of-a-worker")
+    read: list[object] = []
+
+    def reads_them(*job: Any, frame_times_by_chunk: Any, **settings: Any) -> list:
+        read.append(frame_times_by_chunk([chunk]))
+        return [[], []]
+
+    monkeypatch.setattr(modal_app, "render_on_workers", reads_them)
+
+    run_job_on_workers(storage, job_id, "A10,L40S")
+
+    assert read == [{chunk: ([12.0, 22.0], "fc-of-a-worker")}]
 
 
 def test_job_process_looks_for_no_kernel_caches_in_a_job_whose_workers_it_asked_with_no_card(
@@ -4071,6 +4091,33 @@ def test_frame_times_a_worker_writes_are_when_blender_wrote_the_frames(
 
     assert first_frame_times(storage, "job-a") == [4.0, 4.5, 5.0]
     assert longest_write(storage, "job-a") == 6.0
+
+
+@pytest.mark.parametrize("own_call", ["fc-of-this-worker", None])
+def test_worker_names_its_call_with_the_frame_times_it_writes(
+    storage: CountsListings, own_call: str | None
+) -> None:
+    def stores_three_frames(
+        storage: Storage, job_id: str, chunk: Chunk, **settings: Any
+    ) -> list[int]:
+        for frame in (1, 2, 3):
+            settings["on_frame"](frame, 100.0 + frame)
+        storage.put_all(settings["beside_the_frames"]())
+        return [1, 2, 3]
+
+    rendered_chunk(
+        storage,
+        "job-a",
+        Chunk(1, 3),
+        stores_three_frames,
+        frame_times=True,
+        own_call=lambda: own_call,
+    )
+
+    [(_, call)] = frame_times_of_chunks(storage, "job-a", [Chunk(1, 3)]).values()
+    assert call == own_call
+    told = json.loads(storage.get(frame_times_key("job-a", Chunk(1, 3))))
+    assert ("call" in told) == (own_call is not None)
 
 
 def test_estimate_of_a_job_counts_the_longest_wait_for_storage_once_for_every_chunk(

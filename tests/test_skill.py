@@ -51,7 +51,7 @@ SKILL = AGENT_DIR / "render-flow" / "SKILL.md"
 WAITING_FOR_A_MACHINE = "waiting_for_a_machine"
 NEVER_STARTED = "| The workstation never started |"
 SKILLS = sorted(AGENT_DIR.glob("*/SKILL.md"))
-README = AGENT_DIR.parent.parent.parent / "README.md"
+GUIDE = AGENT_DIR.parent.parent.parent / "GUIDE.md"
 CODE_OF_THE_SHORT_JOB = " " * 11
 FIRST_LINE_OF_A_CODE = "import bpy\n"
 WHAT_THE_SHORT_JOB_RESTS_ON = [
@@ -460,15 +460,15 @@ def test_skill_knows_a_stop_that_cannot_say_stopped_by_what_the_tool_says() -> N
         assert words in body
 
 
-def test_readme_gives_the_short_job_as_the_skill_does() -> None:
-    body, readme = skill()[1], README.read_text()
-    said, read = " ".join(body.split()), " ".join(readme.split())
+def test_guide_gives_the_short_job_as_the_skill_does() -> None:
+    body, guide = skill()[1], GUIDE.read_text()
+    said, read = " ".join(body.split()), " ".join(guide.split())
 
     codes = codes_of_the_short_job(body)
     assert len(codes) == 2
     for code in codes:
         fenced = "".join(f"     {line}".rstrip() + "\n" for line in code.splitlines())
-        assert f"     ```python\n{fenced}     ```\n" in readme
+        assert f"     ```python\n{fenced}     ```\n" in guide
     for figure in WHAT_THE_SHORT_JOB_RESTS_ON:
         assert figure in said, figure
         assert figure in read, figure

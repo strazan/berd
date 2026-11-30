@@ -241,7 +241,10 @@ def storage(tmp_path: Path) -> LocalFolderStorage:
 
 
 def render(
-    modal: FewContainers, spec: JobSpec = TEN_WORKERS, start_minutes: float = 10
+    modal: FewContainers,
+    spec: JobSpec = TEN_WORKERS,
+    start_minutes: float = 10,
+    **settings: Any,
 ) -> list[Estimate]:
     estimates: list[Estimate] = []
     storage = modal.storage
@@ -264,6 +267,7 @@ def render(
         stop_worker=modal.stop,
         forget=partial(forget_marks, storage, JOB_ID),
         with_a_frame=partial(has_a_frame, storage, JOB_ID),
+        **settings,
     )
     return estimates
 
@@ -492,6 +496,83 @@ def test_estimated_seconds_are_for_the_workers_the_job_has_when_it_is_estimated(
     assert at_the_least <= at_first.seconds / modal.clock.now <= at_the_most
 
 
+@pytest.mark.parametrize(
+    ("come_after", "times_kept"),
+    [
+        ([0] * 10, 2),
+        ([0, 0], 2),
+        (SIX_AT_ONCE_AND_ONE_AFTER_22_MINUTES, 3),
+        ([0, 300, 600, 900], 4),
+        ([0, 0, 0, 2000], 3),
+    ],
+    ids=[
+        "all ten",
+        "two",
+        "six and a seventh after 22 minutes",
+        "four, minutes apart",
+        "three and a fourth after 33 minutes",
+    ],
+)
+def test_estimated_seconds_are_made_again_each_time_more_workers_render_than_before(
+    storage: LocalFolderStorage, come_after: list[float], times_kept: int
+) -> None:
+    modal = FewContainers(storage, Clock(), come_after, seconds_a_frame=120.0)
+
+    kept = render(modal)
+
+    assert len(kept) == times_kept
+    assert kept[-1].seconds == pytest.approx(modal.clock.now, rel=0.01)
+    costs = [estimate.cost for estimate in kept]
+    assert costs == sorted(costs)
+    assert len(set(costs)) == 2
+
+
+def test_estimate_whose_seconds_are_made_again_says_how_long_is_left_from_then(
+    storage: LocalFolderStorage,
+) -> None:
+    modal = FewContainers(storage, Clock(), [0, 300, 600, 900], seconds_a_frame=120.0)
+
+    kept = render(modal)
+
+    made_at = [estimate.seconds - estimate.left for estimate in kept]
+    assert made_at[1] == pytest.approx(600, abs=3)
+    assert made_at[2] == pytest.approx(900, abs=3)
+    assert made_at == sorted(made_at)
+
+
+def test_seconds_that_are_made_again_count_the_start_a_later_chunk_was_measured_to_take(
+    storage: LocalFolderStorage,
+) -> None:
+    modal = FewContainers(
+        storage,
+        Clock(),
+        [0, 0, 0, 2000],
+        seconds_a_frame=120.0,
+        start_of_a_later_chunk=300.0,
+    )
+
+    *_, with_a_later_start, as_the_fourth_comes = render(modal)
+
+    assert with_a_later_start.cost == as_the_fourth_comes.cost
+    assert as_the_fourth_comes.seconds - as_the_fourth_comes.left > 2000
+    assert as_the_fourth_comes.seconds == pytest.approx(modal.clock.now, rel=0.01)
+
+
+def test_seconds_that_are_made_again_count_the_write_that_ends_each_chunk(
+    tmp_path: Path,
+) -> None:
+    def made_again(write: float) -> Estimate:
+        storage = LocalFolderStorage(tmp_path / f"a write of {write}")
+        modal = FewContainers(
+            storage, Clock(), [0, 300, 600, 900], seconds_a_frame=120.0
+        )
+        _, as_the_third_comes, *_ = render(modal, write_seconds=lambda: write)
+        return as_the_third_comes
+
+    rounds_to_come = 4
+    assert made_again(60.0).seconds >= made_again(0.0).seconds + rounds_to_come * 60
+
+
 def test_estimate_of_workers_that_start_seconds_apart_counts_what_each_has_done(
     storage: LocalFolderStorage,
 ) -> None:
@@ -586,7 +667,7 @@ def test_estimate_from_chunks_of_one_frame_takes_what_a_later_chunk_took_for_tho
     chunks_of_one = replace(TEN_WORKERS, frame_end=48, max_workers=4, chunk_size=1)
     price = modal_app.worker_second(GPU)
 
-    at_first, with_a_later_chunk = render(modal, chunks_of_one)
+    at_first, *_, with_a_later_chunk = render(modal, chunks_of_one)
 
     of_its_process = modal_app.JOB_SECOND
     twelve_rounds_as_the_first = 12 * (BLENDER_STARTS + 30.0)
