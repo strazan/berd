@@ -1089,9 +1089,9 @@ def test_workers_of_a_job_are_those_that_started_on_a_chunk_and_have_frames_of_i
         files[started_key(JOB_ID, chunk)] = b"a container"
     add_frames(files, [*done.frames, 9, 10, 11])
 
-    assert workers_of(JOB_ID, replace(SPEC, max_workers=50), files) == Workers(
-        rendering=2, asked=50
-    )
+    of_fifty_workers = replace(SPEC, frame_end=124, chunk_size=None, max_workers=50)
+
+    assert workers_of(JOB_ID, of_fifty_workers, files) == Workers(rendering=2, asked=50)
 
 
 def test_chunk_that_was_called_and_has_no_worker_yet_is_no_worker_that_renders(
@@ -1102,6 +1102,20 @@ def test_chunk_that_was_called_and_has_no_worker_yet_is_no_worker_that_renders(
     files[started_key(JOB_ID, SPEC.chunks()[0])] = b"a container"
 
     assert workers_of(JOB_ID, replace(SPEC, max_workers=3), files) == Workers(1, 3)
+
+
+@pytest.mark.parametrize(
+    ("frames", "chunk_size", "asked"),
+    [(124, None, 50), (62, None, 31), (7, None, 1), (24, 8, 3), (400, 8, 50)],
+)
+def test_job_with_fewer_chunks_than_its_submit_asked_workers_for_asks_for_a_worker_for_each_chunk(
+    files: dict[str, bytes], frames: int, chunk_size: int | None, asked: int
+) -> None:
+    spec = replace(SPEC, frame_end=frames, chunk_size=chunk_size, max_workers=50)
+    files[called_key(JOB_ID, spec.chunks()[0])] = b""
+
+    assert len(spec.chunks()) >= asked
+    assert workers_of(JOB_ID, spec, files) == Workers(rendering=0, asked=asked)
 
 
 def test_workers_are_counted_by_the_marks_of_their_chunks_whatever_the_chunks_of_the_job(
