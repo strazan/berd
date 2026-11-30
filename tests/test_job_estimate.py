@@ -139,6 +139,39 @@ def test_job_with_fewer_chunks_than_workers_has_no_more_at_work_than_it_has_chun
     )
 
 
+def test_job_whose_chunks_have_all_ended_is_estimated_at_what_it_cost_and_its_video() -> (
+    None
+):
+    estimate = estimate_from(
+        SPEC,
+        stored_after=[30.0, 40.0, 50.0],
+        elapsed=400.0,
+        workers=4,
+        worker_second=0.001,
+        job_second=0.0001,
+        spent=2.0,
+        containers=4,
+        later_start=20.0,
+        write=3.0,
+        frames_left=0,
+    )
+
+    the_video = 5 + 240 * 0.03
+    what_ends_the_chunks = (30 - 4) * 20.0 + 30 * 3.0
+    left = what_ends_the_chunks / 4 + the_video
+    cost = 2.0 + what_ends_the_chunks * 0.001 + left * 0.0001
+    assert estimate == Estimate(
+        seconds=round(400 + left), cost=round(cost, 4), frames=3, seconds_per_frame=10.0
+    )
+    nothing_else = estimate_from(
+        SPEC, [30.0, 40.0, 50.0], 400.0, 4, 0.001, 0.0001, 2.0, 4, frames_left=0
+    )
+    assert (nothing_else.seconds, nothing_else.cost) == (
+        round(400 + the_video),
+        round(2.0 + the_video * 0.0001, 4),
+    )
+
+
 def test_storage_tells_whether_it_holds_a_frame_of_one_of_some_chunks(
     storage: LocalFolderStorage,
 ) -> None:
