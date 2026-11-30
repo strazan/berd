@@ -1,0 +1,369 @@
+from collections.abc import Sequence
+from dataclasses import replace
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from berd.backends import (
+    chunk_calls,
+    chunk_start,
+    modal_app,
+    modal_containers,
+    second_try,
+)
+from berd.backends.chunk_start import container_of, mark_started, started_chunks
+from berd.backends.job_estimate import (
+    first_frame_times,
+    keep_frame_times,
+    start_of_a_later_chunk,
+)
+from berd.backends.job_process import JobFailedError
+from berd.backends.modal_app import render_on_workers
+from berd.backends.modal_regions import LIST_CATCHES_UP_SECONDS, SECOND_TRY_SECONDS
+from berd.core.job import Chunk, Estimate, JobSpec, frame_key
+from berd.core.local_storage import LocalFolderStorage
+
+GPU = "RTX-PRO-6000"
+JOB_ID = "1b03c9159a0e"
+BLENDER_STARTS = 10.0
+NEVER = float("inf")
+SECONDS_AT_MOST = 40_000
+TEN_WORKERS = JobSpec(
+    snapshot_id="scene-of-30-nov",
+    blender_version="5.2.5",
+    frame_start=1,
+    frame_end=124,
+    frame_rate=24,
+    chunk_size=8,
+    max_workers=10,
+    max_cost=50.0,
+    gpu=GPU,
+)
+TEN_MINUTES = 600
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class Call:
+    def __init__(self, modal: "FewContainers", chunk: Chunk, tells: bool) -> None:
+        self.modal = modal
+        self.chunk = chunk
+        self.tells = tells
+        self.object_id = f"fc-{len(modal.calls)}"
+        self.called = modal.clock.now
+        self.container: str | None = None
+        self.taken: float | None = None
+        self.to_render: list[int] = []
+        self.rendered = 0
+        self.cancelled = False
+        self.ended: float | None = None
+
+    @property
+    def is_out(self) -> bool:
+        return not self.cancelled and self.ended is None
+
+    def take(self, container: str) -> None:
+        modal = self.modal
+        self.container, self.taken = container, modal.clock.now
+        self.to_render = [f for f in self.chunk.frames if f not in modal.stored]
+        mark_started(modal.storage, JOB_ID, self.chunk, container)
+
+    def work(self) -> None:
+        modal, now = self.modal, self.modal.clock.now
+        rendering = now - self.taken - BLENDER_STARTS
+        due = min(len(self.to_render), int(rendering // modal.seconds_a_frame))
+        for frame in self.to_render[self.rendered : max(0, due)]:
+            modal.storage.put(frame_key(JOB_ID, frame), b"a frame")
+            modal.stored[frame] = now
+            self.rendered += 1
+            if self.tells and self.rendered == 3:
+                first = BLENDER_STARTS + modal.seconds_a_frame
+                keep_frame_times(
+                    modal.storage,
+                    JOB_ID,
+                    self.chunk,
+                    [first + n * modal.seconds_a_frame for n in range(3)],
+                )
+
+    def get(self, timeout: float) -> object:
+        if self is self.modal.out[0]:
+            self.modal.a_second_passes()
+        if self.taken is None or self.rendered < len(self.to_render):
+            raise TimeoutError
+        self.ended = self.modal.clock.now
+        return list(self.chunk.frames)
+
+    def cancel(self) -> None:
+        self.cancelled = self.is_out
+
+
+class FewContainers:
+    """Modal with the containers it has: a call waits until one comes or is free.
+
+    Each container comes some seconds after the first call and takes the calls
+    that wait, in their order, one after the other. One that the job process
+    stops is gone, and so is one whose turn to leave has come.
+    """
+
+    object_id = "fu-workers"
+
+    def __init__(
+        self,
+        storage: LocalFolderStorage,
+        clock: Clock,
+        come_after: Sequence[float],
+        seconds_a_frame: float,
+        chunks_of_each: int | None = None,
+    ) -> None:
+        self.storage = storage
+        self.clock = clock
+        self.come_after = come_after
+        self.seconds_a_frame = seconds_a_frame
+        self.chunks_of_each = chunks_of_each
+        self.calls: list[Call] = []
+        self.stored: dict[int, float] = {}
+        self.gone: set[str] = set()
+
+    @property
+    def out(self) -> list[Call]:
+        return [call for call in self.calls if call.is_out]
+
+    def with_options(self, **options: Any) -> "FewContainers":
+        return self
+
+    def spawn(
+        self, *arguments: Any, frame_times: bool = False, **settings: Any
+    ) -> Call:
+        call = Call(self, Chunk(arguments[2], arguments[3]), frame_times)
+        self.calls.append(call)
+        return call
+
+    def took(self, container: str) -> list[Call]:
+        return [call for call in self.calls if call.container == container]
+
+    def free(self) -> list[str]:
+        there = [
+            f"container {number}"
+            for number, after in enumerate(self.come_after)
+            if self.clock.now >= after
+        ]
+        return [
+            container
+            for container in there
+            if container not in self.gone
+            and not any(call.is_out for call in self.took(container))
+            and (
+                self.chunks_of_each is None
+                or len(self.took(container)) < self.chunks_of_each
+            )
+        ]
+
+    def a_second_passes(self) -> None:
+        self.clock.now += 1.0
+        assert self.clock.now < SECONDS_AT_MOST, "The job does not end"
+        waiting = [call for call in self.out if call.taken is None]
+        for call, container in zip(waiting, self.free(), strict=False):
+            call.take(container)
+        for call in self.out:
+            if call.taken is not None:
+                call.work()
+
+    def listed(self, function: str, calls: int) -> dict[str, set[str]]:
+        return {
+            call.object_id: {call.container}
+            for call in self.calls
+            if call.container is not None
+        }
+
+    def stop(self, container: str) -> None:
+        self.gone.add(container)
+
+
+@pytest.fixture(autouse=True)
+def looks_every_round(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(chunk_calls, "POLL_SECONDS", 0)
+    monkeypatch.setattr(chunk_start, "LOOK_SECONDS", 0)
+    monkeypatch.setattr(modal_containers, "LOOK_SECONDS", 0)
+    monkeypatch.setattr(modal_app, "FRAME_TIMES_LOOK_SECONDS", 0)
+
+
+@pytest.fixture
+def storage(tmp_path: Path) -> LocalFolderStorage:
+    return LocalFolderStorage(tmp_path / "storage")
+
+
+def render(
+    modal: FewContainers, spec: JobSpec = TEN_WORKERS, start_minutes: float = 10
+) -> list[Estimate]:
+    estimates: list[Estimate] = []
+    storage = modal.storage
+    render_on_workers(
+        storage,
+        JOB_ID,
+        spec.gpu,
+        spec,
+        spec.chunks(),
+        tasks={spec.blender_version: modal},
+        clock=modal.clock,
+        frame_times=partial(first_frame_times, storage, JOB_ID),
+        keep=estimates.append,
+        started=partial(started_chunks, storage, JOB_ID),
+        start_minutes=start_minutes,
+        container=partial(container_of, storage, JOB_ID),
+        later_start=partial(start_of_a_later_chunk, storage, JOB_ID),
+        containers_listed=modal.listed,
+        stop_worker=modal.stop,
+    )
+    return estimates
+
+
+SIX_AT_ONCE_AND_ONE_AFTER_22_MINUTES = [0, 0, 90, 90, 220, 220, 22 * 60]
+
+
+def test_job_that_modal_has_too_few_containers_for_renders_on_and_ends_with_every_frame(
+    storage: LocalFolderStorage,
+) -> None:
+    modal = FewContainers(
+        storage, Clock(), SIX_AT_ONCE_AND_ONE_AFTER_22_MINUTES, seconds_a_frame=120.0
+    )
+
+    render(modal)
+
+    assert sorted(modal.stored) == list(range(1, 125))
+    assert [call.chunk for call in modal.calls] == TEN_WORKERS.chunks()
+    waited = [call.taken - call.called for call in modal.calls]
+    over_the_limit = [seconds for seconds in waited[:10] if seconds > TEN_MINUTES]
+    assert len(over_the_limit) == 4
+    assert max(over_the_limit) > 16 * 60
+    assert {call.container for call in modal.calls} == {
+        f"container {number}" for number in range(7)
+    }
+
+
+def test_worker_that_ends_its_chunk_takes_a_chunk_that_waits_for_a_container(
+    storage: LocalFolderStorage,
+) -> None:
+    modal = FewContainers(storage, Clock(), [0, 0], seconds_a_frame=120.0)
+    four_workers = replace(TEN_WORKERS, frame_end=32, max_workers=4)
+
+    render(modal, four_workers)
+
+    first, second, third, fourth = modal.calls
+    assert [call.called for call in modal.calls] == [0, 0, 0, 0]
+    assert third.taken - third.called > TEN_MINUTES
+    assert (third.container, fourth.container) == (first.container, second.container)
+    assert third.taken == pytest.approx(first.ended, abs=1)
+    assert sorted(modal.stored) == list(range(1, 33))
+
+
+def test_job_that_gets_no_container_at_all_fails_at_the_start_limit(
+    storage: LocalFolderStorage,
+) -> None:
+    clock = Clock()
+    modal = FewContainers(storage, clock, [], seconds_a_frame=120.0)
+
+    with pytest.raises(JobFailedError) as failed:
+        render(modal)
+
+    assert str(failed.value).startswith(
+        "The worker for frames 1 to 8 never started: no worker took the chunk "
+        "within 10 minutes of its call, so the job was stopped."
+    )
+    assert clock.now == pytest.approx(TEN_MINUTES, abs=2)
+    assert len(modal.calls) == 10
+    assert modal.out == []
+
+
+def test_job_whose_workers_are_gone_fails_when_nothing_has_rendered_for_the_limit(
+    storage: LocalFolderStorage,
+) -> None:
+    clock = Clock()
+    modal = FewContainers(
+        storage, clock, [0, 0], seconds_a_frame=120.0, chunks_of_each=1
+    )
+    four_workers = replace(TEN_WORKERS, frame_end=32, max_workers=4)
+
+    with pytest.raises(JobFailedError) as failed:
+        render(modal, four_workers)
+
+    assert str(failed.value).startswith(
+        "The worker for frames 17 to 24 never started: no worker took the chunk, "
+        "and for 10 minutes no worker of the job rendered, so the job was stopped."
+    )
+    the_two_ended = max(call.ended for call in modal.calls[:2])
+    assert the_two_ended > TEN_MINUTES
+    assert clock.now == pytest.approx(the_two_ended + TEN_MINUTES, abs=3)
+    assert sorted(modal.stored) == list(range(1, 17))
+    assert modal.out == []
+
+
+def test_container_that_comes_after_the_start_limit_takes_a_chunk_that_waited(
+    storage: LocalFolderStorage,
+) -> None:
+    modal = FewContainers(storage, Clock(), [0, 25 * 60], seconds_a_frame=600.0)
+    two_chunks = replace(TEN_WORKERS, frame_end=16, max_workers=2)
+
+    render(modal, two_chunks)
+
+    first, second = modal.calls
+    assert second.taken - second.called == pytest.approx(25 * 60, abs=1)
+    assert second.container == "container 1"
+    assert first.ended > second.taken
+    assert sorted(modal.stored) == list(range(1, 17))
+
+
+def test_chunk_without_a_gpu_that_is_called_again_with_no_region_may_wait_as_well(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(second_try, "LOOK_SECONDS", 0)
+    modal = FewContainers(storage, Clock(), [0, 0], seconds_a_frame=120.0)
+    without_a_gpu = replace(TEN_WORKERS, frame_end=32, max_workers=4, gpu=None)
+
+    render(modal, without_a_gpu)
+
+    first, _, third, fourth, third_again, fourth_again = modal.calls
+    assert (third.cancelled, fourth.cancelled) == (True, True)
+    assert (third.taken, fourth.taken) == (None, None)
+    two_listings_after = SECOND_TRY_SECONDS + LIST_CATCHES_UP_SECONDS
+    assert third_again.called == pytest.approx(two_listings_after, abs=4)
+    assert (third_again.chunk, fourth_again.chunk) == (third.chunk, fourth.chunk)
+    assert third_again.taken - third_again.called > TEN_MINUTES
+    assert third_again.taken == pytest.approx(first.ended, abs=1)
+    assert sorted(modal.stored) == list(range(1, 33))
+
+
+def test_job_with_a_gpu_calls_no_chunk_again_however_long_it_waits_for_a_card(
+    storage: LocalFolderStorage,
+) -> None:
+    modal = FewContainers(storage, Clock(), [0, 0], seconds_a_frame=120.0)
+    four_workers = replace(TEN_WORKERS, frame_end=32, max_workers=4)
+
+    render(modal, four_workers)
+
+    assert [call.chunk for call in modal.calls] == four_workers.chunks()
+    assert [call.cancelled for call in modal.calls] == [False] * 4
+
+
+def test_chunk_that_waits_for_a_container_costs_nothing(
+    storage: LocalFolderStorage,
+) -> None:
+    modal = FewContainers(storage, Clock(), [0], seconds_a_frame=10.0)
+    one_dollar = replace(TEN_WORKERS, frame_end=80, max_cost=1.0, max_workers=10)
+
+    estimates = render(modal, one_dollar, start_minutes=1)
+
+    ten_chunks_one_after_the_other = 10 * (BLENDER_STARTS + 8 * 10.0)
+    assert modal.calls[-1].ended == pytest.approx(
+        ten_chunks_one_after_the_other, abs=30
+    )
+    ten_workers_all_that_time = 10 * 900 * modal_app.worker_second(GPU)
+    assert ten_workers_all_that_time > 1.0 > estimates[-1].cost
+    assert sorted(modal.stored) == list(range(1, 81))

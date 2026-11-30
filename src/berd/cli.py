@@ -476,9 +476,9 @@ def add_render_commands(commands: Any) -> None:
         type=minutes_to_wait,
         metavar="MINUTES",
         help=(
-            "minutes a chunk of a job on Modal may wait for a worker to start on "
-            f"it before the job is stopped (default: ${START_MINUTES_VARIABLE}, "
-            f"then {DEFAULT_START_MINUTES:g})"
+            "minutes a chunk of a job on Modal may wait for a worker while no "
+            "worker of the job renders, before the job is stopped "
+            f"(default: ${START_MINUTES_VARIABLE}, then {DEFAULT_START_MINUTES:g})"
         ),
     )
     command.add_argument(
