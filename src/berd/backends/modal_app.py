@@ -1547,7 +1547,7 @@ def render_on_workers(
             return
         again: list[tuple[Chunk, int, ChunkOut]] = []
         for call_id, chunk, held in waiting:
-            way = next(call.way for call in held.calls if call.id == call_id)
+            way = held.calls[-1].way
             if chunk in have_started:
                 say(
                     job_id,
