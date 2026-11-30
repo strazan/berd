@@ -14,7 +14,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from modal.exception import ConflictError
 from modal.volume import FileEntry, FileEntryType
 
-from berd import mcp_server, operations
+from berd import job_fetch, mcp_server, operations
 from berd.cli import main
 from berd.core import modal_storage, snapshot
 from berd.core.job import JobSpec, frame_key, spec_key, video_key
@@ -763,6 +763,140 @@ def test_tool_whose_storage_modal_never_answers_fails_with_one_line(
     assert str(failed.value) == (
         f"Error executing tool {tool}: {NO_ANSWER} {what} {TRY_AGAIN}"
     )
+
+
+def fetched_into(folder: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(folder).as_posix(): path.read_bytes()
+        for path in sorted(folder.rglob("*"))
+        if path.is_file()
+    }
+
+
+def test_fetch_brings_the_frames_and_the_video_of_a_job_from_a_volume(
+    storage: ModalVolumeStorage, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a_job_that_is_done(storage)
+    folder = tmp_path / "fetched"
+
+    status = main(["fetch", JOB_ID, str(folder), "--storage", STORAGE])
+
+    assert status == 0
+    assert fetched_into(folder) == {
+        "frames/frame_0001.png": b"not looked at",
+        "frames/frame_0002.png": b"not looked at",
+        "render.mp4": b"video",
+    }
+    assert capsys.readouterr().out == (
+        f"{folder} has all 2 frames and the video of job {JOB_ID}.\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("request_to_modal", "what"),
+    [
+        (READ, f"{spec_key(JOB_ID)!r} was read from"),
+        (LIST, f"the objects under 'jobs/{JOB_ID}/' were listed in"),
+    ],
+)
+def test_fetch_that_modal_never_tells_what_a_job_has_fails_with_one_line_and_no_folder(
+    storage: ModalVolumeStorage,
+    on_modal: ModalStandIn,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    request_to_modal: str,
+    what: str,
+) -> None:
+    a_job_that_is_done(storage)
+    on_modal.never_answers = {request_to_modal}
+    folder = tmp_path / "fetched"
+    began = time.monotonic()
+
+    status = main(["fetch", JOB_ID, str(folder), "--storage", STORAGE])
+
+    assert time.monotonic() - began < HANG_SECONDS / 2
+    assert status == 1
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    assert printed.err == f"berd fetch: {NO_ANSWER} {what} {TRY_AGAIN}\n"
+    assert not folder.exists()
+
+
+def test_fetch_of_frames_whose_bytes_keep_moving_may_take_longer_than_modal_has(
+    storage: ModalVolumeStorage,
+    on_modal: ModalStandIn,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def slow_in_the_frames(
+        path: str, fileobj: io.BufferedIOBase, progress_cb: Callable[..., object]
+    ) -> None:
+        data = on_modal.files[path]
+        for start in range(0, len(data), PIECE):
+            fileobj.write(data[start : start + PIECE])
+            progress_cb(advance=PIECE)
+            time.sleep(PATIENCE / 2 if "/frames/" in path else 0)
+
+    monkeypatch.setattr(job_fetch, "SILENT_SECONDS", PATIENCE)
+    monkeypatch.setattr(on_modal, "read_file_into_fileobj", slow_in_the_frames)
+    a_job_that_is_done(storage)
+    began = time.monotonic()
+
+    status = main(["fetch", JOB_ID, str(tmp_path / "fetched"), "--storage", STORAGE])
+
+    assert status == 0
+    assert time.monotonic() - began > 1.5 * PATIENCE
+    assert fetched_into(tmp_path / "fetched") == {
+        "frames/frame_0001.png": b"not looked at",
+        "frames/frame_0002.png": b"not looked at",
+        "render.mp4": b"video",
+    }
+
+
+def test_fetch_of_a_frame_whose_bytes_stop_moving_ends_in_time_and_keeps_the_rest(
+    storage: ModalVolumeStorage,
+    on_modal: ModalStandIn,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    read = on_modal.read_file_into_fileobj
+
+    def stands_still_in_one_frame(
+        path: str, fileobj: io.BufferedIOBase, progress_cb: Callable[..., object]
+    ) -> None:
+        if path.endswith("frame_0002.png"):
+            fileobj.write(on_modal.files[path][:PIECE])
+            progress_cb(advance=PIECE)
+            on_modal.answers_after_all.wait(HANG_SECONDS)
+        read(path, fileobj, progress_cb)
+
+    monkeypatch.setattr(job_fetch, "SILENT_SECONDS", PATIENCE)
+    monkeypatch.setattr(on_modal, "read_file_into_fileobj", stands_still_in_one_frame)
+    a_job_that_is_done(storage)
+    folder = tmp_path / "fetched"
+    began = time.monotonic()
+
+    status = main(["fetch", JOB_ID, str(folder), "--storage", STORAGE])
+
+    assert time.monotonic() - began < HANG_SECONDS / 2
+    assert status == 1
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    assert printed.err.splitlines()[-2:] == [
+        f"Ended after 2 of 3 files. What came is in {folder}, "
+        "and the same command fetches the rest.",
+        "berd fetch: No byte of frame_0002.png came for 0.3 seconds, "
+        "so the fetch was ended.",
+    ]
+    assert fetched_into(folder) == {
+        "frames/frame_0001.png": b"not looked at",
+        "render.mp4": b"video",
+    }
+    assert [path.name for path in folder.iterdir() if path.name != "frames"] == [
+        "render.mp4"
+    ]
+    assert [path.name for path in (folder / "frames").iterdir()] == ["frame_0001.png"]
 
 
 def snapshots(on_modal: ModalStandIn) -> list[str]:
