@@ -75,6 +75,10 @@ class Beside:
         wait(self.asked, timeout=seconds)
         self.thread.shutdown(wait=False, cancel_futures=True)
 
+    def settle(self, seconds: float = STOPS_SECONDS) -> None:
+        """Waits until what was asked so far is done, and goes on taking work."""
+        wait(list(self.asked), timeout=seconds)
+
 
 @dataclass
 class TellsItsEnd:
