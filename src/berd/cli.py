@@ -46,7 +46,13 @@ from berd.backends.modal_backend import (
     START_MINUTES_VARIABLE,
 )
 from berd.backends.modal_expiry import DEFAULT_KEEP_DAYS
-from berd.core.job import JobError, frame_name, frames_asked, resolution_asked
+from berd.core.job import (
+    JobError,
+    frame_name,
+    frames_asked,
+    resolution_asked,
+    samples_asked,
+)
 from berd.core.live_blender import BlenderError
 from berd.core.look import Mode
 from berd.core.modal_sign_in import not_signed_in
@@ -202,7 +208,12 @@ def submit(options: argparse.Namespace) -> dict[str, Any]:
         options.gpu,
     )
     return operations.submit(
-        storage, backend, options.snapshot, options.frames, options.resolution
+        storage,
+        backend,
+        options.snapshot,
+        options.frames,
+        options.resolution,
+        options.samples,
     )
 
 
@@ -362,6 +373,13 @@ def resolution_of_the_frames(value: str) -> str:
     return value
 
 
+def samples_of_a_frame(value: str) -> int:
+    try:
+        return samples_asked(value)
+    except JobError as error:
+        raise argparse.ArgumentTypeError(f"{error}.") from error
+
+
 def add_scene_commands(commands: Any) -> None:
     command = commands.add_parser(
         "look",
@@ -478,6 +496,15 @@ def add_render_commands(commands: Any) -> None:
             "the resolution the job renders its frames at: a share of the "
             "scene's, as 50%%, or a width and a height in pixels, as 1280x720 "
             "(default: the resolution of the scene)"
+        ),
+    )
+    command.add_argument(
+        "--samples",
+        type=samples_of_a_frame,
+        metavar="N",
+        help=(
+            "the samples the job renders each frame with, for a scene that "
+            "renders with Cycles or EEVEE (default: the samples of the scene)"
         ),
     )
     command.add_argument(

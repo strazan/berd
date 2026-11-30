@@ -51,6 +51,7 @@ SUBMIT_RENDER_DESCRIPTION = (
     "the job runs in the background. job_status follows it.\n"
     "frames: one, or a range as 1-24. Default: all.\n"
     "resolution: of the frames, as 50% or 1280x720. Default: the scene's.\n"
+    "samples: of a frame, with Cycles or EEVEE. Default: the scene's.\n"
     "gpu: on Modal, workers with a GPU: true, or cards in order, as "
     f"{IN_ORDER}."
 )
@@ -202,11 +203,12 @@ def submit_render(
     snapshot_id: str,
     frames: str = "",
     resolution: str = "",
+    samples: int = 0,
     gpu: bool | str = False,
 ) -> dict[str, Any]:
     storage = chosen_storage()
     backend = backend_for(storage, gpu=gpu)
-    return operations.submit(storage, backend, snapshot_id, frames, resolution)
+    return operations.submit(storage, backend, snapshot_id, frames, resolution, samples)
 
 
 @server.tool(
