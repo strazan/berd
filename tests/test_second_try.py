@@ -608,6 +608,38 @@ def test_chunk_a_worker_took_late_is_not_called_again_while_modals_list_is_behin
     assert "no worker took the chunk" not in capsys.readouterr().out
 
 
+def test_container_of_a_chunk_a_worker_took_late_is_stopped_only_when_the_chunk_is_done(
+    storage: LocalFolderStorage,
+) -> None:
+    worker = WorkersInRegionsAndOut(
+        Clock(),
+        lambda start: 28.0 if start == 3 else 2.0,
+        rounds=60,
+        list_is_behind=6.0,
+    )
+    done_at_the_stop: dict[str, list[str]] = {}
+
+    def stop(container: str) -> None:
+        done_at_the_stop[container] = [call.object_id for call in worker.done]
+
+    render_on_workers(
+        storage,
+        "job-a",
+        None,
+        SPEC,
+        SPEC.chunks(),
+        tasks={"5.2.5": worker},
+        clock=worker.clock,
+        containers_listed=worker.listed,
+        stop_worker=stop,
+    )
+
+    assert done_at_the_stop == {
+        "ta-of-fc-1": ["fc-1"],
+        "ta-of-fc-2": ["fc-1", "fc-2"],
+    }
+
+
 class CallWhoseResultComesAfterItWasAsked:
     object_id = "fc-1"
 
