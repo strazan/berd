@@ -138,35 +138,44 @@ def estimate_from(
     later_start: float = 0.0,
     write: float = 0.0,
     seconds_outside: float = LEFT_ALONE_SECONDS,
-    at_work: int | None = None,
+    at_work: float | None = None,
+    to_start_again: int = 0,
     frames_left: int | None = None,
 ) -> Estimate:
     """The whole job, from the first frames of a chunk.
 
-    Every chunk that is at work is taken to have stored as many frames as that
-    one. `at_work` is how many are: as many as the job has workers, unless the
-    job went on with fewer until it had its estimate. The others then start
-    again, each as that chunk started, in a container of its own.
+    What is left to render is the whole job less what its workers have done.
+    `at_work` is that: the seconds the count has seen workers at work on
+    chunks. A worker that waits for a container has done nothing, and one that
+    started late has done less than the one whose frames these are. Where it
+    is not told, every first chunk is taken to be as far as that one.
+
+    `to_start_again` is how many chunks were taken from their workers until
+    the job had its estimate: each starts again as that chunk started, in a
+    container of its own, and what its worker had done is not in `at_work`.
+
+    The seconds are for the job on all the workers it asked for, whether or
+    not each has a container yet.
 
     `frames_left` says how many frames are still to render where that is
     known: none, for a job whose chunks have all ended.
     """
     per_frame = seconds_a_frame(stored_after)
+    start = start_of_a_chunk(stored_after)
     chunks = len(spec.chunks())
     at_once = min(workers, chunks)
-    at_work = at_once if at_work is None else min(at_work, at_once)
-    to_come = at_once - at_work
+    there = max(0, at_once - to_start_again)
+    if at_work is None:
+        at_work = there * (start + len(stored_after) * per_frame)
     if frames_left is None:
-        frames_left = max(0, len(spec.frames) - at_work * len(stored_after))
-    rendering = (
-        frames_left * per_frame
-        + to_come * start_of_a_chunk(stored_after)
-        + (chunks - at_once) * later_start
-        + chunks * write
-    )
+        whole = len(spec.frames) * per_frame + at_once * start
+        of_the_first_chunks = max(0.0, whole - at_work, (at_once - there) * start)
+    else:
+        of_the_first_chunks = frames_left * per_frame
+    rendering = of_the_first_chunks + (chunks - at_once) * later_start + chunks * write
     left = rendering / at_once + video_seconds(len(spec.frames))
     to_start = outside_chunks(
-        max(0, at_once - min(containers, at_work)), worker_second, seconds_outside
+        max(0, at_once - min(containers, there)), worker_second, seconds_outside
     )
     cost = spent + to_start + rendering * worker_second + left * job_second
     return Estimate(
