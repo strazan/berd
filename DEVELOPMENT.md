@@ -159,7 +159,7 @@ A snapshot that fails while it is stored leaves nothing: what it had written is 
 | `created_at` | Time of the snapshot in UTC, ISO 8601 |
 | `blender_version` | Version of the Blender that saved the scene, such as `5.2.5` |
 | `source` | Path of the `.blend` that was open, `null` for a scene that was never saved |
-| `scene`, `engine` | Name of the scene that renders, and its render engine |
+| `scene`, `engine` | Name of the scene that renders, and its render engine as the scene file names it |
 | `frame_start`, `frame_end`, `frame_step` | Frame range of the scene |
 | `frame_rate` | Frames per second, as the job spec takes it |
 | `resolution` | Width and height in pixels, after the resolution percentage |
@@ -174,7 +174,7 @@ A snapshot that fails while it is stored leaves nothing: what it had written is 
 | --- | --- | --- |
 | `missing_file` | error | A file the scene uses is not on disk. For an image sequence also: a file that a frame from the first to the last of the scene uses is not on disk. Each such sequence gets a finding of its own, which names the first ten files and says how many more there are |
 | `simulation` | error | Cloth, a soft body, particles, dynamic paint, rigid bodies or a fluid is not baked, or is baked to a disk cache next to the scene file. Workers render frames in any order, and a snapshot does not carry that cache |
-| `engine` | error | The render engine is not Cycles, EEVEE or Workbench, so it comes from an add-on |
+| `engine` | error | The render engine is not Cycles, EEVEE or Workbench, so it comes from an add-on. The engine is the one the copy of the scene names, read from that file |
 | `scripts` | warning | The scene has a driver that runs Python, or a script that registers itself. Workers do not run them |
 | `outside_project` | warning | A file comes from outside the folder passed as `project`. It is in the snapshot all the same. Without `project` nothing is flagged |
 
@@ -182,6 +182,7 @@ An error stops the snapshot with `PreflightError`, which carries the findings, a
 
 Not checked: bakes of Geometry Nodes simulation zones, and add-ons other than the render engine.
 
+- **The engine is read from the file, not asked of Blender.** A Blender that does not have the add-on of an engine names EEVEE as the engine of such a scene, and renders it with EEVEE. So a Blender without the add-on, as a worker is, would say nothing and render other frames than the scene's. The second Blender therefore reads the name out of the copy with Blender Asset Tracer's reader of `.blend` files, for the scene that renders. A scene that renders from a linked library is not in the copy; its engine is asked of Blender, as before. The copy is written by the Blender that saves the snapshot, so an engine that was renamed has its new name there: a scene from Blender 4.5 names `BLENDER_EEVEE_NEXT`, and its copy from Blender 5.2.5 names `BLENDER_EEVEE`. Reading it took 0.2 seconds for a scene file of 66 MB.
 - **Which files of an image sequence count.** Those the frames of the scene use, worked out as Blender does from the frames, the start frame, the offset and the repeat of each use of the image. A file of the sequence that no frame of the scene uses may be missing. The uses that are read are the image texture and environment texture nodes of materials, worlds, lights, line styles and node groups, the image node of the compositor, and image textures with their nodes. A sequence that is used only otherwise is checked for the one path the scene holds: a frame that geometry nodes pick, a movie clip of numbered images, an image strip of the sequencer, a volume of numbered files.
 - **What goes into the snapshot of a sequence** is unchanged: every file of it that is on disk, also those no frame uses.
 - The rules for the frame and its file are in `blender_scripts/sequence_files.py`, which the workstation uses too when it [sends a scene's files](README.md#a-scene-file-in-a-workstation). `tests/test_open_scene.py` compares them with what the pinned Blender works out.

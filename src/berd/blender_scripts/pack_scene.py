@@ -7,12 +7,25 @@ from collections.abc import Iterator
 from pathlib import Path, PurePath
 
 import bpy
-from blender_asset_tracer import file_usage
+from blender_asset_tracer import blendfile, file_usage
 from blender_asset_tracer.cli.pack import perform_path_rewriting
 
 FILES_DIRECTORY = "files"
 EVERY_FILE_OF_A_SEQUENCE = {"SKIP_PACKED", "SKIP_WEAK_REFERENCES", "EXPAND_SEQUENCES"}
 SEQUENCE_FILES = Path(__file__).with_name("sequence_files.py")
+GLOBALS_OF_A_FILE = b"GLOB"
+SCENE_THAT_RENDERS = b"curscene"
+SCENE_OF_THE_FILE = b"SC"
+ENGINE_OF_A_SCENE = (b"r", b"engine")
+
+
+def engine_the_file_names(scene_file: Path, scene: bpy.types.Scene) -> str:
+    with blendfile.BlendFile(scene_file) as stored:
+        (of_the_file,) = stored.find_blocks_from_code(GLOBALS_OF_A_FILE)
+        renders = of_the_file.get_pointer(SCENE_THAT_RENDERS)
+        if renders is None or renders.code != SCENE_OF_THE_FILE:
+            return scene.render.engine
+        return renders.get(ENGINE_OF_A_SCENE, as_str=True)
 
 
 def point_caches(scene: bpy.types.Scene) -> Iterator[tuple[str, bpy.types.PointCache]]:
@@ -120,10 +133,12 @@ def main() -> None:
     scene_file, report_file = sys.argv[sys.argv.index("--") + 1 :]
     bpy.ops.wm.open_mainfile(filepath=scene_file, use_scripts=False)
     scripts = bpy.app.autoexec_fail_message if bpy.app.autoexec_fail else None
+    engine = engine_the_file_names(Path(scene_file), bpy.context.scene)
     simulations = unbaked_simulations(bpy.context.scene)
     sequences = sequences_with_holes(bpy.context.scene)
     packed, missing = files_used(Path(scene_file).parent)
     report = {
+        "engine": engine,
         "scripts": scripts,
         "simulations": simulations,
         "missing": missing,
