@@ -301,7 +301,7 @@ export const brief: Block[] = [
       },
       {
         lead: '$0.0009',
-        text: 'a second of a worker with an RTX PRO 6000. With an L40S it is $0.0006, with an A10 $0.0004, and without a GPU $0.0003.',
+        text: "a second of a worker with an RTX PRO 6000. With an L40S it is $0.0006, with an A10 $0.0004, and without a GPU $0.0003. The two for the L40S and the A10 are worked out from Modal's price list, not read from a bill.",
       },
       {
         lead: '$0.38',
