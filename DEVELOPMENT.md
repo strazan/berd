@@ -241,6 +241,24 @@ Both print one line of JSON and exit 0 when they succeed, exit 1 with the reason
 | Blender executable | `--blender` | `BERD_BLENDER` | The Blender that `berd blender install` installed, then `blender` on `PATH` |
 | ffmpeg executable | `--ffmpeg` | | `ffmpeg` on `PATH` |
 
+## Scripts of a scene file
+
+A scene file can carry Python that Blender runs by itself: a text that registers, a driver that runs Python, a style module of Freestyle. A scene may be hostile, so berd opens every scene file with the file's scripts off and says so in the call: `bpy.ops.wm.open_mainfile(filepath=…, use_scripts=False)`. It does not lean on Blender's default, which is off, nor on how the Blender it runs in was started.
+
+| Where | The script that opens it | What it opens |
+| --- | --- | --- |
+| The workstation | `blender_scripts/open_scene.py` | The scene of `berd up --scene` and of `start_workstation` with `scene` |
+| A snapshot | `blender_scripts/pack_scene.py` | The copy of the scene that is packed |
+| A render worker | `blender_scripts/render_frames.py` | The scene of the snapshot |
+
+- **Nothing else opens one.** The scripts of a look, `preview.py` and `viewport.py`, show what is open in the Blender they run in, and `save_copy.py` saves it. No command line passes a scene file to Blender itself: the worker and the packing give it to their script after `--`, and the workstation's Blender starts without a file. `blender-asset-tracer` reads the blocks of a file and runs none of it.
+- **The call wins over the Blender it runs in.** With the pinned Blender started with `--enable-autoexec`, which tells it to run a file's scripts: the scene of `tests/blender_scripts/build_scene_with_scripts.py` runs all three kinds when Blender opens it by itself and renders a frame, and none of them when it is opened with `use_scripts=False`, also not in a render after it.
+- **Until 30 Nov 2026 the workstation did not say it.** `open_scene.py` called `open_mainfile(filepath=path)`, which takes what the Blender is set to. That is off by Blender's default, so no script ran; in a Blender told to run a file's scripts, all three kinds ran. The worker and the packing said it already.
+- **`tests/test_scene_scripts.py` holds it in two ways.**
+  - **By reading the source of the package:** every call of `open_mainfile` has `use_scripts=False`; nothing reads a scene file another way (`revert_mainfile`, `recover_last_session`, `recover_auto_save`, `read_homefile`, `append`, `link`, `libraries.load`); and no command line has `--enable-autoexec` or `-y`.
+  - **With the real Blender told to run a file's scripts:** the render worker renders the scene with scripts and the packing packs it, and none of the three kinds runs. The same for a scene opened in the workstation, in `tests/test_workstation_blender.py`, followed by a render in that Blender. One more test shows that the scene's scripts do run when Blender is left to run them, so the scene proves something.
+  - **Each of the three places, made to stop saying it, fails both.**
+
 ## Backends
 
 A render backend takes a job, runs it somewhere and can be asked how far it is. `RenderBackend` in `berd.backends.base` is the interface: `check(job)`, `submit(job) -> job id`, `status(job id)` and `cancel(job id)`. The status is always computed from what storage holds for the job, the time the job has run included. A job that has `jobs/<job id>/cancelled` in storage reads `cancelled`, also when a video is in storage.
@@ -773,7 +791,7 @@ Not shown: whether Modal ends a sandbox with a GPU on its own. It did not in tho
 - **The starts with a GPU,** each with the image built before: `berd up --gpu` answered after 64.4 s and after 6.9 s. A start four minutes before the first of them got no machine in 203 s and was stopped by hand; `berd up` wrote nothing while it waited.
   - **The time is Modal finding a machine with the card.** 59.3 and 2.3 s passed before the start command ran, and 32 of the 36.5 s in the run before. From the start command to the answer it was 4.5 to 5.1 s each time.
   - **No container is billed while it waits:** Modal's row has 279.9 s of the card for the 288 s the two workstations lived.
-- Not shown on Modal: a picture that stays soft and the mouse that makes it whole, noVNC's slider, two viewers at once, a narrow link, a designer's own browser.
+- Not shown on Modal: a picture that stays soft and the mouse that makes it whole, noVNC's slider, two viewers at once, a narrow link, a user's own browser.
 
 ### A start that waits for a machine
 
@@ -1002,7 +1020,7 @@ storage = AzureBlobStorage("https://<account>.blob.core.windows.net/<container>"
 
 - **Install.** The Azure packages are not part of a plain install. They come with the extra `azure`: install `berd[azure]` in place of `berd`, from a checkout with `uv tool install '.[azure]'` in place of `uv tool install .`. Without the extra the module still imports, and making an `AzureBlobStorage`, also by unpickling one, raises `AzurePackagesMissingError`, whose message names the extra and that line.
 - **Signing in.** The storage signs in as the identity the Azure SDK finds on the machine, in the order of its `DefaultAzureCredential`: a service principal in `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`, a managed identity, or the account of `az login`. It signs in when it is first used. The identity needs the role Storage Blob Data Contributor on the container, and to make links also Storage Blob Delegator on the storage account.
-- **No account key.** Nothing above uses the key of the storage account, so the account can have its keys turned off. `AzureBlobStorage(container_url, account_key)` signs in with an account key instead. That is how the tests reach the storage emulator. An account key opens every container of the account and does not expire, so it does not belong on a designer's machine.
+- **No account key.** Nothing above uses the key of the storage account, so the account can have its keys turned off. `AzureBlobStorage(container_url, account_key)` signs in with an account key instead. That is how the tests reach the storage emulator. An account key opens every container of the account and does not expire, so it does not belong on a local machine.
 - **Links.** A link is the address of the blob with a permission (a shared access signature) to read that one blob until the lifetime is over. It cannot write, delete or list, and a link to an `https://` address works over https only. Signed in as an identity, the storage asks Azure for a key that is valid as long as the link and signs the permission with it (a user delegation key). The longest lifetime is 24 hours; a longer one raises `ValueError`.
 - **The container must exist.** The storage creates no container. A container that is missing shows as the SDK's `ResourceNotFoundError`, not as a missing object.
 - **`rename` copies, then deletes.** Azure copies the object inside the storage account and replaces the destination in one step; then the storage deletes the source. In between, both keys hold the object, and two renames of one object at the same time can both succeed. Where only one of two may win, use `create`. An object above 5,000 MiB cannot be renamed.

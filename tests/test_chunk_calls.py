@@ -166,3 +166,76 @@ def test_round_that_ends_the_work_stops_the_chunks_that_run() -> None:
 
     assert workers.cancelled() == [1, 3]
     assert len(workers.calls) == 2
+
+
+def test_chunk_that_is_to_wait_again_is_stopped_and_handed_out_once_there_is_room() -> (
+    None
+):
+    workers = Workers({1: 4, 3: 4, 5: 4})
+    rounds: list[int] = []
+    alone_for = 3
+
+    def back(out: list[Chunk]) -> list[Chunk]:
+        rounds.append(len(out))
+        return [chunk for chunk in out if chunk.start != 1] if len(rounds) == 2 else []
+
+    def may_be_out() -> int:
+        return 1 if 2 <= len(rounds) < 2 + alone_for else 3
+
+    results = results_of(
+        workers.start, CHUNKS[:3], may_be_out, workers.pause, back=back
+    )
+
+    assert results == [[1, 2], [3, 4], [5, 6]]
+    assert [call.chunk.start for call in workers.calls] == [1, 3, 5, 3, 5]
+    assert [call.cancelled for call in workers.calls] == [
+        False,
+        True,
+        True,
+        False,
+        False,
+    ]
+    assert rounds[:5] == [0, 3, 1, 1, 1]
+
+
+def test_chunks_that_wait_again_go_out_before_those_that_never_went_out() -> None:
+    workers = Workers({1: 2, 3: 2, 5: 2, 7: 2, 9: 2})
+    asked: list[list[int]] = []
+
+    def back(out: list[Chunk]) -> list[Chunk]:
+        asked.append([chunk.start for chunk in out])
+        return [CHUNKS[2], CHUNKS[1]] if len(asked) == 2 else []
+
+    results = results_of(workers.start, CHUNKS, 3, workers.pause, back=back)
+
+    assert results == [[1, 2], [3, 4], [5, 6], [7, 8], [9, 10]]
+    assert [call.chunk.start for call in workers.calls] == [1, 3, 5, 3, 5, 7, 9]
+    assert workers.cancelled() == [3, 5]
+
+
+def test_chunk_that_is_not_out_cannot_be_sent_to_wait_again() -> None:
+    workers = Workers({1: 1, 3: 1})
+
+    results = results_of(
+        workers.start, CHUNKS[:3], 2, workers.pause, back=lambda out: [CHUNKS[2]]
+    )
+
+    assert results == [[1, 2], [3, 4], [5, 6]]
+    assert [call.chunk.start for call in workers.calls] == [1, 3, 5]
+    assert workers.cancelled() == []
+
+
+def test_number_of_chunks_that_may_be_out_is_asked_each_round() -> None:
+    workers = Workers({1: 2, 3: 2, 5: 2, 7: 2, 9: 2})
+    out_when_started: list[int] = []
+    width = iter([1, 1, 1, 1, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3])
+
+    def start(chunk: Chunk) -> CallStandIn:
+        out_when_started.append(sum(1 for call in workers.calls if call.rounds_left))
+        return workers.start(chunk)
+
+    results = results_of(start, CHUNKS, lambda: next(width), workers.pause)
+
+    assert results == [[1, 2], [3, 4], [5, 6], [7, 8], [9, 10]]
+    assert max(out_when_started) == 2
+    assert out_when_started[0] == 0
