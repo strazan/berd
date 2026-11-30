@@ -107,7 +107,7 @@ def test_job_that_went_on_with_one_worker_is_estimated_with_the_others_still_to_
         job_second=0.0001,
         spent=0.07,
         containers=4,
-        at_work=1,
+        to_start_again=3,
     )
 
     frames_left = 240 - 3
@@ -122,21 +122,88 @@ def test_job_that_went_on_with_one_worker_is_estimated_with_the_others_still_to_
     assert (estimate.seconds, estimate.cost) == (685, 2.652)
 
 
-def test_job_with_fewer_chunks_than_workers_has_no_more_at_work_than_it_has_chunks() -> (
+def test_job_with_fewer_chunks_than_workers_has_no_more_to_start_again_than_it_has_chunks() -> (
     None
 ):
     two_chunks = replace(SPEC, frame_end=26)
     told = ([5.0, 6.0, 7.0], 10.0, 10, 0.001, 0.0)
 
     all_at_work = estimate_from(two_chunks, *told, containers=2)
-    as_many_as_chunks = estimate_from(two_chunks, *told, containers=2, at_work=5)
-    one = estimate_from(two_chunks, *told, containers=2, at_work=1)
+    one = estimate_from(two_chunks, *told, containers=2, to_start_again=1)
+    both = estimate_from(two_chunks, *told, containers=2, to_start_again=2)
+    more_than_it_has = estimate_from(two_chunks, *told, containers=2, to_start_again=9)
 
-    assert as_many_as_chunks == all_at_work
     a_start_and_three_frames = 4.0 + 3 * 1.0
     assert one.cost == pytest.approx(
         all_at_work.cost + (a_start_and_three_frames + 30) * 0.001, abs=0.0001
     )
+    assert both.cost == pytest.approx(
+        all_at_work.cost + 2 * (a_start_and_three_frames + 30) * 0.001, abs=0.0001
+    )
+    assert more_than_it_has == both
+
+
+def test_job_is_estimated_at_the_whole_of_it_less_what_its_workers_have_done() -> None:
+    told = {
+        "stored_after": [30.0, 40.0, 50.0],
+        "elapsed": 65.0,
+        "workers": 4,
+        "worker_second": 0.001,
+        "job_second": 0.0,
+        "spent": 0.07,
+        "containers": 4,
+    }
+    as_far_as_the_first = 4 * (20.0 + 3 * 10.0)
+
+    not_told = estimate_from(SPEC, **told)
+    all_as_far = estimate_from(SPEC, **told, at_work=as_far_as_the_first)
+    two_wait_for_a_container = estimate_from(
+        SPEC, **told, at_work=as_far_as_the_first / 2
+    )
+    two_started_a_frame_later = estimate_from(
+        SPEC, **told, at_work=as_far_as_the_first - 2 * 10.0
+    )
+    nothing_seen = estimate_from(SPEC, **told, at_work=0.0)
+
+    assert all_as_far == not_told
+    two_starts_and_six_frames = 2 * (20.0 + 3 * 10.0) * 0.001
+    assert two_wait_for_a_container.cost == pytest.approx(
+        not_told.cost + two_starts_and_six_frames
+    )
+    assert two_started_a_frame_later.cost == pytest.approx(not_told.cost + 0.02)
+    the_whole_job = (240 * 10.0 + 4 * 20.0) * 0.001
+    assert nothing_seen.cost == pytest.approx(0.07 + the_whole_job)
+
+
+def test_workers_that_have_done_more_than_the_whole_job_leave_nothing_to_render() -> (
+    None
+):
+    one_chunk = replace(SPEC, frame_end=13)
+
+    estimate = estimate_from(
+        one_chunk, [5.0, 6.0, 7.0], 10.0, 4, 0.001, 0.0, 0.02, 1, at_work=500.0
+    )
+
+    assert estimate.cost == 0.02
+
+
+def test_chunks_that_start_again_are_counted_although_the_work_seen_covers_the_job() -> (
+    None
+):
+    estimate = estimate_from(
+        replace(SPEC, frame_end=26),
+        [5.0, 6.0, 7.0],
+        10.0,
+        2,
+        0.001,
+        0.0,
+        containers=2,
+        at_work=500.0,
+        to_start_again=1,
+    )
+
+    a_start, a_container = 4.0, 30
+    assert estimate.cost == pytest.approx((a_start + a_container) * 0.001)
 
 
 def test_job_whose_chunks_have_all_ended_is_estimated_at_what_it_cost_and_its_video() -> (
