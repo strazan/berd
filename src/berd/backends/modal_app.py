@@ -50,6 +50,7 @@ from berd.backends.job_estimate import (
     frames_to_tell,
     has_a_frame,
     longest_write,
+    share_with_all_workers,
     start_of_a_later_chunk,
 )
 from berd.backends.job_process import (
@@ -241,9 +242,8 @@ MEMORY_ASKED_FOR = "for frames of"
 CALL_STARTS = "the job process starts the call of the chunk"
 CALL_STARTED = "the call of the chunk is started,"
 GOES_ON_ALONE = (
-    "a quarter of the cost limit is spent and no worker has stored a frame, so "
-    "this chunk renders on and the other workers are stopped until the job has "
-    "its estimate"
+    "of the cost limit is spent and no worker has stored a frame, so this chunk "
+    "renders on and the other workers are stopped until the job has its estimate"
 )
 FRAMES_NOT_LOOKED_FOR = "the job process could not look for the first frame:"
 MARKS_NOT_REMOVED = "the marks of the chunks that wait again were not removed:"
@@ -661,6 +661,10 @@ def worker_of_a_job(
     )
 
 
+def in_words_of(share: float) -> str:
+    return "a quarter" if share == SHARE_WITH_ALL_WORKERS else f"{share:.0%}"
+
+
 def in_words(regions: Sequence[str]) -> str:
     return " or ".join(regions)
 
@@ -861,6 +865,11 @@ def render_on_workers(
     def may_be_out() -> int:
         return 1 if alone and not tells_what_later_chunks_take() else workers
 
+    def at_work(rendering: Sequence[Chunk]) -> int:
+        if starts:
+            return sum(chunk in starts.started_at for chunk in rendering)
+        return len(rendering)
+
     def longest_at_work(rendering: Sequence[Chunk]) -> tuple[Chunk, float] | None:
         if starts:
             return starts.longest_at_work(rendering)
@@ -876,17 +885,19 @@ def render_on_workers(
     def to_wait_for_the_estimate(rendering: Sequence[Chunk]) -> Sequence[Chunk]:
         """The chunks to take from their workers when the job is too heavy for all of them.
 
-        The job process looks once: when a quarter of the limit is spent and the
-        worker that started first has been at work for a minute. A job that has
-        a frame by then has its three within the limit. One that has none goes
-        on with that worker alone, so that what is left of the limit goes to
-        the three frames of one chunk.
+        The job process looks once: when its share of the limit is spent, a
+        quarter for up to four workers and more for more, and the worker that
+        started first has been at work for a minute. A job on four workers
+        that has a frame by then has its three within the limit. One that has
+        none goes on with that worker alone, so that what is left of the limit
+        goes to the three frames of one chunk.
         """
+        share = share_with_all_workers(at_work(rendering))
         if (
             looked_for_a_frame
             or estimates
             or len(rendering) < 2
-            or not meter.has_spent(SHARE_WITH_ALL_WORKERS)
+            or not meter.has_spent(share)
         ):
             return ()
         first = longest_at_work(rendering)
@@ -898,7 +909,7 @@ def render_on_workers(
         kept = first[0]
         others = [chunk for chunk in rendering if chunk != kept]
         alone.append(kept)
-        say(job_id, of_chunk(kept, GOES_ON_ALONE))
+        say(job_id, of_chunk(kept, f"{in_words_of(share)} {GOES_ON_ALONE}"))
         for chunk in others:
             call_id, in_regions = calls.pop(chunk)
             ended(call_id, in_regions)
