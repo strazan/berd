@@ -419,6 +419,7 @@ def test_submit_starts_a_job_with_the_frames_and_the_frame_rate_of_the_snapshot(
         "frame_start": 3,
         "frame_end": 10,
         "frame_rate": 24 / 1.001,
+        "resolution": [16, 16],
         "max_workers": 1,
         "max_cost": None,
         "gpu": None,
@@ -489,6 +490,136 @@ def test_submit_refuses_frames_that_are_not_among_those_of_the_scene_and_starts_
         "among them. Ask for frames of the scene, or set the frame range of the "
         "scene and save a new snapshot."
     )
+    assert storage.list("jobs/") == []
+
+
+@pytest.mark.parametrize(
+    ("resolution", "width", "height"),
+    [
+        ("50%", 960, 540),
+        ("100%", 1920, 1080),
+        ("200%", 3840, 2160),
+        ("33%", 633, 356),
+        ("1%", 19, 10),
+        ("1280x720", 1280, 720),
+        ("720x1280", 720, 1280),
+        ("4x4", 4, 4),
+    ],
+)
+def test_submit_starts_a_job_at_the_resolution_it_is_asked_for(
+    storage: Storage,
+    backend: LocalBackend,
+    resolution: str,
+    width: int,
+    height: int,
+) -> None:
+    store_snapshot(storage, resolution=(1920, 1080))
+
+    submitted = operations.submit(
+        storage, backend, MANIFEST.snapshot_id, None, resolution
+    )
+
+    spec = JobSpec.from_json(storage.get(spec_key(submitted["job_id"])))
+    assert spec == replace(SPEC, width=width, height=height)
+    assert spec.resolution == (width, height)
+    assert submitted["resolution"] == [width, height]
+
+
+@pytest.mark.parametrize("resolution", [None, ""])
+def test_submit_that_asks_for_no_resolution_renders_at_the_one_of_the_scene(
+    storage: Storage, backend: LocalBackend, resolution: str | None
+) -> None:
+    store_snapshot(storage, resolution=(1920, 1080))
+
+    submitted = operations.submit(
+        storage, backend, MANIFEST.snapshot_id, None, resolution
+    )
+
+    spec = JobSpec.from_json(storage.get(spec_key(submitted["job_id"])))
+    assert spec == SPEC
+    assert (spec.width, spec.height, spec.resolution) == (None, None, None)
+    assert submitted["resolution"] == [1920, 1080]
+
+
+def test_submit_takes_frames_and_a_resolution_together(
+    storage: Storage, backend: LocalBackend
+) -> None:
+    store_snapshot(storage, resolution=(1920, 1080))
+
+    submitted = operations.submit(storage, backend, MANIFEST.snapshot_id, "4-5", "50%")
+
+    spec = JobSpec.from_json(storage.get(spec_key(submitted["job_id"])))
+    assert spec == replace(SPEC, frame_start=4, frame_end=5, width=960, height=540)
+
+
+@pytest.mark.parametrize(
+    ("resolution", "of_the_scene", "comes_to"),
+    [
+        ("1%", (320, 180), "3 by 1"),
+        ("24%", (16, 16), "3 by 3"),
+        ("9999%", (1920, 1080), "191980 by 107989"),
+        ("3500%", (1920, 16), "67200 by 560"),
+    ],
+)
+def test_submit_refuses_a_share_that_gives_no_frame_blender_renders_and_starts_nothing(
+    storage: Storage,
+    backend: LocalBackend,
+    resolution: str,
+    of_the_scene: tuple[int, int],
+    comes_to: str,
+) -> None:
+    store_snapshot(storage, resolution=of_the_scene)
+
+    with pytest.raises(OperationError) as refused:
+        operations.submit(storage, backend, MANIFEST.snapshot_id, None, resolution)
+
+    assert str(refused.value) == (
+        f"{resolution} of the {of_the_scene[0]} by {of_the_scene[1]} of snapshot "
+        f"{MANIFEST.snapshot_id} is {comes_to}, and a frame is 4 to 65536 pixels "
+        "wide and high. Ask for another share, or for a width and a height, as "
+        "1280x720."
+    )
+    assert storage.list("jobs/") == []
+
+
+@pytest.mark.parametrize(
+    ("resolution", "refusal"),
+    [
+        (
+            "half",
+            "A resolution is a share of the scene's, as 50%, or a width and a height "
+            "in pixels, as 1280x720, got 'half'.",
+        ),
+        (
+            "1280",
+            "A resolution is a share of the scene's, as 50%, or a width and a height "
+            "in pixels, as 1280x720, got '1280'.",
+        ),
+        (
+            "../snapshots",
+            "A resolution is a share of the scene's, as 50%, or a width and a height "
+            "in pixels, as 1280x720, got '../snapshots'.",
+        ),
+        ("0%", "0% of a frame is no frame. Ask for 1% or more."),
+        (
+            "3x3",
+            "A frame is 4 to 65536 pixels wide and high, and 3 by 3 is not.",
+        ),
+        (
+            "99999x720",
+            "A frame is 4 to 65536 pixels wide and high, and 99999 by 720 is not.",
+        ),
+    ],
+)
+def test_submit_refuses_a_resolution_that_is_none_and_starts_nothing(
+    storage: Storage, backend: LocalBackend, resolution: str, refusal: str
+) -> None:
+    store_snapshot(storage)
+
+    with pytest.raises(OperationError) as refused:
+        operations.submit(storage, backend, MANIFEST.snapshot_id, None, resolution)
+
+    assert str(refused.value) == refusal
     assert storage.list("jobs/") == []
 
 

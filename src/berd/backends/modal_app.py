@@ -105,6 +105,7 @@ from berd.backends.modal_call import (
 from berd.backends.modal_containers import (
     Beside,
     Containers,
+    TakenLate,
     WorkersOfAJob,
     at_once,
     calls_to_list,
@@ -268,6 +269,10 @@ EXPIRY_TIMEOUT = timedelta(hours=6)
 RenderChunks = Callable[[JobSpec, Sequence[Chunk]], Sequence[object]]
 
 
+class FailedOnItsCardsError(Exception):
+    """A chunk failed with each card it was called with. Its words name each card and why."""
+
+
 class ChunkTimedOutError(Exception):
     pass
 
@@ -322,14 +327,17 @@ NO_WORKER_TOOK_IT = "no worker took the chunk within"
 CHUNKS_WAIT = "chunks wait for a worker"
 HAVE_COME = "such workers have come"
 TAKEN_MEANWHILE = "a worker has started on the chunk by now"
-TAKEN_LATE = (
-    "a container took a call after it was cancelled, is stopped, and is counted as "
-    "one that rendered nothing: the call"
-)
+CAME_LATE = "a container came for a call after it was ended,"
+IS_STOPPED = "is stopped,"
+IS_LEFT = "is left for a chunk that waits for its card,"
+COUNTED_LATE = "and is counted as one that rendered nothing:"
 STAYS_CALLED = "and it stays called"
 FASTER_HAS_IT = "has started on the chunk, so its call"
 ONE_FRAME_LEFT = "has one frame of the chunk left, so its call"
 IS_ENDED = "is ended"
+CALL_FAILED = "failed:"
+LEFT_TO = "The chunk stays called"
+AND_IS_LEFT_TO_IT = "and is left to it"
 FRAMES_NOT_READ = (
     "the job process could not read which frames are stored, so it leaves the calls "
     "of the chunks as they are for now:"
@@ -868,6 +876,10 @@ def reason_of(error: BaseException) -> str:
     return str(error) or type(error).__name__
 
 
+def in_a_line(error: BaseException) -> str:
+    return " ".join(reason_of(error).split())
+
+
 def ended_on_modal(chunk: Chunk, error: RemoteError) -> JobFailedError:
     said = " ".join(str(error).split()).rstrip(".")
     return JobFailedError(
@@ -1043,11 +1055,13 @@ def frame_size_of(
 ) -> Resolution | None:
     """The size of the frames of a job, which its memory follows.
 
-    A job whose size cannot be read goes on with the memory of a small frame.
+    It is the resolution the job names, or else the one of its scene. A job
+    whose size cannot be read goes on with the memory of a small frame.
     """
     try:
         spec = JobSpec.from_json(storage.get(spec_key(job_id)))
-        return read_manifest(storage, spec.snapshot_id).resolution
+        resolution = spec.resolution
+        return resolution or read_manifest(storage, spec.snapshot_id).resolution
     except Exception as error:
         tell(f"{FRAME_SIZE_NOT_READ} {error!r}")
         return None
@@ -1380,6 +1394,7 @@ def render_on_workers(
     taken_back: list[float] = []
     taken_from_a_worker: list[Chunk] = []
     had_a_worker: set[str] = set()
+    came_late: set[str] = set()
     ended_beside_another: set[str] = set()
 
     noting = threading.Lock()
@@ -1404,7 +1419,7 @@ def render_on_workers(
         with noting:
             if starts:
                 starts.went(chunk, id_of(call), beside=beside_the_others)
-            watched = free.watched(id_of(call), call) if free else call
+            watched = free.watched(id_of(call), call, way) if free else call
             return CallOut(id_of(call), way, watched)
 
     def mark_as_called(handed_out: Sequence[Chunk]) -> None:
@@ -1430,7 +1445,12 @@ def render_on_workers(
         with noting:
             made.setdefault(chunk, []).append(call)
             if held is None:
-                held = ChunkOut([], partial(ended, chunk))
+                held = ChunkOut(
+                    [],
+                    partial(ended, chunk),
+                    partial(left_to_its_other_calls, chunk),
+                    partial(failed_with_each, chunk),
+                )
             held.calls = [*held.calls, call] if beside_the_others else [call]
             out[chunk] = held
             if second and way + 1 < len(ways):
@@ -1465,6 +1485,10 @@ def render_on_workers(
         again where the call was withdrawn and a container takes it late.
         """
         stop([call.call])
+        is_out_no_longer(chunk, call)
+
+    def is_out_no_longer(chunk: Chunk, call: CallOut) -> None:
+        """A call of a chunk is out no longer, and the containers that held it are stopped."""
         is_watched_no_longer(call)
         ended_beside_another.add(call.id)
         with noting:
@@ -1475,6 +1499,53 @@ def render_on_workers(
                 free.withdrawn(call.id)
         if starts:
             starts.is_out_no_longer(chunk, call.id)
+
+    def left_to_its_other_calls(
+        chunk: Chunk, call: CallOut, failure: Exception
+    ) -> None:
+        """A call of a chunk failed while the chunk is out with others: it is left to those.
+
+        That a call failed is what Modal answers for a call the job process
+        made, after Modal tried it as often as the worker function says. The
+        chunk is not called with that card again. Unless a worker has started
+        on another of its calls, it waits for a worker again.
+        """
+        with noting:
+            others = [ways[other.way].asked for other in out[chunk].calls]
+        say(
+            job_id,
+            of_chunk(
+                chunk,
+                f"the call {ways[call.way].asked} {CALL_FAILED} {in_a_line(failure)}. "
+                f"{LEFT_TO} {' and '.join(others)} {AND_IS_LEFT_TO_IT}",
+            ),
+        )
+        is_out_no_longer(chunk, call)
+        if starts:
+            starts.has_no_worker(chunk)
+
+    def failed_with_each(
+        chunk: Chunk, gone: Sequence[tuple[CallOut, Exception]]
+    ) -> Exception:
+        """The failure of a chunk whose last call failed: of several calls, each with its card."""
+        if len(gone) == 1:
+            return gone[0][1]
+        return FailedOnItsCardsError(
+            "; then ".join(
+                f"{ways[call.way].asked}: {in_a_line(failure)}"
+                for call, failure in gone
+            )
+        )
+
+    def failed_before_the_wait() -> str:
+        """What a chunk that is out had failed with, for the failure of a job that stood still."""
+        for chunk, held in out.items():
+            for call, failure in held.gone:
+                return (
+                    f" Before the wait, frames {chunk.start} to {chunk.end} had failed "
+                    f"{ways[call.way].asked}: {in_a_line(failure)}"
+                )
+        return ""
 
     def ended(chunk: Chunk, call: CallOut) -> None:
         """A chunk is out no longer: this call of it gave its result.
@@ -1526,7 +1597,9 @@ def render_on_workers(
         waiting = [
             (call_id, *found)
             for call_id in call_ids
-            if (found := out_with(call_id)) and not found[1].has_ended()
+            if (found := out_with(call_id))
+            and not found[1].has_ended()
+            and out_with(call_id)
         ]
         if not waiting:
             return
@@ -1989,6 +2062,14 @@ def render_on_workers(
         if taken:
             free.taken_back(taken)
 
+    def count_those_that_came_late(late: TakenLate) -> None:
+        """Counts each container that came for ended calls alone, once, whatever calls it took."""
+        for container in sorted(late.containers - came_late):
+            came_late.add(container)
+            what_is_done = IS_LEFT if late.left else IS_STOPPED
+            say(job_id, f"{CAME_LATE} {what_is_done} {COUNTED_LATE} {container}")
+            meter.took_a_cancelled_call(1)
+
     def keep_the_count(leaving: bool = False) -> None:
         """Keeps the count for a start that may follow, every few seconds and on the way out.
 
@@ -2024,7 +2105,13 @@ def render_on_workers(
         if cap:
             cap.look(len(chunks) - len(handed_out), first_ways_out(), made_so_far())
         if starts:
-            starts.look(running)
+            try:
+                starts.look(running)
+            except JobFailedError as stands_still:
+                before = failed_before_the_wait()
+                if not before:
+                    raise
+                raise JobFailedError(f"{stands_still}{before}") from stands_still
             for began in starts.newly_started():
                 had_a_worker_on.add(way_of(began))
                 card = asks[way_of(began)].gpu
@@ -2044,9 +2131,9 @@ def render_on_workers(
             stop_what_was_taken_from_its_worker()
             meter.set_aside(len(free.calls_not_named() & had_a_worker))
             free.look_for_those_taken_late()
-            for call_id in free.taken_late() - had_a_worker:
-                say(job_id, f"{TAKEN_LATE} {call_id}")
-                meter.took_a_cancelled_call(1)
+            for call_id, late in free.taken_late().items():
+                if call_id not in had_a_worker:
+                    count_those_that_came_late(late)
             free.look()
             if free.leaves_some:
                 meter.left_alone()

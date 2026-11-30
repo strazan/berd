@@ -606,6 +606,7 @@ def test_open_scene_goes_from_snapshot_to_a_playable_video_through_the_verbs(
         "frame_start": 1,
         "frame_end": 24,
         "frame_rate": 24 / 1.001,
+        "resolution": [width, height],
         "max_workers": 1,
         "max_cost": None,
         "gpu": None,
@@ -1048,6 +1049,8 @@ def test_limits_of_submit_go_to_the_backend_that_renders_the_job(
     assert main(["submit", SNAPSHOT_ID, "--gpu", "l40s"]) == 0
     assert main(["submit", "--gpu", "RTX-PRO-6000", SNAPSHOT_ID]) == 0
     assert main(["submit", SNAPSHOT_ID, "--gpu", "rtx-pro-6000,l40s,a10"]) == 0
+    assert main(["submit", SNAPSHOT_ID, "--gpu", "RTX PRO 6000"]) == 0
+    assert main(["submit", "--gpu", "rtx pro 6000, A10", SNAPSHOT_ID]) == 0
 
     without_a_gpu = (*(None,) * 6, None)
     assert asked == [
@@ -1057,6 +1060,8 @@ def test_limits_of_submit_go_to_the_backend_that_renders_the_job(
         (*(None,) * 6, "L40S"),
         (*(None,) * 6, "RTX-PRO-6000"),
         (*(None,) * 6, "RTX-PRO-6000,L40S,A10"),
+        (*(None,) * 6, "RTX-PRO-6000"),
+        (*(None,) * 6, "RTX-PRO-6000,A10"),
     ]
 
 
@@ -1085,7 +1090,98 @@ def test_frames_of_submit_go_to_the_job_as_they_were_asked_for(
     monkeypatch.setattr(cli.operations, "submit", submit)
 
     assert main(["submit", *arguments]) == 0
-    assert passed_on == [(SNAPSHOT_ID, frames)]
+    assert passed_on == [(SNAPSHOT_ID, frames, None)]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "frames", "resolution"),
+    [
+        ([SNAPSHOT_ID, "--resolution", "50%"], None, "50%"),
+        ([SNAPSHOT_ID, "--resolution", "1280x720"], None, "1280x720"),
+        (["--resolution", "50%", "--frames", "1-24", SNAPSHOT_ID], "1-24", "50%"),
+        ([SNAPSHOT_ID, "--gpu", "--resolution", "200%"], None, "200%"),
+    ],
+)
+def test_resolution_of_submit_goes_to_the_job_as_it_was_asked_for(
+    storage: Storage,
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: list[str],
+    frames: str | None,
+    resolution: str,
+) -> None:
+    passed_on: list[tuple[Any, ...]] = []
+
+    def submit(storage: Storage, backend: object, *of_the_job: Any) -> dict[str, Any]:
+        passed_on.append(of_the_job)
+        return {}
+
+    monkeypatch.setattr(cli, "backend_for", lambda storage, *settings: None)
+    monkeypatch.setattr(cli.operations, "submit", submit)
+
+    assert main(["submit", *arguments]) == 0
+    assert passed_on == [(SNAPSHOT_ID, frames, resolution)]
+
+
+@pytest.mark.parametrize(
+    ("resolution", "refusal"),
+    [
+        (
+            "half",
+            "A resolution is a share of the scene's, as 50%, or a width and a height "
+            "in pixels, as 1280x720, got 'half'.",
+        ),
+        (
+            "1280",
+            "A resolution is a share of the scene's, as 50%, or a width and a height "
+            "in pixels, as 1280x720, got '1280'.",
+        ),
+        ("0%", "0% of a frame is no frame. Ask for 1% or more."),
+        ("2x2", "A frame is 4 to 65536 pixels wide and high, and 2 by 2 is not."),
+    ],
+)
+def test_submit_refuses_a_resolution_that_is_none_and_starts_no_job(
+    storage: Storage,
+    capsys: pytest.CaptureFixture[str],
+    resolution: str,
+    refusal: str,
+) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        main(["submit", SNAPSHOT_ID, "--resolution", resolution])
+
+    assert stopped.value.code == 2
+    assert capsys.readouterr().err.endswith(
+        f"berd submit: error: argument --resolution: {refusal}\n"
+    )
+    assert list(storage.list()) == []
+
+
+def test_submit_refuses_a_share_of_the_scene_that_is_no_frame_and_starts_no_job(
+    storage: Storage, berd: Berd
+) -> None:
+    store_snapshot(storage, "5.2.5")
+
+    assert berd("submit", SNAPSHOT_ID, "--resolution", "24%") == (
+        1,
+        "",
+        f"berd submit: 24% of the 16 by 16 of snapshot {SNAPSHOT_ID} is 3 by 3, and a "
+        "frame is 4 to 65536 pixels wide and high. Ask for another share, or for a "
+        "width and a height, as 1280x720.\n",
+    )
+    assert storage.list("jobs/") == []
+
+
+def test_help_of_submit_says_what_resolution_a_job_renders_at(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        main(["submit", "--help"])
+
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert (
+        "--resolution RESOLUTION the resolution the job renders its frames at: a "
+        "share of the scene's, as 50%, or a width and a height in pixels, as "
+        "1280x720 (default: the resolution of the scene)"
+    ) in help_text
 
 
 @pytest.mark.parametrize(
@@ -1135,13 +1231,30 @@ def test_help_of_submit_says_what_frames_a_job_renders(
     ) in help_text
 
 
+def test_help_of_submit_says_that_the_name_of_a_card_can_have_spaces(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        main(["submit", "--help"])
+
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert (
+        'A name can have spaces for its hyphens, in quotes: "RTX PRO 6000".'
+    ) in help_text
+
+
 @pytest.mark.parametrize(
     ("arguments", "taken_for_a_card"),
     [
         ([SNAPSHOT_ID, "--gpu", "H100"], "H100"),
         (["--gpu", SNAPSHOT_ID], SNAPSHOT_ID),
+        ([SNAPSHOT_ID, "--gpu", "RTX", "PRO", "6000"], "RTX"),
     ],
-    ids=["a card that is not offered", "the snapshot id after --gpu"],
+    ids=[
+        "a card that is not offered",
+        "the snapshot id after --gpu",
+        "a name with spaces and no quotes",
+    ],
 )
 def test_submit_refuses_what_is_no_card_after_gpu_and_says_where_the_snapshot_id_goes(
     storage: Storage,
@@ -1157,8 +1270,9 @@ def test_submit_refuses_what_is_no_card_after_gpu_and_says_where_the_snapshot_id
         f"berd submit: error: argument --gpu: {taken_for_a_card!r} is not a card a "
         "job on Modal is given. Name RTX-PRO-6000, L40S or A10: those are the cards a "
         "render was measured on that have ray-tracing hardware. A GPU that is "
-        "asked for without a name is the RTX-PRO-6000. The snapshot id goes "
-        "before --gpu.\n"
+        "asked for without a name is the RTX-PRO-6000, which can be written "
+        "RTX PRO 6000 as well. A name with spaces goes in quotes on the command "
+        'line, as --gpu "RTX PRO 6000". The snapshot id goes before --gpu.\n'
     )
     assert list(storage.list()) == []
 

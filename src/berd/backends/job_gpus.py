@@ -74,6 +74,7 @@ from berd.core.job import JobError
 OFFERED_GPUS = ("RTX-PRO-6000", "L40S", "A10")
 DEFAULT_GPU = "RTX-PRO-6000"
 BETWEEN_CARDS = ","
+WITHIN_A_NAME = "-"
 IN_ORDER = BETWEEN_CARDS.join(OFFERED_GPUS)
 NEXT_CARD_SECONDS = 60.0
 NEXT_CARD_SOONER_SECONDS = 20.0
@@ -84,11 +85,16 @@ def offered() -> str:
     return f"{', '.join(others)} or {last}"
 
 
+def with_spaces(card: str) -> str:
+    return card.replace(WITHIN_A_NAME, " ")
+
+
 def not_offered(card: str) -> JobError:
     return JobError(
         f"{card!r} is not a card a job on Modal is given. Name {offered()}: those "
         "are the cards a render was measured on that have ray-tracing hardware. "
-        f"A GPU that is asked for without a name is the {DEFAULT_GPU}."
+        f"A GPU that is asked for without a name is the {DEFAULT_GPU}, which can "
+        f"be written {with_spaces(DEFAULT_GPU)} as well."
     )
 
 
@@ -100,8 +106,10 @@ def named_twice(card: str) -> JobError:
 
 
 def card_named(name: str) -> str:
+    """The card a name stands for: in any case of its letters, with spaces for its hyphens or not."""
+    as_written = WITHIN_A_NAME.join(name.upper().split())
     for card in OFFERED_GPUS:
-        if name.strip().upper() == card:
+        if as_written == card:
             return card
     raise not_offered(name)
 
@@ -111,8 +119,9 @@ def job_gpu(asked: bool | str | None) -> str | None:
 
     Cards are named in the order the job is to ask for them, with a comma
     between them. What comes back is `gpu` of the job: the names as Modal
-    writes them, with a comma between them. A name is taken in any case of
-    its letters.
+    takes them, with a comma between them. A name is taken in any case of
+    its letters, and with spaces where it has hyphens: `RTX PRO 6000` is the
+    `RTX-PRO-6000`.
     """
     if not asked:
         return None

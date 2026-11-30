@@ -117,6 +117,8 @@ SAMPLES = {
     "job id": JOB_ID,
     "folder": "project",
     "frame": "3",
+    "frames": "1-24",
+    "resolution": "50%",
     "pixels": "512",
     "minutes": "5",
     "seconds": "5",

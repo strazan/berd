@@ -20,6 +20,10 @@ JOB_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 DEVICE_RECORD_NAME = re.compile(r"frames_(\d+)_(\d+)\.([0-9a-f]{8})\.json")
 MARK_OF_A_CHUNK = re.compile(r"frames_(\d+)_(\d+)")
 FRAMES_ASKED = re.compile(r"([0-9]{1,7})(?:-([0-9]{1,7}))?")
+RESOLUTION_ASKED = re.compile(r"([0-9]{1,4})%|([0-9]{1,5})x([0-9]{1,5})")
+SMALLEST_SIDE = 4
+LARGEST_SIDE = 65536
+SIDES = f"{SMALLEST_SIDE} to {LARGEST_SIDE} pixels wide and high"
 CPU = "CPU"
 GPU_COMPUTE = "GPU"
 NO_GPU = (
@@ -57,6 +61,37 @@ def frames_asked(asked: str) -> tuple[int, int]:
             f"Name the first frame first, as {last}-{first}"
         )
     return first, last
+
+
+def resolution_asked(asked: str) -> tuple[int, int] | int:
+    """The resolution a submit asks for: a share of the scene's, as 50%, or one of its own, as 1280x720.
+
+    A share comes back as its percentage, and a resolution as its width and height.
+    Whole numbers and nothing else: what is asked for becomes the two numbers
+    in the `job.json` a worker reads.
+    """
+    numbers = RESOLUTION_ASKED.fullmatch(asked)
+    if not numbers:
+        raise JobError(
+            "A resolution is a share of the scene's, as 50%, or a width and a "
+            f"height in pixels, as 1280x720, got {asked!r}"
+        )
+    if numbers[1]:
+        if int(numbers[1]) < 1:
+            raise JobError(f"{asked} of a frame is no frame. Ask for 1% or more")
+        return int(numbers[1])
+    width, height = int(numbers[2]), int(numbers[3])
+    if not is_a_frame(width, height):
+        raise JobError(f"A frame is {SIDES}, and {width} by {height} is not")
+    return width, height
+
+
+def is_a_frame(width: object, height: object) -> bool:
+    """Whether Blender renders a frame of this width and height."""
+    return all(
+        type(side) is int and SMALLEST_SIDE <= side <= LARGEST_SIDE
+        for side in (width, height)
+    )
 
 
 @dataclass(frozen=True)
@@ -127,6 +162,9 @@ class JobSpec:
     `chunk_size` is how many frames a chunk has, but for the last. A job that
     names none, with `None`, has its frames split to fit its workers: see
     `in_whole_rounds`.
+
+    `width` and `height` are the resolution of the frames in pixels. A job that
+    names none, with `None` for both, renders at the resolution of its scene.
     """
 
     snapshot_id: str
@@ -138,6 +176,8 @@ class JobSpec:
     max_workers: int = 1
     max_cost: float | None = None
     gpu: str | None = None
+    width: int | None = None
+    height: int | None = None
 
     def __post_init__(self) -> None:
         for name in ("snapshot_id", "blender_version"):
@@ -176,10 +216,23 @@ class JobSpec:
             )
         if self.gpu is not None and (not isinstance(self.gpu, str) or not self.gpu):
             raise JobError(f"gpu must be the name of a GPU or null, got {self.gpu!r}")
+        named = (self.width, self.height)
+        if named != (None, None) and not is_a_frame(*named):
+            raise JobError(
+                f"width and height must be whole numbers from {SMALLEST_SIDE} to "
+                f"{LARGEST_SIDE}, or both null, got {self.width!r} and {self.height!r}"
+            )
 
     @property
     def frames(self) -> range:
         return range(self.frame_start, self.frame_end + 1)
+
+    @property
+    def resolution(self) -> tuple[int, int] | None:
+        """The width and height of the frames, of a job that does not take its scene's."""
+        if self.width is None or self.height is None:
+            return None
+        return self.width, self.height
 
     def chunks(self) -> list[Chunk]:
         if self.chunk_size is None:

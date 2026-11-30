@@ -1324,8 +1324,8 @@ def test_container_that_takes_a_call_withdrawn_for_a_second_try_is_stopped_and_c
     assert stopped[withdrawn.container] < again.started
     assert sorted(workers.stored) == list(range(1, 9))
     assert (
-        "a container took a call after it was cancelled, is stopped, and is counted "
-        f"as one that rendered nothing: the call {withdrawn.object_id}"
+        "a container came for a call after it was ended, is stopped, and is "
+        f"counted as one that rendered nothing: {withdrawn.container}"
     ) in capsys.readouterr().out
 
 

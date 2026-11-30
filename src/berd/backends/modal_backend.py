@@ -53,7 +53,12 @@ from berd.backends.modal_jobs import (
     not_ended_on,
     stops_them,
 )
-from berd.backends.modal_memory import Resolution, chunk_memory_mib, job_memory_mib
+from berd.backends.modal_memory import (
+    JOB_MEMORY_MIB,
+    Resolution,
+    chunk_memory_mib,
+    job_memory_mib,
+)
 from berd.backends.modal_prices import NoPriceError, gpu_second
 from berd.backends.modal_regions import JOB_REGION
 from berd.backends.modal_registers import registers_of
@@ -204,7 +209,7 @@ class ModalBackend:
                 f"was started. {SUBMIT_AGAIN}"
             ) from error
         try:
-            call = self._ask(partial(self._start, job_id, job.snapshot_id), stop)
+            call = self._ask(partial(self._start, job_id, job), stop)
         except TookTooLongError as error:
             raise ModalBackendError(
                 f"{self._no_answer()} when job {job_id} was to be started. "
@@ -214,6 +219,7 @@ class ModalBackend:
             self._called_off(job_id)
             raise ModalBackendError(
                 f"Modal did not start the job, so nothing renders. {modal_said(error)}"
+                f"{self._memory_asked_for(job)}"
             ) from error
         try:
             self._ask(
@@ -261,12 +267,12 @@ class ModalBackend:
     def _no_answer(self) -> str:
         return f"Modal did not answer within {self.answer_seconds:g} seconds"
 
-    def _start(self, job_id: str, snapshot_id: str) -> Any:
+    def _start(self, job_id: str, job: JobSpec) -> Any:
         self._register()[job_id] = self.storage
         self._storages()[self.storage] = self.keep_days
         keep_build(self.storage, job_id, self.source)
         job_process = self.find_function(self.app, JOB_PROCESS)
-        memory = job_memory_mib(self._frame_size(snapshot_id))
+        memory = job_memory_mib(self._frame_size(job))
         with_its_memory = with_its_volume(
             job_process,
             self.storage,
@@ -276,9 +282,22 @@ class ModalBackend:
         )
         return with_its_memory.spawn(self.storage, job_id, self.gpu, self.start_minutes)
 
-    def _frame_size(self, snapshot_id: str) -> Resolution | None:
+    def _memory_asked_for(self, job: JobSpec) -> str:
+        """What the job process was asked for with, when it is more than every job has."""
+        size = self._frame_size(job)
+        memory = job_memory_mib(size)
+        if size is None or memory <= JOB_MEMORY_MIB:
+            return ""
+        return (
+            f" The job process was asked for with {memory:,} MiB of memory, for "
+            f"the video of frames of {size[0]} by {size[1]}."
+        )
+
+    def _frame_size(self, job: JobSpec) -> Resolution | None:
+        if job.resolution:
+            return job.resolution
         try:
-            return read_manifest(self.storage, snapshot_id).resolution
+            return read_manifest(self.storage, job.snapshot_id).resolution
         except (ObjectNotFoundError, InvalidKeyError, SnapshotError):
             return None
 
@@ -336,7 +355,7 @@ class ModalBackend:
         workers = min(self.max_workers, len(self._with_limits(job).chunks()))
         if workers <= WORKERS_AT_ANY_LIMIT:
             return
-        size = self._ask(partial(self._frame_size, job.snapshot_id))
+        size = self._ask(partial(self._frame_size, job))
         memory = chunk_memory_mib(size)
         cards = cards_of(self.gpu) or [None]
         of_a_worker = max(worker_second(card, memory) for card in cards)
