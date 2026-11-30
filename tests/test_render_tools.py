@@ -458,6 +458,42 @@ def test_snapshot_says_when_no_blender_is_listening(
     assert list(storage.list()) == []
 
 
+def test_scene_file_becomes_a_snapshot_through_the_tool_with_no_blender_open(
+    scene_file: Path, storage: Storage, settings: Settings, unused_port: int
+) -> None:
+    saved = json_in(
+        call_tool(
+            unused_port,
+            {**settings, "HOME": str(scene_file.parent)},
+            "save_snapshot",
+            scene=f"~/{scene_file.name}",
+        )
+    )
+
+    manifest = read_manifest(storage, saved["snapshot_id"])
+    assert saved == json.loads(json.dumps(operations.summary(manifest)))
+    assert (saved["source"], saved["engine"]) == (str(scene_file), "CYCLES")
+    assert saved["findings"] == []
+
+
+def test_file_that_is_no_scene_comes_back_from_the_tool_with_what_blender_said(
+    storage: Storage, settings: Settings, unused_port: int, tmp_path: Path
+) -> None:
+    notes = tmp_path / "notes.blend"
+    notes.write_text("Not a scene.")
+
+    error = error_in(
+        call_tool(unused_port, settings, "save_snapshot", scene=str(notes))
+    )
+
+    assert error == (
+        "Error executing tool save_snapshot: "
+        f"Blender did not open {notes}. It said: "
+        f'File format is not supported in file "{notes}"'
+    )
+    assert list(storage.list()) == []
+
+
 @pytest.mark.parametrize(
     ("setting", "message"),
     [
