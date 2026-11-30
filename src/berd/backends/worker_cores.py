@@ -14,6 +14,10 @@ what is billed. In a probe of 30 November 2026, two containers that asked for
 4 cores each were billed 2,268 core-seconds; they had asked for 1,400 and used
 1,343, the larger sum of each minute came to 1,840, and both added to 2,743.
 
+The cores asked for are also Modal's own count of the seconds its containers
+lived: so many seconds times what a container asks for. Modal is some seconds
+behind with both numbers, and a container's idle seconds came a minute late.
+
 Nothing a worker wrote is read for it. A worker can keep cores busy, which
 raises the count of its own job and no other.
 """
