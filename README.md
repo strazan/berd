@@ -5,7 +5,7 @@ Render Blender scenes into videos on [Modal](https://modal.com), driven from an 
 | Who | Reads |
 | --- | --- |
 | An agent on a cloud machine, with a Modal token and no Blender window | [Installing](#installing), then [An agent with only a Modal token](#an-agent-with-only-a-modal-token) |
-| A designer at a machine with Blender | [Installing](#installing), then [Setting up a machine](#setting-up-a-machine) |
+| A user at a local machine with Blender | [Installing](#installing), then [Setting up a machine](#setting-up-a-machine) |
 | Someone who works on `berd` | [DEVELOPMENT.md](DEVELOPMENT.md) |
 
 ## Installing
@@ -206,7 +206,7 @@ It does five things, each with a command that already exists, and goes on with t
 - **It never prints or logs a token, and stores one only when asked.** The sign-in is Modal's program, started with the terminal as it is: what it shows comes from Modal, and Modal writes its own config. Where it can open no browser, it prints the address to open in one. `berd` reads no token out of it, and puts none into the configuration of a client. Only [`--store-token`](#an-agent-with-a-modal-token) stores a token, and it has Modal's own code write it into Modal's config.
 - **It asks nothing at the terminal.** With a token on the machine it runs through. Without one it starts the sign-in only when both its input and its output are a terminal, and neither of the two variables is set. An agent, or a script, gets the line `missing` for Modal and everything else set up. An agent that was given a token takes [`--store-token`](#an-agent-with-a-modal-token).
 - **With one of the two variables set, it starts no sign-in**, at a terminal or not. Modal's client takes each half of a token by itself, the variable before Modal's config, so the token a sign-in stores would be used together with the one variable, as a token that is neither. The line for Modal is `missing` and names the variable that is set, the one that is not, and the two ways on: set the other one, or unset this one and run `berd setup` in a terminal. A variable that is set and empty counts as set here: a secret that is not defined often arrives that way. Modal's client takes it as that half of the token, so it hides a token in Modal's config, and a sign-in would store one that is hidden at once. Setup starts no sign-in then either, and never calls Modal `ok`: the line names the variable as set and empty, says when it hides the token in Modal's config, and the way on, which is to give it a value or to unset it.
-- **A token that is only in the environment** reaches `berd mcp` only in a client that passes its environment on to its servers. The check says so, and names the step that changes it: [`berd setup --store-token`](#an-agent-with-a-modal-token). Cursor's command line client, for one, starts servers with a handful of variables. On a designer's machine the sign-in stores the token in Modal's config, where every client finds it.
+- **A token that is only in the environment** reaches `berd mcp` only in a client that passes its environment on to its servers. The check says so, and names the step that changes it: [`berd setup --store-token`](#an-agent-with-a-modal-token). Cursor's command line client, for one, starts servers with a handful of variables. On a local machine the sign-in stores the token in Modal's config, where every client finds it.
 - **The server entry.** `command` is the full path of the `berd` that ran the setup, because an app that is not started from a shell does not search the shell's `PATH`, and `args` is `["mcp"]`. In its `env` block the setup sets two variables and removes them when they are not needed: `BERD_BLENDER`, when the Blender it found is not the one `berd` finds by itself, and `BERD_FFMPEG`, the ffmpeg on `PATH`. Other variables someone put into that block stay.
 - **Nothing else in a client's configuration changes.** Other servers and settings stay as they are, and a file whose JSON says the same already is not rewritten. A configuration that is not valid JSON is left alone and named as missing.
 - **Every file is backed up before it changes.** The copy lies next to the file as `<name>.before-berd-<date>-<time>`, with the same mode. It is made readable by its owner alone and gets the mode of the file once it is complete, so what a configuration holds is at no moment open to more users than the file is. That includes `~/.claude.json`, which Claude Code itself rewrites when the server is registered. A file that is created has no backup.
@@ -225,7 +225,7 @@ skipped    Blender         not installed: this machine has no display and render
 ```
 
 - **Only when all three hold:**
-  - The machine has no display: Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY`. A Mac always counts as having one, so a designer's machine gets its Blender as before.
+  - The machine has no display: Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY`. A Mac always counts as having one, so a local machine gets its Blender as before.
   - The line for Modal is `ok`, and a server that an AI client starts finds a token. That is a token in Modal's config: one Modal's sign-in stored, or one `berd setup --store-token` stored. A token that is only in the environment of the shell does not count, because a client that does not pass it on has a server that renders on the machine.
   - No storage folder is set: neither `BERD_STORAGE` of the shell nor the one in the `env` block of the entry `berd` of Cursor, Claude Desktop or Claude Code names a folder. A `modal://` storage is no folder. A client configuration that cannot be read counts as one that may name a folder.
 - **Every other machine downloads it as before:** one with a display, one without a token, one whose token Modal refused or could not be asked about, and one that keeps its files in a folder.
@@ -582,7 +582,7 @@ berd down
 | `--name NAME` | both | `BERD_WORKSTATION`, then the name of this machine's workstation | Which workstation. Each name is a workstation of its own. 1 to 63 letters, digits, dots, dashes and underscores, with no dot first or last |
 | `--gpu` | `berd up` | No GPU | Starts the workstation [with a GPU](#a-workstation-with-a-gpu) |
 
-- **Each machine has a workstation of its own.** Without a name, `berd up` and `berd down` take the name of this machine's workstation: `ws-` and 8 random hex digits, made the first time one of them needs it and kept in the file `workstation-name` in berd's data folder (`$XDG_DATA_HOME/berd`, then `~/.local/share/berd`). So two designers, or two agents on two machines with the same token, get two workstations without picking names, and `berd down` stops what `berd up` started on that machine.
+- **Each machine has a workstation of its own.** Without a name, `berd up` and `berd down` take the name of this machine's workstation: `ws-` and 8 random hex digits, made the first time one of them needs it and kept in the file `workstation-name` in berd's data folder (`$XDG_DATA_HOME/berd`, then `~/.local/share/berd`). So two users, or two agents on two machines with the same token, get two workstations without picking names, and `berd down` stops what `berd up` started on that machine.
   - Machines cannot be told apart by their host name: cloud machines made from one image all have the same.
   - **No name is made on a machine without a Modal token.** The commands and the two tools look for the token first, say the one line about it and write nothing, so the file is there only on a machine that could start a workstation. A name that is kept, or given with `--name` or the variable, is taken as before, and Modal is asked.
   - The file holds one line. A name written into it by hand is taken as it is. With something else in it, or when it cannot be written, the commands say so on one line and start nothing.
@@ -728,7 +728,7 @@ berd down
   - **The wait costs nothing:** no container exists meanwhile. Modal billed 280 s of the card for the 288 s the two workstations of the last two starts lived.
 - **Not shown:**
   - **Whether Modal ends a sandbox with a GPU on its own.** It did not in the 31 minutes, and longer was not tried. Nothing saves the scene if it does.
-  - A scene with more than 2 million faces, and a browser on a designer's own machine.
+  - A scene with more than 2 million faces, and a browser on a local machine.
   - A first `berd up --gpu` that builds the image itself, a workstation with a GPU that runs for hours, and a snapshot from one.
 
 ### A scene file in a workstation
@@ -869,7 +869,7 @@ berd python -c 'import bpy; bpy.data.objects["Cube"].location.z = 2.5; result = 
 `look`, `run_python` and `save_snapshot`, and the commands `berd look`, `berd python` and `berd snapshot`, all pick their Blender by one rule. The first that holds:
 
 1. **The workstation that was named:** `berd mcp --workstation NAME`, the workstation a running server took with `start_workstation`, or `BERD_WORKSTATION`.
-2. **A Blender that listens on this machine,** on `BLENDER_MCP_PORT`. So on a designer's machine with Blender open nothing changes, and no request goes to Modal.
+2. **A Blender that listens on this machine,** on `BLENDER_MCP_PORT`. So on a local machine with Blender open nothing changes, and no request goes to Modal.
 3. **The workstation of this machine, when it runs:** the one `berd up` and `start_workstation` start without a name. Looking for it is one request to Modal, made only when no Blender listens, the machine has a Modal token, and it has named a workstation before (the file `workstation-name` is there). No name is made for the look.
 4. **Else** the error that no Blender is listening, which names `berd up` or `start_workstation`.
 
