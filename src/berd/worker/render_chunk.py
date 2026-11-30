@@ -185,6 +185,11 @@ def render_chunk(
                 str(RENDER_SCRIPT),
                 "--",
                 *(["--gpu-backend", gpu_backend] if gpu_backend else []),
+                *(
+                    ["--resolution", *map(str, spec.resolution)]
+                    if spec.resolution
+                    else []
+                ),
                 spec.blender_version,
                 str(scene),
                 str(Path(directory) / "frames"),

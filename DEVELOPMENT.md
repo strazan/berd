@@ -279,6 +279,8 @@ The operations in `berd.operations` take any backend and name none. `operations.
 
 `operations.submit` also settles which frames the job renders: those of the scene in the snapshot's manifest, or the ones the submit asks for among them (`frames_asked` in `berd.core.job`). What a submit asks for is one or two whole numbers of up to seven digits and nothing else, read before the job is made, and the job's `frame_start` and `frame_end` in `job.json` are those numbers. Everything after reads the frames from there, so nothing else knows that a job can render less than its scene.
 
+`operations.submit` settles the resolution of the job the same way: the scene's, or the one the submit asks for (`resolution_asked` in `berd.core.job`). What a submit asks for is a percentage of up to four digits, or two whole numbers of up to five digits with an `x` between them, and nothing else. A percentage is taken of the `resolution` in the snapshot's manifest, each side rounded down. The result is a width and a height that Blender takes, 4 to 65536 each, or the submit is refused before a job is made. They are the job's `width` and `height` in `job.json`, and `null` for a job at the resolution of its scene. `render_chunk` gives them to the render script as `--resolution WIDTH HEIGHT`, and the script sets the scene's X and Y to them and its Resolution % to 100 before the first frame. Nothing else of the scene is touched, and no path or name comes from the submit.
+
 `berd.backends.job_process` holds what a backend does to a job in storage, wherever the job runs: `open_job` writes a new job, `cancel_job` cancels it, and `run_job` is what the process of a job calls. It runs the render and the stitch it is given, then ends the job with the video or with the reason it failed. A job ends once, as cancelled or with its result, whichever claims it first.
 
 `LocalBackend` in `berd.backends.local` runs a job on this machine. `submit` writes the job to storage, starts a separate process for it and returns at once; that process keeps going after the one that submitted the job exits. It renders the chunks one after another, then stitches the video.
@@ -807,7 +809,7 @@ The job process works in rounds. In a round it hands out the chunks there is roo
 
 #### Memory of a job
 
-**The containers of a job ask for memory by the size of its frames,** the `resolution` in the manifest of its snapshot. The rule is in `berd.backends.modal_memory`.
+**The containers of a job ask for memory by the size of its frames:** the `width` and `height` of a job that names a resolution, and else the `resolution` in the manifest of its snapshot. The rule is in `berd.backends.modal_memory`. Both places that ask read the job first: `frame_size_of` in the job process, for the workers, and `ModalBackend` at the submit, for the job process and for [the limit many workers need](#limits-of-a-job).
 
 | Frame | A worker asks for | The job process asks for |
 | --- | --- | --- |
