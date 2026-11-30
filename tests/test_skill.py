@@ -54,6 +54,7 @@ SKILLS = sorted(AGENT_DIR.glob("*/SKILL.md"))
 GUIDE = AGENT_DIR.parent.parent.parent / "GUIDE.md"
 THE_SHORT_JOB = "berd submit <snapshot id> --frames 1-24 --resolution 50%"
 WHAT_THE_TOOL_OF_THE_SHORT_JOB_TAKES = '`frames` "1-24" and `resolution` "50%"'
+SUBMIT_WITH_FRAMES = re.compile(r"`(berd submit [^`]*--frames[^`]*)`")
 WHAT_THE_SHORT_JOB_RESTS_ON = [
     "stopped at its estimate",
     "24 frames at half the size",
@@ -443,6 +444,13 @@ def test_guide_gives_the_short_job_as_the_skill_does() -> None:
         assert f"`{THE_SHORT_JOB}`" in text
         assert WHAT_THE_TOOL_OF_THE_SHORT_JOB_TAKES in text
         assert "no second snapshot is saved" in text
+    submits = [
+        submit
+        for line in guide.splitlines()
+        if "short job" in line
+        for submit in SUBMIT_WITH_FRAMES.findall(line)
+    ]
+    assert submits == [THE_SHORT_JOB] * 3
     for figure in WHAT_THE_SHORT_JOB_RESTS_ON:
         assert figure in said, figure
         assert figure in read, figure
