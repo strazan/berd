@@ -3,6 +3,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -245,6 +246,58 @@ def test_help_of_a_command_that_takes_a_blender_says_which_one(
         "open on this machine with an MCP add-on"
     )
     assert "else the workstation that berd up started on this machine" in said
+
+
+def test_command_that_ctrl_c_ends_prints_no_traceback_and_ends_by_the_signal(
+    tmp_path: Path,
+) -> None:
+    code = tmp_path / "code that never comes"
+    os.mkfifo(code)
+    written_by: list[int] = []
+
+    def reads_its_code() -> bool:
+        try:
+            written_by.append(os.open(code, os.O_WRONLY | os.O_NONBLOCK))
+        except OSError:
+            return False
+        return True
+
+    process = subprocess.Popen(
+        [BERD, "python", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    try:
+        wait_until(reads_its_code, "the command reads its code")
+        process.send_signal(signal.SIGINT)
+        out, err = process.communicate(timeout=BERD_TIMEOUT_SECONDS)
+    finally:
+        process.kill()
+        for writer in written_by:
+            os.close(writer)
+
+    assert (out, err) == (b"", b"")
+    assert process.returncode == -signal.SIGINT
+
+
+def test_ctrl_c_in_a_command_leaves_the_tracebacks_of_other_errors_as_they_were(
+    storage: Storage,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def ctrl_c(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)
+    monkeypatch.setattr(operations, "status", ctrl_c)
+
+    with pytest.raises(KeyboardInterrupt):
+        main(["status", JOB_ID])
+    sys.excepthook(KeyboardInterrupt, KeyboardInterrupt(), None)
+    of_ctrl_c = capsys.readouterr()
+    sys.excepthook(ValueError, ValueError("not about Ctrl-C"), None)
+    of_another_error = capsys.readouterr()
+
+    assert (of_ctrl_c.out, of_ctrl_c.err) == ("", "")
+    assert of_another_error.err == "ValueError: not about Ctrl-C\n"
 
 
 def test_help_names_the_mcp_command(capsys: pytest.CaptureFixture[str]) -> None:
