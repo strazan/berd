@@ -14,6 +14,8 @@ from packaging.version import InvalidVersion, Version
 from berd.backends import modal_app
 from berd.backends.base import CannotRunJobError, job_status
 from berd.backends.chunk_start import DEFAULT_START_MINUTES
+from berd.backends.cost_limit import about, dollars, until_the_first_look
+from berd.backends.job_estimate import SECONDS_WITH_ALL_WORKERS
 from berd.backends.job_gpus import DEFAULT_GPU, job_gpu
 from berd.backends.job_process import (
     Cancel,
@@ -36,6 +38,7 @@ from berd.backends.modal_app import (
     reason_of,
     source_fingerprint,
     with_its_volume,
+    worker_second,
 )
 from berd.backends.modal_call import call_key
 from berd.backends.modal_expiry import (
@@ -49,7 +52,7 @@ from berd.backends.modal_jobs import (
     not_ended_on,
     stops_them,
 )
-from berd.backends.modal_memory import Resolution, job_memory_mib
+from berd.backends.modal_memory import Resolution, chunk_memory_mib, job_memory_mib
 from berd.backends.modal_prices import NoPriceError, gpu_second
 from berd.backends.modal_regions import JOB_REGION
 from berd.backends.modal_registers import registers_of
@@ -67,6 +70,7 @@ SUBMIT_AGAIN = "Submit the snapshot again."
 ANSWER_SECONDS = 60.0
 DEPLOY_SECONDS = 900.0
 DEFAULT_MAX_WORKERS = 4
+WORKERS_AT_ANY_LIMIT = 10
 DEFAULT_MAX_COST = 1.0
 JOB_GPU = DEFAULT_GPU
 GPU_ENGINES = frozenset({"CYCLES", "BLENDER_EEVEE"})
@@ -165,6 +169,7 @@ class ModalBackend:
     def _check(self, job: JobSpec) -> None:
         if self.gpu:
             self._check_a_gpu_renders_it(job)
+        self._check_the_limit_pays_for_many_workers(job)
         try:
             deployed = self._deployed()
         except modal.exception.Error as error:
@@ -311,6 +316,37 @@ class ModalBackend:
                 "run on one yet. "
                 "Submit the snapshot without a GPU, and it renders on CPU workers."
             )
+
+    def _check_the_limit_pays_for_many_workers(self, job: JobSpec) -> None:
+        """Refuses more than ten workers whose first minute the cost limit does not pay.
+
+        Such a job would reach its limit before it has a frame, and before
+        the job process looks whether to go on with one worker. Up to ten
+        workers at the default limit pay for that minute with every card, so
+        for them the limit is left to the job process.
+        """
+        workers = min(self.max_workers, len(self._with_limits(job).chunks()))
+        if workers <= WORKERS_AT_ANY_LIMIT:
+            return
+        size = self._ask(partial(self._frame_size, job.snapshot_id))
+        of_a_worker = worker_second(self.gpu, chunk_memory_mib(size))
+        held, a_minute = until_the_first_look(
+            workers, of_a_worker, SECONDS_WITH_ALL_WORKERS
+        )
+        if self.max_cost >= held + a_minute:
+            return
+        enough = math.ceil((held + a_minute) * 100) / 100
+        raise CannotRunJobError(
+            f"The cost limit of {dollars(self.max_cost)} does not pay for the first "
+            f"minute of the job's {workers} workers. They hold {about(held)} of it "
+            f"for their start and stay, and a minute of them costs {about(a_minute)}, "
+            "so the job would reach its limit before it has a frame. Give it a "
+            f"limit of {dollars(enough)} or more, or {WORKERS_AT_ANY_LIMIT} workers "
+            "or fewer: `berd submit --max-cost` and `--max-workers`, or "
+            "BERD_MAX_COST and BERD_MAX_WORKERS. That limit is the least for so "
+            "many workers, not what the job costs: its estimate says that once it "
+            "has three frames."
+        )
 
     def _with_limits(self, job: JobSpec) -> JobSpec:
         return replace(

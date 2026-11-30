@@ -198,7 +198,7 @@ DOWNLOAD_TOOLS = ("ca-certificates", "curl", "xz-utils")
 # What the worker and the job process import besides the package and the Modal client.
 REQUIREMENTS = ("zstandard",)
 ATTEMPTS = 3
-MAX_WORKERS = 10
+MAX_WORKERS = 50
 GPU_BACKEND = "OPTIX"
 CHUNK_CPU_CORES = 4.0
 CHUNK_CPU_LIMIT = CHUNK_CPU_CORES + 16
