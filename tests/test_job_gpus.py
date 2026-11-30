@@ -66,8 +66,70 @@ def test_card_that_is_not_offered_is_refused_with_the_cards_that_are(card: str) 
     assert str(refused.value) == (
         f"{card!r} is not a card a job on Modal is given. Name RTX-PRO-6000, L40S or "
         "A10: those are the cards a render was measured on that have ray-tracing "
-        "hardware. A GPU that is asked for without a name is the RTX-PRO-6000."
+        "hardware. A GPU that is asked for without a name is the RTX-PRO-6000, "
+        "which can be written RTX PRO 6000 as well."
     )
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        "RTX PRO 6000",
+        "rtx pro 6000",
+        " RTX  PRO   6000 ",
+        "RTX-PRO 6000",
+        "Rtx Pro-6000",
+        "RTX\tPRO 6000",
+    ],
+)
+def test_card_whose_name_is_written_with_spaces_for_its_hyphens_is_that_card(
+    asked: str,
+) -> None:
+    assert job_gpu(asked) == "RTX-PRO-6000"
+
+
+@pytest.mark.parametrize(
+    ("asked", "gpu"),
+    [
+        ("RTX PRO 6000,A10", "RTX-PRO-6000,A10"),
+        ("a10, rtx pro 6000", "A10,RTX-PRO-6000"),
+        ("L40S , RTX PRO 6000 , A10", "L40S,RTX-PRO-6000,A10"),
+    ],
+)
+def test_card_named_with_spaces_among_several_is_that_card_in_its_place(
+    asked: str, gpu: str
+) -> None:
+    assert job_gpu(asked) == gpu
+    assert cards_of(job_gpu(asked)) == tuple(gpu.split(","))
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        "RTXPRO6000",
+        "RTX_PRO_6000",
+        "RTX PRO",
+        "PRO 6000",
+        "RTX PRO 6000 A10",
+        "NVIDIA RTX PRO 6000",
+        "A 10",
+        "L 40 S",
+        "RTX--PRO-6000",
+        "-RTX-PRO-6000",
+    ],
+)
+def test_name_that_is_no_card_with_its_spaces_as_hyphens_is_refused(asked: str) -> None:
+    with pytest.raises(JobError) as refused:
+        job_gpu(asked)
+
+    assert str(refused.value).startswith(
+        f"{asked!r} is not a card a job on Modal is given. Name RTX-PRO-6000, L40S or A10:"
+    )
+
+
+def test_card_named_once_with_spaces_and_once_with_hyphens_is_named_twice() -> None:
+    with pytest.raises(JobError, match="The card RTX-PRO-6000 is named twice"):
+        job_gpu("RTX PRO 6000,rtx-pro-6000")
 
 
 def test_every_card_measured_on_the_one_frame_that_is_not_offered_costs_more_for_it() -> (

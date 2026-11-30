@@ -28,7 +28,13 @@ from berd import (
 from berd.backends import modal_deploy
 from berd.backends.backend_choice import backend_for
 from berd.backends.chunk_start import DEFAULT_START_MINUTES
-from berd.backends.job_gpus import DEFAULT_GPU, IN_ORDER, job_gpu, offered
+from berd.backends.job_gpus import (
+    DEFAULT_GPU,
+    IN_ORDER,
+    job_gpu,
+    offered,
+    with_spaces,
+)
 from berd.backends.local import BLENDER_VARIABLE, FFMPEG_VARIABLE
 from berd.backends.modal_app import MAX_WORKERS, PACKAGE, source_fingerprint
 from berd.backends.modal_backend import (
@@ -335,7 +341,8 @@ def cards_of_a_job(value: str) -> str:
         return job_gpu(value) or DEFAULT_GPU
     except JobError as error:
         raise argparse.ArgumentTypeError(
-            f"{error} The snapshot id goes before --gpu."
+            f"{error} A name with spaces goes in quotes on the command line, as "
+            f'--gpu "{with_spaces(DEFAULT_GPU)}". The snapshot id goes before --gpu.'
         ) from error
 
 
@@ -540,7 +547,8 @@ def add_render_commands(commands: Any) -> None:
             f"frame. CARDS is {offered()}, or several in the order the job is to "
             f"ask for them, as {IN_ORDER}: a chunk whose card does not come is "
             "called with the next as well, after 20 seconds or after a minute. "
-            f"{DEFAULT_GPU} when "
+            f'A name can have spaces for its hyphens, in quotes: "'
+            f'{with_spaces(DEFAULT_GPU)}". {DEFAULT_GPU} when '
             "none is named (default: workers without a GPU)"
         ),
     )
@@ -644,7 +652,9 @@ def command_line() -> argparse.ArgumentParser:
         prog="berd",
         description=(
             "Render Blender scenes into videos on Modal, driven from an AI client. "
-            "A job on Modal renders on CPUs today: a GPU there is not built yet."
+            "A job on Modal renders on CPU workers, or on workers with a GPU when "
+            "it is submitted with --gpu, which is for a scene that renders with "
+            "Cycles or EEVEE."
         ),
     )
     parser.add_argument("--version", action=Version)
