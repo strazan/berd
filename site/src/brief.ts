@@ -230,7 +230,7 @@ export const brief: Block[] = [
   },
   {
     type: 'text',
-    text: 'A workstation is for seeing a scene or changing it, and so for the short job of a job that was stopped at its estimate. On a machine with no Blender to open, call `start_workstation` first, with `scene` for a scene file. Use `look` and `run_python`, then call `save_snapshot` without `scene`. Call `stop_workstation` once the job has its estimate or has ended.',
+    text: 'A workstation is for seeing a scene or changing it. On a machine with no Blender to open, call `start_workstation` first, with `scene` for a scene file. Use `look` and `run_python`, then call `save_snapshot` without `scene`. Call `stop_workstation` once the job has its estimate or has ended: a job renders from its snapshot, and so does a short job after it.',
   },
   { type: 'text', text: 'The same five steps from a shell:' },
   {
@@ -282,7 +282,7 @@ export const brief: Block[] = [
       },
       {
         lead: '3 frames',
-        text: 'what a job renders before it works out what the whole scene costs, `estimated_cost`. When that is above the limit, the job stops itself there, for the cost of those frames. Then offer the user a higher limit, or a short job first: 24 frames at half the size.',
+        text: 'what a job renders before it works out what the whole scene costs, `estimated_cost`. When that is above the limit, the job stops itself there, for the cost of those frames. For such a job, and for one that reached its cost limit, offer the user a higher limit, or a short job first: 24 frames at half the size. That is `submit_render` with the same `snapshot_id` and `gpu`, `frames` "1-24" and `resolution` "50%", in a shell `berd submit <snapshot id> --frames 1-24 --resolution 50%`. The frames lie in the range of the scene: one that starts at frame 101 takes "101-124", and one of 24 frames or fewer leaves `frames` out. A short job shows the picture. It is not a price of the whole job by multiplication.',
       },
       {
         lead: '4 workers',
