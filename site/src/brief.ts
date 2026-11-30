@@ -92,7 +92,7 @@ export const brief: Block[] = [
         text: "Before you take it, tell the user what it can do: on Modal's free plan every token can do everything in its workspace, and after the setup it stays on the disk of your machine.",
       },
       {
-        text: 'A user who runs berd on their own machine with Blender does not give you a token: they run `berd setup` in a terminal, which signs in to Modal in the browser.',
+        text: 'A user who runs berd on a local machine with Blender does not give you a token: they run `berd setup` in a terminal, which signs in to Modal in the browser.',
       },
     ],
   },
@@ -113,7 +113,7 @@ export const brief: Block[] = [
     type: 'steps',
     items: [
       {
-        text: `The first line installs berd. On a designer's Mac it is \`${release.installMac}\`, followed by \`berd setup\`.`,
+        text: `The first line installs berd. On a local machine with macOS it is \`${release.installMac}\`, followed by \`berd setup\`.`,
       },
       {
         text: '`berd setup --store-token` stores the token, registers the MCP server `berd` with Cursor, Claude Desktop and Claude Code, and installs the skills. On a machine with no display it downloads no Blender. It ends with a line for each part and exits 0 when nothing is missing. Run it as the first setup call on the machine.',
