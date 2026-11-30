@@ -205,7 +205,7 @@ export const brief: Block[] = [
       },
       {
         lead: '`submit_render`',
-        text: 'pass the `snapshot_id`, and `gpu` when `engine` is `CYCLES` or `BLENDER_EEVEE`. Submit once, and tell the user the `job_id`: nothing lists jobs.',
+        text: 'pass the `snapshot_id`, and `gpu` as true when `engine` is `CYCLES` or `BLENDER_EEVEE`: that is the RTX PRO 6000, the fastest card. Pass the name of another card, `L40S` or `A10`, only when the user names one. Submit once, and tell the user the `job_id`: nothing lists jobs.',
       },
       {
         lead: '`job_status`',
@@ -243,7 +243,7 @@ export const brief: Block[] = [
   },
   {
     type: 'text',
-    text: 'For a scene file, the first line is `berd snapshot --scene FILE`.',
+    text: 'For a scene file, the first line is `berd snapshot --scene FILE`. In the second line the snapshot id goes before `--gpu`, which takes the name of a card after it: `--gpu A10`.',
   },
   {
     type: 'text',
@@ -277,7 +277,7 @@ export const brief: Block[] = [
       },
       {
         lead: '1 submit',
-        text: 'when no frame comes, `waiting_for_a_worker` in the status says that the job waits for a worker and is not stuck. Do not submit again: a second job waits for the same workers.',
+        text: 'when no frame comes, `waiting_for_a_worker` in the status says that the job waits for a worker and is not stuck. Do not submit the same again: a second job waits for the same workers. When no worker has come for a job with a GPU and the user does not want to wait, offer to cancel it and to submit with `gpu` set to `A10`: a slower card that Modal had at once when the other two took minutes to come.',
       },
     ],
   },
@@ -285,7 +285,7 @@ export const brief: Block[] = [
   { type: 'heading', text: 'What it costs', id: 'costs' },
   {
     type: 'text',
-    text: 'Modal bills the workspace of the token. The two jobs below ran on Modal on 27 November 2026, at 1920 by 1080.',
+    text: 'Modal bills the workspace of the token. The two jobs below ran on Modal on 27 November 2026, at 1920 by 1080, on workers with an RTX PRO 6000.',
   },
   {
     type: 'bullets',
@@ -301,7 +301,7 @@ export const brief: Block[] = [
       },
       {
         lead: '$0.0009',
-        text: 'a second of a worker with a GPU. A worker without one is $0.0003 a second.',
+        text: 'a second of a worker with an RTX PRO 6000. With an L40S it is $0.0006, with an A10 $0.0004, and without a GPU $0.0003.',
       },
       {
         lead: '$0.38',
