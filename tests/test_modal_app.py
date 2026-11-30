@@ -200,7 +200,6 @@ SCHEDULE_LIMIT_OF_MODAL = (
 NEVER_STARTS = "never_starts"
 CANNOT_START_SECONDS = 120
 HALF_A_MINUTE = 0.5
-SIX_SECONDS = 0.1
 TAG_MODAL_TAKES = re.compile(r"[A-Za-z0-9._-]{1,63}")
 IMPORTED = """
 import json
@@ -4482,7 +4481,7 @@ def test_job_on_modal_with_fewer_containers_than_workers_renders_on_past_the_sta
 ) -> None:
     storage = modal_volume_storage
     storage.put_file(scene_key(SNAPSHOT_ID), slow_scene_file)
-    four_workers = replace(spec, frame_end=32, chunk_size=8, max_workers=4)
+    four_workers = replace(spec, frame_end=80, chunk_size=20, max_workers=4)
     chunks = four_workers.chunks()
     job_id = open_job(storage, four_workers)
     worker = modal.Function.from_name(
@@ -4497,14 +4496,14 @@ def test_job_on_modal_with_fewer_containers_than_workers_renders_on_past_the_sta
         chunks,
         tasks={spec.blender_version: AtMost(worker, containers=2)},
         started=partial(started_chunks, storage, job_id),
-        start_minutes=SIX_SECONDS,
+        start_minutes=HALF_A_MINUTE,
         container=partial(container_of, storage, job_id),
         called=partial(mark_called, storage, job_id),
         containers_listed=containers_of_calls,
         second_try_seconds=float("inf"),
     )
 
-    assert job_status(storage, job_id).frames_done == 32
+    assert job_status(storage, job_id).frames_done == 80
     written = {
         stored.key: stored.modified for stored in storage.list(job_prefix(job_id))
     }
@@ -4514,7 +4513,7 @@ def test_job_on_modal_with_fewer_containers_than_workers_renders_on_past_the_sta
         ).total_seconds()
         for chunk in chunks
     )
-    assert waited[1] < 6 < 12 < waited[2]
+    assert waited[1] < 30 < 40 < waited[2]
     assert len({container_of(storage, job_id, chunk) for chunk in chunks}) == 2
 
 
