@@ -15,6 +15,7 @@ from berd.backends import (
 )
 from berd.backends.base import job_status
 from berd.backends.chunk_start import (
+    call_named,
     container_of,
     forget_marks,
     mark_called,
@@ -77,7 +78,8 @@ class Call:
         self.rendered = 0
         self.cancelled = False
         self.ended: float | None = None
-        self.blender_starts = BLENDER_STARTS
+        self.blender_starts = modal.blender_starts
+        self.taken_late_at: float | None = None
 
     @property
     def is_out(self) -> bool:
@@ -89,7 +91,7 @@ class Call:
             self.blender_starts = modal.start_of_a_later_chunk
         self.container, self.taken = container, modal.clock.now
         self.to_render = [f for f in self.chunk.frames if f not in modal.stored]
-        mark_started(modal.storage, JOB_ID, self.chunk, container)
+        mark_started(modal.storage, JOB_ID, self.chunk, container, self.object_id)
 
     def work(self) -> None:
         modal, now = self.modal, self.modal.clock.now
@@ -117,7 +119,22 @@ class Call:
         return list(self.chunk.frames)
 
     def cancel(self) -> None:
+        late = self.modal.taken_after_a_cancel
+        if self.is_out and self.taken is None and late is not None:
+            self.taken_late_at = self.modal.clock.now + late
         self.cancelled = self.is_out
+
+    def is_taken_late(self) -> None:
+        """A container takes the call although it was cancelled, and writes its start."""
+        modal = self.modal
+        mark_started(
+            modal.storage,
+            JOB_ID,
+            self.chunk,
+            "a container that came late",
+            self.object_id,
+        )
+        self.taken_late_at = None
 
 
 class FewContainers:
@@ -126,6 +143,9 @@ class FewContainers:
     Each container comes some seconds after the first call and takes the calls
     that wait, in their order, one after the other. One that the job process
     stops is gone, and so is one whose turn to leave has come.
+
+    With `taken_after_a_cancel`, a call that is cancelled while it waits is
+    taken by a container that many seconds later, as Modal was seen to do.
     """
 
     object_id = "fu-workers"
@@ -138,8 +158,12 @@ class FewContainers:
         seconds_a_frame: float,
         chunks_of_each: int | None = None,
         start_of_a_later_chunk: float | None = None,
+        blender_starts: float = BLENDER_STARTS,
+        taken_after_a_cancel: float | None = None,
     ) -> None:
         self.start_of_a_later_chunk = start_of_a_later_chunk
+        self.blender_starts = blender_starts
+        self.taken_after_a_cancel = taken_after_a_cancel
         self.storage = storage
         self.clock = clock
         self.come_after = come_after
@@ -192,6 +216,9 @@ class FewContainers:
         for call in self.out:
             if call.taken is not None:
                 call.work()
+        for call in self.calls:
+            if call.taken_late_at is not None and self.clock.now >= call.taken_late_at:
+                call.is_taken_late()
 
     def listed(self, function: str, calls: int) -> dict[str, set[str]]:
         return {
@@ -235,6 +262,7 @@ def render(
         started=partial(started_chunks, storage, JOB_ID),
         start_minutes=start_minutes,
         container=partial(container_of, storage, JOB_ID),
+        named=partial(call_named, storage, JOB_ID),
         later_start=partial(start_of_a_later_chunk, storage, JOB_ID),
         containers_listed=modal.listed,
         stop_worker=modal.stop,
@@ -545,6 +573,36 @@ def test_heavy_job_with_chunks_of_one_frame_stays_with_one_worker_until_a_later_
     two_frames_one_after_the_other = 2 * (BLENDER_STARTS + 200.0)
     assert clock.now == pytest.approx(two_frames_one_after_the_other, abs=5)
     assert one_more.rendered == 0
+
+
+def test_start_a_container_wrote_for_a_cancelled_call_is_not_the_start_of_the_next_call(
+    storage: LocalFolderStorage,
+) -> None:
+    clock = Clock()
+    modal = FewContainers(
+        storage,
+        clock,
+        [0],
+        seconds_a_frame=2.0,
+        chunks_of_each=1,
+        blender_starts=100.0,
+        taken_after_a_cancel=12.0,
+    )
+    two_workers = replace(TEN_WORKERS, frame_end=16, max_workers=2, max_cost=0.36)
+
+    with pytest.raises(JobFailedError) as failed:
+        render(modal, two_workers, start_minutes=1)
+
+    kept, cancelled, again = modal.calls
+    assert cancelled.cancelled and cancelled.taken is None
+    assert again.chunk == cancelled.chunk and again.called > cancelled.called + 12
+    assert call_named(storage, JOB_ID, again.chunk) == cancelled.object_id
+    assert again.taken is None
+    assert str(failed.value).startswith(
+        "The worker for frames 9 to 16 never started: no worker took the chunk, "
+        "and for 1 minutes no worker of the job rendered, so the job was stopped."
+    )
+    assert clock.now == pytest.approx(kept.ended + 60, abs=4)
 
 
 def test_chunk_that_waits_for_a_container_costs_nothing(

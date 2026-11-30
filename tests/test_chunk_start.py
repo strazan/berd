@@ -9,6 +9,7 @@ from berd.backends.chunk_start import (
     THIS_CONTAINER,
     Started,
     StartWatch,
+    call_named,
     container_of,
     forget_marks,
     mark_called,
@@ -549,3 +550,172 @@ def test_chunk_that_came_back_is_counted_from_when_its_next_worker_started() -> 
 
     assert watch.newly_started() == [Started(FIRST, 3.0, in_a_new_container=True)]
     assert watch.longest_at_work([FIRST]) == (FIRST, 3.0)
+
+
+def test_start_of_a_chunk_names_the_call_of_the_worker_that_wrote_it(
+    storage: LocalFolderStorage,
+) -> None:
+    mark_started(storage, "job-a", FIRST, "a-container", "fc-1")
+    mark_started(storage, "job-a", SECOND, "another-container")
+    storage.put(started_key("job-a", Chunk(17, 24)), b"a-container\n")
+    storage.put(started_key("job-a", Chunk(25, 32)), b"\xff\xfe")
+
+    assert storage.get(started_key("job-a", FIRST)) == b"a-container\nfc-1"
+    assert storage.get(started_key("job-a", SECOND)) == b"another-container"
+    assert container_of(storage, "job-a", FIRST) == "a-container"
+    assert call_named(storage, "job-a", FIRST) == "fc-1"
+    assert call_named(storage, "job-a", SECOND) is None
+    assert container_of(storage, "job-a", Chunk(17, 24)) == "a-container"
+    assert call_named(storage, "job-a", Chunk(17, 24)) is None
+    assert call_named(storage, "job-a", Chunk(25, 32)) is None
+    assert call_named(storage, "job-a", Chunk(33, 40)) is None
+    assert set(started_chunks(storage, "job-a")) == {
+        FIRST,
+        SECOND,
+        Chunk(17, 24),
+        Chunk(25, 32),
+    }
+
+
+class Marks:
+    """The call each chunk's start mark names, and how often each was read."""
+
+    def __init__(self) -> None:
+        self.names: dict[Chunk, str | None] = {}
+        self.read: list[Chunk] = []
+
+    def __call__(self, chunk: Chunk) -> str | None:
+        self.read.append(chunk)
+        return self.names.get(chunk)
+
+
+def called_again_after_its_call_was_cancelled() -> tuple[
+    StartWatch, Looks, Marks, Clock
+]:
+    clock = Clock()
+    started = Looks()
+    marks = Marks()
+    watch = StartWatch(1, started, clock, named=marks)
+    watch.went(FIRST, "fc-1")
+    clock.now += 100
+    watch.came_back(FIRST)
+    clock.now += 300
+    watch.went(FIRST, "fc-2")
+    return watch, started, marks, clock
+
+
+def test_start_mark_of_an_earlier_call_starts_nothing_and_the_start_limit_holds() -> (
+    None
+):
+    watch, started, marks, clock = called_again_after_its_call_was_cancelled()
+    started.started[FIRST] = 0.0
+    marks.names[FIRST] = "fc-1"
+
+    clock.now += LOOK_SECONDS
+    watch.look(out=1)
+
+    assert watch.waiting == 1
+    assert watch.newly_started() == []
+    assert watch.longest_at_work([FIRST]) is None
+    assert not watch.is_of_its_call(FIRST)
+    clock.now += 60
+    with pytest.raises(JobFailedError, match="frames 1 to 8 never started"):
+        watch.look(out=1)
+
+
+@pytest.mark.parametrize("named", ["fc-2", None])
+def test_start_mark_of_the_call_a_chunk_is_out_with_or_of_none_starts_it(
+    named: str | None,
+) -> None:
+    watch, started, marks, clock = called_again_after_its_call_was_cancelled()
+    clock.now += 20
+    started.started[FIRST] = 5.0
+    marks.names[FIRST] = named
+
+    watch.look(out=1)
+
+    assert watch.waiting == 0
+    assert watch.newly_started() == [Started(FIRST, 5.0, in_a_new_container=True)]
+    assert watch.is_of_its_call(FIRST)
+
+
+def test_chunk_starts_when_the_worker_of_its_call_writes_over_an_earlier_mark() -> None:
+    watch, started, marks, clock = called_again_after_its_call_was_cancelled()
+    started.started[FIRST] = 0.0
+    marks.names[FIRST] = "fc-1"
+    clock.now += LOOK_SECONDS
+    watch.look(out=1)
+    assert watch.waiting == 1
+
+    clock.now += 30
+    started.started[FIRST] = 4.0
+    marks.names[FIRST] = "fc-2"
+    watch.look(out=1)
+
+    assert watch.newly_started() == [Started(FIRST, 4.0, in_a_new_container=True)]
+    assert watch.longest_at_work([FIRST]) == (FIRST, 4.0)
+
+
+def test_chunk_that_is_called_again_while_it_is_out_waits_for_the_worker_of_that_call() -> (
+    None
+):
+    clock = Clock()
+    started = Looks(FIRST)
+    marks = Marks()
+    marks.names[FIRST] = "fc-1"
+    watch = StartWatch(1, started, clock, named=marks)
+    watch.went(FIRST, "fc-1")
+    watch.look(out=1)
+    assert watch.waiting == 0
+
+    clock.now += 40
+    watch.went(FIRST, "fc-2")
+    clock.now += LOOK_SECONDS
+    watch.look(out=1)
+
+    assert watch.waiting == 1
+    assert not watch.is_of_its_call(FIRST)
+    assert watch.longest_at_work([FIRST]) is None
+
+
+def test_chunk_that_came_back_is_out_with_no_call() -> None:
+    marks = Marks()
+    marks.names[FIRST] = "fc-9"
+    watch = StartWatch(1, Looks(FIRST), Clock(), named=marks)
+    watch.went(FIRST, "fc-1")
+
+    watch.came_back(FIRST)
+
+    assert watch.is_of_its_call(FIRST)
+    assert marks.read == []
+
+
+def test_mark_of_a_chunk_that_has_started_is_not_read_again() -> None:
+    clock = Clock()
+    started = Looks(FIRST)
+    marks = Marks()
+    marks.names[FIRST] = "fc-1"
+    watch = StartWatch(1, started, clock, named=marks)
+    watch.went(FIRST, "fc-1")
+    watch.look(out=1)
+    assert marks.read == [FIRST]
+
+    assert watch.is_of_its_call(FIRST)
+    clock.now += 100
+    watch.look(out=1)
+
+    assert marks.read == [FIRST]
+
+
+def test_chunk_that_went_out_with_no_call_named_takes_any_mark_for_its_start() -> None:
+    clock = Clock()
+    started = Looks(FIRST)
+    marks = Marks()
+    marks.names[FIRST] = "fc-9"
+    watch = StartWatch(1, started, clock, named=marks)
+    watch.went(FIRST)
+
+    watch.look(out=1)
+
+    assert watch.waiting == 0
+    assert marks.read == []

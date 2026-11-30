@@ -16,6 +16,7 @@ from berd.backends import (
     second_try,
 )
 from berd.backends.chunk_start import (
+    call_named,
     container_of,
     forget_marks,
     mark_started,
@@ -103,6 +104,7 @@ class Call:
             frame for frame in chunk.frames if frame not in workers.stored
         ]
         self.rendered = 0
+        self.marked = False
         self.stopped: float | None = None
         self.ended = False
 
@@ -114,11 +116,11 @@ class Call:
         workers, now = self.workers, self.workers.clock.now
         if now < self.started:
             return
-        if (
-            not self.rendered
-            and container_of(workers.storage, JOB_ID, self.chunk) is None
-        ):
-            mark_started(workers.storage, JOB_ID, self.chunk, self.container)
+        if not self.marked:
+            mark_started(
+                workers.storage, JOB_ID, self.chunk, self.container, self.object_id
+            )
+            self.marked = True
         rendering = now - self.started - workers.before_the_first_frame
         due = min(len(self.to_render), int(rendering // workers.seconds_a_frame))
         for frame in self.to_render[self.rendered : max(0, due)]:
@@ -259,6 +261,7 @@ def render(
             frame_times=partial(first_frame_times, storage, JOB_ID),
             keep=estimates.append,
             container=partial(container_of, storage, JOB_ID),
+            named=partial(call_named, storage, JOB_ID),
             later_start=partial(start_of_a_later_chunk, storage, JOB_ID),
             **settings,
         )
@@ -1135,6 +1138,33 @@ def test_chunk_a_worker_has_just_started_on_is_not_called_again_though_modal_lis
         "called again with no region"
     ) in capsys.readouterr().out
     assert TAKEN_MEANWHILE == "a worker has started on the chunk by now"
+
+
+def test_chunk_with_the_start_mark_of_an_earlier_call_is_called_again_when_no_worker_takes_it(
+    storage: LocalFolderStorage, clock: Clock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workers = PacedWorkers(
+        storage,
+        clock,
+        seconds_a_frame=5.0,
+        container_starts={0: 5.0, 1: NEVER, 2: 5.0},
+        list_is_behind=LIST_IS_BEHIND,
+    )
+    two = replace(WITHOUT_A_GPU, frame_end=8, max_workers=2)
+    waits = two.chunks()[1]
+    mark_started(storage, JOB_ID, waits, "a container that came late", "fc-earlier")
+
+    render(storage, workers, two)
+
+    _, in_regions, with_no_region = workers.calls
+    assert (in_regions.chunk, with_no_region.chunk) == (waits, waits)
+    assert (in_regions.in_regions, with_no_region.in_regions) == (True, False)
+    assert in_regions.stopped is not None
+    assert sorted(workers.stored) == list(range(1, 9))
+    assert (
+        "frames 5 to 8: no worker took the chunk within 30 seconds in us or eu, so "
+        "it is called again with no region"
+    ) in capsys.readouterr().out
 
 
 def test_job_that_cannot_read_which_chunks_started_calls_none_again_until_it_can(
