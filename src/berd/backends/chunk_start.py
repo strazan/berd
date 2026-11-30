@@ -62,11 +62,19 @@ def started_chunks(
     return started
 
 
-def never_started(chunk: Chunk, minutes: float) -> JobFailedError:
+def never_started(
+    chunk: Chunk, minutes: float, rendered_meanwhile: bool = False
+) -> JobFailedError:
+    """The failure of a job that had a chunk waiting and no worker rendering for its limit."""
+    waited = (
+        f"no worker took the chunk, and for {minutes:g} minutes no worker of the job "
+        "rendered"
+        if rendered_meanwhile
+        else f"no worker took the chunk within {minutes:g} minutes of its call"
+    )
     return JobFailedError(
-        f"The worker for frames {chunk.start} to {chunk.end} never started: no "
-        f"worker took the chunk within {minutes:g} minutes of its call, so the job "
-        f"was stopped. {WAIT_LONGER}"
+        f"The worker for frames {chunk.start} to {chunk.end} never started: "
+        f"{waited}, so the job was stopped. {WAIT_LONGER}"
     )
 
 
@@ -96,6 +104,7 @@ class StartWatch:
     containers: set[str] = field(default_factory=set, init=False)
     later: set[Chunk] = field(default_factory=set, init=False)
     started_at: dict[Chunk, float] = field(default_factory=dict, init=False)
+    rendered_at: float | None = field(default=None, init=False)
 
     def went(self, chunk: Chunk) -> None:
         self.went_out[chunk] = self.clock()
@@ -132,7 +141,14 @@ class StartWatch:
             self.containers.add(container)
         return new
 
-    def look(self) -> None:
+    def look(self, out: int) -> None:
+        """Looks for the starts of the chunks that wait, and fails a job that stands still.
+
+        `out` is how many chunks are handed out. While one of them renders, a
+        chunk may wait for a worker as long as it takes: Modal may have fewer
+        containers than the job asked for, and a worker that ends its chunk
+        takes one that waits. The limit runs while nothing of the job renders.
+        """
         if not self.waiting:
             return
         now = self.clock()
@@ -148,6 +164,13 @@ class StartWatch:
                 self.started_at[chunk] = now - at_work
         if self.minutes is None:
             return
+        if out > self.waiting:
+            self.rendered_at = now
+            return
         for chunk, since in self.went_out.items():
-            if chunk not in self.seen and now - since >= self.minutes * 60:
-                raise never_started(chunk, self.minutes)
+            rendered_meanwhile = (
+                self.rendered_at is not None and self.rendered_at > since
+            )
+            stands_still_since = self.rendered_at if rendered_meanwhile else since
+            if chunk not in self.seen and now - stands_still_since >= self.minutes * 60:
+                raise never_started(chunk, self.minutes, rendered_meanwhile)

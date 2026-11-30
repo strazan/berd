@@ -1009,7 +1009,7 @@ def render_on_workers(
             mark_as_called(list(to_tell_as_called))
             to_tell_as_called.clear()
         if starts:
-            starts.look()
+            starts.look(running)
             for began in starts.newly_started():
                 of_its_worker = ways[calls[began.chunk][1]].second
                 meter.add(began.seconds, of_its_worker)

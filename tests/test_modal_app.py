@@ -118,7 +118,7 @@ from berd.backends.modal_app import (
     worker_second,
 )
 from berd.backends.modal_call import WATCH_SECONDS, EndWatch, call_key
-from berd.backends.modal_containers import calls_to_list
+from berd.backends.modal_containers import calls_to_list, containers_of_calls
 from berd.backends.modal_jobs import NotEnded
 from berd.backends.modal_regions import JOB_REGION, regions_of_workers
 from berd.backends.modal_registers import APP_TAG
@@ -1632,12 +1632,12 @@ def test_job_whose_chunk_no_worker_takes_fails_at_the_start_limit_and_names_the_
             WIDE_SPEC.chunks(),
             tasks={"5.2.5": worker},
             clock=clock,
-            started=lambda: {Chunk(1, 2): 0.0},
+            started=dict,
             start_minutes=2,
         )
 
     assert str(failed.value).startswith(
-        "The worker for frames 3 to 4 never started: no worker took the chunk "
+        "The worker for frames 1 to 2 never started: no worker took the chunk "
         "within 2 minutes of its call, so the job was stopped."
     )
     assert 120 <= clock.now < 130
@@ -4494,6 +4494,64 @@ def test_job_on_modal_with_no_frame_at_a_quarter_of_its_limit_goes_on_with_one_w
     assert (status.frames_done, status.estimated_cost) == (0, None)
     assert out() == kept
     assert set(started_chunks(storage, job_id)) == kept
+
+
+class AtMost:
+    """A worker function of which Modal runs so many containers, however many are asked for."""
+
+    def __init__(self, function: modal.Function, containers: int) -> None:
+        self.function = function
+        self.containers = containers
+
+    def with_options(self, **options: Any) -> modal.Function:
+        return self.function.with_options(
+            **{**options, "max_containers": self.containers}
+        )
+
+
+@pytest.mark.modal(seconds=420)
+def test_job_on_modal_with_fewer_containers_than_workers_renders_on_past_the_start_limit(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    slow_scene_file: Path,
+) -> None:
+    storage = modal_volume_storage
+    storage.put_file(scene_key(SNAPSHOT_ID), slow_scene_file)
+    four_workers = replace(spec, frame_end=80, chunk_size=20, max_workers=4)
+    chunks = four_workers.chunks()
+    job_id = open_job(storage, four_workers)
+    worker = modal.Function.from_name(
+        deployed_app, chunk_task_name(spec.blender_version)
+    )
+
+    render_on_workers(
+        storage,
+        job_id,
+        None,
+        four_workers,
+        chunks,
+        tasks={spec.blender_version: AtMost(worker, containers=2)},
+        started=partial(started_chunks, storage, job_id),
+        start_minutes=HALF_A_MINUTE,
+        container=partial(container_of, storage, job_id),
+        called=partial(mark_called, storage, job_id),
+        containers_listed=containers_of_calls,
+        second_try_seconds=float("inf"),
+    )
+
+    assert job_status(storage, job_id).frames_done == 80
+    written = {
+        stored.key: stored.modified for stored in storage.list(job_prefix(job_id))
+    }
+    waited = sorted(
+        (
+            written[started_key(job_id, chunk)] - written[called_key(job_id, chunk)]
+        ).total_seconds()
+        for chunk in chunks
+    )
+    assert waited[1] < 30 < 40 < waited[2]
+    assert len({container_of(storage, job_id, chunk) for chunk in chunks}) == 2
 
 
 @pytest.mark.modal

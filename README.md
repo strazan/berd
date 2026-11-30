@@ -313,7 +313,7 @@ Every command prints one JSON object and exits 0. When it cannot do its work it 
 | `--max-cost DOLLARS` | `submit` | `BERD_MAX_COST`, then 1 | Most a job on Modal may cost, in US dollars, before it is stopped. Each worker holds $0.005 of it for the time its container is billed outside its chunks, $0.014 with a GPU. See [limits of a job](DEVELOPMENT.md#limits-of-a-job) |
 | `--gpu` | `submit` | off | Renders a job on Modal on workers with a GPU, for a scene that renders with Cycles or EEVEE. See [a job on a GPU](#a-job-on-a-gpu) |
 | `--keep-days DAYS` | `submit` | `BERD_KEEP_DAYS`, then 30 | Days after which Modal [removes the old jobs](DEVELOPMENT.md#expiry-of-old-jobs) of this storage |
-| `--start-minutes MINUTES` | `submit` | `BERD_START_MINUTES`, then 10 | Minutes a chunk of a job on Modal may wait for a worker to start on it before [the job is stopped](DEVELOPMENT.md#a-chunk-that-no-worker-starts-on) |
+| `--start-minutes MINUTES` | `submit` | `BERD_START_MINUTES`, then 10 | Minutes a chunk of a job on Modal may wait for a worker while no worker of the job renders, before [the job is stopped](DEVELOPMENT.md#a-chunk-that-no-worker-starts-on) |
 | `--wait SECONDS` | `status` | 0 | Answers when the state of the job changes, or when its estimate is there or changes, and otherwise after this many seconds, with the frames done as they are then. 0 to 30. A job that has ended is answered at once |
 | `--frame N` | `preview` | The last frame rendered so far | Frame to show |
 | `--size PIXELS` | `preview` | 1024 | Longer side of the image at most, 512 to 1024. A smaller frame is not enlarged |
@@ -355,7 +355,7 @@ Both are worked out from the times storage keeps for the objects of the job, so 
 - `chunks` is how many chunks were handed out and have no worker that started on them.
 - `seconds` is how long the one of them that waits longest has waited.
 - It is `null` when no chunk waits, for a job that is not `rendering`, and for a job on this machine.
-- Nothing has to be done. The job goes on when Modal has a worker, and a chunk that no worker starts on within [10 minutes](DEVELOPMENT.md#a-chunk-that-no-worker-starts-on) fails the job with a sentence that says so. Do not submit again: a second job waits for the same workers.
+- Nothing has to be done. The job goes on when Modal has a worker. A job that got only some of its workers renders on with those: a worker that ends its chunk takes one that waits, and a chunk may wait as long as another renders. The job fails, with a sentence that says so, only when a chunk waits and [for 10 minutes](DEVELOPMENT.md#a-chunk-that-no-worker-starts-on) no worker of the job has rendered. Do not submit again: a second job waits for the same workers.
 - On 28 November 2026 both chunks of a job with a GPU waited 164 seconds for their containers; four minutes later the wait was 15 and 23 seconds.
 
 `estimated_seconds` and `estimated_cost` are what a job on Modal works out for the whole job from the first three frames of one of its chunks: see [test render and estimate](DEVELOPMENT.md#test-render-and-estimate). They are `null` until then, and for a job on this machine. In a job with more chunks than workers they can rise once, a chunk later, when the job has measured how a later chunk starts.
