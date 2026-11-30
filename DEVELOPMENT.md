@@ -211,7 +211,7 @@ berd-worker stitch --job <job id>
 **A chunk renders the image of a frame, and not the passes the scene has on.** A job writes each frame as a PNG of the image, and nothing of a job reads a pass. So before its first frame `render-chunk` switches off, in every view layer of the scene: Cryptomatte, the light groups, the AOVs, the stored denoising passes, and the data and light passes.
 
 - **What it saves.** Measured on 30 November 2026 with a scene of 4096 by 3072 that has Cryptomatte, seven light groups and stored denoising passes on, 17 passes in all, on a CPU of 8 cores with the denoiser on the CPU: the Blender of a chunk held 5.9 GiB at its peak, where it held 11.8 GiB, and a frame at one sample took 33 seconds, where it took 40.
-- **The image stays the same, pixel for pixel.** Three passes stay as the scene has them, because Cycles renders another image once they are off: Vector, in a scene without motion blur; Environment, in a scene with a transparent film; Shadow Catcher, in a scene with a shadow catcher.
+- **The image stays the same, pixel for pixel.** Three passes stay as the scene has them, because Cycles renders another image once they are off: Vector, in a scene without motion blur; Environment, in a scene with a transparent film or a shadow catcher; Shadow Catcher, in a scene with a shadow catcher.
 - **A scene whose frame goes through its compositor or its sequencer keeps every pass.** Its compositor may read them. That is a scene with compositing on and a compositing node group, or with the sequencer on and a strip in it.
 - **A setting that is off is not written,** so a scene without passes is rendered as it is.
 - **Nothing is saved:** the snapshot keeps its passes.
