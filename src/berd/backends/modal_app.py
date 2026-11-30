@@ -770,7 +770,7 @@ def render_on_workers(
     )
     meter.must_hold(min(workers, len(chunks)))
     function = tasks[spec.blender_version]
-    first = worker_of_a_job(
+    asked_first = worker_of_a_job(
         function,
         storage,
         asks[0].gpu,
@@ -781,7 +781,7 @@ def render_on_workers(
         regions=asks[0].regions,
         memory_mib=worker_memory,
     )
-    ways = [Way(asks[0].words, asks[0].second, lambda: first, [first])]
+    ways = [Way(asks[0].words, asks[0].second, lambda: asked_first, [asked_first])]
     for ask in asks[1:]:
         with_what_it_asks = partial(
             with_the_folder_of_its_job,
@@ -891,7 +891,7 @@ def render_on_workers(
             second.ended(call_id)
         out.pop(call_id, None)
 
-    def call_again_with_no_region(call_id: str) -> None:
+    def call_again_the_next_way(call_id: str) -> None:
         if call_id not in out or out[call_id][1].has_ended():
             return
         chunk, held = out.pop(call_id)
@@ -908,6 +908,12 @@ def render_on_workers(
         if free:
             free.withdrawn(call_id)
         goes_out(chunk, way + 1, held)
+
+    def ways_at_work() -> list[int]:
+        """The way of each chunk that is out and that a worker has started on."""
+        return [
+            way for chunk, way in on_way.items() if not starts or chunk in starts.seen
+        ]
 
     def may_be_out() -> int:
         return 1 if alone and not estimates else workers
@@ -1015,11 +1021,7 @@ def render_on_workers(
                 meter.add(began.seconds, of_its_worker)
                 if began.in_a_new_container:
                     meter.add_containers(1, of_its_worker)
-        at_work = [
-            ways[way].second
-            for chunk, way in on_way.items()
-            if not starts or chunk in starts.seen
-        ]
+        at_work = [ways[way].second for way in ways_at_work()]
         meter.count(len(at_work), together(at_work))
         look_for_the_end()
         if not settled():
@@ -1034,7 +1036,7 @@ def render_on_workers(
                 meter.left_alone()
         if second:
             for call_id in second.to_call_again():
-                call_again_with_no_region(call_id)
+                call_again_the_next_way(call_id)
 
     try:
         return results_of(
