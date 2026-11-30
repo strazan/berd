@@ -605,6 +605,38 @@ def test_wait_for_work_beside_ends_after_its_seconds_although_the_work_goes_on()
     let_go.set()
 
 
+def test_settled_work_beside_is_done_and_work_that_comes_after_is_taken() -> None:
+    beside = Beside()
+    done: list[str] = []
+
+    def piece(name: str) -> None:
+        time.sleep(0.02)
+        done.append(name)
+
+    beside(lambda: piece("first"))
+    beside(lambda: piece("second"))
+    beside.settle()
+    by_then = list(done)
+    beside(lambda: piece("third"))
+    beside.wait()
+
+    assert by_then == ["first", "second"]
+    assert done == ["first", "second", "third"]
+
+
+def test_settling_ends_after_its_seconds_although_the_work_goes_on() -> None:
+    beside = Beside()
+    let_go = threading.Event()
+    beside(let_go.wait)
+
+    began = time.monotonic()
+    beside.settle(0.05)
+
+    assert 0.05 <= time.monotonic() - began < 2
+    let_go.set()
+    beside.wait()
+
+
 def test_work_beside_that_fails_does_not_stop_the_work_after_it() -> None:
     beside = Beside()
     done = []

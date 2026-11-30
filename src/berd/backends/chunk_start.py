@@ -126,6 +126,7 @@ class StartWatch:
     started_calls: dict[Chunk, set[str | None]] = field(
         default_factory=dict, init=False
     )
+    named_starts: dict[Chunk, set[str]] = field(default_factory=dict, init=False)
     looked: float | None = field(default=None, init=False)
     not_told: list[Started] = field(default_factory=list, init=False)
     containers: set[str] = field(default_factory=set, init=False)
@@ -148,6 +149,7 @@ class StartWatch:
         self.calls[chunk] = [call]
         self.seen.discard(chunk)
         self.started_calls.pop(chunk, None)
+        self.named_starts.pop(chunk, None)
         self.started_at.pop(chunk, None)
 
     def came_back(self, chunk: Chunk) -> None:
@@ -156,14 +158,38 @@ class StartWatch:
         self.calls.pop(chunk, None)
         self.seen.discard(chunk)
         self.started_calls.pop(chunk, None)
+        self.named_starts.pop(chunk, None)
         self.started_at.pop(chunk, None)
+
+    def is_out_no_longer(self, chunk: Chunk, call: str | None) -> None:
+        """A call of a chunk was ended, and the chunk stays out with its other calls.
+
+        A start the worker of that call writes from now on tells nothing.
+        """
+        if call in self.calls.get(chunk, ()):
+            self.calls[chunk].remove(call)
+        self.started_calls.get(chunk, set()).discard(call)
+        self.named_starts.get(chunk, set()).discard(call)
+
+    def named_its_start(self, chunk: Chunk, call: str | None) -> bool:
+        """Whether a start was seen that names this call of the chunk.
+
+        A start that names no call counts for the call that went out last, for
+        the cost and for the limit on the start. It says nothing of which call
+        a worker has where a chunk is out with several.
+        """
+        return call in self.named_starts.get(chunk, ())
 
     def has_started(self, chunk: Chunk, call: str | None) -> bool:
         """Whether a worker was seen to have started on this call of the chunk."""
         return call in self.started_calls.get(chunk, ())
 
     def call_the_mark_is_of(self, chunk: Chunk) -> object:
-        """The call of a chunk that its start mark newly tells the start of, or `NO_CALL`.
+        """The call of a chunk that its start mark newly tells the start of, or `NO_CALL`."""
+        return self.what_the_mark_tells(chunk)[0]
+
+    def what_the_mark_tells(self, chunk: Chunk) -> tuple[object, bool]:
+        """The call a start mark newly tells the start of, and whether the mark names it.
 
         A worker names its call in the mark. The mark tells a start when it
         names a call the chunk is out with that was not seen to start yet. A
@@ -176,13 +202,13 @@ class StartWatch:
         out = self.calls.get(chunk) or [None]
         waits = [call for call in out if not self.has_started(chunk, call)]
         if not waits:
-            return NO_CALL
+            return NO_CALL, False
         if out == [None]:
-            return None
+            return None, False
         named = self.named(chunk)
         if named is None:
-            named = out[-1]
-        return named if named in waits else NO_CALL
+            return (out[-1] if out[-1] in waits else NO_CALL), False
+        return (named if named in waits else NO_CALL), True
 
     def is_of_its_call(self, chunk: Chunk) -> bool:
         """Whether a worker has started on the chunk for a call the chunk is out with."""
@@ -244,12 +270,14 @@ class StartWatch:
         for chunk, seconds_ago in self.started().items():
             if chunk not in self.went_out:
                 continue
-            call = self.call_the_mark_is_of(chunk)
+            call, by_its_name = self.what_the_mark_tells(chunk)
             if call is NO_CALL:
                 continue
             new = self.started_in(chunk, self.container(chunk))
             self.seen.add(chunk)
             self.started_calls.setdefault(chunk, set()).add(call)
+            if by_its_name:
+                self.named_starts.setdefault(chunk, set()).add(call)
             at_work = min(seconds_ago, now - self.went_out[chunk])
             if new:
                 self.came(now - at_work)

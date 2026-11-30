@@ -21,6 +21,7 @@ from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from functools import partial
 from importlib.metadata import version
+from operator import attrgetter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -36,6 +37,7 @@ from berd.backends.chunk_calls import (
     one_after_another,
     results_of,
     started_in_turn,
+    stop,
 )
 from berd.backends.chunk_start import (
     DEFAULT_START_MINUTES,
@@ -142,7 +144,9 @@ from berd.core.job import (
     Estimate,
     JobSpec,
     estimate_key,
+    frames_prefix,
     job_prefix,
+    rendered_frames,
     spec_key,
 )
 from berd.core.modal_storage import (
@@ -244,6 +248,7 @@ SWEEP_MEMORY_MIB = 256
 SWEEP_TIMEOUT = timedelta(minutes=4)
 SWEEP_MINUTES = 5
 FRAME_TIMES_LOOK_SECONDS = 2.0
+FRAMES_LOOK_SECONDS = 2.0
 EXPIRY_TIMEOUT = timedelta(hours=6)
 
 RenderChunks = Callable[[JobSpec, Sequence[Chunk]], Sequence[object]]
@@ -301,6 +306,14 @@ TAKEN_MEANWHILE = "a worker has started on the chunk by now"
 TAKEN_LATE = (
     "a container took a call after it was cancelled, is stopped, and is counted as "
     "one that rendered nothing: the call"
+)
+STAYS_CALLED = "and it stays called"
+FASTER_HAS_IT = "has started on the chunk, so its call"
+ONE_FRAME_LEFT = "has one frame of the chunk left, so its call"
+IS_ENDED = "is ended"
+FRAMES_NOT_READ = (
+    "the job process could not read which frames are stored, so it leaves the calls "
+    "of the chunks as they are for now:"
 )
 STARTS_NOT_READ = (
     "the job process could not read which chunks have started, so it calls none "
@@ -823,6 +836,11 @@ def no_worker_for(blender_version: str, pinned: Sequence[str]) -> JobFailedError
     )
 
 
+def frame_keys_in(storage: Storage, job_id: str) -> list[str]:
+    """The keys storage holds under the frames of a job."""
+    return [stored.key for stored in storage.list(frames_prefix(job_id))]
+
+
 def render_and_stitch(
     storage: Storage,
     job_id: str,
@@ -1118,6 +1136,8 @@ def render_on_workers(
     ] = started_in_turn,
     kernels_for_later: Callable[[str, str], object] = lambda card, blender: None,
     set_cap: Callable[[modal.Function, int], object] | None = None,
+    frame_keys: Callable[[], Iterable[str]] = lambda: (),
+    stops_settled: Callable[[], object] = lambda: None,
     count: CountOfAJob | None = None,
     own_call: Callable[[], str | None] = lambda: None,
     cancel_call: Callable[[str], object] = lambda call_id: None,
@@ -1277,13 +1297,14 @@ def render_on_workers(
         else None
     )
     next_way_seconds = next_card_seconds if gpu else second_try_seconds
+    next_card_beside = len(cards_of(gpu)) > 1
     second = (
         SecondTry(
             next_way_seconds,
             lambda: listed_for(ways[:-1]),
             clock,
             beside,
-            came=lambda: starts.came_at if starts else None,
+            came=lambda: starts.came_at if starts and not next_card_beside else None,
         )
         if containers_listed and len(ways) > 1
         else None
@@ -1298,7 +1319,7 @@ def render_on_workers(
 
     noting = threading.Lock()
 
-    def call_of(chunk: Chunk, way: int) -> CallOut:
+    def call_of(chunk: Chunk, way: int, beside_the_others: bool = False) -> CallOut:
         """Starts a call of a chunk. Modal is asked outside the lock, so calls start side by side."""
         with noting:
             on = ways[way].function
@@ -1317,7 +1338,7 @@ def render_on_workers(
         say(job_id, of_chunk(chunk, f"{CALL_STARTED} {id_of(call)}"))
         with noting:
             if starts:
-                starts.went(chunk, id_of(call))
+                starts.went(chunk, id_of(call), beside=beside_the_others)
             watched = free.watched(id_of(call), call) if free else call
             return CallOut(id_of(call), way, watched)
 
@@ -1327,19 +1348,25 @@ def render_on_workers(
         except Exception as error:
             say(job_id, f"{CALLS_NOT_MARKED} {error!r}")
 
-    def goes_out(chunk: Chunk, way: int, held: ChunkOut | None = None) -> ChunkOut:
+    def goes_out(
+        chunk: Chunk,
+        way: int,
+        held: ChunkOut | None = None,
+        beside_the_others: bool = False,
+    ) -> ChunkOut:
         """Calls a chunk on one of the ways, for the first time or again.
 
         `out` has the calls each chunk is out with, and `made` every call the
         job process made for a chunk, in the order it made them. A chunk that
-        is called again has the new call in the place of the one before.
+        is called again has the new call in the place of the one before, or
+        beside the others it is out with.
         """
-        call = call_of(chunk, way)
+        call = call_of(chunk, way, beside_the_others)
         with noting:
             made.setdefault(chunk, []).append(call)
             if held is None:
                 held = ChunkOut([], partial(ended, chunk))
-            held.calls = [call]
+            held.calls = [*held.calls, call] if beside_the_others else [call]
             out[chunk] = held
             if second and way + 1 < len(ways):
                 second.went(call.id)
@@ -1354,11 +1381,7 @@ def render_on_workers(
             handed_out.add(chunk)
         return held
 
-    def ended(chunk: Chunk, call: CallOut) -> None:
-        """A chunk is out no longer: this call of it gave its result or was taken back."""
-        next_on.append(call.way)
-        ended_on.add(call.way)
-        out.pop(chunk, None)
+    def is_watched_no_longer(call: CallOut) -> None:
         if second:
             second.ended(call.id)
 
@@ -1369,9 +1392,42 @@ def render_on_workers(
                 return chunk, held
         return None
 
+    def taken_from_its_worker(chunk: Chunk, call: CallOut) -> None:
+        """Ends a call: one that a worker has is stopped with its container, the other withdrawn.
+
+        Which it is, is what the job process saw of the call's start. The
+        container is the one Modal lists for the call, and is looked for
+        again where the call was withdrawn and a container takes it late.
+        """
+        stop([call.call])
+        is_watched_no_longer(call)
+        with noting:
+            if not starts or starts.has_started(chunk, call.id):
+                cancelled_calls.append(call.id)
+                had_a_worker.add(call.id)
+            elif free:
+                free.withdrawn(call.id)
+        if starts:
+            starts.is_out_no_longer(chunk, call.id)
+
+    def ended(chunk: Chunk, call: CallOut) -> None:
+        """A chunk is out no longer: this call of it gave its result.
+
+        The other calls the chunk was out with are ended.
+        """
+        next_on.append(call.way)
+        ended_on.add(call.way)
+        held = out.pop(chunk, None)
+        is_watched_no_longer(call)
+        for other in held.calls if held else ():
+            if other is not call:
+                taken_from_its_worker(chunk, other)
+
     def way_of(began: Started) -> int:
-        """The way of the call a worker started on: the last the chunk was called with."""
-        return made[began.chunk][-1].way
+        """The way of the call a worker started on, among the calls made for its chunk."""
+        of_the_chunk = made[began.chunk]
+        named = [call for call in of_the_chunk if call.id == began.call]
+        return (named or of_the_chunk)[-1].way
 
     def started_by_now() -> Collection[Chunk] | None:
         """The chunks a worker wrote that it started on, read now. None when that cannot be read."""
@@ -1424,24 +1480,95 @@ def render_on_workers(
                     ),
                 )
                 continue
+            stays = f", {STAYS_CALLED} {ways[way].asked}" if next_card_beside else ""
             say(
                 job_id,
                 of_chunk(
                     chunk,
                     f"{NO_WORKER_TOOK_IT} {next_way_seconds:g} seconds "
-                    f"{ways[way].asked}, so it is called again {ways[way + 1].asked}",
+                    f"{ways[way].asked}, so it is called again "
+                    f"{ways[way + 1].asked}{stays}",
                 ),
             )
-            held.cancel()
-            if free:
-                free.withdrawn(call_id)
+            if not next_card_beside:
+                held.cancel()
+                if free:
+                    free.withdrawn(call_id)
             again.append((chunk, way + 1, held))
         for chunk, way, held in again:
-            goes_out(chunk, way, held)
+            goes_out(chunk, way, held, beside_the_others=next_card_beside)
+
+    frames_looked: list[float] = []
+    frames_found: list[Collection[int]] = []
+
+    def one_frame_left(chunk: Chunk) -> bool:
+        """Whether storage has every frame of a chunk but one, or all, read every two seconds."""
+        if not frames_looked or clock() - frames_looked[-1] >= FRAMES_LOOK_SECONDS:
+            frames_looked.append(clock())
+            frames_found.clear()
+            try:
+                frames_found.append(rendered_frames(job_id, spec, frame_keys()))
+            except Exception as error:
+                say(job_id, f"{FRAMES_NOT_READ} {error!r}")
+        if not frames_found:
+            return False
+        left = [frame for frame in chunk.frames if frame not in frames_found[0]]
+        return len(left) <= 1
+
+    def ends_a_call(chunk: Chunk, held: ChunkOut, call: CallOut, why: str) -> None:
+        """Ends one call of a chunk that stays out with another."""
+        with noting:
+            held.calls = [other for other in held.calls if other is not call]
+        say(job_id, of_chunk(chunk, f"{why} {ways[call.way].asked} {IS_ENDED}"))
+        taken_from_its_worker(chunk, call)
+
+    def one_worker_for_a_chunk() -> None:
+        """Leaves a chunk that is out with several cards to the fastest card that has it.
+
+        A chunk that went on to the next card stays called with the card
+        before, so a worker with that card that comes, or one that is free,
+        takes it. The job process knows the card of each call, since it made
+        the call, and which call a worker has from the start the worker wrote,
+        which names its call. A start that names no call ends nothing.
+
+        - The call of a slower card is ended once a faster card has started
+          on the chunk.
+        - The call of a faster card is ended while it waits, once the worker
+          with the slower card has one frame of the chunk left: that worker
+          ends the chunk sooner than another would that has to start.
+
+        Each ends a call of the same chunk, and the chunk stays out with the
+        call of the worker that has it.
+        """
+        if not starts or not next_card_beside:
+            return
+        for chunk, held in list(out.items()):
+            has_it = [
+                call for call in held.calls if starts.named_its_start(chunk, call.id)
+            ]
+            if len(held.calls) < 2 or not has_it:
+                continue
+            fastest = min(has_it, key=attrgetter("way"))
+            with_its_card = f"a worker {ways[fastest.way].asked}"
+            for call in held.calls:
+                if call.way > fastest.way:
+                    ends_a_call(chunk, held, call, f"{with_its_card} {FASTER_HAS_IT}")
+            if any(call.way < fastest.way for call in held.calls) and one_frame_left(
+                chunk
+            ):
+                for call in held.calls:
+                    if call.way < fastest.way:
+                        ends_a_call(
+                            chunk, held, call, f"{with_its_card} {ONE_FRAME_LEFT}"
+                        )
 
     def ways_out() -> list[int]:
         """The way of each call that is out."""
         return [call.way for held in out.values() for call in held.calls]
+
+    def first_ways_out() -> list[int]:
+        """For each chunk that is out, the first of the ways it is out on."""
+        return [min(call.way for call in held.calls) for held in out.values()]
 
     def ways_at_work() -> list[int]:
         """The way of each chunk that is out and that a worker has started on."""
@@ -1520,10 +1647,13 @@ def render_on_workers(
         for chunk in others:
             was_at_work = starts.longest_at_work([chunk]) if starts else None
             taken_back.append(was_at_work[1] if was_at_work else 0.0)
-            for call in out[chunk].calls:
-                ended(chunk, call)
+            held = out.pop(chunk)
+            next_on.append(held.calls[-1].way)
+            ended_on.add(held.calls[-1].way)
+            for call in held.calls:
+                is_watched_no_longer(call)
                 cancelled_calls.append(call.id)
-                if was_at_work or not starts:
+                if not starts or starts.has_started(chunk, call.id):
                     had_a_worker.add(call.id)
             if starts:
                 starts.came_back(chunk)
@@ -1613,6 +1743,12 @@ def render_on_workers(
         """The function of each way a chunk was called on, by the place of the way."""
         return {index: way.made[0] for index, way in enumerate(ways) if way.made}
 
+    def stop_what_was_taken_from_its_worker() -> None:
+        with noting:
+            taken, cancelled_calls[:] = list(cancelled_calls), []
+        if taken:
+            free.taken_back(taken)
+
     def keep_the_count(leaving: bool = False) -> None:
         """Keeps the count for a start that may follow, every few seconds and on the way out.
 
@@ -1646,7 +1782,7 @@ def render_on_workers(
             mark_as_called(list(to_tell_as_called))
             to_tell_as_called.clear()
         if cap:
-            cap.look(len(chunks) - len(handed_out), ways_out(), made_so_far())
+            cap.look(len(chunks) - len(handed_out), first_ways_out(), made_so_far())
         if starts:
             starts.look(running)
             for began in starts.newly_started():
@@ -1660,10 +1796,9 @@ def render_on_workers(
         look_for_the_end()
         if not settled():
             estimate()
+        one_worker_for_a_chunk()
         if free:
-            if cancelled_calls:
-                free.taken_back(list(cancelled_calls))
-                cancelled_calls.clear()
+            stop_what_was_taken_from_its_worker()
             meter.set_aside(len(free.calls_not_named() & had_a_worker))
             free.look_for_those_taken_late()
             for call_id in free.taken_late() - had_a_worker:
@@ -1688,6 +1823,10 @@ def render_on_workers(
         )
         if not estimates and not any(isinstance(got, Exception) for got in results):
             estimate_once_the_chunks_have_ended()
+        if free and next_card_beside:
+            stop_what_was_taken_from_its_worker()
+            free.stop_all()
+            stops_settled()
         return results
     finally:
         keep_the_count(leaving=True)
@@ -1768,6 +1907,8 @@ def run_job_on_workers(
         asked=side_by_side or one_after_another,
         calls_started=side_by_side.started if side_by_side else started_in_turn,
         set_cap=set_cap,
+        frame_keys=partial(frame_keys_in, here, job_id),
+        stops_settled=stops.settle,
         count=count,
         own_call=own_call,
         cancel_call=cancel_call,

@@ -46,12 +46,19 @@ class ChunkOut:
         return result
 
     def first(self, timeout: float) -> tuple[object, CallOut]:
-        """The result of the first call that has one, in the order they went out, and that call."""
+        """The result of the first call that has one, in the order they went out, and that call.
+
+        A call that has failed is the failure of the chunk, as it is of a
+        chunk with one call, and the other calls of the chunk are cancelled.
+        """
         for out in list(self.calls):
             try:
                 return out.call.get(timeout=timeout), out
             except TimeoutError:
                 continue
+            except Exception:
+                stop(other.call for other in self.calls if other is not out)
+                raise
         raise TimeoutError
 
     def has_ended(self) -> bool:
