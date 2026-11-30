@@ -15,6 +15,7 @@ from mcp.types import TextContent
 from PIL import Image
 
 from berd import cli, mcp_server, operations, workstation, workstation_tools
+from berd.backends.cost_limit import reached
 from berd.backends.job_estimate import above_the_limit
 from berd.backends.local import (
     BLENDER_VARIABLE,
@@ -67,6 +68,15 @@ WHAT_THE_SHORT_JOB_RESTS_ON = [
 ]
 STOPPED_AT_ITS_ESTIMATE = "**A job that was stopped at its estimate.**"
 WHAT_SUCH_A_JOB_SAYS = ["the whole job costs", "its cost limit"]
+REACHED_ITS_COST_LIMIT = "**A job that reached its cost limit.**"
+WHAT_A_JOB_AT_ITS_LIMIT_SAYS = "the job reached its cost limit"
+WHAT_THE_SHORT_JOB_IS_NOT = [
+    "**What the short job is for:** seeing the picture, and that the scene renders "
+    "through to a video. It is not a price of the whole job",
+    "most of what a short job costs is the start of its workers and of Blender",
+    "which cost $0.20 and not $0.69",
+    "The price of the whole job is the one `last_error` of the stopped job names",
+]
 HOST = BlenderHost("host", "user", 22, None, "berd", "blender-mcp")
 COLUMNS = ["Step", "Tool", "Arguments", "Command", "Returns"]
 CODE = re.compile(r"`([^`]+)`")
@@ -409,6 +419,36 @@ def test_skill_knows_a_job_that_was_stopped_at_its_estimate_by_what_it_says() ->
     for words in WHAT_SUCH_A_JOB_SAYS:
         assert words in stopped
         assert words in told
+
+
+def test_skill_and_guide_give_a_job_that_reached_its_cost_limit_the_short_job_too() -> (
+    None
+):
+    body, guide = skill()[1], GUIDE.read_text()
+    stopped = str(reached(1.0))
+    [told] = [line for line in body.splitlines() if REACHED_ITS_COST_LIMIT in line]
+    [read] = [
+        line
+        for line in guide.splitlines()
+        if "**A job that reached its cost limit gets the same two ways on.**" in line
+    ]
+
+    assert WHAT_A_JOB_AT_ITS_LIMIT_SAYS in stopped.lower()
+    assert WHAT_A_JOB_AT_ITS_LIMIT_SAYS in told
+    assert f"`{stopped.split(' of $')[0]} of …`" in read
+    for line in (told, read):
+        assert "`frames_done`" in line
+    assert "the short job, as above" in told
+    assert "stopped at its estimate or at its cost limit: start a short job" in guide
+
+
+def test_short_job_is_for_the_picture_and_not_a_price_by_multiplication() -> None:
+    body, guide = skill()[1], GUIDE.read_text()
+
+    for text in (" ".join(body.split()), " ".join(guide.split())):
+        for words in WHAT_THE_SHORT_JOB_IS_NOT:
+            assert words in text, words
+        assert "at four times the pixels" not in text
 
 
 def test_skill_knows_a_workstation_that_waits_for_a_machine_by_what_the_tool_says() -> (
