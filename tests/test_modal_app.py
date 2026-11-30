@@ -91,6 +91,7 @@ from berd.backends.modal_app import (
     KERNELS_NOT_TAKEN_OVER,
     KERNELS_TAKEN_OVER,
     MAX_WORKERS,
+    NO_ESTIMATE_AT_THE_END,
     NO_KERNELS_TO_COPY,
     PYTHON_VERSION,
     REQUIREMENTS,
@@ -144,6 +145,7 @@ from berd.core.job import (
     spec_key,
     started_key,
     video_key,
+    video_seconds,
 )
 from berd.core.local_storage import LocalFolderStorage
 from berd.core.modal_sign_in import NO_TOKEN
@@ -2313,6 +2315,119 @@ def test_job_whose_estimate_is_above_its_cost_limit_stops_the_chunks_that_render
         "of $0.05, so the job was stopped."
     )
     assert status.estimated_cost > 0.05
+
+
+class WritesFrameTimesWithItsLastFrames(SlowWorker):
+    """A worker whose frame times come with the write that ends its chunk."""
+
+    def __init__(self, rounds: int, stored_after: Sequence[float]) -> None:
+        super().__init__(rounds)
+        self.stored_after = stored_after
+
+    def spawn(self, *arguments: Any, **settings: Any) -> SlowCall:
+        storage, job_id, start, end = arguments[:4]
+        call = super().spawn(*arguments, **settings)
+        still_running = call.get
+
+        def get(timeout: float) -> object:
+            result = still_running(timeout)
+            keep_frame_times(storage, job_id, Chunk(start, end), self.stored_after)
+            return result
+
+        call.get = get
+        return call
+
+
+def test_job_whose_chunks_all_end_between_two_looks_for_frame_times_has_its_estimate(
+    storage: CountsListings, spec: JobSpec, no_pause: None
+) -> None:
+    worker = WritesFrameTimesWithItsLastFrames(rounds=2, stored_after=[4.0, 4.5, 5.0])
+    job = replace(spec, frame_end=8, chunk_size=4, max_workers=2, max_cost=1.0)
+    job_id = open_job(storage, job)
+    assert modal_app.FRAME_TIMES_LOOK_SECONDS == 2
+
+    run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+
+    status = job_status(storage, job_id)
+    kept = Estimate.from_json(storage.get(estimate_key(job_id)))
+    assert (kept.frames, kept.seconds_per_frame) == (3, 0.5)
+    assert (status.estimated_seconds, status.estimated_cost) == (
+        kept.seconds,
+        kept.cost,
+    )
+    start_and_stay_of_two_workers = outside_chunks(2, worker_second(None))
+    the_video = video_seconds(8) * JOB_SECOND
+    assert kept.cost == pytest.approx(
+        start_and_stay_of_two_workers + the_video, abs=0.0002
+    )
+    assert kept.seconds == pytest.approx(video_seconds(8), abs=2)
+
+
+def test_estimate_made_once_the_chunks_have_ended_stops_no_job(
+    storage: CountsListings, spec: JobSpec, no_pause: None
+) -> None:
+    worker = WritesFrameTimesWithItsLastFrames(rounds=2, stored_after=[4.0, 4.5, 5.0])
+    held_for_two_workers = outside_chunks(2, worker_second(None))
+    a_little_above = held_for_two_workers + 0.00001
+    job = replace(
+        spec, frame_end=8, chunk_size=4, max_workers=2, max_cost=a_little_above
+    )
+    job_id = open_job(storage, job)
+
+    run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+
+    status = job_status(storage, job_id)
+    assert status.estimated_cost > a_little_above
+    assert status.last_error.startswith("Stitching the video failed")
+    assert "cost limit" not in status.last_error
+
+
+def test_job_whose_chunk_failed_gets_no_estimate_at_its_end(
+    storage: CountsListings, spec: JobSpec, no_pause: None
+) -> None:
+    class OneFails(WritesFrameTimesWithItsLastFrames):
+        def spawn(self, *arguments: Any, **settings: Any) -> SlowCall:
+            call = super().spawn(*arguments, **settings)
+            if len(self.calls) == 2:
+                call.get = lambda timeout: RenderError("Blender exited with 1")
+            return call
+
+    worker = OneFails(rounds=2, stored_after=[4.0, 4.5, 5.0])
+    job = replace(spec, frame_end=8, chunk_size=4, max_workers=2, max_cost=1.0)
+    job_id = open_job(storage, job)
+
+    run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+
+    status = job_status(storage, job_id)
+    assert status.state is JobState.FAILED
+    assert status.estimated_cost is None
+
+
+def test_estimate_that_cannot_be_kept_once_the_chunks_have_ended_does_not_fail_the_job(
+    storage: CountsListings, no_pause: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    worker = WritesFrameTimesWithItsLastFrames(rounds=2, stored_after=[4.0, 4.5, 5.0])
+    spec = replace(WIDE_SPEC, frame_end=8, chunk_size=4, max_workers=2)
+
+    def cannot_keep(estimate: Estimate) -> None:
+        raise OSError("the volume does not answer")
+
+    results = render_on_workers(
+        storage,
+        "job-a",
+        None,
+        spec,
+        spec.chunks(),
+        tasks={"5.2.5": worker},
+        frame_times=partial(first_frame_times, storage, "job-a"),
+        keep=cannot_keep,
+    )
+
+    assert results == [[], []]
+    assert (
+        f"{NO_ESTIMATE_AT_THE_END} OSError('the volume does not answer')"
+        in capsys.readouterr().out
+    )
 
 
 def test_job_with_a_gpu_is_estimated_at_the_price_of_its_gpu_and_its_stop_names_it(
