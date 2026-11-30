@@ -128,7 +128,10 @@ FOLDER = "folder"
 MODAL_MARKER = "modal"
 MODAL_TOKEN_VARIABLES = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
 NO_MODAL_TOKEN = f"needs Modal: set {' and '.join(MODAL_TOKEN_VARIABLES)} to run it"
-NOT_RUN_FOR_MODAL = pytest.StashKey[list[str]]()
+ONE_PROCESS_FOR_MODAL = (
+    f"{' and '.join(MODAL_TOKEN_VARIABLES)} are set: the tests run in one process, "
+    "one after another, so the tests that need Modal do"
+)
 MODAL_TEST_SECONDS = 300
 MODAL_VOLUME = "modal"
 MOUNTED_VOLUME = "mounted-volume"
@@ -154,23 +157,35 @@ def has_modal_token() -> bool:
     return all(os.environ.get(name) for name in MODAL_TOKEN_VARIABLES)
 
 
-@pytest.hookimpl(trylast=True)
-def pytest_collection_modifyitems(
-    config: pytest.Config, items: list[pytest.Item]
-) -> None:
-    not_run = config.stash.setdefault(NOT_RUN_FOR_MODAL, [])
+@pytest.hookimpl(tryfirst=True)
+def pytest_cmdline_main(config: pytest.Config) -> None:
+    if has_modal_token():
+        config.option.numprocesses = 0
+
+
+def pytest_report_header() -> str | None:
+    return ONE_PROCESS_FOR_MODAL if has_modal_token() else None
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     if has_modal_token():
         return
     for item in items:
         if item.get_closest_marker(MODAL_MARKER):
             item.add_marker(pytest.mark.skip(reason=NO_MODAL_TOKEN))
-            not_run.append(item.nodeid)
 
 
-def pytest_terminal_summary(
-    terminalreporter: pytest.TerminalReporter, config: pytest.Config
-) -> None:
-    not_run = config.stash.get(NOT_RUN_FOR_MODAL, [])
+def not_run_for_modal(terminalreporter: pytest.TerminalReporter) -> list[str]:
+    skipped = [
+        (*report.longrepr[:2], report.nodeid)
+        for report in terminalreporter.stats.get("skipped", [])
+        if tuple(report.longrepr)[2:] == (f"Skipped: {NO_MODAL_TOKEN}",)
+    ]
+    return [test for _, _, test in sorted(skipped)]
+
+
+def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
+    not_run = not_run_for_modal(terminalreporter)
     if not not_run:
         return
     title = (

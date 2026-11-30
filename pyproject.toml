@@ -43,6 +43,7 @@ dev = [
     "berd[azure]",
     "cryptography>=50.0.2",
     "pytest>=9.2.0",
+    "pytest-xdist>=3.8.0",
     "ruff>=0.17.6",
 ]
 
@@ -65,7 +66,13 @@ ignore = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = ["-ra", "--import-mode=importlib", "--strict-config", "--strict-markers"]
+addopts = [
+    "-ra",
+    "--import-mode=importlib",
+    "--strict-config",
+    "--strict-markers",
+    "--numprocesses=auto",
+]
 xfail_strict = true
 markers = [
     "modal: the test needs the Modal service and is skipped unless MODAL_TOKEN_ID and MODAL_TOKEN_SECRET are set",
