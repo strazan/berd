@@ -73,7 +73,7 @@ SPEC = JobSpec(
     frame_rate=24,
 )
 JPEG_MAGIC = b"\xff\xd8\xff"
-RENDER_VERBS = ["snapshot", "submit", "status", "preview", "video", "cancel"]
+RENDER_VERBS = ["snapshot", "submit", "status", "preview", "video", "fetch", "cancel"]
 DISPLAYS = ("DISPLAY", "WAYLAND_DISPLAY")
 OPEN = """
 import bpy
@@ -529,6 +529,13 @@ def test_open_scene_goes_from_snapshot_to_a_playable_video_through_the_verbs(
             seen.append(berd("status", job_id))
         preview = berd("preview", job_id, "--frame", 12, "--output", tmp_path / "12")
         video = berd("video", job_id)
+        fetched = subprocess.run(
+            [BERD, "fetch", job_id, tmp_path / "fetched"],
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=BERD_TIMEOUT_SECONDS,
+        )
     finally:
         berd("cancel", job_id)
         wait_until(
@@ -604,6 +611,18 @@ def test_open_scene_goes_from_snapshot_to_a_playable_video_through_the_verbs(
         "color_space": "bt709",
     }
     assert (video["size"], video["duration"]) == (played.stat().st_size, 1.001)
+    folder = tmp_path / "fetched"
+    assert fetched.returncode == 0, fetched.stderr
+    assert fetched.stdout == (
+        f"{folder} has all 24 frames and the video of job {job_id}.\n"
+    )
+    assert "Fetching 24 frames and the video, " in fetched.stderr
+    assert {path.name: path.read_bytes() for path in (folder / "frames").iterdir()} == {
+        Path(frame_key(job_id, number)).name: storage.get(frame_key(job_id, number))
+        for number in range(1, 25)
+    }
+    assert (folder / "render.mp4").read_bytes() == played.read_bytes()
+    assert sorted(path.name for path in folder.iterdir()) == ["frames", "render.mp4"]
 
 
 def test_scene_that_is_not_ready_is_not_saved_unless_forced(
@@ -972,9 +991,45 @@ def test_limits_of_submit_go_to_the_backend_that_renders_the_job(
     assert main(["submit", SNAPSHOT_ID, *limits, *wait]) == 0
     assert main(["submit", SNAPSHOT_ID]) == 0
     assert main(["submit", SNAPSHOT_ID, "--gpu"]) == 0
+    assert main(["submit", SNAPSHOT_ID, "--gpu", "l40s"]) == 0
+    assert main(["submit", "--gpu", "RTX-PRO-6000", SNAPSHOT_ID]) == 0
 
-    without_a_gpu, with_a_gpu = (*(None,) * 6, False), (*(None,) * 6, True)
-    assert asked == [(None, None, 8, 2.5, 7, 0.5, False), without_a_gpu, with_a_gpu]
+    without_a_gpu = (*(None,) * 6, None)
+    assert asked == [
+        (None, None, 8, 2.5, 7, 0.5, None),
+        without_a_gpu,
+        (*(None,) * 6, "RTX-PRO-6000"),
+        (*(None,) * 6, "L40S"),
+        (*(None,) * 6, "RTX-PRO-6000"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "taken_for_a_card"),
+    [
+        ([SNAPSHOT_ID, "--gpu", "H100"], "H100"),
+        (["--gpu", SNAPSHOT_ID], SNAPSHOT_ID),
+    ],
+    ids=["a card that is not offered", "the snapshot id after --gpu"],
+)
+def test_submit_refuses_what_is_no_card_after_gpu_and_says_where_the_snapshot_id_goes(
+    storage: Storage,
+    capsys: pytest.CaptureFixture[str],
+    arguments: list[str],
+    taken_for_a_card: str,
+) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        main(["submit", *arguments])
+
+    assert stopped.value.code == 2
+    assert capsys.readouterr().err.endswith(
+        f"berd submit: error: argument --gpu: {taken_for_a_card!r} is not a card a "
+        "job on Modal is given. Name RTX-PRO-6000, L40S or A10: those are the cards a "
+        "render was measured on that have ray-tracing hardware. A GPU that is "
+        "asked for without a name is the RTX-PRO-6000. The snapshot id goes "
+        "before --gpu.\n"
+    )
+    assert list(storage.list()) == []
 
 
 def test_storage_option_names_another_folder_than_the_variable(

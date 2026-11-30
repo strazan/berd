@@ -14,6 +14,7 @@ from packaging.version import InvalidVersion, Version
 from berd.backends import modal_app
 from berd.backends.base import CannotRunJobError, job_status
 from berd.backends.chunk_start import DEFAULT_START_MINUTES
+from berd.backends.job_gpus import DEFAULT_GPU, job_gpu
 from berd.backends.job_process import (
     Cancel,
     cancel_job,
@@ -67,7 +68,7 @@ ANSWER_SECONDS = 60.0
 DEPLOY_SECONDS = 900.0
 DEFAULT_MAX_WORKERS = 4
 DEFAULT_MAX_COST = 1.0
-JOB_GPU = "RTX-PRO-6000"
+JOB_GPU = DEFAULT_GPU
 GPU_ENGINES = frozenset({"CYCLES", "BLENDER_EEVEE"})
 KEEP_DAYS_VARIABLE = "BERD_KEEP_DAYS"
 MAX_WORKERS_VARIABLE = "BERD_MAX_WORKERS"
@@ -453,11 +454,11 @@ def modal_backend(
     keep_days: float | None = None,
     start_minutes: float | None = None,
     environment: Mapping[str, str] = os.environ,
-    gpu: bool = False,
+    gpu: bool | str | None = None,
 ) -> ModalBackend:
     return ModalBackend(
         storage,
-        gpu=JOB_GPU if gpu else None,
+        gpu=job_gpu(gpu),
         max_workers=limit_setting(
             max_workers, MAX_WORKERS_VARIABLE, int, DEFAULT_MAX_WORKERS, environment
         ),
