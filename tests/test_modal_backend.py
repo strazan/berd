@@ -883,6 +883,23 @@ def test_job_with_fewer_chunks_than_workers_is_asked_to_pay_for_a_worker_a_chunk
     assert (len(ten_chunks.chunks()), len(twenty_chunks.chunks())) == (10, 20)
 
 
+def test_many_workers_of_a_job_that_names_several_cards_must_pay_at_the_dearest(
+    storage: LocalFolderStorage, on_modal: ModalStandIn
+) -> None:
+    snapshot_that_renders_with(storage, "CYCLES")
+
+    def fifty(gpu: str, dollars: float) -> ModalBackend:
+        return on_modal.backend(storage, max_workers=50, gpu=gpu, max_cost=dollars)
+
+    for in_order in ("A10,RTX-PRO-6000", "RTX-PRO-6000,L40S,A10"):
+        fifty(in_order, 3.43).check(many_frames())
+        with pytest.raises(CannotRunJobError, match=r"limit of \$3\.43 or more"):
+            fifty(in_order, 3.42).check(many_frames())
+    fifty("A10,L40S", 2.30).check(many_frames())
+    with pytest.raises(CannotRunJobError, match=r"limit of \$2\.30 or more"):
+        fifty("A10,L40S", 2.29).check(many_frames())
+
+
 def test_job_as_a_submit_makes_it_is_asked_to_pay_for_the_workers_its_frames_are_split_for(
     storage: LocalFolderStorage, on_modal: ModalStandIn
 ) -> None:
@@ -1004,6 +1021,32 @@ def test_card_a_submit_names_goes_to_the_job_process_and_into_the_job(
     assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, "L40S", 10.0)]
     assert JobSpec.from_json(storage.get(spec_key(job_id))).gpu == "L40S"
     assert operations.status(storage, job_id)["gpu"] == "L40S"
+
+
+def test_cards_a_submit_names_in_order_go_to_the_job_process_and_into_the_job(
+    storage: LocalFolderStorage, on_modal: ModalStandIn
+) -> None:
+    snapshot_that_renders_with(storage, "CYCLES")
+    in_order = modal_backend(storage, gpu="rtx-pro-6000, a10").gpu
+    backend = on_modal.backend(storage, gpu=in_order)
+
+    backend.check(job())
+    submitted = operations.submit(storage, backend, SNAPSHOT_ID)
+
+    job_id = submitted["job_id"]
+    assert in_order == submitted["gpu"] == "RTX-PRO-6000,A10"
+    assert on_modal.spawned[-1][2:5] == (storage, job_id, "RTX-PRO-6000,A10")
+    assert JobSpec.from_json(storage.get(spec_key(job_id))).gpu == "RTX-PRO-6000,A10"
+    assert operations.status(storage, job_id)["gpu"] == "RTX-PRO-6000,A10"
+
+
+def test_job_whose_cards_include_one_without_a_price_is_refused(
+    storage: LocalFolderStorage, on_modal: ModalStandIn
+) -> None:
+    with pytest.raises(CannotRunJobError, match="no price for the GPU 'RTX-9090'"):
+        on_modal.backend(storage, gpu="L40S,RTX-9090").check(job())
+
+    assert on_modal.spawned == []
 
 
 @pytest.mark.parametrize("limits", [{"max_workers": 0}, {"max_cost": 0}])

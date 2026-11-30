@@ -1,6 +1,14 @@
 import pytest
 
-from berd.backends.job_gpus import DEFAULT_GPU, OFFERED_GPUS, job_gpu
+from berd.backends.job_gpus import (
+    DEFAULT_GPU,
+    IN_ORDER,
+    NEXT_CARD_SECONDS,
+    OFFERED_GPUS,
+    cards_of,
+    in_words,
+    job_gpu,
+)
 from berd.backends.modal_prices import GPU_SECOND
 from berd.core.job import JobError
 
@@ -49,7 +57,7 @@ def test_card_that_is_named_is_the_card_of_the_job_in_any_case_of_its_letters(
 
 
 @pytest.mark.parametrize(
-    "card", ["H100", "H200", "B200", "T4", "L4", "A100-80GB", "A10G", "any", "L40S,A10"]
+    "card", ["H100", "H200", "B200", "T4", "L4", "A100-80GB", "A10G", "any"]
 )
 def test_card_that_is_not_offered_is_refused_with_the_cards_that_are(card: str) -> None:
     with pytest.raises(JobError) as refused:
@@ -84,3 +92,62 @@ def test_a10_costs_the_least_a_second_of_the_cards_offered_and_a_third_of_those_
     assert GPU_SECOND["A10"] == min(GPU_SECOND[card] for card in OFFERED_GPUS)
     for card in ("H100", "H200", "B200"):
         assert GPU_SECOND[card] > 3.5 * GPU_SECOND["A10"]
+
+
+@pytest.mark.parametrize(
+    ("asked", "gpu"),
+    [
+        ("RTX-PRO-6000,L40S", "RTX-PRO-6000,L40S"),
+        ("l40s, rtx-pro-6000", "L40S,RTX-PRO-6000"),
+        ("rtx-pro-6000,l40s,a10", "RTX-PRO-6000,L40S,A10"),
+        ("A10 , L40S", "A10,L40S"),
+    ],
+)
+def test_cards_that_are_named_together_are_the_cards_of_the_job_in_that_order(
+    asked: str, gpu: str
+) -> None:
+    assert job_gpu(asked) == gpu
+    assert job_gpu(gpu) == gpu
+
+
+def test_cards_of_a_job_are_read_from_its_gpu_in_the_order_it_names_them() -> None:
+    assert cards_of(None) == ()
+    assert cards_of("L40S") == ("L40S",)
+    assert cards_of("L40S,RTX-PRO-6000") == ("L40S", "RTX-PRO-6000")
+    assert cards_of(job_gpu(True)) == ("RTX-PRO-6000",)
+    assert IN_ORDER == "RTX-PRO-6000,L40S,A10"
+    assert cards_of(IN_ORDER) == OFFERED_GPUS
+
+
+@pytest.mark.parametrize(
+    "asked", ["L40S,H100", "RTX-PRO-6000,,L40S", "L40S,", "A10;L40S"]
+)
+def test_card_that_is_not_offered_among_the_cards_named_is_refused(asked: str) -> None:
+    with pytest.raises(JobError, match="is not a card a job on Modal is given"):
+        job_gpu(asked)
+
+
+def test_card_that_is_named_twice_is_refused_with_how_cards_are_named() -> None:
+    with pytest.raises(JobError) as refused:
+        job_gpu("L40S,RTX-PRO-6000,l40s")
+
+    assert str(refused.value) == (
+        "The card L40S is named twice. Name each card once, in the order the job "
+        "is to ask for them, as RTX-PRO-6000,L40S,A10."
+    )
+
+
+def test_sentence_names_one_card_as_the_gpu_and_several_as_the_gpus() -> None:
+    assert in_words(["A10"]) == "the GPU A10"
+    assert in_words(["RTX-PRO-6000", "L40S"]) == "the GPUs RTX-PRO-6000 and L40S"
+    assert in_words(["RTX-PRO-6000", "L40S", "A10"]) == (
+        "the GPUs RTX-PRO-6000, L40S and A10"
+    )
+
+
+def test_chunk_waits_a_minute_for_its_card_before_it_is_called_with_the_next() -> None:
+    came_when_modal_had_the_card = [15, 23, 46, 48]
+    came_when_modal_was_short_of_it = [164, 4 * 60, 18 * 60]
+
+    assert max(came_when_modal_had_the_card) < NEXT_CARD_SECONDS == 60
+    assert min(came_when_modal_was_short_of_it) > NEXT_CARD_SECONDS

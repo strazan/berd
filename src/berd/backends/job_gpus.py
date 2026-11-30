@@ -33,12 +33,36 @@ scene at 2048 by 1536 with OptiX, on one container for each card:
   its price for a second.
 - **No other card of Modal rendered anything,** so none is offered. The T4 and
   the L4 came within seconds too.
+
+A job can name several, in the order it is to ask for them:
+`RTX-PRO-6000,L40S,A10`. Each chunk is called with the first card. One that no
+container has taken after `NEXT_CARD_SECONDS` is called again with the next,
+and a worker that is free takes its next chunk with the card it has.
+
+- **Why the job process does this itself.** Modal takes a list of cards for a
+  function where it is deployed, and not for one job: `with_options`, which
+  gives a job its card, takes one. And the job process has to know the card
+  of each worker to count what it costs, which it does of a call it made
+  with one card. Whether Modal's own list would serve was never tried.
+- **Why a minute.** A container with an RTX PRO 6000 that Modal had to give
+  came within 15, 23, 46 and 48 seconds of its call in the jobs of 28 November
+  2026. When Modal was short of a card, it came after 164 seconds, after 4 to
+  18 minutes, or not within the minute or more it was asked for. A minute is
+  past the first and before the second.
+- **What the next card costs in time.** A frame on the L40S takes 1.4 times
+  as long, so a chunk that waits more than four tenths of its own length for
+  the faster card is done sooner on the slower one.
 """
+
+from collections.abc import Sequence
 
 from berd.core.job import JobError
 
 OFFERED_GPUS = ("RTX-PRO-6000", "L40S", "A10")
 DEFAULT_GPU = "RTX-PRO-6000"
+BETWEEN_CARDS = ","
+IN_ORDER = BETWEEN_CARDS.join(OFFERED_GPUS)
+NEXT_CARD_SECONDS = 60.0
 
 
 def offered() -> str:
@@ -54,16 +78,47 @@ def not_offered(card: str) -> JobError:
     )
 
 
-def job_gpu(asked: bool | str | None) -> str | None:
-    """The card a submit asks for a job: none, the one it names, or the default.
+def named_twice(card: str) -> JobError:
+    return JobError(
+        f"The card {card} is named twice. Name each card once, in the order the "
+        f"job is to ask for them, as {IN_ORDER}."
+    )
 
-    A name is taken in any case of its letters.
+
+def card_named(name: str) -> str:
+    for card in OFFERED_GPUS:
+        if name.strip().upper() == card:
+            return card
+    raise not_offered(name)
+
+
+def job_gpu(asked: bool | str | None) -> str | None:
+    """What a submit asks for a job: no GPU, the cards it names, or the default.
+
+    Cards are named in the order the job is to ask for them, with a comma
+    between them. What comes back is `gpu` of the job: the names as Modal
+    writes them, with a comma between them. A name is taken in any case of
+    its letters.
     """
     if not asked:
         return None
     if asked is True:
         return DEFAULT_GPU
-    for card in OFFERED_GPUS:
-        if asked.strip().upper() == card:
-            return card
-    raise not_offered(asked)
+    cards: list[str] = []
+    for name in asked.split(BETWEEN_CARDS):
+        card = card_named(name)
+        if card in cards:
+            raise named_twice(card)
+        cards.append(card)
+    return BETWEEN_CARDS.join(cards)
+
+
+def cards_of(gpu: str | None) -> tuple[str, ...]:
+    """The cards of a job in the order it asks for them, from `gpu` of its `job.json`."""
+    return tuple(gpu.split(BETWEEN_CARDS)) if gpu else ()
+
+
+def in_words(cards: Sequence[str]) -> str:
+    """How a sentence names the cards of workers: "the GPU A10", "the GPUs … and …"."""
+    *others, last = cards
+    return f"the GPUs {', '.join(others)} and {last}" if others else f"the GPU {last}"

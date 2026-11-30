@@ -1047,6 +1047,7 @@ def test_limits_of_submit_go_to_the_backend_that_renders_the_job(
     assert main(["submit", SNAPSHOT_ID, "--gpu"]) == 0
     assert main(["submit", SNAPSHOT_ID, "--gpu", "l40s"]) == 0
     assert main(["submit", "--gpu", "RTX-PRO-6000", SNAPSHOT_ID]) == 0
+    assert main(["submit", SNAPSHOT_ID, "--gpu", "rtx-pro-6000,l40s,a10"]) == 0
 
     without_a_gpu = (*(None,) * 6, None)
     assert asked == [
@@ -1055,6 +1056,7 @@ def test_limits_of_submit_go_to_the_backend_that_renders_the_job(
         (*(None,) * 6, "RTX-PRO-6000"),
         (*(None,) * 6, "L40S"),
         (*(None,) * 6, "RTX-PRO-6000"),
+        (*(None,) * 6, "RTX-PRO-6000,L40S,A10"),
     ]
 
 

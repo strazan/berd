@@ -335,15 +335,20 @@ def test_submit_render_gives_a_job_no_gpu_unless_it_is_asked_to(
     }
     assert submit_render.inputSchema["required"] == ["snapshot_id"]
     assert (
-        "gpu: on Modal, workers with a GPU: true, or the card, RTX-PRO-6000, "
-        "L40S or A10."
+        "gpu: on Modal, workers with a GPU: true, or cards in order, as "
+        "RTX-PRO-6000,L40S,A10."
     ) in submit_render.description
 
 
 @pytest.mark.parametrize(
     ("asked", "given"),
-    [({}, False), ({"gpu": True}, True), ({"gpu": "A10"}, "A10")],
-    ids=["no gpu", "a gpu", "a card"],
+    [
+        ({}, False),
+        ({"gpu": True}, True),
+        ({"gpu": "A10"}, "A10"),
+        ({"gpu": "L40S,A10"}, "L40S,A10"),
+    ],
+    ids=["no gpu", "a gpu", "a card", "cards in order"],
 )
 def test_submit_render_passes_on_whether_a_gpu_is_asked_for_and_which_card(
     monkeypatch: pytest.MonkeyPatch, asked: dict[str, Any], given: bool | str
