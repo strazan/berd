@@ -12,6 +12,20 @@ GPU_BACKENDS = ("METAL", "OPTIX", "CUDA")
 GPU_COMPUTE = "GPU"
 CPU = "CPU"
 DRAWN_IN_SOFTWARE = "SOFTWARE"
+PASS = "use_pass_"
+PASSES_UNDER_ANOTHER_NAME = (
+    "denoising_store_passes",
+    "pass_debug_sample_count",
+    "pass_render_time",
+)
+THE_IMAGE = "use_pass_combined"
+SETTING_OF_A_PASS = "use_pass_cryptomatte_accurate"
+CHANGE_THE_IMAGE = (
+    "use_pass_vector",
+    "use_pass_environment",
+    "use_pass_shadow_catcher",
+)
+STAY_AS_SET = (THE_IMAGE, SETTING_OF_A_PASS, *CHANGE_THE_IMAGE)
 
 Devices = list[bpy.types.PropertyGroup]
 
@@ -65,6 +79,31 @@ def drawing_device() -> dict[str, str] | None:
         return None
 
 
+def frame_is_the_rendered_image(scene: bpy.types.Scene) -> bool:
+    composited = scene.render.use_compositing and scene.compositing_node_group
+    editor = scene.sequence_editor
+    sequenced = scene.render.use_sequencer and editor and editor.strips
+    return not composited and not sequenced
+
+
+def is_left_out(setting: str) -> bool:
+    is_a_pass = setting.startswith(PASS) or setting in PASSES_UNDER_ANOTHER_NAME
+    return is_a_pass and setting not in STAY_AS_SET
+
+
+def render_no_pass_but_the_image(scene: bpy.types.Scene) -> None:
+    for layer in scene.view_layers:
+        for settings in (layer, layer.cycles, layer.eevee):
+            for held in settings.bl_rna.properties:
+                name = held.identifier
+                if is_left_out(name) and getattr(settings, name):
+                    setattr(settings, name, False)
+        for group in list(layer.lightgroups):
+            layer.lightgroups.remove(group)
+        for aov in list(layer.aovs):
+            layer.aovs.remove(aov)
+
+
 def options() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--gpu-backend")
@@ -96,6 +135,8 @@ def main() -> None:
     scene.render.image_settings.media_type = "IMAGE"
     scene.render.image_settings.file_format = "PNG"
     scene.render.use_file_extension = False
+    if frame_is_the_rendered_image(scene):
+        render_no_pass_but_the_image(scene)
     for frame in asked.frames:
         path = str(Path(asked.output_directory) / f"{frame}.png")
         scene.frame_set(frame)
