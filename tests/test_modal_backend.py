@@ -853,12 +853,22 @@ def test_submit_of_a_job_with_a_gpu_answers_with_the_gpu_and_the_status_says_it(
     assert [spawned[4] for spawned in on_modal.spawned] == ["RTX-PRO-6000", None]
 
 
-def test_modal_backend_of_a_storage_gets_the_one_gpu_a_job_was_measured_on() -> None:
+def test_modal_backend_of_a_storage_gets_the_fastest_card_when_none_is_named() -> None:
     renders = ModalVolumeStorage("renders")
 
     assert modal_backend(renders, gpu=True).gpu == JOB_GPU == "RTX-PRO-6000"
     assert modal_backend(renders).gpu is None
     assert JOB_GPU in GPU_SECOND
+
+
+def test_card_a_submit_names_goes_to_the_job_process_and_into_the_job(
+    storage: LocalFolderStorage, on_modal: ModalStandIn
+) -> None:
+    job_id = on_modal.backend(storage, gpu="L40S").submit(job())
+
+    assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, "L40S", 10.0)]
+    assert JobSpec.from_json(storage.get(spec_key(job_id))).gpu == "L40S"
+    assert operations.status(storage, job_id)["gpu"] == "L40S"
 
 
 @pytest.mark.parametrize("limits", [{"max_workers": 0}, {"max_cost": 0}])

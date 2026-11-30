@@ -13,6 +13,7 @@ from berd.backends.local import (
     local_backend,
 )
 from berd.backends.modal_backend import ModalBackend, modal_backend
+from berd.core.job import JobError
 from berd.core.local_storage import LocalFolderStorage
 from berd.core.modal_storage import ModalVolumeStorage
 
@@ -47,6 +48,16 @@ def test_gpu_is_given_to_a_job_on_modal_only_when_it_is_asked_for() -> None:
     assert backend_for(renders, gpu=True).gpu == "RTX-PRO-6000"
 
 
+def test_job_on_modal_gets_the_card_its_submit_names() -> None:
+    renders = ModalVolumeStorage("renders")
+
+    assert backend_for(renders, gpu="L40S").gpu == "L40S"
+    assert backend_for(renders, gpu="a10").gpu == "A10"
+    assert backend_for(renders, gpu="RTX-PRO-6000").gpu == "RTX-PRO-6000"
+    with pytest.raises(JobError, match="'H100' is not a card a job on Modal is given"):
+        backend_for(renders, gpu="H100")
+
+
 def test_gpu_that_is_asked_for_a_job_on_this_machine_reaches_the_backend_that_refuses_it(
     tmp_path: Path,
 ) -> None:
@@ -54,6 +65,7 @@ def test_gpu_that_is_asked_for_a_job_on_this_machine_reaches_the_backend_that_re
 
     assert backend_for(storage).gpu_asked_for is False
     assert backend_for(storage, gpu=True).gpu_asked_for is True
+    assert backend_for(storage, gpu="L40S").gpu_asked_for is True
 
 
 def test_only_one_module_picks_the_backend_of_a_storage() -> None:
