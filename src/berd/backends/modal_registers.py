@@ -18,6 +18,11 @@ def registers_of(app_name: str) -> tuple[str, str]:
     return f"{app_name}-jobs", f"{app_name}-storages"
 
 
+def counts_of(app_name: str) -> str:
+    """The Dict an app keeps what its running jobs have cost in, for a job process that starts again."""
+    return f"{app_name}-counts"
+
+
 def named_by(stamp: Mapping[str, str]) -> str:
     name = stamp.get(APP_TAG)
     if not name:
