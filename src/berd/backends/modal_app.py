@@ -3,7 +3,7 @@ import os
 import re
 import shlex
 import time
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import timedelta
@@ -17,7 +17,14 @@ import modal
 from modal.exception import InputCancellation, InvalidError, RemoteError
 
 from berd.backends import job_process
-from berd.backends.chunk_calls import ChunkCall, results_of, stop
+from berd.backends.chunk_calls import (
+    Answer,
+    ChunkCall,
+    Together,
+    one_after_another,
+    results_of,
+    stop,
+)
 from berd.backends.chunk_start import (
     DEFAULT_START_MINUTES,
     StartWatch,
@@ -685,6 +692,7 @@ def render_on_workers(
     forget: Callable[[Collection[Chunk]], object] = lambda chunks: None,
     with_a_frame: Callable[[Collection[Chunk]], bool] = lambda chunks: False,
     frame_size: Callable[[], Resolution | None] = lambda: None,
+    asked: Callable[[Sequence[ChunkCall]], Iterable[Answer]] = one_after_another,
 ) -> list[object]:
     if spec.blender_version not in tasks:
         raise no_worker_for(spec.blender_version, list(tasks))
@@ -1009,6 +1017,7 @@ def render_on_workers(
             may_be_out,
             each_round=each_round,
             back=to_wait_for_the_estimate,
+            asked=asked,
         )
         if not estimates and not any(isinstance(got, Exception) for got in results):
             estimate_once_the_chunks_have_ended()
@@ -1032,6 +1041,7 @@ def run_job_on_workers(
 ) -> None:
     here = on_its_mount(storage)
     stops = Beside()
+    asked_together = Together()
     render_chunks = partial(
         render_on_workers,
         storage,
@@ -1059,6 +1069,7 @@ def run_job_on_workers(
         with_a_frame=partial(has_a_frame, here, job_id),
         second_try_seconds=second_try_seconds,
         frame_size=partial(frame_size_of, here, job_id, partial(say, job_id)),
+        asked=asked_together,
     )
 
     def work() -> str:
@@ -1080,6 +1091,7 @@ def run_job_on_workers(
     try:
         job_process.run_job(here, job_id, work)
     finally:
+        asked_together.close()
         stops.wait()
     remove_what_workers_left_aside(storage, job_id)
     take_over_the_kernels_of_the_job(here, job_id, GPU_BACKEND)
