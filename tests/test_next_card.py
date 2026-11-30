@@ -2049,6 +2049,38 @@ def test_estimate_made_after_a_second_card_has_told_has_its_cost_by_card(
     assert kept[-1].cost == round(with_a_later_start[1], 4)
 
 
+def test_cost_by_card_takes_the_chunks_that_were_taken_from_their_workers_to_start_again(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = costs_by_card(monkeypatch)
+    heavy = replace(THREE_CHUNKS, max_workers=3, max_cost=0.6)
+    workers = TellsByCard(Clock(), {FAST: {1: 10.0}, SLOW: 5.0}, rounds=150)
+    workers.tells_after = 20.0
+
+    def frame_times() -> list[float] | None:
+        return FAST_TOLD if workers.clock.now >= 120 else None
+
+    estimates_by_card(
+        storage,
+        monkeypatch,
+        workers,
+        spec=heavy,
+        frame_times=frame_times,
+        frame_keys=lambda: (),
+    )
+
+    taken_back = [call for call in workers.calls if call.cancelled_at is not None]
+    assert {(call.chunk, call.card) for call in taken_back} >= {
+        (SECOND, SLOW),
+        (THIRD, SLOW),
+    }
+    given, _ = made[0]
+    rendering, told, again, waiting = given[2], given[3], given[10], given[11]
+    assert told == {FAST: FAST_TOLD, SLOW: SLOW_TOLD}
+    assert [renders.chunk for renders in rendering if renders.workers] == [FIRST]
+    assert (again, waiting) == ([SECOND, THIRD], [])
+
+
 def test_job_of_which_one_card_alone_tells_has_no_cost_by_card(
     storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
 ) -> None:

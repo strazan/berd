@@ -1890,11 +1890,10 @@ def render_on_workers(
         if looked_again and clock() - looked_again[-1] < FRAME_TIMES_LOOK_SECONDS:
             return
         looked_again.append(clock())
-        another_card_told = False
+        a_card_told = False
         try:
             a_card_told = what_cards_told()
-            another_card_told = a_card_told and len(told_by_card) > 1
-            if another_card_told:
+            if a_card_told:
                 stands(estimates[-1])
             at_work = sum(len(renders.workers) for renders in renders_now())
             if a_card_told or at_work > most_at_work[0]:
@@ -1904,7 +1903,7 @@ def render_on_workers(
                 say(job_id, f"{SECONDS_NOT_MADE_AGAIN} {error!r}")
             not_made_again.append(repr(error))
             return
-        if another_card_told:
+        if a_card_told:
             stop_above_the_limit()
 
     def estimate() -> None:

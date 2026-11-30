@@ -1209,9 +1209,10 @@ def test_cost_by_card_holds_the_start_and_the_stay_of_each_worker_the_count_has_
     assert by_card(containers=1) == pytest.approx(by_card() + held_for_one)
     assert by_card(containers=0) == pytest.approx(by_card() + 2 * held_for_one)
     assert by_card(containers=5) == by_card()
-    more_workers_than_chunks = by_card(workers=9, containers=3)
+    as_many_as_chunks = by_card(workers=3, containers=3)
+    assert by_card(workers=9, containers=3) == as_many_as_chunks
     assert by_card(workers=9, containers=0) == pytest.approx(
-        more_workers_than_chunks + 3 * held_for_one
+        as_many_as_chunks + 3 * held_for_one
     )
     assert by_card(containers=1, seconds_outside=15.0) == pytest.approx(
         by_card() + outside_chunks(1, 0.00065, 15.0)
