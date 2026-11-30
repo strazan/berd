@@ -361,9 +361,13 @@ html.js .pair__side {
   margin-top: 1.1rem;
 }
 
-.plate figcaption span,
-.caption span {
+.plate figcaption > span,
+.caption > span {
   display: block;
+}
+
+.plate figcaption > span > span {
+  display: inline-block;
 }
 
 .plate figcaption a {

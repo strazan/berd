@@ -15,6 +15,7 @@ from berd.core.job import (
     JobSpec,
     RenderedOn,
     devices_prefix,
+    frame_key,
     frames_prefix,
     rendered_on,
     spec_key,
@@ -57,6 +58,16 @@ import bpy
 
 *_, engine, path = sys.argv
 bpy.context.scene.render.engine = engine
+bpy.ops.wm.save_as_mainfile(filepath=path)
+"""
+SET_EEVEE_AND_ITS_SAMPLES = """
+import sys
+
+import bpy
+
+*_, samples, path = sys.argv
+bpy.context.scene.render.engine = "BLENDER_EEVEE"
+bpy.context.scene.eevee.taa_render_samples = int(samples)
 bpy.ops.wm.save_as_mainfile(filepath=path)
 """
 MODAL_CARD_WITH_OPENGL = "NVIDIA RTX PRO 6000 Blackwell Server Edition/PCIe/SSE2"
@@ -609,6 +620,70 @@ def test_job_with_a_gpu_stores_no_frame_of_a_drawn_scene_that_software_drew(
         f'"{MODAL_SOFTWARE}", and not with the card. The frame is not stored.'
     )
     assert stored_for_the_job(storage) == []
+
+
+def test_job_that_names_samples_draws_an_eevee_scene_as_the_scene_with_that_number_does(
+    storage: Storage,
+    blender: Path,
+    blender_version: str,
+    scene_file: Path,
+    tmp_path: Path,
+    read_pixels: Callable[[Path], bytes],
+    draws_here: RecordedDevice,
+) -> None:
+    for samples in (8, 1):
+        drawn = changed_by(
+            blender,
+            scene_file,
+            SET_EEVEE_AND_ITS_SAMPLES,
+            tmp_path / f"{samples}.blend",
+            str(samples),
+        )
+        storage.put_file(scene_key(f"eevee-with-{samples}"), drawn)
+
+    def frame_one_of(job_id: str, snapshot_id: str, samples: int | None) -> bytes:
+        job = JobSpec(
+            snapshot_id=snapshot_id,
+            blender_version=blender_version,
+            frame_start=1,
+            frame_end=1,
+            frame_rate=24,
+            samples=samples,
+        )
+        storage.put(spec_key(job_id), job.to_json().encode())
+        render_chunk(storage, job_id, Chunk(1, 1), blender=blender)
+        image = tmp_path / f"{job_id}.png"
+        storage.get_file(frame_key(job_id, 1), image)
+        return read_pixels(image)
+
+    asked_for_one = frame_one_of("0000000000a1", "eevee-with-8", 1)
+
+    assert asked_for_one == frame_one_of("0000000000a2", "eevee-with-1", None)
+    assert asked_for_one != frame_one_of("0000000000a3", "eevee-with-8", None)
+
+
+def test_job_that_names_samples_for_a_scene_whose_engine_has_none_renders_nothing(
+    storage: Storage, blender: Path, blender_version: str, workbench_scene: Path
+) -> None:
+    storage.put_file(scene_key("drawn-with-workbench"), workbench_scene)
+    job = JobSpec(
+        snapshot_id="drawn-with-workbench",
+        blender_version=blender_version,
+        frame_start=1,
+        frame_end=1,
+        frame_rate=24,
+        samples=250,
+    )
+    storage.put(spec_key("0000000000b1"), job.to_json().encode())
+
+    with pytest.raises(RenderError) as failed:
+        render_chunk(storage, "0000000000b1", Chunk(1, 1), blender=blender)
+
+    assert (
+        "The job asks for 250 samples, and its scene renders with BLENDER_WORKBENCH, "
+        "whose samples a job does not set."
+    ) in str(failed.value)
+    assert list(storage.list(frames_prefix("0000000000b1"))) == []
 
 
 @pytest.mark.parametrize("engine", ["BLENDER_EEVEE", "BLENDER_WORKBENCH"])

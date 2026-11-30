@@ -21,6 +21,8 @@ DEVICE_RECORD_NAME = re.compile(r"frames_(\d+)_(\d+)\.([0-9a-f]{8})\.json")
 MARK_OF_A_CHUNK = re.compile(r"frames_(\d+)_(\d+)")
 FRAMES_ASKED = re.compile(r"([0-9]{1,7})(?:-([0-9]{1,7}))?")
 RESOLUTION_ASKED = re.compile(r"([0-9]{1,4})%|([0-9]{1,5})x([0-9]{1,5})")
+SAMPLES_ASKED = re.compile(r"[0-9]{1,8}")
+MOST_SAMPLES = 16_777_216
 SMALLEST_SIDE = 4
 LARGEST_SIDE = 65536
 SIDES = f"{SMALLEST_SIDE} to {LARGEST_SIDE} pixels wide and high"
@@ -84,6 +86,28 @@ def resolution_asked(asked: str) -> tuple[int, int] | int:
     if not is_a_frame(width, height):
         raise JobError(f"A frame is {SIDES}, and {width} by {height} is not")
     return width, height
+
+
+def samples_asked(asked: str) -> int:
+    """The samples a submit asks for, as 250.
+
+    One whole number and nothing else: what is asked for becomes the number
+    in the `job.json` a worker reads.
+    """
+    if not SAMPLES_ASKED.fullmatch(asked):
+        raise JobError(f"Samples are one whole number, as 250, got {asked!r}")
+    if not are_samples(int(asked)):
+        raise JobError(not_samples(int(asked)))
+    return int(asked)
+
+
+def are_samples(samples: object) -> bool:
+    """Whether Cycles renders a frame with this number of samples."""
+    return type(samples) is int and 1 <= samples <= MOST_SAMPLES
+
+
+def not_samples(samples: object) -> str:
+    return f"A job renders with 1 to {MOST_SAMPLES} samples, not with {samples!r}"
 
 
 def is_a_frame(width: object, height: object) -> bool:
@@ -165,6 +189,9 @@ class JobSpec:
 
     `width` and `height` are the resolution of the frames in pixels. A job that
     names none, with `None` for both, renders at the resolution of its scene.
+
+    `samples` is the number of samples of a frame. A job that names none, with
+    `None`, renders with the samples of its scene.
     """
 
     snapshot_id: str
@@ -178,6 +205,7 @@ class JobSpec:
     gpu: str | None = None
     width: int | None = None
     height: int | None = None
+    samples: int | None = None
 
     def __post_init__(self) -> None:
         for name in ("snapshot_id", "blender_version"):
@@ -221,6 +249,12 @@ class JobSpec:
             raise JobError(
                 f"width and height must be whole numbers from {SMALLEST_SIDE} to "
                 f"{LARGEST_SIDE}, or both null, got {self.width!r} and {self.height!r}"
+            )
+
+        if self.samples is not None and not are_samples(self.samples):
+            raise JobError(
+                f"samples must be a whole number from 1 to {MOST_SAMPLES} or null, "
+                f"got {self.samples!r}"
             )
 
     @property

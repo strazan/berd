@@ -32,7 +32,7 @@ const source: Block[] = release.released
       {
         type: 'text',
         tone: 'sign',
-        text: `Every step in detail: the README of [the repository](${release.repoUrl}).`,
+        text: 'Every step in detail: `GUIDE.md`, in the source archive of berd, the `.tar.gz` file under "Download files" on PyPI.',
       },
     ]
   : [];
@@ -137,7 +137,7 @@ export const brief: Block[] = [
   { type: 'heading', text: 'The ten tools', id: 'tools' },
   {
     type: 'text',
-    text: '`berd mcp` serves ten tools, and each has a command that does the same from a shell. Their definitions together are under 5,400 characters. One more command has no tool: `berd fetch`, which brings the frames and the video into a folder.',
+    text: '`berd mcp` serves ten tools, and each has a command that does the same from a shell. Their definitions together are under 5,700 characters. One more command has no tool: `berd fetch`, which brings the frames and the video into a folder.',
   },
   {
     type: 'steps',
@@ -161,7 +161,7 @@ export const brief: Block[] = [
       },
       {
         lead: '`submit_render`, `berd submit`',
-        text: 'starts a job that renders every frame of the snapshot and encodes the video. It returns the `job_id` at once.',
+        text: 'starts a job that renders the snapshot and encodes the video, and returns the `job_id` at once. It renders every frame, unless `frames` names one frame or a range, as "37" or "1-24"; at the size of the scene, unless `resolution` names a share of it or a width and a height, as "50%" or "1280x720"; and with the samples of the scene, unless `samples` names a whole number, which a submit takes for Cycles and EEVEE and refuses for Workbench. In a shell they are `--frames`, `--resolution` and `--samples`.',
       },
       {
         lead: '`job_status`, `berd status`',
@@ -230,7 +230,7 @@ export const brief: Block[] = [
   },
   {
     type: 'text',
-    text: 'A workstation is for seeing a scene or changing it, and so for the short job of a job that was stopped at its estimate. On a machine with no Blender to open, call `start_workstation` first, with `scene` for a scene file. Use `look` and `run_python`, then call `save_snapshot` without `scene`. Call `stop_workstation` once the job has its estimate or has ended.',
+    text: 'A workstation is for seeing a scene or changing it. On a machine with no Blender to open, call `start_workstation` first, with `scene` for a scene file. Use `look` and `run_python`, then call `save_snapshot` without `scene`. Call `stop_workstation` once the job has its estimate or has ended: a job renders from its snapshot, and so does a short job after it.',
   },
   { type: 'text', text: 'The same five steps from a shell:' },
   {
@@ -282,7 +282,7 @@ export const brief: Block[] = [
       },
       {
         lead: '3 frames',
-        text: 'what a job renders before it works out what the whole scene costs, `estimated_cost`. When that is above the limit, the job stops itself there, for the cost of those frames. Then offer the user a higher limit, or a short job first: 24 frames at half the size.',
+        text: 'what a job renders before it works out what the whole scene costs, `estimated_cost`. When that is above the limit, the job stops itself there, for the cost of those frames. For such a job, and for one that reached its cost limit, offer the user a higher limit, or a short job first: 24 frames at half the size. That is `submit_render` with the same `snapshot_id` and `gpu`, `frames` "1-24" and `resolution` "50%", in a shell `berd submit <snapshot id> --frames 1-24 --resolution 50%`. The frames lie in the range of the scene: one that starts at frame 101 takes "101-124", and one of 24 frames or fewer leaves `frames` out. A short job shows the picture. It is not a price of the whole job by multiplication.',
       },
       {
         lead: '4 workers',

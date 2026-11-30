@@ -2394,9 +2394,206 @@ def test_seconds_of_the_estimate_are_made_again_with_the_time_of_the_second_card
     assert when_the_slow_one_told.seconds == pytest.approx(
         slow_took_it + A_SLOW_CHUNK + video, abs=3
     )
-    assert {estimate.cost for estimate in kept} == {from_the_fast_card.cost}
+    assert as_the_slow_one_starts.cost == from_the_fast_card.cost
     assert cards[0] == {}
     assert cards[-1] == {FAST: FAST_TOLD, SLOW: SLOW_TOLD}
+
+
+def costs_by_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[tuple[Any, ...], float]]:
+    """What the cost by card is worked out from, each time, and what it comes to."""
+    made: list[tuple[tuple[Any, ...], float]] = []
+    cost_by_card = modal_app.cost_by_card
+
+    def records(*given: Any) -> float | None:
+        cost = cost_by_card(*given)
+        made.append((given, cost))
+        return cost
+
+    monkeypatch.setattr(modal_app, "cost_by_card", records)
+    return made
+
+
+def test_cost_of_the_estimate_is_made_again_by_card_when_a_chunk_on_the_second_card_tells(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = costs_by_card(monkeypatch)
+    workers = TellsByCard(Clock(), {FAST: {1: 0.0}, SLOW: 5.0}, rounds=300)
+
+    kept, _ = estimates_by_card(storage, monkeypatch, workers)
+
+    from_the_fast_card, _, when_the_slow_one_told = kept
+    [(given, cost)] = made
+    spec, first_told, rendering, told, a_second, _, of_the_job, asked = given[:8]
+    assert when_the_slow_one_told.cost == round(cost, 4)
+    assert when_the_slow_one_told.cost > 3 * from_the_fast_card.cost
+    assert (spec, first_told, asked) == (SPEC, FAST_TOLD, 2)
+    assert told == {FAST: FAST_TOLD, SLOW: SLOW_TOLD}
+    assert a_second == {FAST: worker_second(FAST), SLOW: worker_second(SLOW)}
+    assert of_the_job == JOB_SECOND
+    assert [
+        (renders.chunk, [card for _, card in renders.workers]) for renders in rendering
+    ] == [(FIRST, [FAST]), (SECOND, [SLOW])]
+    [(since, _)] = rendering[1].workers
+    left_of_the_slow_chunk = A_SLOW_CHUNK - since
+    spent, containers = given[8:10]
+    assert spent > 100 * worker_second(FAST)
+    assert containers == 2
+    assert given[14] == STOPPED_SECONDS
+    assert cost == pytest.approx(
+        spent
+        + left_of_the_slow_chunk * worker_second(SLOW)
+        + (left_of_the_slow_chunk + video_seconds(4)) * JOB_SECOND,
+        rel=0.001,
+    )
+
+
+def test_job_whose_cost_by_card_is_above_its_limit_is_stopped_when_the_second_card_tells(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = costs_by_card(monkeypatch)
+    limit = 0.25
+    workers = TellsByCard(Clock(), {FAST: {1: 0.0}, SLOW: 5.0}, rounds=300)
+
+    with pytest.raises(JobFailedError) as stopped:
+        estimates_by_card(
+            storage, monkeypatch, workers, spec=replace(SPEC, max_cost=limit)
+        )
+
+    [(_, cost)] = made
+    assert cost > limit
+    [slow] = [call for call in workers.calls if call.card == SLOW]
+    assert workers.clock.now == pytest.approx(slow.took_it_at + TELLS_AFTER, abs=3)
+    assert str(stopped.value) == (
+        "A frame took 10 seconds on workers with the GPU RTX-PRO-6000 and 300 seconds "
+        f"on workers with the GPU L40S. At that rate the whole job costs about ${cost:.2f}, "
+        "which is above its cost limit of $0.25, so the job was stopped. "
+        "To render the whole job, submit the snapshot again with a higher limit: "
+        "`berd submit --max-cost`, or BERD_MAX_COST."
+    )
+
+
+def test_job_whose_cost_by_card_is_under_its_limit_renders_on(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = costs_by_card(monkeypatch)
+    workers = TellsByCard(Clock(), {FAST: {1: 0.0}, SLOW: 5.0}, rounds=300)
+
+    kept, _ = estimates_by_card(
+        storage, monkeypatch, workers, spec=replace(SPEC, max_cost=5.0)
+    )
+
+    [(_, cost)] = made
+    assert 0.25 < cost < 5.0
+    assert kept[-1].cost == round(cost, 4)
+    assert len(workers.done) == 2
+
+
+def test_cost_by_card_that_is_under_the_first_estimate_is_kept_and_stops_nothing(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = costs_by_card(monkeypatch)
+    workers = TellsByCard(Clock(), {FAST: {3: 100.0}, SLOW: 5.0}, rounds=300)
+
+    kept, cards = estimates_by_card(
+        storage, monkeypatch, workers, spec=replace(SPEC, max_cost=5.0)
+    )
+
+    [(_, cost)] = made
+    assert list(cards[-1]) == [SLOW, FAST]
+    assert kept[-1].cost == round(cost, 4) < kept[0].cost
+    assert [call.card for call in workers.done] == [SLOW, FAST]
+
+
+def test_cost_by_card_stops_no_job_whose_estimate_cannot_say_what_later_chunks_take(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = costs_by_card(monkeypatch)
+    monkeypatch.setitem(TOLD_ON, FAST, [12.0])
+    three_in_two_rounds = replace(THREE_CHUNKS, max_cost=0.25)
+    workers = TellsByCard(Clock(), {FAST: {1: 0.0}, SLOW: 5.0}, rounds=300)
+
+    with pytest.raises(JobFailedError, match="The job reached its cost limit"):
+        estimates_by_card(storage, monkeypatch, workers, spec=three_in_two_rounds)
+
+    assert [cost > 0.25 for _, cost in made] == [True]
+    [slow, *_] = [call for call in workers.calls if call.card == SLOW]
+    assert workers.clock.now > slow.took_it_at + TELLS_AFTER + 30
+
+
+def test_estimate_made_after_a_second_card_has_told_has_its_cost_by_card(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = costs_by_card(monkeypatch)
+    workers = TellsByCard(Clock(), {FAST: {1: 0.0}, SLOW: 5.0}, rounds=300)
+
+    def later_start(later: Any, first: Any) -> float | None:
+        return 3.0 if workers.clock.now >= 200 else None
+
+    kept, _ = estimates_by_card(
+        storage,
+        monkeypatch,
+        workers,
+        spec=THREE_CHUNKS,
+        later_start=later_start,
+        write_seconds=lambda: 2.5,
+    )
+
+    when_the_slow_one_told, with_a_later_start = made
+    assert when_the_slow_one_told[0][11:14] == ([THIRD], 0.0, 2.5)
+    assert with_a_later_start[0][11:14] == ([THIRD], 3.0, 2.5)
+    assert kept[-1].cost == round(with_a_later_start[1], 4)
+
+
+def test_cost_by_card_takes_the_chunks_that_were_taken_from_their_workers_to_start_again(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = costs_by_card(monkeypatch)
+    heavy = replace(THREE_CHUNKS, max_workers=3, max_cost=0.6)
+    workers = TellsByCard(Clock(), {FAST: {1: 10.0}, SLOW: 5.0}, rounds=150)
+    workers.tells_after = 20.0
+
+    def frame_times() -> list[float] | None:
+        return FAST_TOLD if workers.clock.now >= 120 else None
+
+    estimates_by_card(
+        storage,
+        monkeypatch,
+        workers,
+        spec=heavy,
+        frame_times=frame_times,
+        frame_keys=lambda: (),
+    )
+
+    taken_back = [call for call in workers.calls if call.cancelled_at is not None]
+    assert {(call.chunk, call.card) for call in taken_back} >= {
+        (SECOND, SLOW),
+        (THIRD, SLOW),
+    }
+    given, _ = made[0]
+    rendering, told, again, waiting = given[2], given[3], given[10], given[11]
+    assert told == {FAST: FAST_TOLD, SLOW: SLOW_TOLD}
+    assert [renders.chunk for renders in rendering if renders.workers] == [FIRST]
+    assert (again, waiting) == ([SECOND, THIRD], [])
+
+
+def test_job_of_which_one_card_alone_tells_has_no_cost_by_card(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = costs_by_card(monkeypatch)
+    workers = TellsByCard(Clock(), {FAST: 0.0, SLOW: NEVER}, rounds=300)
+
+    def later_start(later: Any, first: Any) -> float | None:
+        return 3.0 if workers.clock.now >= 200 else None
+
+    kept, cards = estimates_by_card(
+        storage, monkeypatch, workers, spec=THREE_CHUNKS, later_start=later_start
+    )
+
+    assert cards[-1] == {FAST: FAST_TOLD}
+    assert len({estimate.cost for estimate in kept}) == 2
+    assert made == []
 
 
 def test_frame_times_of_chunks_are_read_only_while_a_card_that_has_not_told_renders(
