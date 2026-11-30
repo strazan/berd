@@ -711,8 +711,7 @@ class KernelsForLaterJobs:
 
     def at_the_start(self, card: str, blender_version: str) -> None:
         """A card the job asks with gets its kernels compiled when berd holds none for it."""
-        if (card, blender_version) not in self.asked_with:
-            self.asked_with.append((card, blender_version))
+        self.asked_with.append((card, blender_version))
         try:
             there = self.has_a_set(card, blender_version)
         except Exception as error:

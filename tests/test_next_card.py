@@ -672,11 +672,20 @@ class KeepsFrameTimes(WorkersWithCards):
         return [10.0, 12.0, 14.0] if on_the_slow_card else None
 
 
+class TellsWhileAChunkWaits(WorkersWithCards):
+    """Workers whose first chunk has its three frames once another waits for the slow card."""
+
+    def frame_times(self) -> list[float] | None:
+        waits_for_the_slow_card = [call for call in self.calls if call.card == SLOW]
+        return [10.0, 12.0, 14.0] if waits_for_the_slow_card else None
+
+
 def estimate_of(
     storage: LocalFolderStorage,
     monkeypatch: pytest.MonkeyPatch,
     comes_after: Mapping[str, float | Mapping[int, float]],
     spec: JobSpec = SPEC,
+    workers_of: type[KeepsFrameTimes | TellsWhileAChunkWaits] = KeepsFrameTimes,
 ) -> tuple[list[Estimate], list[float]]:
     prices: list[float] = []
     estimate_from = modal_app.estimate_from
@@ -686,7 +695,7 @@ def estimate_of(
         return estimate_from(*given, **named)
 
     monkeypatch.setattr(modal_app, "estimate_from", estimate)
-    workers = KeepsFrameTimes(Clock(), comes_after, rounds=300)
+    workers = workers_of(Clock(), comes_after, rounds=300)
     kept: list[Estimate] = []
     rendered(
         storage, workers, spec=spec, frame_times=workers.frame_times, keep=kept.append
@@ -702,6 +711,39 @@ def test_estimate_takes_a_worker_at_the_mean_price_of_the_cards_at_work(
     )
 
     assert prices == [pytest.approx((worker_second(FAST) + worker_second(SLOW)) / 2)]
+
+
+def test_estimate_leaves_out_the_price_of_a_card_a_chunk_only_waits_for(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, prices = estimate_of(
+        storage,
+        monkeypatch,
+        {FAST: {1: 10.0}, SLOW: 400.0},
+        workers_of=TellsWhileAChunkWaits,
+    )
+
+    assert prices == [worker_second(FAST)]
+
+
+def test_job_stopped_at_its_estimate_does_not_name_a_card_a_chunk_only_waits_for(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    many_frames = replace(SPEC, frame_end=4000, chunk_size=2000, max_cost=1.0)
+
+    with pytest.raises(JobFailedError) as stopped:
+        estimate_of(
+            storage,
+            monkeypatch,
+            {FAST: {1: 10.0}, SLOW: NEVER},
+            spec=many_frames,
+            workers_of=TellsWhileAChunkWaits,
+        )
+
+    assert str(stopped.value).startswith(
+        "The first 3 frames took 2 seconds each on workers with the GPU "
+        "RTX-PRO-6000. At that rate the whole job costs about $"
+    )
 
 
 def test_estimate_of_a_job_whose_workers_all_have_the_second_card_takes_its_price(
