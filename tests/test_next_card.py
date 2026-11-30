@@ -11,7 +11,7 @@ import pytest
 from berd.backends import chunk_calls, chunk_start, modal_app, modal_containers
 from berd.backends.cost_limit import STOPPED_SECONDS, CostMeter
 from berd.backends.job_count import CountOfAJob, Kept
-from berd.backends.job_gpus import NEXT_CARD_SECONDS
+from berd.backends.job_gpus import NEXT_CARD_SECONDS, NEXT_CARD_SOONER_SECONDS
 from berd.backends.job_process import JobFailedError
 from berd.backends.modal_app import (
     JOB_SECOND,
@@ -327,7 +327,7 @@ def test_job_that_names_three_cards_asks_with_each_at_its_own_price() -> None:
 def test_chunk_whose_first_card_comes_is_not_called_with_the_second(
     storage: LocalFolderStorage,
 ) -> None:
-    workers = WorkersWithCards(Clock(), {FAST: 48.0, SLOW: 0.0}, rounds=60)
+    workers = WorkersWithCards(Clock(), {FAST: 15.0, SLOW: 0.0}, rounds=60)
 
     results = rendered(storage, workers)
 
@@ -461,7 +461,7 @@ def test_call_that_was_ended_while_it_waited_is_asked_about_no_more_for_the_next
     """Modal is asked for it again as for a withdrawn call, 20 and 40 seconds later, and then after 80."""
     asked_at: list[float] = []
     workers = WorkersWithCards(
-        Clock(), {FAST: {1: 10.0, 3: 90.0}, SLOW: NEVER, TO_BE_HAD: NEVER}, rounds=300
+        Clock(), {FAST: {1: 10.0, 3: 80.0}, SLOW: NEVER, TO_BE_HAD: NEVER}, rounds=300
     )
 
     def listed(function_id: str, calls: int) -> dict[str, set[str]]:
@@ -471,10 +471,10 @@ def test_call_that_was_ended_while_it_waited_is_asked_about_no_more_for_the_next
     rendered(storage, workers, gpu=ALL_THREE, containers_listed=listed)
 
     _, fast, ended = workers.calls
-    its_minute = ended.went + 60
+    its_wait = ended.went + NEXT_CARD_SOONER_SECONDS
     assert ended.card == SLOW
-    assert ended.cancelled_at < its_minute
-    assert [at for at in asked_at if its_minute + 4 <= at <= its_minute + 30] == []
+    assert ended.cancelled_at < its_wait - LOOK_SECONDS
+    assert [at for at in asked_at if ended.cancelled_at + 3 <= at <= its_wait + 4] == []
     assert fast.cancelled_at is None
 
 
@@ -542,9 +542,9 @@ def test_chunk_goes_on_to_the_third_card_when_neither_of_the_first_two_comes(
         (3, TO_BE_HAD, False),
     ]
     first, _, second, _, third, _ = workers.calls
-    a_wait = 60 + LIST_CATCHES_UP_SECONDS
-    assert a_wait <= second.went - first.went < a_wait + LIST_CATCHES_UP_SECONDS
-    assert a_wait <= third.went - second.went < a_wait + LIST_CATCHES_UP_SECONDS
+    assert NEXT_CARD_SOONER_SECONDS == 20
+    assert 20 <= second.went - first.went < 20 + 2 * LOOK_SECONDS
+    assert 20 <= third.went - second.went < 20 + 2 * LOOK_SECONDS
     assert first.cancelled_at > third.took_it_at
     assert second.cancelled_at > third.took_it_at
     assert never_without_a_call(workers, FIRST)
@@ -553,7 +553,7 @@ def test_chunk_goes_on_to_the_third_card_when_neither_of_the_first_two_comes(
     told = lines_of(capsys.readouterr().out)
     assert (
         told.count(
-            "frames 1 to 2: no worker took the chunk within 60 seconds with the GPU "
+            "frames 1 to 2: no worker took the chunk within 20 seconds with the GPU "
             "RTX-PRO-6000, so it is called again with the GPU L40S, and it stays "
             "called with the GPU RTX-PRO-6000"
         )
@@ -561,7 +561,7 @@ def test_chunk_goes_on_to_the_third_card_when_neither_of_the_first_two_comes(
     )
     assert (
         told.count(
-            "frames 1 to 2: no worker took the chunk within 60 seconds with the GPU "
+            "frames 1 to 2: no worker took the chunk within 20 seconds with the GPU "
             "L40S, so it is called again with the GPU A10, and it stays called "
             "with the GPU L40S"
         )
@@ -613,30 +613,331 @@ def test_chunk_gets_its_next_card_a_minute_after_its_call_though_cards_still_com
     storage: LocalFolderStorage,
 ) -> None:
     """Nothing is withdrawn for it, so a card that comes later still finds its call."""
-    three_workers = replace(THREE_CHUNKS, max_workers=3)
+    four_workers = replace(SPEC, frame_end=8, max_workers=4)
     workers = WorkersWithCards(
-        Clock(), {FAST: {1: 10.0, 3: 50.0, 5: NEVER}, SLOW: 5.0}, rounds=200
+        Clock(),
+        {FAST: {1: 10.0, 3: 10.0, 5: 50.0, 7: NEVER}, SLOW: 5.0},
+        rounds=200,
     )
 
-    rendered(storage, workers, spec=three_workers)
+    rendered(storage, workers, spec=four_workers)
 
-    _, _, stays, beside = workers.calls
+    *_, stays, beside = workers.calls
     assert [(call.start, call.card) for call in workers.calls] == [
         (1, FAST),
         (3, FAST),
         (5, FAST),
-        (5, SLOW),
+        (7, FAST),
+        (7, SLOW),
     ]
     since_its_call = beside.went - stays.went
     assert since_its_call >= 60 + LIST_CATCHES_UP_SECONDS
     assert since_its_call < 60 + 2 * LIST_CATCHES_UP_SECONDS
 
 
+FIFTY = replace(SPEC, frame_end=100, max_workers=50)
+FIFTY_CHUNKS = FIFTY.chunks()
+SOONER = (
+    "{waiting} chunks wait for a worker with the GPU RTX-PRO-6000 and {came} such "
+    "workers have come, so each is called with the GPU L40S after 20 seconds and "
+    "not 60"
+)
+
+
+@pytest.fixture
+def fifty_workers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fifty chunks are asked many more times than two before a job of them ends."""
+    monkeypatch.setitem(globals(), "ROUNDS_AT_MOST", 2_000_000)
+
+
+def first_card_comes(after: Mapping[int, float]) -> dict[int, float]:
+    """For the chunks in their order, when the first card takes each; a chunk past the end, never."""
+    return {
+        chunk.start: after.get(place, NEVER) for place, chunk in enumerate(FIFTY_CHUNKS)
+    }
+
+
+def went_on_after(workers: WorkersWithCards) -> list[float]:
+    """For each call with the second card, how long after the chunk's first call it was made."""
+    first = {call.chunk: call.went for call in workers.calls if call.card == FAST}
+    return [
+        call.went - first[call.chunk] for call in workers.calls if call.card == SLOW
+    ]
+
+
+def one_call_a_card(workers: WorkersWithCards) -> bool:
+    of_a_chunk = [(call.chunk, call.card) for call in workers.calls]
+    return len(of_a_chunk) == len(set(of_a_chunk))
+
+
+def seconds_with_more_at_work(workers: WorkersWithCards, than: int) -> list[float]:
+    return sorted(at for at, at_work in workers.rendering_at.items() if at_work > than)
+
+
+def test_fifty_chunks_whose_first_card_all_comes_within_eleven_seconds_stay_with_it(
+    storage: LocalFolderStorage, fifty_workers: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The owner's scene on RTX PRO 6000 then A10, 30 November 2026: every card came 3 to 11 s after its call."""
+    comes = first_card_comes({place: 3.0 + place % 9 for place in range(50)})
+    workers = WorkersWithCards(Clock(), {FAST: comes, SLOW: 6.0}, rounds=100)
+
+    results = rendered(storage, workers, spec=FIFTY)
+
+    assert len(results) == 50
+    assert workers.asked_for == [{"gpu": FAST, "volumes": {}}]
+    assert [call.card for call in workers.calls] == [FAST] * 50
+    assert "no worker took the chunk" not in capsys.readouterr().out
+
+
+def test_fifty_chunks_of_which_one_has_its_card_after_twenty_seconds_get_the_next_card_then(
+    storage: LocalFolderStorage, fifty_workers: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The scarce case, L40S then A10: one card 4 s after its call, one after 33 s, no other within minutes."""
+    comes = first_card_comes({0: 4.0, 1: 33.0})
+    workers = WorkersWithCards(Clock(), {FAST: comes, SLOW: 6.0}, rounds=100)
+
+    results = rendered(storage, workers, spec=FIFTY)
+
+    assert len(results) == 50
+    after = went_on_after(workers)
+    assert len(after) == 49
+    assert all(20 <= seconds < 20 + 2 * LOOK_SECONDS for seconds in after)
+    assert one_call_a_card(workers)
+    assert all(never_without_a_call(workers, chunk) for chunk in FIFTY_CHUNKS)
+    late, its_slow_call = (
+        call for call in workers.calls if call.chunk == FIFTY_CHUNKS[1]
+    )
+    assert its_slow_call.took_it_at < late.took_it_at == 33.0
+    assert 33.0 <= its_slow_call.cancelled_at <= 33.0 + 2 * LOOK_SECONDS
+    assert f"ta-of-{its_slow_call.object_id}" in workers.stopped
+    more_than_fifty = seconds_with_more_at_work(workers, than=50)
+    assert max(workers.rendering_at.values()) <= 51
+    assert all(33.0 <= at <= its_slow_call.cancelled_at for at in more_than_fifty)
+    told = lines_of(capsys.readouterr().out)
+    assert told.count(SOONER.format(waiting=49, came=1)) == 1
+    assert (
+        sum(
+            "no worker took the chunk within 20 seconds with the GPU" in line
+            for line in told
+        )
+        == 49
+    )
+
+
+def test_chunk_of_a_job_of_one_chunk_that_no_card_comes_for_is_out_on_both_after_twenty_seconds(
+    storage: LocalFolderStorage, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every GPU of the plan taken, 30 November 2026: no container for either call for 152 s."""
+    one_chunk = replace(SPEC, frame_end=2, max_workers=1)
+    workers = WorkersWithCards(Clock(), {FAST: NEVER, SLOW: 132.0}, rounds=40)
+
+    results = rendered(storage, workers, spec=one_chunk)
+
+    stays, beside = workers.calls
+    assert results == [[1, 2]]
+    assert (stays.card, beside.card) == (FAST, SLOW)
+    assert 20 <= beside.went - stays.went < 20 + 2 * LOOK_SECONDS
+    assert beside.took_it_at >= 152
+    assert stays.cancelled_at > beside.took_it_at
+    assert max(workers.rendering_at.values()) == 1
+    assert never_without_a_call(workers, FIRST)
+    told = lines_of(capsys.readouterr().out)
+    assert told.count(SOONER.format(waiting=1, came=0)) == 1
+
+
+def test_fifty_chunks_whose_first_card_comes_over_minutes_get_the_next_card_after_twenty_seconds(
+    storage: LocalFolderStorage, fifty_workers: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """RTX PRO 6000 at 18:23 UTC, 30 November 2026: one after 22 s, nine after 112 s, twelve after 172 s."""
+    comes = first_card_comes(
+        {0: 22.0}
+        | dict.fromkeys(range(1, 10), 112.0)
+        | dict.fromkeys(range(10, 22), 172.0)
+    )
+    workers = WorkersWithCards(Clock(), {FAST: comes, SLOW: 6.0}, rounds=400)
+
+    results = rendered(storage, workers, spec=FIFTY)
+
+    assert len(results) == 50
+    after = went_on_after(workers)
+    assert len(after) == 50
+    assert all(20 <= seconds < 20 + 2 * LOOK_SECONDS for seconds in after)
+    assert one_call_a_card(workers)
+    assert all(never_without_a_call(workers, chunk) for chunk in FIFTY_CHUNKS)
+    done_on = {call.chunk: call.card for call in workers.done}
+    assert [done_on[chunk] for chunk in FIFTY_CHUNKS] == [FAST] * 22 + [SLOW] * 28
+    take_overs = [(came, came + 2 * LOOK_SECONDS + 1) for came in (22.0, 112.0, 172.0)]
+    assert all(
+        any(begins <= at <= ends for begins, ends in take_overs)
+        for at in seconds_with_more_at_work(workers, than=50)
+    )
+    told = lines_of(capsys.readouterr().out)
+    assert told.count(SOONER.format(waiting=50, came=0)) == 1
+
+
+def test_fifty_chunks_of_which_forty_eight_have_their_card_wait_the_minute_for_the_other_two(
+    storage: LocalFolderStorage, fifty_workers: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """RTX PRO 6000 at 18:53 UTC, 30 November 2026: 48 cards 11 to 12 s after their call, two after 60 s."""
+    comes = first_card_comes(
+        {place: 11.0 + place % 2 for place in range(48)} | {48: 59.0, 49: 60.0}
+    )
+    workers = WorkersWithCards(Clock(), {FAST: comes, SLOW: 6.0}, rounds=100)
+
+    results = rendered(storage, workers, spec=FIFTY)
+
+    assert len(results) == 50
+    assert workers.asked_for == [{"gpu": FAST, "volumes": {}}]
+    assert [call.card for call in workers.calls] == [FAST] * 50
+    assert max(workers.rendering_at.values()) == 50
+    assert "no worker took the chunk" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("came", "wait", "sooner"),
+    [(2, 2, False), (1, 3, True), (3, 1, False), (2, 3, True)],
+    ids=["as many", "more wait", "more came", "one more waits"],
+)
+def test_chunks_get_the_next_card_after_twenty_seconds_only_where_more_wait_than_workers_came(
+    storage: LocalFolderStorage, came: int, wait: int, sooner: bool
+) -> None:
+    spec = replace(SPEC, frame_end=2 * (came + wait), max_workers=came + wait)
+    chunks = spec.chunks()
+    comes = {
+        chunk.start: 5.0 if place < came else NEVER
+        for place, chunk in enumerate(chunks)
+    }
+    workers = WorkersWithCards(Clock(), {FAST: comes, SLOW: 5.0}, rounds=200)
+
+    rendered(storage, workers, spec=spec)
+
+    after = went_on_after(workers)
+    assert len(after) == wait
+    if sooner:
+        assert all(20 <= seconds < 20 + 2 * LOOK_SECONDS for seconds in after)
+    else:
+        a_minute = 60 + LIST_CATCHES_UP_SECONDS
+        assert all(a_minute <= seconds < a_minute + 8 for seconds in after)
+
+
+def test_chunks_whose_first_card_comes_after_half_a_minute_get_the_next_card_meanwhile_and_end_on_the_first(
+    storage: LocalFolderStorage, counted: list[tuple[Any, ...]]
+) -> None:
+    """A card of the second wave: its chunk has a slower worker for the seconds until it comes."""
+    workers = WorkersWithCards(Clock(), {FAST: 33.0, SLOW: 5.0}, rounds=60)
+
+    results = rendered(storage, workers)
+
+    slow_calls = [call for call in workers.calls if call.card == SLOW]
+    assert results == [[1, 2], [3, 4]]
+    assert [call.card for call in workers.done] == [FAST, FAST]
+    assert all(
+        20 <= seconds < 20 + 2 * LOOK_SECONDS for seconds in went_on_after(workers)
+    )
+    assert all(
+        33.0 <= call.cancelled_at <= 33.0 + 2 * LOOK_SECONDS for call in slow_calls
+    )
+    assert sorted(workers.stopped[:2]) == sorted(
+        f"ta-of-{call.object_id}" for call in slow_calls
+    )
+    assert one_call_a_card(workers)
+    assert never_without_a_call(workers, FIRST) and never_without_a_call(
+        workers, SECOND
+    )
+    fast, slow = worker_second(FAST), worker_second(SLOW)
+    assert sorted(told[1:] for told in counted if told[0] == "containers") == sorted(
+        [(1, slow), (1, slow), (1, fast), (1, fast)]
+    )
+
+
+def test_later_chunk_waits_the_minute_for_the_card_of_the_workers_that_came(
+    storage: LocalFolderStorage,
+) -> None:
+    """A job of several rounds: two workers came, and one later chunk waits for a third."""
+    workers = WorkersWithCards(
+        Clock(), {FAST: {1: 5.0, 3: 5.0, 5: NEVER}, SLOW: 5.0}, rounds=30
+    )
+
+    results = rendered(storage, workers, spec=THREE_CHUNKS)
+
+    *_, later, beside = workers.calls
+    assert results == [[1, 2], [3, 4], [5, 6]]
+    assert [(call.start, call.card) for call in workers.calls] == [
+        (1, FAST),
+        (3, FAST),
+        (5, FAST),
+        (5, SLOW),
+    ]
+    assert later.went >= 30
+    assert beside.went - later.went >= 60 + LIST_CATCHES_UP_SECONDS
+
+
+def test_chunk_that_waited_the_minute_for_the_first_card_waits_twenty_seconds_for_a_second_that_does_not_come(
+    storage: LocalFolderStorage, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Three cards: the wait for the second counts the chunks and workers of the second."""
+    workers = WorkersWithCards(
+        Clock(), {FAST: {1: 10.0, 3: NEVER}, SLOW: NEVER, TO_BE_HAD: 5.0}, rounds=60
+    )
+
+    results = rendered(storage, workers, gpu=ALL_THREE)
+
+    _, first, second, third = workers.calls
+    assert results == [[1, 2], [3, 4]]
+    assert [call.card for call in (first, second, third)] == [FAST, SLOW, TO_BE_HAD]
+    assert second.went - first.went >= 60 + LIST_CATCHES_UP_SECONDS
+    assert 20 <= third.went - second.went < 20 + 2 * LOOK_SECONDS
+    told = lines_of(capsys.readouterr().out)
+    assert (
+        "1 chunks wait for a worker with the GPU L40S and 0 such workers have come, "
+        "so each is called with the GPU A10 after 20 seconds and not 60"
+    ) in told
+    assert not any("with the GPU RTX-PRO-6000 and" in line for line in told)
+
+
+def test_workers_that_came_are_counted_by_modals_list_and_not_by_what_workers_wrote(
+    storage: LocalFolderStorage, fifty_workers: None
+) -> None:
+    """No worker writes that it started, and Modal lists 48 containers: the two chunks wait the minute."""
+    comes = first_card_comes(dict.fromkeys(range(48), 5.0))
+    workers = WorkersWithCards(Clock(), {FAST: comes, SLOW: 5.0}, rounds=100)
+
+    workers.container = lambda chunk: None
+
+    rendered(
+        storage,
+        workers,
+        spec=FIFTY,
+        started=lambda: {},
+        named=lambda chunk: None,
+    )
+
+    after = went_on_after(workers)
+    assert len(after) == 2
+    assert all(seconds >= 60 + LIST_CATCHES_UP_SECONDS for seconds in after)
+
+
+def test_seconds_a_chunk_waits_where_its_card_is_not_coming_can_be_set(
+    storage: LocalFolderStorage,
+) -> None:
+    workers = WorkersWithCards(Clock(), {FAST: NEVER, SLOW: 0.0}, rounds=3)
+
+    rendered(storage, workers, next_card_sooner_seconds=33.0)
+
+    assert all(
+        33 <= seconds < 33 + 2 * LOOK_SECONDS for seconds in went_on_after(workers)
+    )
+
+
 def taken_late() -> WorkersWithCards:
-    """The fast card takes its chunk after 90 s; the call for the slow card is ended and taken at 129 s."""
+    """The fast card takes its chunk after 75 s; the call for the slow card is ended and taken at 129 s.
+
+    The call for the slow card is ended before it has waited 20 seconds, so
+    the chunk is never called with the third card.
+    """
     return WorkersWithCards(
         Clock(),
-        {FAST: {1: 10.0, 3: 90.0}, SLOW: {3: 60.0}, TO_BE_HAD: 5.0},
+        {FAST: {1: 10.0, 3: 75.0}, SLOW: {3: 60.0}, TO_BE_HAD: 5.0},
         rounds=300,
         withdrawn_calls_are_taken=True,
     )
@@ -915,7 +1216,7 @@ def test_frames_are_read_every_two_seconds_and_only_while_a_call_waits_for_a_fas
         read.append(workers.clock.now)
         return workers.frame_keys()
 
-    first_card_comes = WorkersWithCards(Clock(), {FAST: 48.0, SLOW: 0.0}, rounds=60)
+    first_card_comes = WorkersWithCards(Clock(), {FAST: 15.0, SLOW: 0.0}, rounds=60)
     rendered(
         storage, first_card_comes, frame_keys=lambda: frame_keys_of(first_card_comes)
     )
@@ -1365,7 +1666,7 @@ def test_seconds_a_chunk_waits_for_its_first_card_can_be_set(
 def test_seconds_of_the_second_try_in_regions_do_not_move_the_wait_for_a_card(
     storage: LocalFolderStorage,
 ) -> None:
-    workers = WorkersWithCards(Clock(), {FAST: 30.0, SLOW: 0.0}, rounds=3)
+    workers = WorkersWithCards(Clock(), {FAST: 15.0, SLOW: 0.0}, rounds=3)
 
     rendered(storage, workers, second_try_seconds=1.0)
 
@@ -1452,7 +1753,7 @@ def test_job_reaches_its_cost_limit_later_on_the_cheaper_card(
     assert on_the_fast_card == pytest.approx(
         (0.5 - held * fast) / (JOB_SECOND + 2 * fast), abs=2
     )
-    waited = NEXT_CARD_SECONDS + LIST_CATCHES_UP_SECONDS
+    waited = NEXT_CARD_SOONER_SECONDS
     assert on_the_slow_card - waited == pytest.approx(
         (0.5 - held * slow - waited * JOB_SECOND) / (JOB_SECOND + 2 * slow), abs=6
     )
