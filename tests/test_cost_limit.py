@@ -269,7 +269,7 @@ def test_limit_must_be_above_what_its_workers_hold_at_the_price_named_for_them(
     meter = CostMeter(0.5, JOB_SECOND, WORKER_SECOND, clock)
 
     meter.must_hold(1)
-    with pytest.raises(JobFailedError, match=r"its 1 worker, \$0\.90"):
+    with pytest.raises(JobFailedError, match=r"the job's 1 worker, \$0\.90"):
         meter.must_hold(1, DEARER_WORKER_SECOND)
 
 
