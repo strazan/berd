@@ -432,7 +432,7 @@ def test_job_that_goes_on_with_one_worker_has_one_chunk_out_until_its_estimate(
     assert max(running for now, running in out if now > estimate_after + 3) == 4
 
 
-def test_chunk_that_is_handed_out_again_has_its_minutes_to_start_from_that_call(
+def test_chunk_that_is_handed_out_again_and_gets_no_worker_fails_the_job_once_nothing_renders(
     storage: LocalFolderStorage, clock: Clock
 ) -> None:
     workers = PacedWorkers(
@@ -449,13 +449,15 @@ def test_chunk_that_is_handed_out_again_has_its_minutes_to_start_from_that_call(
         )
 
     assert str(failed.value).startswith(
-        "The worker for frames 9 to 16 never started: no worker took the chunk "
-        "within 1 minutes of its call"
+        "The worker for frames 9 to 16 never started: no worker took the chunk, "
+        "and for 1 minutes no worker of the job rendered, so the job was stopped."
     )
     again = workers.calls[4]
     assert again.chunk == SECOND
-    assert again.called > 100
-    assert clock.now == pytest.approx(again.called + 60, abs=3)
+    assert sorted(workers.stored) == [*range(1, 9), *range(17, 41)]
+    the_last_frame_of_the_others = max(workers.stored.values())
+    assert the_last_frame_of_the_others > again.called + 100
+    assert clock.now == pytest.approx(the_last_frame_of_the_others + 60, abs=4)
 
 
 def test_no_container_is_stopped_as_free_while_a_chunk_waits_to_be_handed_out(
