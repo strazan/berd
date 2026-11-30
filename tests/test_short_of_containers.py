@@ -6,7 +6,13 @@ from typing import Any
 
 import pytest
 
-from berd.backends import chunk_calls, chunk_start, modal_app, modal_containers
+from berd.backends import (
+    chunk_calls,
+    chunk_start,
+    modal_app,
+    modal_containers,
+    second_try,
+)
 from berd.backends.chunk_start import container_of, mark_started, started_chunks
 from berd.backends.job_estimate import (
     first_frame_times,
@@ -15,6 +21,7 @@ from berd.backends.job_estimate import (
 )
 from berd.backends.job_process import JobFailedError
 from berd.backends.modal_app import render_on_workers
+from berd.backends.modal_regions import LIST_CATCHES_UP_SECONDS, SECOND_TRY_SECONDS
 from berd.core.job import Chunk, Estimate, JobSpec, frame_key
 from berd.core.local_storage import LocalFolderStorage
 
@@ -311,6 +318,38 @@ def test_container_that_comes_after_the_start_limit_takes_a_chunk_that_waited(
     assert second.container == "container 1"
     assert first.ended > second.taken
     assert sorted(modal.stored) == list(range(1, 17))
+
+
+def test_chunk_without_a_gpu_that_is_called_again_with_no_region_may_wait_as_well(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(second_try, "LOOK_SECONDS", 0)
+    modal = FewContainers(storage, Clock(), [0, 0], seconds_a_frame=120.0)
+    without_a_gpu = replace(TEN_WORKERS, frame_end=32, max_workers=4, gpu=None)
+
+    render(modal, without_a_gpu)
+
+    first, _, third, fourth, third_again, fourth_again = modal.calls
+    assert (third.cancelled, fourth.cancelled) == (True, True)
+    assert (third.taken, fourth.taken) == (None, None)
+    two_listings_after = SECOND_TRY_SECONDS + LIST_CATCHES_UP_SECONDS
+    assert third_again.called == pytest.approx(two_listings_after, abs=4)
+    assert (third_again.chunk, fourth_again.chunk) == (third.chunk, fourth.chunk)
+    assert third_again.taken - third_again.called > TEN_MINUTES
+    assert third_again.taken == pytest.approx(first.ended, abs=1)
+    assert sorted(modal.stored) == list(range(1, 33))
+
+
+def test_job_with_a_gpu_calls_no_chunk_again_however_long_it_waits_for_a_card(
+    storage: LocalFolderStorage,
+) -> None:
+    modal = FewContainers(storage, Clock(), [0, 0], seconds_a_frame=120.0)
+    four_workers = replace(TEN_WORKERS, frame_end=32, max_workers=4)
+
+    render(modal, four_workers)
+
+    assert [call.chunk for call in modal.calls] == four_workers.chunks()
+    assert [call.cancelled for call in modal.calls] == [False] * 4
 
 
 def test_chunk_that_waits_for_a_container_costs_nothing(
