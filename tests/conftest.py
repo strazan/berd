@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -1083,6 +1084,72 @@ def blender_that_opens_scenes(
 ) -> Iterator[LiveBlender]:
     folder = tmp_path_factory.mktemp("python-socket-scenes")
     yield from serve_python_socket(on_a_display(blender), folder)
+
+
+@pytest.fixture(scope="session")
+def built_scene_with_scripts(
+    blender: Path, tmp_path_factory: pytest.TempPathFactory
+) -> tuple[Path, Path]:
+    folder = tmp_path_factory.mktemp("scene-with-scripts")
+    scene, notes = folder / "scripts.blend", folder / "ran"
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+            BLENDER_SCRIPTS / "build_scene_with_scripts.py",
+            "--",
+            scene,
+            notes,
+        ],
+        check=True,
+        capture_output=True,
+        timeout=BLENDER_TIMEOUT_SECONDS,
+    )
+    return scene, notes
+
+
+@pytest.fixture
+def scene_with_scripts(built_scene_with_scripts: tuple[Path, Path]) -> Path:
+    scene, notes = built_scene_with_scripts
+    notes.unlink(missing_ok=True)
+    return scene
+
+
+@pytest.fixture
+def scripts_that_ran(
+    built_scene_with_scripts: tuple[Path, Path],
+) -> Callable[[], set[str]]:
+    _, notes = built_scene_with_scripts
+
+    def ran() -> set[str]:
+        return set(notes.read_text().splitlines()) if notes.exists() else set()
+
+    return ran
+
+
+@pytest.fixture(scope="session")
+def blender_told_to_run_scripts(
+    blender: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    path = tmp_path_factory.mktemp("blender-told-to-run-scripts") / "blender"
+    path.write_text(
+        f'#!/bin/sh\nexec {shlex.quote(str(blender))} --enable-autoexec "$@"\n'
+    )
+    path.chmod(0o755)
+    return path
+
+
+@pytest.fixture
+def listening_blender_told_to_run_scripts(
+    blender_told_to_run_scripts: Path, tmp_path: Path
+) -> Iterator[LiveBlender]:
+    yield from serve_python_socket(
+        [blender_told_to_run_scripts, "--background"], tmp_path
+    )
 
 
 @pytest.fixture(scope="session")
