@@ -216,7 +216,13 @@ const shell = [
             <li>
               <span class="card__who">{line.does}</span>
               <code>
-                <i aria-hidden="true">$</i> {line.command}
+                <i aria-hidden="true">$</i>
+                {line.command.split(' ').map((word, index) => (
+                  <>
+                    {index > 0 && ' '}
+                    <span>{word}</span>
+                  </>
+                ))}
               </code>
             </li>
           ))}
