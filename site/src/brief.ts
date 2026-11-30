@@ -137,7 +137,7 @@ export const brief: Block[] = [
   { type: 'heading', text: 'The ten tools', id: 'tools' },
   {
     type: 'text',
-    text: '`berd mcp` serves ten tools, and each has a command that does the same from a shell. Their definitions together are under 5,400 characters. One more command has no tool: `berd fetch`, under the five steps.',
+    text: '`berd mcp` serves ten tools, and each has a command that does the same from a shell. Their definitions together are under 5,400 characters. One more command has no tool: `berd fetch`, which brings the frames and the video into a folder.',
   },
   {
     type: 'steps',
@@ -310,7 +310,7 @@ export const brief: Block[] = [
   { type: 'heading', text: 'What it costs', id: 'costs' },
   {
     type: 'text',
-    text: 'Modal bills the workspace of the token. The two jobs below ran on Modal on 27 November 2026, at 1920 by 1080, on workers with an RTX PRO 6000.',
+    text: 'Modal bills the workspace of the token. Two jobs ran on Modal on 27 November 2026, at 1920 by 1080, on workers with an RTX PRO 6000.',
   },
   {
     type: 'bullets',

@@ -66,21 +66,27 @@ const plateSizes = '(min-width: 64rem) 61vw, 86vw';
   </div>
 
   <main>
-    <Pair id="top" verb="For human" subject="what berd is" heard="For agent" lines={told('top')}>
+    <Pair
+      id="top"
+      topic="what berd is"
+      subject="what berd is"
+      human="For human"
+      agent="For agent"
+      lines={told('top')}
+    >
       <h1 class="display display--hero">
         Scene in. <em>Video out.</em>
       </h1>
-      <Example example={splashFoxExample} figure={1} sizes={plateSizes} first />
+      <Example example={singularityExample} figure={1} sizes={plateSizes} first />
       <p class="lede">
         berd renders Blender scenes into videos on Modal, on GPU workers when a job asks for them.
-        An AI agent runs it, through ten MCP tools or the same commands in a shell. This side shows
-        what it does and what was measured. The blue side is the brief the agent reads.
+        An AI agent runs it, through ten MCP tools or the same commands in a shell.
       </p>
       <p class="part">To use it, give the brief to your agent.</p>
       <Handover size={size} />
     </Pair>
 
-    <Pair id="station" verb="You see" subject="the workstation" lines={told('station')}>
+    <Pair id="station" topic="The workstation" subject="the workstation" lines={told('station')}>
       <h2 class="display">
         A Blender with a window, <em>in a browser tab.</em>
       </h2>
@@ -121,7 +127,7 @@ const plateSizes = '(min-width: 64rem) 61vw, 86vw';
         </div>
       </dl>
     </Pair>
-    <Pair id="part" verb="You provide" subject="a Modal token" lines={told('part')}>
+    <Pair id="part" topic="A Modal token" subject="a Modal token" lines={told('part')}>
       <h2 class="display">
         It needs <em>one Modal token.</em>
       </h2>
@@ -164,7 +170,7 @@ const plateSizes = '(min-width: 64rem) 61vw, 86vw';
         changes is backed up first.
       </p>
     </Pair>
-    <Pair id="tools" verb="You see" subject="the tools" lines={told('tools')}>
+    <Pair id="tools" topic="Ten tools" subject="ten tools" lines={told('tools')}>
       <h2 class="display">
         Ten tools <em>over MCP.</em>
       </h2>
@@ -202,7 +208,7 @@ const plateSizes = '(min-width: 64rem) 61vw, 86vw';
         </div>
       </dl>
     </Pair>
-    <Pair id="job" verb="You see" subject="one measured job" lines={told('job')}>
+    <Pair id="job" topic="One job" subject="one job" lines={told('job')}>
       <h2 class="display">
         48 frames, <em>48.1 seconds.</em>
       </h2>
@@ -210,12 +216,11 @@ const plateSizes = '(min-width: 64rem) 61vw, 86vw';
       <p class="fine">
         <b>Fig. 4</b> One job, replayed {SPEED} times faster than it ran on Modal on 27 November
         2026. The frames are the job's own and the times come from its measured steps. Which of the
-        two workers took which chunk is assumed. The step marked on the blue side is where an agent
-        that follows the brief would be at that moment: that mapping is an assumption, not a
-        measurement. Point at a frame to look at it.
+        two workers took which chunk is assumed. Which step of the brief an agent would be at is
+        assumed, not measured.
       </p>
     </Pair>
-    <Pair id="limits" verb="You see" subject="the limits" lines={told('limits')}>
+    <Pair id="limits" topic="Limits" subject="the limits" lines={told('limits')}>
       <h2 class="display">
         Jobs and workstations <em>stop themselves.</em>
       </h2>
@@ -248,11 +253,11 @@ const plateSizes = '(min-width: 64rem) 61vw, 86vw';
         </div>
       </dl>
     </Pair>
-    <Pair id="bill" verb="You see" subject="the measurements" lines={told('bill')}>
+    <Pair id="bill" topic="Measurements" subject="the measurements" lines={told('bill')}>
       <h2 class="display">
         Measured on Modal, <em>November 2026.</em>
       </h2>
-      <Example example={singularityExample} figure={5} sizes={plateSizes} />
+      <Example example={splashFoxExample} figure={5} sizes={plateSizes} />
       <div class="races">
         <Race
           title="One frame of Cycles"
@@ -295,14 +300,14 @@ const plateSizes = '(min-width: 64rem) 61vw, 86vw';
         Not measured: an EEVEE scene with more in it than the one Blender starts with.
       </p>
     </Pair>
-    <Pair id="end" verb="You do" subject="the next step" lines={told('end')}>
+    <Pair id="end" topic="Next step" subject="the next step" lines={told('end')}>
       <h2 class="display display--end">
         Give the brief <em>to your agent.</em>
       </h2>
       <p class="lede">
         {release.released
-          ? `The brief tells the agent to install berd, to ask you for a Modal token, and to report back with the link to the video.`
-          : `The brief tells the agent to install berd, to ask you for a Modal token, and to report back with the link to the video. berd is not released yet, and the brief says so to the agent: the install lines in it are planned and do not work today.`}
+          ? `Your agent installs berd, asks you for a Modal token, and reports back with the link to the video.`
+          : `Your agent installs berd, asks you for a Modal token, and reports back with the link to the video. berd is not released yet, and the brief says so to the agent: the install lines in it are planned and do not work today.`}
       </p>
       <Handover size={size} />
     </Pair>

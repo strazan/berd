@@ -15,7 +15,7 @@ export const release: Release = {
 export const site = {
   title: 'berd: Blender scenes rendered into videos on Modal',
   description:
-    'berd renders Blender scenes into videos on Modal. An AI agent runs it, through ten MCP tools or the same commands in a shell. The page shows what was measured, next to the brief the agent reads.',
+    'berd renders Blender scenes into videos on Modal. An AI agent runs it, through ten MCP tools or the same commands in a shell.',
   twin: 'llms.txt',
   splitStore: 'berd-split',
 };
