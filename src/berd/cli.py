@@ -27,12 +27,12 @@ from berd import (
 from berd.backends import modal_deploy
 from berd.backends.backend_choice import backend_for
 from berd.backends.chunk_start import DEFAULT_START_MINUTES
+from berd.backends.job_gpus import DEFAULT_GPU, job_gpu, offered
 from berd.backends.local import BLENDER_VARIABLE, FFMPEG_VARIABLE
 from berd.backends.modal_app import PACKAGE, source_fingerprint
 from berd.backends.modal_backend import (
     DEFAULT_MAX_COST,
     DEFAULT_MAX_WORKERS,
-    JOB_GPU,
     KEEP_DAYS_VARIABLE,
     MAX_COST_VARIABLE,
     MAX_WORKERS_VARIABLE,
@@ -327,6 +327,15 @@ def minutes_to_wait(value: str) -> float:
     return amount
 
 
+def card_of_a_job(value: str) -> str:
+    try:
+        return job_gpu(value) or DEFAULT_GPU
+    except JobError as error:
+        raise argparse.ArgumentTypeError(
+            f"{error} The snapshot id goes before --gpu."
+        ) from error
+
+
 def add_scene_commands(commands: Any) -> None:
     command = commands.add_parser(
         "look",
@@ -483,11 +492,15 @@ def add_render_commands(commands: Any) -> None:
     )
     command.add_argument(
         "--gpu",
-        action="store_true",
+        nargs="?",
+        const=DEFAULT_GPU,
+        type=card_of_a_job,
+        metavar="CARD",
         help=(
-            f"render a job on Modal on workers with a GPU, an {JOB_GPU}: for a "
-            "scene that renders with Cycles or EEVEE. It costs more a second and "
-            "far less a frame (default: workers without a GPU)"
+            "render a job on Modal on workers with a GPU: for a scene that "
+            "renders with Cycles or EEVEE. It costs more a second and far less a "
+            f"frame. CARD is {offered()}, and {DEFAULT_GPU} when "
+            "none is named (default: workers without a GPU)"
         ),
     )
     command = add("status", status, "show how far a job is")

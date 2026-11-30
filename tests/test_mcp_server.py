@@ -20,6 +20,7 @@ from mcp.types import CallToolResult, ImageContent, Implementation, TextContent
 from berd import mcp_server, operations, workstation_tools
 from berd.core.job import JobStatus
 from berd.core.live_blender import PORT_VARIABLE, LiveBlender
+from berd.core.modal_storage import ModalVolumeStorage
 from berd.core.storage_setting import STORAGE_VARIABLE
 from berd.operations import OperationError
 
@@ -330,11 +331,57 @@ def test_submit_render_gives_a_job_no_gpu_unless_it_is_asked_to(
     submit_render = {tool.name: tool for tool in listing.tools}["submit_render"]
     assert submit_render.inputSchema["properties"]["gpu"] == {
         "default": False,
-        "type": "boolean",
+        "anyOf": [{"type": "boolean"}, {"type": "string"}],
     }
     assert submit_render.inputSchema["required"] == ["snapshot_id"]
-    assert "gpu: on Modal, the job renders on workers with a GPU." in (
-        submit_render.description
+    assert (
+        "gpu: on Modal, workers with a GPU: true, or the card, RTX-PRO-6000, "
+        "L40S or A10."
+    ) in submit_render.description
+
+
+@pytest.mark.parametrize(
+    ("asked", "given"),
+    [({}, False), ({"gpu": True}, True), ({"gpu": "A10"}, "A10")],
+    ids=["no gpu", "a gpu", "a card"],
+)
+def test_submit_render_passes_on_whether_a_gpu_is_asked_for_and_which_card(
+    monkeypatch: pytest.MonkeyPatch, asked: dict[str, Any], given: bool | str
+) -> None:
+    passed_on: list[Any] = []
+
+    def backend_for(storage: object, gpu: bool | str) -> None:
+        passed_on.append(gpu)
+
+    monkeypatch.setattr(mcp_server, "chosen_storage", lambda: None)
+    monkeypatch.setattr(mcp_server, "backend_for", backend_for)
+    monkeypatch.setattr(mcp_server.operations, "submit", lambda *arguments: {})
+
+    arguments = {"snapshot_id": "launch", **asked}
+    asyncio.run(mcp_server.server.call_tool("submit_render", arguments))
+
+    assert passed_on == [given]
+
+
+def test_submit_render_refuses_a_card_that_is_not_offered_with_the_cards_that_are(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        mcp_server, "chosen_storage", lambda: ModalVolumeStorage("renders")
+    )
+
+    with pytest.raises(ToolError) as refused:
+        asyncio.run(
+            mcp_server.server.call_tool(
+                "submit_render", {"snapshot_id": "launch", "gpu": "H100"}
+            )
+        )
+
+    assert str(refused.value) == (
+        "Error executing tool submit_render: 'H100' is not a card a job on Modal "
+        "is given. Name RTX-PRO-6000, L40S or A10: those are the cards a render was "
+        "measured on that have ray-tracing hardware. A GPU that is asked for "
+        "without a name is the RTX-PRO-6000."
     )
 
 
