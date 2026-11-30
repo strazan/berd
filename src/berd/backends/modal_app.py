@@ -77,7 +77,11 @@ from berd.backends.job_estimate import (
     share_with_all_workers,
     start_of_a_later_chunk,
 )
-from berd.backends.job_gpus import NEXT_CARD_SECONDS, cards_of
+from berd.backends.job_gpus import (
+    NEXT_CARD_SECONDS,
+    NEXT_CARD_SOONER_SECONDS,
+    cards_of,
+)
 from berd.backends.job_gpus import in_words as gpus_in_words
 from berd.backends.job_process import (
     JobCancelledError,
@@ -313,6 +317,8 @@ CALLS_NOT_MARKED = (
     "the chunks that were handed out were not marked for the status of the job:"
 )
 NO_WORKER_TOOK_IT = "no worker took the chunk within"
+CHUNKS_WAIT = "chunks wait for a worker"
+HAVE_COME = "such workers have come"
 TAKEN_MEANWHILE = "a worker has started on the chunk by now"
 TAKEN_LATE = (
     "a container took a call after it was cancelled, is stopped, and is counted as "
@@ -1174,6 +1180,7 @@ def render_on_workers(
     with_a_frame: Callable[[Collection[Chunk]], bool] = lambda chunks: False,
     frame_size: Callable[[], Resolution | None] = lambda: None,
     next_card_seconds: float = NEXT_CARD_SECONDS,
+    next_card_sooner_seconds: float = NEXT_CARD_SOONER_SECONDS,
     asked: Callable[[Sequence[ChunkCall]], Iterable[Answer]] = one_after_another,
     calls_started: Callable[
         [Callable[[Chunk], ChunkCall], Sequence[Chunk]], Sequence[ChunkCall]
@@ -1181,7 +1188,6 @@ def render_on_workers(
     kernels_for_later: Callable[[str, str], object] = lambda card, blender: None,
     set_cap: Callable[[modal.Function, int], object] | None = None,
     frame_keys: Callable[[], Iterable[str]] = lambda: (),
-    stops_settled: Callable[[], object] = lambda: None,
     count: CountOfAJob | None = None,
     own_call: Callable[[], str | None] = lambda: None,
     cancel_call: Callable[[str], object] = lambda call_id: None,
@@ -1358,6 +1364,7 @@ def render_on_workers(
             clock,
             beside,
             came=lambda: starts.came_at if starts and not next_card_beside else None,
+            sooner=next_card_sooner_seconds if next_card_beside else None,
         )
         if containers_listed and len(ways) > 1
         else None
@@ -1370,6 +1377,7 @@ def render_on_workers(
     taken_back: list[float] = []
     taken_from_a_worker: list[Chunk] = []
     had_a_worker: set[str] = set()
+    ended_beside_another: set[str] = set()
 
     noting = threading.Lock()
 
@@ -1423,7 +1431,7 @@ def render_on_workers(
             held.calls = [*held.calls, call] if beside_the_others else [call]
             out[chunk] = held
             if second and way + 1 < len(ways):
-                second.went(call.id)
+                second.went(call.id, way)
             return held
 
     def start(chunk: Chunk) -> ChunkCall:
@@ -1455,6 +1463,7 @@ def render_on_workers(
         """
         stop([call.call])
         is_watched_no_longer(call)
+        ended_beside_another.add(call.id)
         with noting:
             if not starts or starts.has_started(chunk, call.id):
                 cancelled_calls.append(call.id)
@@ -1497,6 +1506,8 @@ def render_on_workers(
             say(job_id, f"{STARTS_NOT_READ} {error!r}")
             return None
 
+    told_more_wait: set[int] = set()
+
     def call_again_the_next_way(call_ids: Sequence[str]) -> None:
         """Calls again the chunks that no worker took, and leaves the others where they are.
 
@@ -1524,6 +1535,16 @@ def render_on_workers(
         again: list[tuple[Chunk, int, ChunkOut]] = []
         for call_id, chunk, held in waiting:
             way = held.calls[-1].way
+            more_wait = second.waited_sooner(call_id)
+            if more_wait and way not in told_more_wait:
+                told_more_wait.add(way)
+                say(
+                    job_id,
+                    f"{more_wait.waiting} {CHUNKS_WAIT} {ways[way].asked} and "
+                    f"{more_wait.came} {HAVE_COME}, so each is called "
+                    f"{ways[way + 1].asked} after {next_card_sooner_seconds:g} "
+                    f"seconds and not {next_way_seconds:g}",
+                )
             if chunk in have_started:
                 say(
                     job_id,
@@ -1539,7 +1560,9 @@ def render_on_workers(
                 job_id,
                 of_chunk(
                     chunk,
-                    f"{NO_WORKER_TOOK_IT} {next_way_seconds:g} seconds "
+                    f"{NO_WORKER_TOOK_IT} "
+                    f"{next_card_sooner_seconds if more_wait else next_way_seconds:g} "
+                    "seconds "
                     f"{ways[way].asked}, so it is called again "
                     f"{ways[way + 1].asked}{stays}",
                 ),
@@ -1995,10 +2018,8 @@ def render_on_workers(
         )
         if not estimates and not any(isinstance(got, Exception) for got in results):
             estimate_once_the_chunks_have_ended()
-        if free and next_card_beside:
-            stop_what_was_taken_from_its_worker()
-            free.stop_all()
-            stops_settled()
+        if free and ended_beside_another:
+            free.stop_those_ended(ended_beside_another)
         return results
     finally:
         keep_the_count(leaving=True)
@@ -2081,7 +2102,6 @@ def run_job_on_workers(
         calls_started=side_by_side.started if side_by_side else started_in_turn,
         set_cap=set_cap,
         frame_keys=partial(frame_keys_in, here, job_id),
-        stops_settled=stops.settle,
         count=count,
         own_call=own_call,
         cancel_call=cancel_call,

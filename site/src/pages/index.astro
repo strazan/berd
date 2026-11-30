@@ -28,6 +28,13 @@ if (paired !== lines.length) {
 }
 
 const plateSizes = '(min-width: 64rem) 61vw, 86vw';
+
+const shell = [
+  { does: 'A snapshot of a scene file', command: 'berd snapshot --scene scene.blend' },
+  { does: 'A job that renders it on GPU workers', command: 'berd submit <snapshot id> --gpu' },
+  { does: 'How far the job is', command: 'berd status <job id> --wait 30' },
+  { does: 'The link to the video', command: 'berd video <job id>' },
+];
 ---
 
 <Page>
@@ -80,7 +87,8 @@ const plateSizes = '(min-width: 64rem) 61vw, 86vw';
       <Example example={singularityExample} figure={1} sizes={plateSizes} first />
       <p class="lede">
         berd renders Blender scenes into videos on Modal, on GPU workers when a job asks for them.
-        An AI agent runs it, through ten MCP tools or the same commands in a shell.
+        An AI agent runs it, through ten MCP tools. Each tool is also a command, so you can run it
+        yourself from a shell.
       </p>
       <p class="part">To use it, give the brief to your agent.</p>
       <Handover size={size} />
@@ -201,6 +209,29 @@ const plateSizes = '(min-width: 64rem) 61vw, 86vw';
           </dd>
         </div>
       </dl>
+      <p class="part">Or run a job yourself, from a shell.</p>
+      <div class="card">
+        <ul class="card__lines">
+          {shell.map((line) => (
+            <li>
+              <span class="card__who">{line.does}</span>
+              <code>
+                <i aria-hidden="true">$</i>
+                {line.command.split(' ').map((word, index) => (
+                  <>
+                    {index > 0 && ' '}
+                    <span>{word}</span>
+                  </>
+                ))}
+              </code>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <p class="fine">
+        No agent is needed for these. <code>berd setup</code> signs in to Modal in the browser
+        first, and each of the four prints one JSON object.
+      </p>
     </Pair>
     <Pair id="job" topic="One job" subject="one job" lines={told('job')}>
       <h2 class="display">

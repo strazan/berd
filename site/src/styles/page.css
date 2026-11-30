@@ -464,6 +464,10 @@ html.js .pair__side {
   overflow-wrap: anywhere;
 }
 
+.card__lines code span {
+  white-space: nowrap;
+}
+
 .card__lines i {
   margin-right: 0.4em;
   color: var(--lime);

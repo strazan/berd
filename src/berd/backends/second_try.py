@@ -79,10 +79,33 @@ class ChunkOut:
 
 @dataclass
 class Waiting:
-    """A call that is out: since when, and when a listing first named no container."""
+    """A call that is out: since when, and the first and the last listing that named no container."""
 
     since: float
     without_at: float | None = None
+    still_without_at: float = 0.0
+
+    def listed_without(self, at: float) -> None:
+        if self.without_at is None:
+            self.without_at = at
+        self.still_without_at = at
+
+    def forget_the_listings(self) -> None:
+        self.without_at = None
+
+    def without_for(self) -> float:
+        """How far apart the first and the last listing without a container are."""
+        if self.without_at is None:
+            return 0.0
+        return self.still_without_at - self.without_at
+
+
+@dataclass(frozen=True)
+class MoreWait:
+    """Of one way: more of its calls wait for a container than containers have come."""
+
+    waiting: int
+    came: int
 
 
 @dataclass
@@ -104,6 +127,16 @@ class SecondTry:
     the job, which `came` tells: while workers still come, the regions do not
     hold the job up, and a call that waits is about to be taken by one of
     them. A listing from before a worker came counts for nothing.
+
+    With `sooner`, a call waits only that long where the way it was asked for
+    is not coming: where a listing shows more calls of that way without a
+    container than containers that came for its calls. Both numbers are of the
+    calls `went` was told, by what Modal lists for them. For such a call the
+    listings begin before the `sooner` seconds are over, so that the second
+    one is read by then and the call is found when it has waited them. Where
+    as many containers came as calls wait, or more, those workers take the
+    waiting chunks when their own are done, and a call waits its `seconds`
+    and its two listings after them, as without `sooner`.
     """
 
     seconds: float
@@ -112,24 +145,40 @@ class SecondTry:
     beside: Callable[[Callable[[], object]], object] = lambda work: work()
     catches_up: float = LIST_CATCHES_UP_SECONDS
     came: Callable[[], float | None] = lambda: None
+    sooner: float | None = None
     waiting: dict[str, Waiting] = field(default_factory=dict, init=False)
-    not_taken: set[str] = field(default_factory=set, init=False)
+    ways: dict[str, int] = field(default_factory=dict, init=False)
+    more_wait: dict[int, MoreWait] = field(default_factory=dict, init=False)
+    found_sooner: dict[str, MoreWait] = field(default_factory=dict, init=False)
     looked: float | None = field(default=None, init=False)
     looking: bool = field(default=False, init=False)
     lock: threading.Lock = field(default_factory=threading.Lock, init=False)
 
-    def went(self, call_id: str) -> None:
+    def went(self, call_id: str, way: int = 0) -> None:
         with self.lock:
             self.waiting[call_id] = Waiting(self.clock())
+            self.ways[call_id] = way
 
     def ended(self, call_id: str) -> None:
         with self.lock:
             self.waiting.pop(call_id, None)
-            self.not_taken.discard(call_id)
 
     def waits_again(self, call_id: str) -> None:
         """A call that was found and was not called again waits its seconds once more."""
-        self.went(call_id)
+        with self.lock:
+            self.waiting[call_id] = Waiting(self.clock())
+
+    def waited_sooner(self, call_id: str) -> MoreWait | None:
+        """Why a call that was found had waited only the `sooner` seconds, if it had."""
+        with self.lock:
+            return self.found_sooner.pop(call_id, None)
+
+    def waits_sooner(self, call_id: str) -> bool:
+        return self.sooner is not None and self.ways[call_id] in self.more_wait
+
+    @property
+    def ahead(self) -> float:
+        return self.catches_up + LOOK_SECONDS
 
     def to_call_again(self) -> list[str]:
         """The calls two listings found without a container, each told once.
@@ -141,22 +190,34 @@ class SecondTry:
         with self.lock:
             now = self.clock()
             nobody_came_since = -math.inf if came is None else came
-            due = {
-                call_id
+            least = self.seconds if self.sooner is None else self.sooner
+            looked_at_after = least if self.sooner is None else least - self.ahead
+            waited_for = {
+                call_id: now - max(waits.since, nobody_came_since)
                 for call_id, waits in self.waiting.items()
-                if now - max(waits.since, nobody_came_since) >= self.seconds
+            }
+            looked_at = {
+                call_id
+                for call_id, seconds in waited_for.items()
+                if seconds >= looked_at_after
             }
             for call_id, waits in self.waiting.items():
-                if call_id not in due:
-                    waits.without_at = None
+                if call_id not in looked_at:
+                    waits.forget_the_listings()
             found = sorted(
-                self.not_taken & due,
+                (
+                    call_id
+                    for call_id in looked_at
+                    if waited_for[call_id] >= least
+                    and self.waiting[call_id].without_for() >= self.catches_up
+                ),
                 key=lambda call_id: (self.waiting[call_id].since, call_id),
             )
-            self.not_taken = set()
             for call_id in found:
+                if self.waits_sooner(call_id):
+                    self.found_sooner[call_id] = self.more_wait[self.ways[call_id]]
                 del self.waiting[call_id]
-            waited = due - set(found)
+            waited = looked_at - set(found)
             due = self.looked is None or now - self.looked >= LOOK_SECONDS
             look = bool(waited) and due and not self.looking
             if look:
@@ -175,11 +236,29 @@ class SecondTry:
             self.looking = False
             if listed is None:
                 return
+            self.more_wait = self.where_more_wait(listed)
             for call_id in waited & self.waiting.keys():
                 waits = self.waiting[call_id]
+                before_its_seconds = asked_at - waits.since < self.seconds
                 if listed.get(call_id):
                     del self.waiting[call_id]
-                elif waits.without_at is None:
-                    waits.without_at = asked_at
-                elif asked_at - waits.without_at >= self.catches_up:
-                    self.not_taken.add(call_id)
+                elif before_its_seconds and not self.waits_sooner(call_id):
+                    waits.forget_the_listings()
+                else:
+                    waits.listed_without(asked_at)
+
+    def where_more_wait(self, listed: Mapping[str, Set[str]]) -> dict[int, MoreWait]:
+        """The ways of which more calls wait than containers came, by this listing."""
+        came: dict[int, set[str]] = {}
+        waiting: dict[int, int] = {}
+        for call_id, way in self.ways.items():
+            containers = listed.get(call_id)
+            if containers:
+                came.setdefault(way, set()).update(containers)
+            elif call_id in self.waiting:
+                waiting[way] = waiting.get(way, 0) + 1
+        return {
+            way: MoreWait(waits, len(came.get(way, ())))
+            for way, waits in waiting.items()
+            if waits > len(came.get(way, ()))
+        }

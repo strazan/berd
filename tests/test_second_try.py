@@ -19,7 +19,7 @@ from berd.backends.modal_regions import (
     SECOND_TRY_SECONDS,
     WORKER_REGIONS,
 )
-from berd.backends.second_try import CallOut, ChunkOut, SecondTry
+from berd.backends.second_try import CallOut, ChunkOut, MoreWait, SecondTry
 from berd.core.job import JobSpec
 from berd.core.local_storage import LocalFolderStorage
 from berd.worker.render_chunk import RenderError
@@ -382,6 +382,228 @@ def test_listing_runs_beside_and_counts_from_when_it_was_asked() -> None:
     assert (while_it_runs, asked_while_it_runs) == ([[], []], 0)
     assert while_the_second_runs == []
     assert second.to_call_again() == ["fc-waits"]
+
+
+def sooner_tried(listing: Listing, clock: Clock) -> SecondTry:
+    return SecondTry(60.0, listing, clock, sooner=20.0)
+
+
+def found_at(
+    second: SecondTry, clock: Clock, until: float, each: Callable[[float], object] = id
+) -> dict[str, float]:
+    """When each call was told, with a round every half second, as the job process has them."""
+    found: dict[str, float] = {}
+    while clock.now <= until:
+        each(clock.now)
+        for call_id in second.to_call_again():
+            found[call_id] = clock.now
+        clock.now += 0.5
+    return found
+
+
+def test_call_waits_twenty_seconds_where_more_calls_wait_than_containers_came() -> None:
+    clock, listing = Clock(), Listing({"fc-taken": {"ta-1"}})
+    second = sooner_tried(listing, clock)
+    for call_id in ("fc-taken", "fc-waits", "fc-waits-too"):
+        second.went(call_id)
+
+    found = found_at(second, clock, until=30.0)
+
+    assert found == {"fc-waits": 20.0, "fc-waits-too": 20.0}
+
+
+@pytest.mark.parametrize(
+    "taken",
+    [
+        {"fc-a": {"ta-1"}, "fc-b": {"ta-2"}},
+        {"fc-a": {"ta-1"}, "fc-b": {"ta-2"}, "fc-c": {"ta-3"}},
+    ],
+    ids=["as many came as wait", "more came than wait"],
+)
+def test_call_waits_its_minute_and_two_listings_where_as_many_containers_came_as_calls_wait(
+    taken: dict[str, set[str]],
+) -> None:
+    clock, listing = Clock(), Listing(taken)
+    second = sooner_tried(listing, clock)
+    for call_id in (*taken, "fc-waits", "fc-waits-too"):
+        second.went(call_id)
+
+    found = found_at(second, clock, until=80.0)
+
+    assert found.keys() == {"fc-waits", "fc-waits-too"}
+    assert all(68.0 <= at < 68.0 + 2 * second_try.LOOK_SECONDS for at in found.values())
+
+
+def test_one_call_that_waits_alone_waits_twenty_seconds() -> None:
+    clock, listing = Clock(), Listing({})
+    second = sooner_tried(listing, clock)
+    second.went("fc-the-only-one")
+
+    assert found_at(second, clock, until=30.0) == {"fc-the-only-one": 20.0}
+
+
+def test_container_that_took_several_calls_has_come_once() -> None:
+    clock = Clock()
+    listing = Listing({"fc-first": {"ta-1"}, "fc-next": {"ta-1"}})
+    second = sooner_tried(listing, clock)
+    for call_id in ("fc-first", "fc-next", "fc-waits", "fc-waits-too"):
+        second.went(call_id)
+
+    found = found_at(second, clock, until=30.0)
+
+    assert found == {"fc-waits": 20.0, "fc-waits-too": 20.0}
+
+
+def test_calls_that_wait_and_containers_that_came_are_counted_for_each_way() -> None:
+    clock = Clock()
+    listing = Listing({"fc-a": {"ta-1"}, "fc-b": {"ta-2"}})
+    second = sooner_tried(listing, clock)
+    for call_id in ("fc-a", "fc-b", "fc-waits-for-the-first"):
+        second.went(call_id, 0)
+    second.went("fc-waits-for-the-second", 1)
+
+    found = found_at(second, clock, until=80.0)
+
+    assert found["fc-waits-for-the-second"] == 20.0
+    assert found["fc-waits-for-the-first"] >= 68.0
+
+
+def test_calls_of_a_later_way_wait_their_minute_where_enough_containers_of_that_way_came() -> (
+    None
+):
+    clock = Clock()
+    listing = Listing({"fc-second-a": {"ta-1"}, "fc-second-b": {"ta-2"}})
+    second = sooner_tried(listing, clock)
+    second.went("fc-waits-for-the-first", 0)
+    for call_id in ("fc-second-a", "fc-second-b", "fc-waits-for-the-second"):
+        second.went(call_id, 1)
+
+    found = found_at(second, clock, until=80.0)
+
+    assert found["fc-waits-for-the-first"] == 20.0
+    assert found["fc-waits-for-the-second"] >= 68.0
+
+
+def test_calls_modal_lists_that_were_never_told_count_for_nothing() -> None:
+    clock = Clock()
+    of_another_job = {f"fc-of-another-job-{n}": {f"ta-{n}"} for n in range(5)}
+    second = sooner_tried(Listing(of_another_job), clock)
+    second.went("fc-waits")
+
+    assert found_at(second, clock, until=30.0) == {"fc-waits": 20.0}
+
+
+def test_call_that_has_ended_waits_no_more_and_has_not_come() -> None:
+    clock, listing = Clock(), Listing({"fc-taken": {"ta-1"}})
+    second = sooner_tried(listing, clock)
+    for call_id in ("fc-taken", "fc-waits", "fc-withdrawn"):
+        second.went(call_id)
+    second.ended("fc-withdrawn")
+
+    found = found_at(second, clock, until=80.0)
+
+    assert found.keys() == {"fc-waits"}
+    assert found["fc-waits"] >= 68.0
+
+
+def test_listings_for_the_twenty_seconds_begin_ten_seconds_after_the_call() -> None:
+    clock, listing = Clock(), Listing({})
+    second = sooner_tried(listing, clock)
+    second.went("fc-waits")
+    asked: dict[float, int] = {}
+
+    found_at(second, clock, 20.0, lambda at: asked.setdefault(at, listing.asked))
+
+    assert LIST_CATCHES_UP_SECONDS + second_try.LOOK_SECONDS == 10
+    assert (asked[10.0], asked[10.5], asked[12.5]) == (0, 1, 2)
+    assert listing.asked == 5
+
+
+def test_call_is_found_sooner_only_by_two_listings_eight_seconds_apart() -> None:
+    clock, listing = Clock(), Listing(OSError("Modal did not answer"))
+    second = sooner_tried(listing, clock)
+    second.went("fc-waits")
+
+    def modal_answers_from_fifteen_seconds_on(at: float) -> None:
+        if at >= 15.0:
+            listing.listed = {}
+
+    found = found_at(second, clock, 40.0, modal_answers_from_fifteen_seconds_on)
+
+    assert 23.0 <= found["fc-waits"] < 23.0 + 2 * second_try.LOOK_SECONDS
+
+
+def test_call_is_not_found_sooner_or_later_while_modal_gives_no_listing() -> None:
+    clock, listing = Clock(), Listing(OSError("Modal did not answer"))
+    second = sooner_tried(listing, clock)
+    second.went("fc-waits")
+
+    assert found_at(second, clock, until=90.0) == {}
+    assert listing.asked > 30
+
+
+def test_call_waits_its_minute_once_enough_containers_have_come() -> None:
+    clock, listing = Clock(), Listing({})
+    second = sooner_tried(listing, clock)
+    second.went("fc-taken-after-fifteen-seconds")
+    second.went("fc-waits")
+
+    def a_container_comes(at: float) -> None:
+        if at >= 15.0:
+            listing.listed = {"fc-taken-after-fifteen-seconds": {"ta-1"}}
+
+    found = found_at(second, clock, 80.0, a_container_comes)
+
+    assert found.keys() == {"fc-waits"}
+    assert 68.0 <= found["fc-waits"] < 68.0 + 2 * second_try.LOOK_SECONDS
+
+
+def test_call_that_is_made_later_waits_its_minute_where_more_containers_came_before() -> (
+    None
+):
+    clock = Clock()
+    listing = Listing({"fc-a": {"ta-1"}, "fc-b": {"ta-2"}})
+    second = sooner_tried(listing, clock)
+    second.went("fc-a")
+    second.went("fc-b")
+    found_at(second, clock, until=100.0)
+    made_at = clock.now
+    second.went("fc-of-a-later-chunk")
+
+    found = found_at(second, clock, until=made_at + 80.0)
+
+    assert found.keys() == {"fc-of-a-later-chunk"}
+    assert found["fc-of-a-later-chunk"] - made_at >= 68.0
+
+
+def test_call_found_after_twenty_seconds_tells_once_how_many_waited_and_came() -> None:
+    clock = Clock()
+    listing = Listing({"fc-a": {"ta-1"}, "fc-b": {"ta-2"}})
+    second = sooner_tried(listing, clock)
+    for call_id in ("fc-a", "fc-b", "fc-waits"):
+        second.went(call_id, 0)
+    second.went("fc-waits-for-the-second", 1)
+
+    found_at(second, clock, until=80.0)
+
+    assert second.waited_sooner("fc-waits-for-the-second") == MoreWait(1, 0)
+    assert second.waited_sooner("fc-waits-for-the-second") is None
+    assert second.waited_sooner("fc-waits") is None
+
+
+def test_call_waits_its_seconds_however_many_wait_where_no_sooner_wait_is_set() -> None:
+    clock, listing = Clock(), Listing({})
+    second = SecondTry(60.0, listing, clock)
+    second.went("fc-waits")
+    second.went("fc-waits-too")
+    asked: dict[float, int] = {}
+
+    found = found_at(
+        second, clock, 80.0, lambda at: asked.setdefault(at, listing.asked)
+    )
+
+    assert asked[60.0] == 0
+    assert found == {"fc-waits": 68.5, "fc-waits-too": 68.5}
 
 
 class Call:
@@ -747,6 +969,28 @@ def test_chunk_no_worker_took_in_its_regions_is_called_again_with_no_region(
         "frames 3 to 4: the job process starts the call of the chunk",
         "frames 3 to 4: the call of the chunk is started, fc-3",
     ]
+
+
+def test_chunks_of_a_job_without_a_gpu_wait_their_seconds_in_the_regions_however_many_wait(
+    storage: LocalFolderStorage, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Both chunks wait and no worker has come: the wait is the one of the regions, as before."""
+    worker = WorkersInRegionsAndOut(Clock(), lambda start: NEVER, rounds=5)
+
+    results, _ = rendered(storage, worker)
+
+    in_regions = [call for call in worker.calls if call.on == IN_REGIONS]
+    anywhere = [call for call in worker.calls if call.on == ANYWHERE]
+    assert results == [[1, 2], [3, 4]]
+    assert [call.start for call in anywhere] == [1, 3]
+    confirmed_after = SECOND_TRY_SECONDS + LIST_CATCHES_UP_SECONDS
+    for waited, again in zip(in_regions, anywhere, strict=True):
+        after = again.went - waited.went - confirmed_after
+        assert 0 <= after < 2 * second_try.LOOK_SECONDS
+        assert waited.cancelled
+    told = lines_of(capsys.readouterr().out)
+    assert not any("chunks wait for a worker" in line for line in told)
+    assert sum("within 30 seconds in us or eu" in line for line in told) == 2
 
 
 def test_workers_a_chunk_is_called_again_on_have_room_for_it_and_are_capped_when_a_chunk_ends(
