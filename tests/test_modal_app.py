@@ -2124,11 +2124,13 @@ def test_estimate_counts_the_slow_start_once_for_a_worker_and_then_what_a_later_
 
     at_first, with_the_later_start = estimates_of(storage, worker)
 
-    frames_left, later_chunks, later_start = 48 - 2 * 3, 6 - 2, 2.0
+    later_chunks, later_start = 6 - 2, 2.0
+    the_frames_and_two_starts = 48 * 0.5 + 2 * (12.4 - 0.5)
     held = outside_chunks(2, worker_second(None))
     job_process = at_first.seconds * JOB_SECOND
     assert at_first.cost == pytest.approx(
-        held + frames_left * 0.5 * worker_second(None) + job_process, abs=0.0005
+        held + the_frames_and_two_starts * worker_second(None) + job_process,
+        abs=0.0005,
     )
     later = later_chunks * later_start * worker_second(None) + 4 * JOB_SECOND
     assert with_the_later_start.cost == pytest.approx(at_first.cost + later, abs=0.0001)
@@ -2203,17 +2205,18 @@ def test_estimate_of_a_job_with_large_frames_counts_the_memory_they_ask_for(
 
     of_a_worker = worker_second(None, WORKER_MIB_OF_A_LARGE_FRAME)
     of_the_job_process = job_second(JOB_MIB_OF_A_LARGE_FRAME)
-    frames_left, later_chunks, later_start = 48 - 2 * 3, 6 - 2, 2.0
+    later_chunks, later_start = 6 - 2, 2.0
+    the_frames_and_two_starts = 48 * 0.5 + 2 * (12.4 - 0.5)
     held = outside_chunks(2, of_a_worker)
     job_process = at_first.seconds * of_the_job_process
     assert at_first.cost == pytest.approx(
-        held + frames_left * 0.5 * of_a_worker + job_process, abs=0.0005
+        held + the_frames_and_two_starts * of_a_worker + job_process, abs=0.0005
     )
     later = later_chunks * later_start * of_a_worker + 4 * of_the_job_process
     assert with_the_later_start.cost == pytest.approx(at_first.cost + later, abs=0.0001)
     with_small_frames = (
         outside_chunks(2, worker_second(None))
-        + frames_left * 0.5 * worker_second(None)
+        + the_frames_and_two_starts * worker_second(None)
         + at_first.seconds * JOB_SECOND
     )
     assert at_first.cost > with_small_frames + 0.001
