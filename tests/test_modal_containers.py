@@ -424,6 +424,7 @@ def test_watched_call_gives_the_result_and_the_cancel_of_its_call() -> None:
 def test_more_calls_are_listed_for_a_job_of_more_workers() -> None:
     assert calls_to_list(1) == calls_to_list(4) == 20
     assert calls_to_list(10) == 40
+    assert calls_to_list(50) == 200
 
 
 class ModalStandIn:

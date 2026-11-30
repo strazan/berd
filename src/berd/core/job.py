@@ -16,6 +16,7 @@ FEWEST_FRAMES_IN_A_CHUNK = 4
 MAX_FRAME = 1_048_574
 JOB_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 DEVICE_RECORD_NAME = re.compile(r"frames_(\d+)_(\d+)\.([0-9a-f]{8})\.json")
+MARK_OF_A_CHUNK = re.compile(r"frames_(\d+)_(\d+)")
 CPU = "CPU"
 GPU_COMPUTE = "GPU"
 NO_GPU = (
@@ -200,6 +201,19 @@ class WaitingForAWorker:
 
 
 @dataclass(frozen=True)
+class Workers:
+    """The workers of a job that hands out its chunks.
+
+    `rendering` is how many render now, and `asked` how many the job may have
+    at once. Fewer render than were asked for while Modal has no more to give,
+    and once fewer chunks are left than the job has workers.
+    """
+
+    rendering: int
+    asked: int
+
+
+@dataclass(frozen=True)
 class JobStatus:
     state: JobState
     frames_done: int
@@ -212,6 +226,7 @@ class JobStatus:
     estimated_cost: float | None = field(default=None, compare=False)
     gpu: str | None = field(default=None, compare=False)
     waiting_for_a_worker: WaitingForAWorker | None = field(default=None, compare=False)
+    workers: Workers | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -433,6 +448,27 @@ def waiting_for_a_worker(
         return None
     longest = (now - min(since)).total_seconds()
     return WaitingForAWorker(len(since), max(0, round(longest)))
+
+
+def workers_of(job_id: str, spec: JobSpec, keys: Iterable[str]) -> Workers | None:
+    """The workers of a job whose chunks were called: how many render, how many were asked for.
+
+    A worker renders a chunk from its mark of a start until every frame of the
+    chunk is stored. A job that called no chunk, as one on this machine, has none.
+    """
+    present = set(keys)
+    called, started = called_prefix(job_id), started_prefix(job_id)
+    if not any(key.startswith(called) for key in present):
+        return None
+    frames = frames_prefix(job_id)
+    rendering = 0
+    for key in present:
+        mark = MARK_OF_A_CHUNK.fullmatch(key.removeprefix(started))
+        if mark:
+            of_the_chunk = range(int(mark[1]), int(mark[2]) + 1)
+            left = [f for f in of_the_chunk if frames + frame_name(f) not in present]
+            rendering += bool(left)
+    return Workers(rendering, spec.max_workers)
 
 
 def with_times(

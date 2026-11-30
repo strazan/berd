@@ -296,7 +296,7 @@ berd fetch <job id> <folder>
 | --- | --- | --- |
 | `berd snapshot` | Saves a packed copy of the open scene to storage, unsaved changes included. See [Snapshot](DEVELOPMENT.md#snapshot) | The manifest without its list of files: `snapshot_id`, `size`, `sha256`, frame range, `frame_rate`, `engine`, `resolution`, `findings` |
 | `berd submit <snapshot id>` | Starts a job that renders every frame of the snapshot and encodes the video. Returns at once; the job keeps running in the background | `job_id`, `snapshot_id`, `frame_start`, `frame_end`, `frame_rate`, the [limits of the job](DEVELOPMENT.md#limits-of-a-job), `max_workers` and `max_cost`, and `gpu`: the GPU of [a job on a GPU](#a-job-on-a-gpu), else `null` |
-| `berd status <job id>` | Shows how far the job is | `state` (`rendering`, `stitching`, `done`, `failed` or `cancelled`), `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left`, `rendered_on`, `estimated_seconds`, `estimated_cost`, `gpu`, `waiting_for_a_worker` |
+| `berd status <job id>` | Shows how far the job is | `state` (`rendering`, `stitching`, `done`, `failed` or `cancelled`), `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left`, `rendered_on`, `estimated_seconds`, `estimated_cost`, `gpu`, `waiting_for_a_worker`, `workers` |
 | `berd preview <job id>` | Writes one rendered frame as a JPEG, scaled down to at most 1024 pixels on its longer side | `frame`, `image` (the path of the JPEG), `width`, `height` |
 | `berd video <job id>` | Gives a link to the video of a job that is `done` | `link`, `size` in bytes, `duration` in seconds, `expires_at` |
 | `berd fetch <job id> <folder>` | Brings the frames and the video of a job into a folder on this machine. See [the frames and the video in a folder](#the-frames-and-the-video-in-a-folder) | Sentences, not JSON: what it fetches and how far it is on stderr, and one last line on stdout that names the folder |
@@ -314,7 +314,7 @@ A command that is stopped with Ctrl-C prints no traceback of Python. It ends by 
 | `--force` | `snapshot` | off | Saves the snapshot although the pre-flight check found an error |
 | `--blender PATH` | `submit` | `BERD_BLENDER`, then the Blender that [`berd blender install`](#installing-blender) installed, then `blender` on `PATH` | Blender that renders a job on this machine. Not used for a job on Modal |
 | `--ffmpeg PATH` | `submit` | `BERD_FFMPEG`, then `ffmpeg` on `PATH` | ffmpeg that encodes the video of a job on this machine. Not used for a job on Modal |
-| `--max-workers N` | `submit` | `BERD_MAX_WORKERS`, then 4 | Most workers that render a job on Modal at once, 10 at most. The frames of the job are [split to fit them](DEVELOPMENT.md#the-chunks-of-a-job), so that the workers end together. See [limits of a job](DEVELOPMENT.md#limits-of-a-job), and [how many an EEVEE job on a GPU wants](#a-job-on-a-gpu) |
+| `--max-workers N` | `submit` | `BERD_MAX_WORKERS`, then 4 | Most workers that render a job on Modal at once, 50 at most. More than 10 need a cost limit that pays for their first minute: the submit says which. The frames of the job are [split to fit them](DEVELOPMENT.md#the-chunks-of-a-job), so that the workers end together. See [limits of a job](DEVELOPMENT.md#limits-of-a-job), and [how many an EEVEE job on a GPU wants](#a-job-on-a-gpu) |
 | `--max-cost DOLLARS` | `submit` | `BERD_MAX_COST`, then 1 | Most a job on Modal may cost, in US dollars, before it is stopped. Each worker holds $0.005 of it for the time its container is billed outside its chunks, $0.014 with a GPU. See [limits of a job](DEVELOPMENT.md#limits-of-a-job) |
 | `--gpu [CARD]` | `submit` | off | Renders a job on Modal on workers with a GPU, for a scene that renders with Cycles or EEVEE. `CARD` names the card, `RTX-PRO-6000`, `L40S` or `A10`; `--gpu` alone is the `RTX-PRO-6000`. See [a job on a GPU](#a-job-on-a-gpu) |
 | `--keep-days DAYS` | `submit` | `BERD_KEEP_DAYS`, then 30 | Days after which Modal [removes the old jobs](DEVELOPMENT.md#expiry-of-old-jobs) of this storage |
@@ -363,6 +363,22 @@ Both are worked out from the times storage keeps for the objects of the job, so 
 - It is `null` when no chunk waits, for a job that is not `rendering`, and for a job on this machine.
 - Nothing has to be done. The job goes on when Modal has a worker. A job that got only some of its workers renders on with those: a worker that ends its chunk takes one that waits, and a chunk may wait as long as another renders. The job fails, with a sentence that says so, only when a chunk waits and [for 10 minutes](DEVELOPMENT.md#a-chunk-that-no-worker-starts-on) no worker of the job has rendered. Do not submit again: a second job waits for the same workers.
 - On 28 November 2026 both chunks of a job with a GPU waited 164 seconds for their containers; four minutes later the wait was 15 and 23 seconds.
+
+`workers` says how many workers of a job on Modal render now, and how many the job asked for:
+
+```json
+"workers": {
+  "rendering": 10,
+  "asked": 50
+}
+```
+
+- `rendering` is how many workers have started on a chunk and have frames of it left.
+- `asked` is the `max_workers` of the job: `--max-workers`, 4 unless it is set, 50 at most.
+- **Fewer render than were asked for while Modal has no more to give.** The plan of a Modal workspace says how many GPUs it gets at once, and `berd` cannot read that number. A job that asks for more gets what there is and renders on with it; the chunks without a worker wait, cost nothing, and are counted in `waiting_for_a_worker`.
+- **Give a job of many workers a cost limit of what the whole job may cost,** with `--max-cost`. At the default of $1 a job that has no frame a minute after its first worker started goes on with one worker, having spent what the others cost in that minute: see [more than ten workers](DEVELOPMENT.md#more-than-ten-workers).
+- **Fewer render also when the job has fewer chunks than workers.** A chunk has 4 frames at the least, so a job of 124 frames that asks for 50 workers has 31 chunks of 4 frames, and 31 workers render it. A job gets a chunk for every one of 50 workers from 200 frames on. See [the chunks of a job](DEVELOPMENT.md#the-chunks-of-a-job).
+- It is `null` for a job that is not `rendering`, and for a job on this machine.
 
 `estimated_seconds` and `estimated_cost` are what a job on Modal works out for the whole job from the first three frames of one of its chunks: see [test render and estimate](DEVELOPMENT.md#test-render-and-estimate). They are `null` until then, and for a job on this machine. In a job with more chunks than workers they can rise once, a chunk later, when the job has measured how a later chunk starts.
 
@@ -599,7 +615,7 @@ The storage decides it, and nothing else does.
   - **What an agent mostly needs it has:** the link of `fetch_video`.
   - **Every tool costs every client context.** The definitions are close to the 5,300 characters they may take, as Size says below, and a draft of this tool's took 440.
 - **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job`, `run_python`, `start_workstation` and `stop_workstation` as destructive: a start with a `scene` replaces what is open in the workstation, and a stop loses it.
-- **Size.** The definitions of all ten tools together stay under 5,300 characters, so they cost a client little context. A test fails when they grow past that. They are at 5,292. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800, 4,800 before `gpu` of `submit_render`, which takes 100, 4,900 before `gpu` of `start_workstation`, which takes 100, 5,000 before `waiting_for_a_worker` of `job_status`, which takes 73, and 5,100 before `scene` of `save_snapshot`, which takes 162. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
+- **Size.** The definitions of all ten tools together stay under 5,400 characters, so they cost a client little context. A test fails when they grow past that. They are at 5,320. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800, 4,800 before `gpu` of `submit_render`, which takes 100, 4,900 before `gpu` of `start_workstation`, which takes 100, 5,000 before `waiting_for_a_worker` of `job_status`, which takes 73, 5,100 before `scene` of `save_snapshot`, which takes 162, and 5,300 before `workers` of `job_status`, which takes 28. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
 - **Order.** [The render-flow skill](agent/README.md#render-flow) teaches an agent which tool to call when, from the open scene to the video. [`berd skills`](agent/README.md#installing-the-rule-and-the-skills) installs it for Cursor, Claude Code and Claude Desktop.
 
 ### `run_python`
