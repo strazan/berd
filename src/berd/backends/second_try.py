@@ -1,7 +1,7 @@
 import math
 import threading
 import time
-from collections.abc import Callable, Mapping, Set
+from collections.abc import Callable, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 
 from berd.backends.chunk_calls import ChunkCall, stop
@@ -31,12 +31,25 @@ class ChunkOut:
     A chunk is out with one call. `calls` can hold several: the chunk has
     ended when one of them gives its result, and `ended` is told which. A
     call is made again by putting another in its place in `calls`.
+
+    A call that fails while the chunk is out with others is out no longer,
+    and `left_to_the_others` is told of it. The chunk has failed when the
+    last of its calls has: `gone` has the calls that failed with their
+    failures, in that order, and `failure_of` makes the failure of the chunk
+    of them. Of one call that is its own failure.
     """
 
     calls: list[CallOut]
     ended: Callable[[CallOut], object]
+    left_to_the_others: Callable[[CallOut, Exception], object] = lambda call, failure: (
+        None
+    )
+    failure_of: Callable[[Sequence[tuple[CallOut, Exception]]], Exception] = (
+        lambda gone: gone[-1][1]
+    )
     results: list[tuple[object, CallOut]] = field(default_factory=list, init=False)
     failures: list[Exception] = field(default_factory=list, init=False)
+    gone: list[tuple[CallOut, Exception]] = field(default_factory=list, init=False)
 
     def get(self, timeout: float) -> object:
         if self.failures:
@@ -48,17 +61,26 @@ class ChunkOut:
     def first(self, timeout: float) -> tuple[object, CallOut]:
         """The result of the first call that has one, in the order they went out, and that call.
 
-        A call that has failed is the failure of the chunk, as it is of a
-        chunk with one call, and the other calls of the chunk are cancelled.
+        A call that has failed leaves the chunk to the calls it is still out
+        with. The last call that fails is the failure of the chunk, as it is
+        of a chunk with one call.
         """
         for out in list(self.calls):
             try:
                 return out.call.get(timeout=timeout), out
             except TimeoutError:
                 continue
-            except Exception:
-                stop(other.call for other in self.calls if other is not out)
-                raise
+            except Exception as failure:
+                self.gone.append((out, failure))
+                others = [other for other in self.calls if other is not out]
+                if others:
+                    self.calls = others
+                    self.left_to_the_others(out, failure)
+                    continue
+                of_the_chunk = self.failure_of(self.gone)
+                if of_the_chunk is failure:
+                    raise
+                raise of_the_chunk from failure
         raise TimeoutError
 
     def has_ended(self) -> bool:

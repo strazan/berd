@@ -24,7 +24,9 @@ Copyright (C) 2026 {HOLDER}
 
 `berd` is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
 
-You should have received a copy of the GNU General Public License along with `berd`: the file `LICENSE`, which the source archive and the installed package both hold. If not, see <https://www.gnu.org/licenses/>.
+You should have received a copy of the GNU General Public License along with `berd`: the file `LICENSE` at the top of the source archive, and `licenses/LICENSE` in the folder `berd-<version>.dist-info` of the installed package. If not, see <https://www.gnu.org/licenses/>.
+
+The source of a release is its source archive: the `.tar.gz` file under "Download files" on the page of `berd` on PyPI.
 """
 BUILD_SECONDS = 120
 
