@@ -17,6 +17,7 @@ from berd.blender_executable import BLENDER_VARIABLE
 from berd.blender_executable import chosen_blender as chosen_executable
 from berd.core.job import (
     RUNNING,
+    SIDES,
     JobError,
     JobSpec,
     JobState,
@@ -24,7 +25,9 @@ from berd.core.job import (
     frame_key,
     frames_asked,
     frames_prefix,
+    is_a_frame,
     rendered_frames,
+    resolution_asked,
     spec_key,
     video_key,
 )
@@ -188,13 +191,45 @@ def frames_of_the_job(manifest: Manifest, asked: str | None) -> tuple[int, int]:
     return first, last
 
 
+def resolution_of_the_job(
+    manifest: Manifest, asked: str | None
+) -> tuple[int, int] | None:
+    """The resolution a job renders at, when it is another than the scene's.
+
+    A share is of the resolution the manifest of the snapshot has for the
+    scene, each side rounded down, as Blender does with its own percentage.
+    """
+    if not asked:
+        return None
+    try:
+        resolution = resolution_asked(asked)
+    except JobError as error:
+        raise OperationError(f"{error}.") from error
+    if not isinstance(resolution, int):
+        return resolution
+    of_the_scene = manifest.resolution
+    width, height = (side * resolution // 100 for side in of_the_scene)
+    if not is_a_frame(width, height):
+        raise OperationError(
+            f"{resolution}% of the {of_the_scene[0]} by {of_the_scene[1]} of snapshot "
+            f"{manifest.snapshot_id} is {width} by {height}, and a frame is {SIDES}. "
+            "Ask for another share, or for a width and a height, as 1280x720."
+        )
+    return width, height
+
+
 def submit(
     storage: Storage,
     backend: RenderBackend,
     snapshot_id: str,
     frames: str | None = None,
+    resolution: str | None = None,
 ) -> dict[str, Any]:
-    """Starts a job that renders a snapshot: every frame of the scene, or the `frames` asked for."""
+    """Starts a job that renders a snapshot.
+
+    It renders every frame of the scene, or the `frames` asked for, at the
+    resolution of the scene, or at the `resolution` asked for.
+    """
     try:
         manifest = read_manifest(storage, snapshot_id)
     except (ObjectNotFoundError, InvalidKeyError) as error:
@@ -208,6 +243,7 @@ def submit(
             "Set the frame step of the scene to 1 and save a new snapshot."
         )
     frame_start, frame_end = frames_of_the_job(manifest, frames)
+    width, height = resolution_of_the_job(manifest, resolution) or (None, None)
     spec = JobSpec(
         snapshot_id=snapshot_id,
         blender_version=manifest.blender_version,
@@ -215,6 +251,8 @@ def submit(
         frame_end=frame_end,
         frame_rate=manifest.frame_rate,
         chunk_size=None,
+        width=width,
+        height=height,
     )
     try:
         backend.check(spec)
@@ -235,6 +273,7 @@ def submit(
         "frame_start": spec.frame_start,
         "frame_end": spec.frame_end,
         "frame_rate": spec.frame_rate,
+        "resolution": list(spec.resolution or manifest.resolution),
         "max_workers": spec.max_workers,
         "max_cost": spec.max_cost,
         "gpu": spec.gpu,

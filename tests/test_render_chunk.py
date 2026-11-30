@@ -1,3 +1,4 @@
+import json
 import re
 import shutil
 import subprocess
@@ -51,6 +52,16 @@ from berd.worker.render_chunk import (
 
 JOB_ID = "3f9a1c0b77e2"
 SPLIT_JOB_ID = "8d41e6a2c905"
+RESOLUTION_JOB_ID = "2b7e91c04f3a"
+SCENE_AT_HALF = "launch-at-half-20261130"
+SAVE_AT_HALF_THE_PERCENTAGE = """
+import sys
+
+import bpy
+
+bpy.context.scene.render.resolution_percentage = 50
+bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
+"""
 SNAPSHOT_ID = "launch-20261125"
 NO_BLENDER = Path("blender-must-not-start")
 BLENDER_TIMEOUT_SECONDS = 120
@@ -71,6 +82,16 @@ ONE_PIXEL_PNG = bytes.fromhex(
     "0000000c49444154789c636868680000030401814bd3d2100000000049454e44ae426082"
 )
 STORED_FRAME_VARIABLE = "STORED_FRAME"
+ASKED_VARIABLE = "ASKED_OF_BLENDER"
+TELLS_WHAT_IT_WAS_ASKED = f"""#!{sys.executable}
+import json
+import os
+import sys
+from pathlib import Path
+
+arguments = sys.argv[sys.argv.index("--") + 1 :]
+Path(os.environ["{ASKED_VARIABLE}"]).write_text(json.dumps(arguments))
+"""
 STAND_IN_PATIENCE_SECONDS = 60
 RENDERS_UNTIL_ITS_FRAME_IS_STORED = f"""#!{sys.executable}
 import json
@@ -427,6 +448,128 @@ def test_chunk_adds_only_its_frames_and_their_device_record_to_the_job(
         image = storage.get(frame_key(JOB_ID, frame))
         assert png_size(image) == scene_size
         assert int(FRAME_STAMP.search(image)[1]) == frame
+
+
+def test_chunk_of_a_job_that_names_a_resolution_renders_its_frames_at_that_resolution(
+    storage: Storage, spec: JobSpec, blender: Path, scene_size: tuple[int, int]
+) -> None:
+    another = replace(spec, width=24, height=10)
+    storage.put(spec_key(SPLIT_JOB_ID), another.to_json().encode())
+
+    assert render_chunk(storage, SPLIT_JOB_ID, Chunk(2, 3), blender=blender) == [2, 3]
+
+    assert scene_size != (24, 10)
+    for frame in (2, 3):
+        image = storage.get(frame_key(SPLIT_JOB_ID, frame))
+        assert png_size(image) == (24, 10)
+        assert int(FRAME_STAMP.search(image)[1]) == frame
+
+
+def test_resolution_of_a_job_is_the_size_of_its_frames_whatever_percentage_the_scene_has(
+    storage: Storage,
+    spec: JobSpec,
+    scene_file: Path,
+    blender: Path,
+    tmp_path: Path,
+) -> None:
+    at_half = tmp_path / "at-half.blend"
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            scene_file,
+            "--python-exit-code",
+            "1",
+            "--python-expr",
+            SAVE_AT_HALF_THE_PERCENTAGE,
+            "--",
+            at_half,
+        ],
+        check=True,
+        capture_output=True,
+    )
+    storage.put_file(scene_key(SCENE_AT_HALF), at_half)
+    of_that_scene = replace(spec, snapshot_id=SCENE_AT_HALF)
+    named = replace(of_that_scene, width=24, height=10)
+    storage.put(spec_key(SPLIT_JOB_ID), of_that_scene.to_json().encode())
+    storage.put(spec_key(RESOLUTION_JOB_ID), named.to_json().encode())
+
+    render_chunk(storage, SPLIT_JOB_ID, Chunk(2, 2), blender=blender)
+    render_chunk(storage, RESOLUTION_JOB_ID, Chunk(2, 2), blender=blender)
+
+    assert png_size(storage.get(frame_key(SPLIT_JOB_ID, 2))) == (48, 27)
+    assert png_size(storage.get(frame_key(RESOLUTION_JOB_ID, 2))) == (24, 10)
+
+
+def test_job_that_names_the_resolution_of_its_scene_renders_what_a_job_that_names_none_does(
+    storage: Storage,
+    spec: JobSpec,
+    blender: Path,
+    scene_size: tuple[int, int],
+    read_pixels: Callable[[Path], bytes],
+    tmp_path: Path,
+) -> None:
+    named = replace(spec, width=scene_size[0], height=scene_size[1])
+    storage.put(spec_key(SPLIT_JOB_ID), named.to_json().encode())
+
+    render_chunk(storage, JOB_ID, Chunk(1, 2), blender=blender)
+    render_chunk(storage, SPLIT_JOB_ID, Chunk(1, 2), blender=blender)
+
+    def pixels(job_id: str) -> list[bytes]:
+        frames = []
+        for frame in (1, 2):
+            image = tmp_path / f"{job_id}-{frame}.png"
+            storage.get_file(frame_key(job_id, frame), image)
+            frames.append(read_pixels(image))
+        return frames
+
+    assert pixels(SPLIT_JOB_ID) == pixels(JOB_ID)
+
+
+@pytest.mark.parametrize(
+    ("named", "gpu_backend", "before_the_version"),
+    [
+        ({}, None, []),
+        ({"width": 1351, "height": 1013}, None, ["--resolution", "1351", "1013"]),
+        (
+            {"width": 1351, "height": 1013},
+            "OPTIX",
+            ["--gpu-backend", "OPTIX", "--resolution", "1351", "1013"],
+        ),
+    ],
+)
+def test_render_script_is_given_the_resolution_of_a_job_as_two_numbers(
+    storage: Storage,
+    spec: JobSpec,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    named: dict[str, int],
+    gpu_backend: str | None,
+    before_the_version: list[str],
+) -> None:
+    asked = tmp_path / "asked.json"
+    stand_in = tmp_path / "blender-that-tells-what-it-was-asked"
+    stand_in.write_text(TELLS_WHAT_IT_WAS_ASKED)
+    stand_in.chmod(0o755)
+    monkeypatch.setenv(ASKED_VARIABLE, str(asked))
+    storage.put(spec_key(SPLIT_JOB_ID), replace(spec, **named).to_json().encode())
+
+    with pytest.raises(RenderError, match="Blender finished after frames"):
+        render_chunk(
+            storage,
+            SPLIT_JOB_ID,
+            Chunk(2, 3),
+            blender=stand_in,
+            gpu_backend=gpu_backend,
+        )
+
+    arguments = json.loads(asked.read_text())
+    assert arguments[: len(before_the_version) + 1] == [
+        *before_the_version,
+        spec.blender_version,
+    ]
+    assert arguments[-2:] == ["2", "3"]
+    assert len(arguments) == len(before_the_version) + 5
 
 
 def test_range_split_across_two_blender_processes_matches_one_run_pixel_for_pixel(

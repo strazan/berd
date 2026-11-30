@@ -1046,11 +1046,13 @@ def frame_size_of(
 ) -> Resolution | None:
     """The size of the frames of a job, which its memory follows.
 
-    A job whose size cannot be read goes on with the memory of a small frame.
+    It is the resolution the job names, or else the one of its scene. A job
+    whose size cannot be read goes on with the memory of a small frame.
     """
     try:
         spec = JobSpec.from_json(storage.get(spec_key(job_id)))
-        return read_manifest(storage, spec.snapshot_id).resolution
+        resolution = spec.resolution
+        return resolution or read_manifest(storage, spec.snapshot_id).resolution
     except Exception as error:
         tell(f"{FRAME_SIZE_NOT_READ} {error!r}")
         return None

@@ -8,7 +8,7 @@ export interface Release {
 export const release: Release = {
   released: true,
   installMac: 'brew install strazan/tap/berd',
-  installAgent: 'uv tool install berd',
+  installAgent: 'uv tool install --python 3.13 berd',
   repoUrl: 'https://github.com/strazan/berd',
 };
 

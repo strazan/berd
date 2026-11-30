@@ -1084,6 +1084,19 @@ def test_frame_size_of_a_job_is_the_resolution_of_its_snapshot(
     assert told == []
 
 
+def test_frame_size_of_a_job_that_names_a_resolution_is_that_and_not_its_scene_s(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    half = replace(spec, width=2048, height=1536)
+    job_id = job_of_a_scene_that_renders_with(storage, half, "CYCLES", LARGE_FRAME)
+    alone = open_job(storage, replace(spec, width=5000, height=4000))
+    told: list[str] = []
+
+    assert frame_size_of(storage, job_id, told.append) == (2048, 1536)
+    assert frame_size_of(storage, alone, told.append) == (5000, 4000)
+    assert told == []
+
+
 def test_job_whose_frame_size_cannot_be_read_goes_on_with_the_memory_of_a_small_frame(
     storage: CountsListings, spec: JobSpec
 ) -> None:

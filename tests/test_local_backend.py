@@ -48,6 +48,7 @@ from berd.core.job import (
 from berd.core.local_storage import LocalFolderStorage
 from berd.core.snapshot import Manifest, PackedFile, manifest_key
 from berd.core.storage import ObjectNotFoundError, Storage
+from berd.worker.png import png_size
 from berd.worker.render_chunk import scene_key
 
 SNAPSHOT_ID = "launch-20261125"
@@ -435,6 +436,50 @@ def test_job_of_one_frame_ends_with_its_frame_and_a_video_of_one_frame(
     assert len(shown) == len(still) == width * height * 3
     error = sum(abs(a - b) for a, b in zip(shown, still, strict=True))
     assert error / len(still) < MAX_MEAN_CHANNEL_ERROR
+
+
+@pytest.mark.parametrize(
+    ("resolution", "of_the_video"),
+    [((30, 18), (30, 18)), ((31, 17), (32, 18))],
+    ids=["even sides", "odd sides"],
+)
+def test_job_that_names_a_resolution_ends_with_frames_and_a_video_at_that_resolution(
+    storage: Storage,
+    run_to_the_end: Callable[..., str],
+    scene_file: Path,
+    scene_size: tuple[int, int],
+    blender: Path,
+    blender_version: str,
+    ffmpeg: Path,
+    probe_video: Callable[[Path], dict[str, Any]],
+    tmp_path: Path,
+    resolution: tuple[int, int],
+    of_the_video: tuple[int, int],
+) -> None:
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    backend = LocalBackend(storage, blender=blender, ffmpeg=ffmpeg)
+    smaller = JobSpec(
+        snapshot_id=SNAPSHOT_ID,
+        blender_version=blender_version,
+        frame_start=3,
+        frame_end=4,
+        frame_rate=24,
+        chunk_size=None,
+        width=resolution[0],
+        height=resolution[1],
+    )
+
+    job_id = run_to_the_end(backend, smaller)
+
+    assert resolution != scene_size
+    assert backend.status(job_id) == JobStatus(JobState.DONE, 2, 2)
+    for frame in (3, 4):
+        assert png_size(storage.get(frame_key(job_id, frame))) == resolution
+    video = tmp_path / "render.mp4"
+    storage.get_file(video_key(job_id), video)
+    probed = probe_video(video)
+    assert (probed["width"], probed["height"]) == of_the_video
+    assert probed["nb_read_frames"] == "2"
 
 
 def test_job_keeps_running_after_the_process_that_submitted_it_exits(
