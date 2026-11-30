@@ -128,6 +128,7 @@ FOLDER = "folder"
 MODAL_MARKER = "modal"
 MODAL_TOKEN_VARIABLES = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
 NO_MODAL_TOKEN = f"needs Modal: set {' and '.join(MODAL_TOKEN_VARIABLES)} to run it"
+PLACE_IN_THE_RUN = "place among the tests of the run"
 ONE_PROCESS_FOR_MODAL = (
     f"{' and '.join(MODAL_TOKEN_VARIABLES)} are set: the tests run in one process, "
     "one after another, so the tests that need Modal do"
@@ -170,18 +171,19 @@ def pytest_report_header() -> str | None:
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     if has_modal_token():
         return
-    for item in items:
+    for place, item in enumerate(items):
         if item.get_closest_marker(MODAL_MARKER):
             item.add_marker(pytest.mark.skip(reason=NO_MODAL_TOKEN))
+            item.user_properties.append((PLACE_IN_THE_RUN, place))
 
 
 def not_run_for_modal(terminalreporter: pytest.TerminalReporter) -> list[str]:
-    skipped = [
-        (*report.longrepr[:2], report.nodeid)
+    not_run = [
+        (dict(report.user_properties)[PLACE_IN_THE_RUN], report.nodeid)
         for report in terminalreporter.stats.get("skipped", [])
-        if tuple(report.longrepr)[2:] == (f"Skipped: {NO_MODAL_TOKEN}",)
+        if PLACE_IN_THE_RUN in dict(report.user_properties)
     ]
-    return [test for _, _, test in sorted(skipped)]
+    return [test for _, test in sorted(not_run)]
 
 
 def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
