@@ -15,16 +15,15 @@ uv tool install --python 3.13 berd
 Other ways:
 
 - `pip install berd`, in an environment of Python 3.13.
-- `brew install strazan/tap/berd` with Homebrew on macOS, once the tap has the formula of this version.
+- `brew install strazan/tap/berd`, with Homebrew on macOS.
 
 ## What it needs
 
-- **A Modal account.** `berd setup` signs the machine in to Modal, and `berd deploy` puts the app that renders into your Modal workspace, once. Modal bills that workspace for what runs.
+- **A Modal account.** `berd setup` signs the machine in to Modal. The first job puts the app that renders into your Modal workspace by itself, and Modal bills that workspace for what runs.
 - **Blender 5.2.5,** to read a scene on your machine. The rendering itself happens on Modal. `berd blender install` downloads it, for Linux on x86-64 and for a Mac with Apple silicon.
 
 ```bash
 berd setup
-berd deploy
 berd blender install
 ```
 
@@ -48,7 +47,7 @@ A job stops when it reaches its cost limit, which `--max-cost` sets.
 
 | Command | Does |
 | --- | --- |
-| `berd setup` | Sets the machine up: the Modal sign-in, AI clients and Blender |
+| `berd setup` | Sets the machine up: the Modal sign-in and Blender |
 | `berd deploy` | Puts the app that renders jobs into your Modal workspace |
 | `berd blender install` | Downloads the Blender that `berd` is pinned to |
 | `berd snapshot` | Saves a packed copy of a scene |
@@ -68,16 +67,10 @@ A job stops when it reaches its cost limit, which `--max-cost` sets.
 
 ## Guide
 
-`GUIDE.md` has everything else: each command with its options and its output, the workstation, the limits of a job. It is in the source archive of `berd`, the `.tar.gz` file under "Download files" on PyPI, and in the repository, which is private for now.
+`GUIDE.md` has everything else: each command with its options and its output, the workstation, the limits of a job. It is in the source archive of `berd`, the `.tar.gz` file under "Download files" on PyPI.
 
 ## Licence
 
 Copyright (C) 2026 Sigge Labor
 
-`berd` is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
-
-`berd` is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License along with `berd`: the file `LICENSE` at the top of the source archive, and `licenses/LICENSE` in the folder `berd-<version>.dist-info` of the installed package. If not, see <https://www.gnu.org/licenses/>.
-
-The source of a release is its source archive: the `.tar.gz` file under "Download files" on the page of `berd` on PyPI.
+`berd` is free software under the GNU General Public License, version 3 or (at your option) any later version, and comes with no warranty. The full text is the file `LICENSE` in the source archive and in the installed package. The source of a release is its source archive: the `.tar.gz` file under "Download files" on the page of `berd` on PyPI.
