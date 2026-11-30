@@ -755,21 +755,78 @@ def test_job_on_fifty_workers_that_fits_its_limit_keeps_them_all_to_their_first_
     assert estimates[-1].cost < 12.0
 
 
+def rendered_on_cards(
+    folder: Path, spec: JobSpec, before_the_first_frame: float = KERNELS_AND_BLENDER
+) -> tuple[PacedWorkers, list[Estimate]]:
+    storage = LocalFolderStorage(folder)
+    workers = PacedWorkers(
+        storage,
+        Clock(),
+        seconds_a_frame=102.0,
+        before_the_first_frame=before_the_first_frame,
+    )
+    return workers, render(storage, workers, spec)
+
+
+def test_job_of_124_frames_on_fifty_workers_renders_on_all_fifty_and_ends_a_frame_sooner(
+    tmp_path: Path, fifty_workers: None
+) -> None:
+    on_fifty = replace(FIFTY_CARDS, chunk_size=None, max_cost=100.0)
+    on_31 = replace(on_fifty, max_workers=31)
+
+    fifty, estimates_of_fifty = rendered_on_cards(tmp_path / "fifty", on_fifty)
+    thirty_one, estimates_of_31 = rendered_on_cards(tmp_path / "31", on_31)
+
+    assert sorted(len(chunk.frames) for chunk in on_fifty.chunks()) == (
+        [2] * 26 + [3] * 24
+    )
+    assert (len(fifty.calls), len(thirty_one.calls)) == (50, 31)
+    assert sorted(fifty.stored) == sorted(thirty_one.stored) == list(range(1, 125))
+    a_start = CONTAINER_STARTS + KERNELS_AND_BLENDER
+    assert max(fifty.stored.values()) == pytest.approx(a_start + 3 * 102.0, abs=4)
+    assert max(thirty_one.stored.values()) == pytest.approx(a_start + 4 * 102.0, abs=4)
+    more_starts = 19 * a_start * worker_second(A10)
+    assert estimates_of_fifty[-1].cost - estimates_of_31[-1].cost == pytest.approx(
+        more_starts, rel=0.25
+    )
+
+
+@pytest.mark.parametrize(
+    ("frames", "workers", "at_work"),
+    [(124, 50, 50), (99, 50, 49), (24, 12, 12), (22, 10, 10), (17, 10, 5)],
+)
+def test_job_split_to_its_workers_keeps_them_when_it_fits_its_limit_and_is_stopped_when_not(
+    tmp_path: Path, fifty_workers: None, frames: int, workers: int, at_work: int
+) -> None:
+    """Of a scene whose Blender starts in a tenth of the time of a frame."""
+    split = replace(FIFTY_CARDS, frame_end=frames, chunk_size=None, max_workers=workers)
+
+    def rendered(limit: float, folder: str) -> tuple[PacedWorkers, list[Estimate]]:
+        return rendered_on_cards(
+            tmp_path / folder, replace(split, max_cost=limit), BLENDER_STARTS
+        )
+
+    _, at_any_limit = rendered(100.0, "any limit")
+    costs = at_any_limit[-1].cost
+
+    fits, _ = rendered(1.2 * costs, "a fifth above")
+    with pytest.raises(JobFailedError, match="At that rate the whole job costs about"):
+        rendered(0.9 * costs, "a tenth below")
+
+    assert len(split.chunks()) == at_work
+    assert fits.stopped == []
+    assert len(fits.calls) == at_work
+    assert sorted(fits.stored) == list(range(1, frames + 1))
+
+
 def test_job_of_31_workers_with_a_limit_a_fifth_above_what_it_costs_keeps_them_all(
     tmp_path: Path, fifty_workers: None
 ) -> None:
-    in_whole_rounds = replace(FIFTY_CARDS, chunk_size=None)
+    in_whole_rounds = replace(FIFTY_CARDS, chunk_size=None, max_workers=31)
 
     def rendered(limit: float, folder: str) -> tuple[PacedWorkers, list[Estimate]]:
-        storage = LocalFolderStorage(tmp_path / folder)
-        workers = PacedWorkers(
-            storage,
-            Clock(),
-            seconds_a_frame=102.0,
-            before_the_first_frame=KERNELS_AND_BLENDER,
-        )
-        return workers, render(
-            storage, workers, replace(in_whole_rounds, max_cost=limit)
+        return rendered_on_cards(
+            tmp_path / folder, replace(in_whole_rounds, max_cost=limit)
         )
 
     _, at_any_limit = rendered(100.0, "any limit")
