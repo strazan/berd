@@ -14,6 +14,7 @@ from berd.backends import (
     second_try,
 )
 from berd.backends.chunk_start import container_of, mark_started, started_chunks
+from berd.backends.cost_limit import STOPPED_SECONDS
 from berd.backends.job_estimate import (
     first_frame_times,
     keep_frame_times,
@@ -350,6 +351,47 @@ def test_job_with_a_gpu_calls_no_chunk_again_however_long_it_waits_for_a_card(
 
     assert [call.chunk for call in modal.calls] == four_workers.chunks()
     assert [call.cancelled for call in modal.calls] == [False] * 4
+
+
+def what_the_count_ends_at(modal: FewContainers, spec: JobSpec) -> float:
+    price = modal_app.worker_second(spec.gpu)
+    at_work = sum(call.ended - call.taken for call in modal.calls)
+    containers = len({call.container for call in modal.calls})
+    return (
+        at_work * price
+        + containers * STOPPED_SECONDS * price
+        + modal.clock.now * modal_app.JOB_SECOND
+    )
+
+
+@pytest.mark.parametrize(
+    "come_after",
+    [[0] * 10, SIX_AT_ONCE_AND_ONE_AFTER_22_MINUTES, [0, 0], [0, 300, 600, 900]],
+    ids=["all ten", "six and a seventh after 22 minutes", "two", "four, minutes apart"],
+)
+def test_estimate_counts_what_the_workers_have_done_and_not_what_those_that_wait_would_have(
+    storage: LocalFolderStorage, come_after: list[float]
+) -> None:
+    modal = FewContainers(storage, Clock(), come_after, seconds_a_frame=120.0)
+
+    at_first, *_ = render(modal)
+
+    assert at_first.cost == pytest.approx(
+        what_the_count_ends_at(modal, TEN_WORKERS), rel=0.02
+    )
+
+
+def test_estimate_of_workers_that_start_seconds_apart_counts_what_each_has_done(
+    storage: LocalFolderStorage,
+) -> None:
+    modal = FewContainers(storage, Clock(), [0, 20, 40, 60], seconds_a_frame=2.0)
+    four_workers = replace(TEN_WORKERS, max_workers=4)
+
+    *_, with_the_later_start = render(modal, four_workers)
+
+    assert with_the_later_start.cost == pytest.approx(
+        what_the_count_ends_at(modal, four_workers), rel=0.02
+    )
 
 
 def test_chunk_that_waits_for_a_container_costs_nothing(
