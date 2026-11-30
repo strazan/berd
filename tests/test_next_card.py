@@ -1,6 +1,7 @@
 import re
 from collections.abc import Mapping
 from dataclasses import replace
+from functools import partial
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -241,9 +242,9 @@ def rendered(
         spec.chunks(),
         tasks={"5.2.5": workers},
         clock=workers.clock,
-        containers_listed=workers.listed,
         container=workers.container,
         **{
+            "containers_listed": workers.listed,
             "started": workers.started,
             "named": workers.named,
             "frame_keys": workers.frame_keys,
@@ -414,6 +415,52 @@ def test_fast_card_that_comes_after_its_chunk_went_on_takes_the_chunk_from_the_s
         )
         == 1
     )
+
+
+def test_slow_worker_that_modal_lists_late_is_stopped_then_and_is_no_container_that_took_an_ended_call(
+    storage: LocalFolderStorage, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workers = WorkersWithCards(
+        Clock(), {FAST: {1: 10.0, 3: 200.0}, SLOW: 5.0}, rounds=300
+    )
+
+    def listed_behind(function_id: str, calls: int) -> dict[str, set[str]]:
+        listed = workers.listed(function_id, calls)
+        if 200 <= workers.clock.now < 215:
+            listed.pop("fc-3", None)
+        return listed
+
+    rendered(storage, workers, containers_listed=listed_behind)
+
+    _, _, slow = workers.calls
+    told = lines_of(capsys.readouterr().out)
+    stopped = workers.stopped.index(f"ta-of-{slow.object_id}")
+    assert slow.object_id == "fc-3"
+    assert workers.stopped_at[stopped] >= 215
+    assert not any("took a call after it was cancelled" in line for line in told)
+
+
+def test_call_that_was_ended_while_it_waited_is_asked_about_no_more_for_the_next_card(
+    storage: LocalFolderStorage,
+) -> None:
+    """Modal is asked for it again as for a withdrawn call, 20 and 40 seconds later, and then after 80."""
+    asked_at: list[float] = []
+    workers = WorkersWithCards(
+        Clock(), {FAST: {1: 10.0, 3: 90.0}, SLOW: NEVER, TO_BE_HAD: NEVER}, rounds=300
+    )
+
+    def listed(function_id: str, calls: int) -> dict[str, set[str]]:
+        asked_at.append(workers.clock.now)
+        return workers.listed(function_id, calls)
+
+    rendered(storage, workers, gpu=ALL_THREE, containers_listed=listed)
+
+    _, fast, ended = workers.calls
+    its_minute = ended.went + 60
+    assert ended.card == SLOW
+    assert ended.cancelled_at < its_minute
+    assert [at for at in asked_at if its_minute + 4 <= at <= its_minute + 30] == []
+    assert fast.cancelled_at is None
 
 
 def test_slow_worker_with_one_frame_left_keeps_its_chunk_and_the_call_for_the_fast_card_is_ended(
@@ -764,13 +811,14 @@ def test_frames_are_read_every_two_seconds_and_only_while_a_call_waits_for_a_fas
     assert all(later - sooner >= 2 for sooner, later in pairwise(read))
     assert len(read) >= (stays.cancelled_at - beside.took_it_at) / 2 - 2
 
-    read.clear()
-    taken_over = WorkersWithCards(
-        Clock(), {FAST: {1: 10.0, 3: 201.0}, SLOW: 5.0}, rounds=300
-    )
-    rendered(storage, taken_over, frame_keys=lambda: frame_keys_of(taken_over))
+    for fast_card_comes_after in (201.0, 202.0):
+        read.clear()
+        taken_over = WorkersWithCards(
+            Clock(), {FAST: {1: 10.0, 3: fast_card_comes_after}, SLOW: 5.0}, rounds=300
+        )
+        rendered(storage, taken_over, frame_keys=partial(frame_keys_of, taken_over))
 
-    assert max(read) < taken_over.calls[1].took_it_at
+        assert max(read) < fast_card_comes_after
 
 
 def test_frames_that_cannot_be_read_leave_the_calls_of_a_chunk_as_they_are(
