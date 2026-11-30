@@ -656,13 +656,42 @@ def in_words(regions: Sequence[str]) -> str:
     return " or ".join(regions)
 
 
+@dataclass(frozen=True)
+class Ask:
+    """What a worker is asked for with: a GPU or none, and regions or none.
+
+    `words` says it in the log, as "in us or eu" does. `second` is what a
+    worker that is asked for so costs for a second.
+    """
+
+    words: str
+    gpu: str | None
+    regions: tuple[str, ...]
+    second: float
+
+
+def asks_of_a_job(gpu: str | None, memory_mib: int = CHUNK_MEMORY_MIB) -> list[Ask]:
+    """What the workers of a job are asked for with, in the order it is tried.
+
+    A chunk is called with the first. One that no worker takes is called again
+    with the next, where there is one.
+    """
+    second = worker_second(gpu, memory_mib)
+    regions = regions_of_workers(gpu)
+    if not regions:
+        return [Ask("with no region", gpu, (), second)]
+    return [
+        Ask(f"in {in_words(regions)}", gpu, regions, second),
+        Ask("with no region", gpu, (), second),
+    ]
+
+
 @dataclass
 class Way:
     """One way the job process asks Modal for the worker of a chunk.
 
-    `asked` says it in the log, as "in us or eu" does. `second` is what a worker
-    that comes this way costs for a second. Its function is made when the
-    first chunk is called this way.
+    `asked` and `second` are the words and the price of what it asks with. Its
+    function is made when the first chunk is called this way.
     """
 
     asked: str
@@ -729,7 +758,8 @@ def render_on_workers(
             f"{MEMORY_ASKED_FOR} {size[0]} by {size[1]} a worker asks for "
             f"{worker_memory} MiB, and the job process is counted at {job_memory} MiB",
         )
-    of_a_worker = worker_second(gpu, worker_memory)
+    asks = asks_of_a_job(gpu, worker_memory)
+    of_a_worker = max(ask.second for ask in asks)
     of_the_job_process = job_second(job_memory)
     meter = CostMeter(
         spec.max_cost,
@@ -739,32 +769,31 @@ def render_on_workers(
         seconds_outside=STOPPED_SECONDS if containers_listed else LEFT_ALONE_SECONDS,
     )
     meter.must_hold(min(workers, len(chunks)))
-    regions = regions_of_workers(gpu)
     function = tasks[spec.blender_version]
-    task = worker_of_a_job(
+    first = worker_of_a_job(
         function,
         storage,
-        gpu,
+        asks[0].gpu,
         job_id,
         spec.snapshot_id,
         workers,
         kernels=bool(gpu) and kernels_of_use(),
-        regions=regions,
+        regions=asks[0].regions,
         memory_mib=worker_memory,
     )
-    in_its_regions = f"in {in_words(regions)}" if regions else "with no region"
-    ways = [Way(in_its_regions, of_a_worker, lambda: task, [task])]
-    if regions:
-        with_no_region = partial(
+    ways = [Way(asks[0].words, asks[0].second, lambda: first, [first])]
+    for ask in asks[1:]:
+        with_what_it_asks = partial(
             with_the_folder_of_its_job,
             function,
             storage,
-            gpu,
+            ask.gpu,
             job_id,
             workers,
-            memory_mib=worker_memory,
+            ask.regions,
+            worker_memory,
         )
-        ways.append(Way("with no region", of_a_worker, with_no_region))
+        ways.append(Way(ask.words, ask.second, with_what_it_asks))
     next_on: list[int] = []
     on_way: dict[Chunk, int] = {}
     out: dict[str, tuple[Chunk, ChunkOut]] = {}
