@@ -1,0 +1,76 @@
+---
+import { Image, getImage } from 'astro:assets';
+import type { Example } from '../data/examples';
+
+interface Props {
+  example: Example;
+  figure: number;
+  sizes: string;
+}
+
+const WIDTHS = [480, 720, 960, 1280, 1600];
+const { example, figure, sizes } = Astro.props;
+const { title, author, licence, source, picture, alt, frames, loop, job } = example;
+const poster = loop ? await getImage({ src: picture, format: 'webp', quality: 74 }) : null;
+const thing = loop ? 'loop' : 'picture';
+const what = loop
+  ? `${String(frames)} frames, a loop of ${String(loop.seconds)} seconds`
+  : frames === 1
+    ? 'One frame'
+    : `One of ${String(frames)} frames`;
+const measured = job
+  ? ` on ${job.date}, on ${job.workers}: ${job.time} from the submit to the last file, for ${job.cost}.`
+  : ':';
+const told = `${what}, rendered by a berd job on Modal${measured}`;
+---
+
+<figure class="plate">
+  {loop && poster ? (
+    <video
+      class="plate__loop"
+      data-loop
+      src={loop.video}
+      poster={poster.src}
+      width={picture.width}
+      height={picture.height}
+      muted
+      loop
+      playsinline
+      preload="none"
+      aria-label={alt}
+    />
+  ) : (
+    <Image src={picture} alt={alt} widths={WIDTHS} sizes={sizes} quality={74} />
+  )}
+  <figcaption>
+    <b>Fig. {figure}</b>
+    {title}, a scene by {author}, <a href={licence.url}>{licence.name}</a>, from
+    <a href={source.url}>{source.name}</a>. {told}
+    {!job && <mark class="todo">time and cost to come</mark>}
+    {licence.shareAlike && `This ${thing} is offered under ${licence.name}.`}
+  </figcaption>
+</figure>
+
+<script>
+  const loops = Array.from(document.querySelectorAll<HTMLVideoElement>('video[data-loop]'));
+  const still = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+  if (loops.length > 0 && 'IntersectionObserver' in window) {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const video = entry.target as HTMLVideoElement;
+          if (entry.isIntersecting && !still.matches) {
+            void video.play().catch(() => undefined);
+          } else {
+            video.pause();
+          }
+        }
+      },
+      { threshold: 0.25 },
+    );
+    loops.forEach((video) => {
+      observer.observe(video);
+    });
+  }
+</script>

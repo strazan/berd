@@ -1,14 +1,14 @@
 ---
 import { Image } from 'astro:assets';
-import shelf from '../assets/media/charging-shelf.jpg';
-import cyclesFrame from '../assets/media/cycles-frame.jpg';
 import liveView from '../assets/media/live-view.jpg';
 import { brief, pairOfSection, type PairId } from '../brief';
+import Example from '../components/Example.astro';
 import Handover from '../components/Handover.astro';
 import Pair from '../components/Pair.astro';
 import Race from '../components/Race.astro';
 import Replay from '../components/Replay.astro';
 import { release, site } from '../config';
+import { redForestExample, singularityExample, splashFoxExample } from '../data/examples';
 import { SPEED } from '../data/job';
 import Page from '../layouts/Page.astro';
 import { stats, toLines, type Line } from '../lib/lines';
@@ -70,6 +70,7 @@ const plateSizes = '(min-width: 64rem) 61vw, 86vw';
       <h1 class="display display--hero">
         Scene in. <em>Video out.</em>
       </h1>
+      <Example example={splashFoxExample} figure={1} sizes={plateSizes} />
       <p class="lede">
         berd renders Blender scenes into videos on Modal, on GPU workers when a job asks for them.
         An AI agent runs it, through ten MCP tools or the same commands in a shell. This side shows
@@ -92,7 +93,7 @@ const plateSizes = '(min-width: 64rem) 61vw, 86vw';
           quality={68}
         />
         <figcaption>
-          <b>Fig. 1</b> A still of the viewer tab of a workstation with a GPU on Modal, 28 November
+          <b>Fig. 2</b> A still of the viewer tab of a workstation with a GPU on Modal, 28 November
           2026.
         </figcaption>
       </figure>
@@ -163,23 +164,11 @@ const plateSizes = '(min-width: 64rem) 61vw, 86vw';
         changes is backed up first.
       </p>
     </Pair>
-    <Pair id="tools" verb="You see" subject="a scene built by a script" lines={told('tools')}>
+    <Pair id="tools" verb="You see" subject="the tools" lines={told('tools')}>
       <h2 class="display">
         Ten tools <em>over MCP.</em>
       </h2>
-      <figure class="plate">
-        <Image
-          src={shelf}
-          alt="A plywood charging shelf with batteries and chargers, rendered in Blender"
-          widths={[480, 720, 960, 1280, 1600]}
-          sizes={plateSizes}
-          quality={72}
-        />
-        <figcaption>
-          <b>Fig. 2</b> A scene can be written as Python. This charging shelf was built in Blender
-          by a script, from one reference picture, and rendered with Cycles.
-        </figcaption>
-      </figure>
+      <Example example={redForestExample} figure={3} sizes={plateSizes} />
       <dl class="figs">
         <div>
           <dt>10</dt>
@@ -213,7 +202,7 @@ const plateSizes = '(min-width: 64rem) 61vw, 86vw';
       </h2>
       <Replay />
       <p class="fine">
-        <b>Fig. 3</b> One job, replayed {SPEED} times faster than it ran on Modal on 27 November
+        <b>Fig. 4</b> One job, replayed {SPEED} times faster than it ran on Modal on 27 November
         2026. The frames are the job's own and the times come from its measured steps. Which of the
         two workers took which chunk is assumed. The step marked on the blue side is where an agent
         that follows the brief would be at that moment: that mapping is an assumption, not a
@@ -257,22 +246,11 @@ const plateSizes = '(min-width: 64rem) 61vw, 86vw';
       <h2 class="display">
         Measured on Modal, <em>November 2026.</em>
       </h2>
-      <figure class="plate plate--small">
-        <Image
-          src={cyclesFrame}
-          alt="A ring of glossy monkey heads around a glass sphere, rendered with Cycles"
-          widths={[480, 720, 960]}
-          sizes={plateSizes}
-          quality={72}
-        />
-        <figcaption>
-          <b>Fig. 4</b> The Cycles frame that was timed, as a GPU worker rendered it.
-        </figcaption>
-      </figure>
+      <Example example={singularityExample} figure={5} sizes={plateSizes} />
       <div class="races">
         <Race
           title="One frame of Cycles"
-          detail="1920 × 1080 · 256 samples · denoised · 27 November 2026"
+          detail="A ring of monkey heads around a glass sphere · 1920 × 1080 · 256 samples · denoised · 27 November 2026"
           fastLabel="GPU worker · RTX PRO 6000, OptiX"
           fastValue="2.7 s"
           fastSeconds={2.7}
@@ -281,7 +259,7 @@ const plateSizes = '(min-width: 64rem) 61vw, 86vw';
         />
         <Race
           title="One frame of EEVEE"
-          detail="1920 × 1080 · 64 samples · 27 November 2026"
+          detail="The scene Blender starts with · 1920 × 1080 · 64 samples · 27 November 2026"
           fastLabel="GPU worker · RTX PRO 6000"
           fastValue="0.2–0.3 s"
           fastSeconds={0.25}
