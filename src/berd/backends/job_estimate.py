@@ -230,6 +230,7 @@ def estimate_from(
     to_start_again: int = 0,
     frames_left: int | None = None,
     rendering: Sequence[Renders] = (),
+    again: Sequence[Chunk] = (),
     waiting: Sequence[Chunk] = (),
     told_by_card: Mapping[str | None, Sequence[float]] = MappingProxyType({}),
 ) -> Estimate:
@@ -249,6 +250,9 @@ def estimate_from(
     has, in the order they go out. With them the seconds are when the last
     chunk ends on the workers the job has: a worker it asked for and has no
     container for is not counted, so the job is done sooner if more come.
+    `again` is the chunks that were taken from their workers until the job had
+    its estimate. Each is taken to start again now on a worker of its own, in
+    a new container, as the cost takes it.
     `told_by_card` is the frame times a chunk told on each card. A worker with
     a card none of whose chunks has told is taken to render as the chunk of
     `stored_after` did. Where no chunk is told to render, the seconds are the
@@ -284,6 +288,8 @@ def estimate_from(
         for out in rendering
         if out.workers
     ]
+    if at_work_now:
+        at_work_now += [[renders(len(chunk.frames), 0.0, None)] for chunk in again]
     to_the_last_chunk = (
         seconds_to_the_last_chunk(
             at_work_now, [len(chunk.frames) for chunk in waiting], later_start, write
