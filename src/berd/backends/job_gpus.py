@@ -1,6 +1,6 @@
 """The cards a job on Modal can be given, and what a submit means by a GPU.
 
-Two cards are offered, the two with ray-tracing hardware that a render was
+Three cards are offered: those with ray-tracing hardware that a render was
 measured on. Measured on Modal on 30 November 2026, the same frame of a Cycles
 scene at 2048 by 1536 with OptiX, on one container for each card:
 
@@ -14,24 +14,35 @@ scene at 2048 by 1536 with OptiX, on one container for each card:
 
 - **The RTX PRO 6000 is the fastest, so it is the card of a submit that names
   none.** Modal did not always have one: a job that asked for ten got seven,
-  each after 4 to 18 minutes.
+  each after 4 to 18 minutes, and an hour later none came at all.
 - **The L40S takes 1.4 times as long and costs a tenth less a frame.** Modal
-  had one within 10 seconds.
+  had one within 10 seconds, and an hour later none in 4.5 minutes.
+- **The A10 is the card Modal had when it had neither.** It came within 3
+  seconds, and a job of ten of them rendered that scene at 4096 by 3072 and
+  250 samples with OptiX: about 105 seconds a frame, and about 175 for the
+  first frame of a worker, with its kernels. It was not measured on the frame
+  of the table. Worked out from that job and one on the RTX PRO 6000 at other
+  samples, it takes three to four times as long as the RTX PRO 6000 and costs
+  about one and a half times as much for a frame. It has 24 GB of memory,
+  where the L40S has 48 and the RTX PRO 6000 96.
 - **The B200, the H100 and the H200 are not offered.** They have no
   ray-tracing hardware: a frame took 2.7 to 2.9 times as long as on the
   RTX PRO 6000 and cost 4 to 6 times as much, and their kernels compiled for
-  5 to 8 minutes.
-- **No other card of Modal was measured,** so none is offered.
+  5 to 8 minutes. They were to be had as the A10 was, at three to six times
+  its price for a second.
+- **No other card of Modal rendered anything,** so none is offered. The T4 and
+  the L4 came within seconds too.
 """
 
 from berd.core.job import JobError
 
-OFFERED_GPUS = ("RTX-PRO-6000", "L40S")
+OFFERED_GPUS = ("RTX-PRO-6000", "L40S", "A10")
 DEFAULT_GPU = "RTX-PRO-6000"
 
 
 def offered() -> str:
-    return " or ".join(OFFERED_GPUS)
+    *others, last = OFFERED_GPUS
+    return f"{', '.join(others)} or {last}"
 
 
 def not_offered(card: str) -> JobError:

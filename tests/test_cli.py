@@ -1005,7 +1005,7 @@ def test_submit_refuses_what_is_no_card_after_gpu_and_says_where_the_snapshot_id
     assert stopped.value.code == 2
     assert capsys.readouterr().err.endswith(
         f"berd submit: error: argument --gpu: {taken_for_a_card!r} is not a card a "
-        "job on Modal is given. Name RTX-PRO-6000 or L40S: those are the cards a "
+        "job on Modal is given. Name RTX-PRO-6000, L40S or A10: those are the cards a "
         "render was measured on that have ray-tracing hardware. A GPU that is "
         "asked for without a name is the RTX-PRO-6000. The snapshot id goes "
         "before --gpu.\n"

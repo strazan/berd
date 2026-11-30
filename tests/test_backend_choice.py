@@ -52,6 +52,7 @@ def test_job_on_modal_gets_the_card_its_submit_names() -> None:
     renders = ModalVolumeStorage("renders")
 
     assert backend_for(renders, gpu="L40S").gpu == "L40S"
+    assert backend_for(renders, gpu="a10").gpu == "A10"
     assert backend_for(renders, gpu="RTX-PRO-6000").gpu == "RTX-PRO-6000"
     with pytest.raises(JobError, match="'H100' is not a card a job on Modal is given"):
         backend_for(renders, gpu="H100")

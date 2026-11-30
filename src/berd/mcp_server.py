@@ -12,7 +12,7 @@ from mcp.types import Tool, ToolAnnotations
 
 from berd import operations, workstation_tools
 from berd.backends.backend_choice import backend_for
-from berd.backends.job_gpus import OFFERED_GPUS
+from berd.backends.job_gpus import offered
 from berd.core.look import Mode
 from berd.core.snapshot import PreflightError
 from berd.core.storage_setting import chosen_storage
@@ -51,7 +51,7 @@ SUBMIT_RENDER_DESCRIPTION = (
     "Returns job_id at once: the job runs in the background. "
     "Call job_status to follow it.\n"
     "gpu: on Modal, workers with a GPU: true, or the card, "
-    f"{' or '.join(OFFERED_GPUS)}."
+    f"{offered()}."
 )
 JOB_STATUS_DESCRIPTION = (
     "How far a job is: state (rendering, stitching, done, failed or cancelled), "

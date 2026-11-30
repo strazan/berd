@@ -335,13 +335,14 @@ def test_submit_render_gives_a_job_no_gpu_unless_it_is_asked_to(
     }
     assert submit_render.inputSchema["required"] == ["snapshot_id"]
     assert (
-        "gpu: on Modal, workers with a GPU: true, or the card, RTX-PRO-6000 or L40S."
+        "gpu: on Modal, workers with a GPU: true, or the card, RTX-PRO-6000, "
+        "L40S or A10."
     ) in submit_render.description
 
 
 @pytest.mark.parametrize(
     ("asked", "given"),
-    [({}, False), ({"gpu": True}, True), ({"gpu": "L40S"}, "L40S")],
+    [({}, False), ({"gpu": True}, True), ({"gpu": "A10"}, "A10")],
     ids=["no gpu", "a gpu", "a card"],
 )
 def test_submit_render_passes_on_whether_a_gpu_is_asked_for_and_which_card(
@@ -378,7 +379,7 @@ def test_submit_render_refuses_a_card_that_is_not_offered_with_the_cards_that_ar
 
     assert str(refused.value) == (
         "Error executing tool submit_render: 'H100' is not a card a job on Modal "
-        "is given. Name RTX-PRO-6000 or L40S: those are the cards a render was "
+        "is given. Name RTX-PRO-6000, L40S or A10: those are the cards a render was "
         "measured on that have ray-tracing hardware. A GPU that is asked for "
         "without a name is the RTX-PRO-6000."
     )
