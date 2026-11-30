@@ -132,6 +132,7 @@ class StartWatch:
     containers: set[str] = field(default_factory=set, init=False)
     later: set[Chunk] = field(default_factory=set, init=False)
     started_at: dict[Chunk, float] = field(default_factory=dict, init=False)
+    named_at: dict[Chunk, dict[str, float]] = field(default_factory=dict, init=False)
     rendered_at: float | None = field(default=None, init=False)
     came_at: float | None = field(default=None, init=False)
 
@@ -151,6 +152,7 @@ class StartWatch:
         self.started_calls.pop(chunk, None)
         self.named_starts.pop(chunk, None)
         self.started_at.pop(chunk, None)
+        self.named_at.pop(chunk, None)
 
     def came_back(self, chunk: Chunk) -> None:
         """A chunk that was taken from its worker waits again from its next call."""
@@ -160,6 +162,17 @@ class StartWatch:
         self.started_calls.pop(chunk, None)
         self.named_starts.pop(chunk, None)
         self.started_at.pop(chunk, None)
+        self.named_at.pop(chunk, None)
+
+    def seconds_since_named(self, chunk: Chunk, call: str) -> float | None:
+        """How long ago this watch saw a start that names this call of the chunk, or None.
+
+        The seconds are by this watch's own clock, from the look that first
+        found the mark. Nothing of the mark is taken but the call it names: a
+        mark that names no call, or another call, is no start here.
+        """
+        seen = self.named_at.get(chunk, {}).get(call)
+        return None if seen is None else self.clock() - seen
 
     def is_out_no_longer(self, chunk: Chunk, call: str | None) -> None:
         """A call of a chunk was ended, and the chunk stays out with its other calls.
@@ -170,6 +183,7 @@ class StartWatch:
             self.calls[chunk].remove(call)
         self.started_calls.get(chunk, set()).discard(call)
         self.named_starts.get(chunk, set()).discard(call)
+        self.named_at.get(chunk, {}).pop(call, None)
 
     def named_its_start(self, chunk: Chunk, call: str | None) -> bool:
         """Whether a start was seen that names this call of the chunk.
@@ -278,6 +292,7 @@ class StartWatch:
             self.started_calls.setdefault(chunk, set()).add(call)
             if by_its_name:
                 self.named_starts.setdefault(chunk, set()).add(call)
+                self.named_at.setdefault(chunk, {}).setdefault(call, now)
             at_work = min(seconds_ago, now - self.went_out[chunk])
             if new:
                 self.came(now - at_work)

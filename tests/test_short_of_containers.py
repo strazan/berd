@@ -469,6 +469,29 @@ def test_estimate_counts_what_the_workers_have_done_and_not_what_those_that_wait
     )
 
 
+@pytest.mark.parametrize(
+    ("come_after", "said_against_taken"),
+    [
+        ([0] * 10, (0.98, 1.0)),
+        ([0, 0], (0.98, 1.0)),
+        (SIX_AT_ONCE_AND_ONE_AFTER_22_MINUTES, (1.0, 1.04)),
+        ([0, 300, 600, 900], (1.7, 1.75)),
+    ],
+    ids=["all ten", "two", "six and a seventh after 22 minutes", "four, minutes apart"],
+)
+def test_estimated_seconds_are_for_the_workers_the_job_has_when_it_is_estimated(
+    storage: LocalFolderStorage,
+    come_after: list[float],
+    said_against_taken: tuple[float, float],
+) -> None:
+    modal = FewContainers(storage, Clock(), come_after, seconds_a_frame=120.0)
+
+    at_first, *_ = render(modal)
+
+    at_the_least, at_the_most = said_against_taken
+    assert at_the_least <= at_first.seconds / modal.clock.now <= at_the_most
+
+
 def test_estimate_of_workers_that_start_seconds_apart_counts_what_each_has_done(
     storage: LocalFolderStorage,
 ) -> None:
@@ -498,6 +521,60 @@ def test_job_has_its_estimate_whatever_the_size_of_its_chunks(
         what_the_count_ends_at(modal, four_workers), rel=0.05
     )
     assert sorted(modal.stored) == list(range(1, 49))
+
+
+@pytest.mark.parametrize(
+    ("first", "last", "chunks", "told_by"),
+    [(37, 37, 1, 1), (37, 38, 1, 2), (37, 43, 1, 3), (37, 60, 4, 3)],
+    ids=["one frame", "two frames", "a chunk of seven", "24 frames on four workers"],
+)
+def test_job_of_some_frames_of_a_scene_renders_those_and_has_its_estimate(
+    storage: LocalFolderStorage, first: int, last: int, chunks: int, told_by: int
+) -> None:
+    modal = FewContainers(storage, Clock(), [0] * 4, seconds_a_frame=30.0)
+    some_frames = replace(
+        TEN_WORKERS,
+        frame_start=first,
+        frame_end=last,
+        max_workers=4,
+        chunk_size=None,
+        max_cost=1.0,
+    )
+
+    estimates = render(modal, some_frames)
+
+    assert len(modal.calls) == len(some_frames.chunks()) == chunks
+    assert sorted(modal.stored) == list(range(first, last + 1))
+    assert [estimate.frames for estimate in estimates] == [told_by]
+    assert estimates[-1].cost == pytest.approx(
+        what_the_count_ends_at(modal, some_frames), rel=0.05
+    )
+
+
+def test_job_of_one_frame_that_costs_more_than_its_limit_is_stopped_at_the_limit(
+    storage: LocalFolderStorage,
+) -> None:
+    clock = Clock()
+    modal = FewContainers(storage, clock, [0] * 4, seconds_a_frame=3000.0)
+    a_still = replace(
+        TEN_WORKERS,
+        frame_start=37,
+        frame_end=37,
+        max_workers=4,
+        chunk_size=None,
+        max_cost=1.0,
+    )
+    assert 3000.0 * modal_app.worker_second(GPU) > 1.0
+
+    with pytest.raises(JobFailedError) as failed:
+        render(modal, a_still)
+
+    assert str(failed.value).startswith(
+        "The job reached its cost limit of $1.00, and its workers were stopped."
+    )
+    assert len(modal.calls) == 1
+    assert modal.stored == {}
+    assert clock.now * modal_app.worker_second(GPU) < 1.0
 
 
 def test_estimate_from_chunks_of_one_frame_takes_what_a_later_chunk_took_for_those_to_come(

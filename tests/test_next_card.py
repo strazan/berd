@@ -1,5 +1,5 @@
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from functools import partial
 from itertools import pairwise
@@ -1286,40 +1286,92 @@ def test_count_kept_for_a_second_start_has_both_calls_of_a_chunk_that_is_out_on_
         )
 
 
-def test_containers_of_the_calls_that_were_ended_are_stopped_before_the_chunks_are_given_back(
+class NotDoneFrom:
+    """What is asked beside the rounds from some second on waits: Modal answers none of it by the end."""
+
+    def __init__(self, clock: Clock, second: float) -> None:
+        self.clock = clock
+        self.second = second
+        self.waits: list[Callable[[], object]] = []
+
+    def __call__(self, work: Callable[[], object]) -> None:
+        if self.clock.now < self.second:
+            work()
+        else:
+            self.waits.append(work)
+
+
+def test_container_of_a_call_that_was_ended_for_a_faster_card_is_stopped_before_the_chunks_are_given_back(
     storage: LocalFolderStorage,
 ) -> None:
-    """So before the video is made: the job process stitches after its chunks are back."""
-    in_turn: list[str] = []
+    """So before the video is made, and without a wait for what else was asked beside the rounds."""
     workers = WorkersWithCards(
         Clock(), {FAST: {1: 10.0, 3: 200.0}, SLOW: 5.0}, rounds=300
     )
+    beside = NotDoneFrom(workers.clock, 190.0)
 
-    rendered(
-        storage,
-        workers,
-        stop_worker=in_turn.append,
-        stops_settled=lambda: in_turn.append("the stops are done"),
-    )
+    results = rendered(storage, workers, beside=beside)
 
-    slow = workers.calls[-1]
-    assert in_turn[-1] == "the stops are done"
-    assert in_turn.count("the stops are done") == 1
-    assert in_turn[0] == f"ta-of-{slow.object_id}"
-    assert sorted(in_turn[:-1]) == sorted(
-        f"ta-of-{call.object_id}" for call in workers.calls
-    )
+    on_fast, _, on_slow = workers.calls
+    assert results == [[1, 2], [3, 4]]
+    assert on_slow.cancelled_at is not None
+    assert workers.stopped == [f"ta-of-{on_slow.object_id}"]
+    assert f"ta-of-{on_fast.object_id}" not in workers.stopped
+    assert beside.waits
 
 
-def test_job_with_one_card_waits_for_no_stops_at_its_end(
+def test_container_that_took_a_call_which_was_ended_while_it_waited_is_stopped_before_the_chunks_are_given_back(
     storage: LocalFolderStorage,
 ) -> None:
-    waited: list[str] = []
-    workers = WorkersWithCards(Clock(), {FAST: 5.0}, rounds=3)
+    workers = taken_late()
+    beside = NotDoneFrom(workers.clock, 80.0)
 
-    rendered(storage, workers, gpu=FAST, stops_settled=lambda: waited.append("waited"))
+    rendered(storage, workers, gpu=ALL_THREE, beside=beside)
 
-    assert waited == []
+    _, _, ended = workers.calls
+    assert ended.cancelled_at < ended.took_it_at
+    assert workers.stopped == [f"ta-of-{ended.object_id}"]
+
+
+def asked_of_modal_for_the_containers(
+    storage: LocalFolderStorage, gpu: str, comes_after: Mapping[str, float]
+) -> list[str]:
+    """Each list and each stop the job process asks Modal for, with the second and the calls then out."""
+    asked: list[str] = []
+    workers = WorkersWithCards(Clock(), comes_after, rounds=3)
+
+    def at() -> str:
+        return f"at {workers.clock.now:g} s with {len(workers.running())} calls out"
+
+    def listed(function_id: str, calls: int) -> dict[str, set[str]]:
+        asked.append(f"the list of {function_id} {at()}")
+        return workers.listed(function_id, calls)
+
+    def stops(container: str) -> None:
+        of_call = [f"ta-of-{call.object_id}" for call in workers.calls].index(container)
+        asked.append(f"the stop of the container of call {of_call} {at()}")
+
+    rendered(storage, workers, gpu=gpu, containers_listed=listed, stop_worker=stops)
+    assert [call.card for call in workers.calls] == [FAST, FAST]
+    return asked
+
+
+def test_job_on_two_cards_in_which_no_chunk_went_on_asks_modal_for_no_list_and_no_stop_that_a_job_on_one_card_does_not(
+    tmp_path: Path,
+) -> None:
+    on_one_card = asked_of_modal_for_the_containers(
+        LocalFolderStorage(tmp_path / "one"), FAST, {FAST: 5.0}
+    )
+    on_two_cards = asked_of_modal_for_the_containers(
+        LocalFolderStorage(tmp_path / "two"), BOTH, {FAST: 5.0, SLOW: 5.0}
+    )
+
+    assert on_two_cards == on_one_card
+    assert [line for line in on_one_card if line.endswith("with 0 calls out")] == [
+        f"the list of fu-{FAST} at 9 s with 0 calls out",
+        "the stop of the container of call 0 at 9 s with 0 calls out",
+        "the stop of the container of call 1 at 9 s with 0 calls out",
+    ]
 
 
 def test_chunk_whose_worker_fails_has_failed_and_its_call_for_the_other_card_is_cancelled(

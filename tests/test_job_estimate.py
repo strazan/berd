@@ -8,6 +8,8 @@ import pytest
 from berd.backends.base import job_status
 from berd.backends.job_estimate import (
     TEST_FRAMES,
+    AtWork,
+    Renders,
     above_the_limit,
     estimate_from,
     first_frame_times,
@@ -16,6 +18,7 @@ from berd.backends.job_estimate import (
     keep_frame_times,
     longest_write,
     seconds_a_frame,
+    seconds_to_the_last_chunk,
     share_with_all_workers,
     start_of_a_chunk,
     start_of_a_later_chunk,
@@ -786,3 +789,215 @@ def test_stop_at_the_estimate_says_the_seconds_of_a_frame_to_three_figures(
     assert str(above_the_limit(one, 1.0)).startswith(
         f"The first frame took {said} seconds. At that rate"
     )
+
+
+def test_last_chunk_ends_with_the_worker_that_has_longest_to_go() -> None:
+    at_work = [[AtWork(40.0, 10.0)], [AtWork(95.0, 10.0)], [AtWork(12.0, 10.0)]]
+
+    assert seconds_to_the_last_chunk(at_work, waiting=[]) == 95.0
+    assert seconds_to_the_last_chunk([], waiting=[4, 4]) == 0.0
+
+
+def test_chunk_that_waits_goes_to_the_worker_that_is_free_first() -> None:
+    at_work = [[AtWork(40.0, 10.0)], [AtWork(95.0, 10.0)]]
+
+    one = seconds_to_the_last_chunk(at_work, waiting=[4], start=2.0, write=1.0)
+    three = seconds_to_the_last_chunk(at_work, waiting=[4, 4, 4], start=2.0, write=1.0)
+
+    a_chunk = 2.0 + 4 * 10.0 + 1.0
+    assert one == 95.0
+    assert three == max(40.0 + 2 * a_chunk, 95.0 + a_chunk) == 138.0
+
+
+def test_chunks_that_wait_go_out_in_their_order() -> None:
+    at_work = [[AtWork(10.0, 10.0)], [AtWork(30.0, 10.0)]]
+
+    long_one_first = seconds_to_the_last_chunk(at_work, waiting=[8, 2])
+    short_one_first = seconds_to_the_last_chunk(at_work, waiting=[2, 8])
+
+    assert (long_one_first, short_one_first) == (90.0, 110.0)
+
+
+def test_worker_on_a_faster_card_takes_more_of_the_chunks_that_wait() -> None:
+    fast_and_slow = [[AtWork(0.0, 10.0)], [AtWork(0.0, 100.0)]]
+    two_slow = [[AtWork(0.0, 100.0)], [AtWork(0.0, 100.0)]]
+
+    assert seconds_to_the_last_chunk(fast_and_slow, waiting=[1] * 12) == 110.0
+    assert seconds_to_the_last_chunk(two_slow, waiting=[1] * 12) == 600.0
+
+
+def test_chunk_two_workers_render_ends_with_the_first_of_them_and_frees_both() -> None:
+    on_two_cards = [[AtWork(300.0, 100.0), AtWork(60.0, 20.0)]]
+
+    assert seconds_to_the_last_chunk(on_two_cards, waiting=[]) == 60.0
+    assert seconds_to_the_last_chunk(on_two_cards, waiting=[1, 1]) == 160.0
+
+
+ONE_ROUND_ON_FIFTY = replace(
+    SPEC, frame_start=1, frame_end=124, chunk_size=None, max_workers=50
+)
+
+
+def test_estimated_seconds_are_when_the_last_chunk_ends_not_the_mean_of_the_workers() -> (
+    None
+):
+    chunks = ONE_ROUND_ON_FIFTY.chunks()
+    of_three = [chunk for chunk in chunks if len(chunk.frames) == 3]
+    of_two = [chunk for chunk in chunks if len(chunk.frames) == 2]
+    told = [109.0, 204.0]
+    since = 206.0
+
+    def estimate(**schedule: object) -> Estimate:
+        return estimate_from(
+            ONE_ROUND_ON_FIFTY,
+            told,
+            elapsed=226.0,
+            workers=50,
+            worker_second=0.0004,
+            job_second=0.00003,
+            at_work=50 * since,
+            **schedule,
+        )
+
+    by_the_mean = estimate()
+    by_the_last_chunk = estimate(
+        rendering=[Renders(chunk, [(since, "A10")]) for chunk in chunks]
+    )
+
+    assert (len(of_two), len(of_three)) == (26, 24)
+    a_chunk_of_three = (109.0 - 95.0) + 3 * 95.0
+    to_the_last = a_chunk_of_three - since
+    assert by_the_last_chunk.seconds == round(226 + to_the_last + video_seconds(124))
+    assert by_the_last_chunk.seconds == 328
+    assert by_the_mean.seconds == 278
+    assert by_the_last_chunk.cost == pytest.approx(by_the_mean.cost, abs=0.002)
+
+
+def test_estimated_seconds_count_the_workers_that_render_and_not_those_asked_for() -> (
+    None
+):
+    ten_asked = replace(SPEC, frame_start=1, frame_end=80, chunk_size=8, max_workers=10)
+    chunks = ten_asked.chunks()
+    told = [20.0, 30.0, 40.0]
+
+    def estimate(rendering: int) -> Estimate:
+        return estimate_from(
+            ten_asked,
+            told,
+            elapsed=50.0,
+            workers=10,
+            worker_second=0.0004,
+            job_second=0.00003,
+            rendering=[Renders(chunk, [(40.0, None)]) for chunk in chunks[:rendering]],
+            waiting=chunks[rendering:],
+            later_start=2.0,
+        )
+
+    first_chunk_ends_in = 10.0 + 8 * 10.0 - 40.0
+    a_later_chunk = 2.0 + 8 * 10.0
+    video = video_seconds(80)
+    assert estimate(10).seconds == round(50 + first_chunk_ends_in + video)
+    assert estimate(5).seconds == round(
+        50 + first_chunk_ends_in + a_later_chunk + video
+    )
+    assert estimate(2).seconds == round(
+        50 + first_chunk_ends_in + 4 * a_later_chunk + video
+    )
+    assert estimate(2).cost == estimate(5).cost == estimate(10).cost
+
+
+def test_estimate_takes_each_worker_at_what_a_chunk_on_its_card_told() -> None:
+    two = replace(SPEC, frame_start=1, frame_end=16, chunk_size=8, max_workers=2)
+    first, second = two.chunks()
+    fast, slow = [12.0, 22.0, 32.0], [35.0, 65.0, 95.0]
+
+    def estimate(told_by_card: dict[str | None, list[float]]) -> Estimate:
+        return estimate_from(
+            two,
+            fast,
+            elapsed=40.0,
+            workers=2,
+            worker_second=0.0004,
+            job_second=0.00003,
+            rendering=[
+                Renders(first, [(32.0, "RTX-PRO-6000")]),
+                Renders(second, [(32.0, "A10")]),
+            ],
+            told_by_card=told_by_card,
+        )
+
+    video = video_seconds(16)
+    as_the_first_chunk = 2.0 + 8 * 10.0 - 32.0
+    on_the_slower_card = 5.0 + 8 * 30.0 - 32.0
+    assert estimate({}).seconds == round(40 + as_the_first_chunk + video)
+    assert estimate({"RTX-PRO-6000": fast}).seconds == round(
+        40 + as_the_first_chunk + video
+    )
+    assert estimate({"RTX-PRO-6000": fast, "A10": slow}).seconds == round(
+        40 + on_the_slower_card + video
+    )
+
+
+def test_chunk_whose_worker_is_not_known_to_have_started_is_not_one_that_renders() -> (
+    None
+):
+    two = replace(SPEC, frame_start=1, frame_end=16, chunk_size=8, max_workers=2)
+    first, second = two.chunks()
+
+    estimate = estimate_from(
+        two,
+        [12.0, 22.0, 32.0],
+        elapsed=40.0,
+        workers=2,
+        worker_second=0.0004,
+        job_second=0.00003,
+        rendering=[Renders(first, [(32.0, None)]), Renders(second, [])],
+        waiting=[second],
+    )
+
+    first_ends_in = 2.0 + 8 * 10.0 - 32.0
+    assert estimate.seconds == round(40 + first_ends_in + 8 * 10.0 + video_seconds(16))
+
+
+def test_chunk_that_takes_longer_than_the_estimate_says_ends_now_and_no_sooner() -> (
+    None
+):
+    two = replace(SPEC, frame_start=1, frame_end=24, chunk_size=8, max_workers=2)
+    first, second, third = two.chunks()
+
+    estimate = estimate_from(
+        two,
+        [12.0, 22.0, 32.0],
+        elapsed=500.0,
+        workers=2,
+        worker_second=0.0004,
+        job_second=0.00003,
+        rendering=[Renders(first, [(480.0, None)]), Renders(second, [(32.0, None)])],
+        waiting=[third],
+        later_start=2.0,
+    )
+
+    overdue_ends_now = 0.0
+    the_chunk_that_waits = 2.0 + 8 * 10.0
+    assert estimate.seconds == round(
+        500 + overdue_ends_now + the_chunk_that_waits + video_seconds(24)
+    )
+
+
+def test_chunk_that_renders_ends_after_the_write_of_its_last_frames() -> None:
+    one = replace(SPEC, frame_start=1, frame_end=8, chunk_size=8, max_workers=1)
+    [chunk] = one.chunks()
+
+    def estimate(write: float) -> Estimate:
+        return estimate_from(
+            one,
+            [12.0, 22.0, 32.0],
+            elapsed=40.0,
+            workers=1,
+            worker_second=0.0004,
+            job_second=0.00003,
+            rendering=[Renders(chunk, [(32.0, None)])],
+            write=write,
+        )
+
+    assert estimate(6.0).seconds == estimate(0.0).seconds + 6

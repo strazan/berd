@@ -64,6 +64,7 @@ from berd.backends.job_count import KEEP_SECONDS, CountOfAJob, Kept, made_at
 from berd.backends.job_estimate import (
     SECONDS_WITH_ALL_WORKERS,
     SHARE_WITH_ALL_WORKERS,
+    Renders,
     above_the_limit,
     estimate_from,
     first_frame_times,
@@ -1177,7 +1178,6 @@ def render_on_workers(
     kernels_for_later: Callable[[str, str], object] = lambda card, blender: None,
     set_cap: Callable[[modal.Function, int], object] | None = None,
     frame_keys: Callable[[], Iterable[str]] = lambda: (),
-    stops_settled: Callable[[], object] = lambda: None,
     count: CountOfAJob | None = None,
     own_call: Callable[[], str | None] = lambda: None,
     cancel_call: Callable[[str], object] = lambda call_id: None,
@@ -1356,7 +1356,9 @@ def render_on_workers(
     looked_for_a_frame: list[float] = []
     alone: list[Chunk] = []
     taken_back: list[float] = []
+    taken_from_a_worker: list[Chunk] = []
     had_a_worker: set[str] = set()
+    ended_beside_another: set[str] = set()
 
     noting = threading.Lock()
 
@@ -1442,6 +1444,7 @@ def render_on_workers(
         """
         stop([call.call])
         is_watched_no_longer(call)
+        ended_beside_another.add(call.id)
         with noting:
             if not starts or starts.has_started(chunk, call.id):
                 cancelled_calls.append(call.id)
@@ -1634,6 +1637,36 @@ def render_on_workers(
             if not starts or starts.has_started(chunk, call.id)
         ]
 
+    def renders_now() -> list[Renders]:
+        """The chunks that are out, each with the workers whose start names a call made for it."""
+        if not starts:
+            return []
+        return [
+            Renders(
+                chunk,
+                [
+                    (since, asks[call.way].gpu)
+                    for call in held.calls
+                    if (since := starts.seconds_since_named(chunk, call.id)) is not None
+                ],
+            )
+            for chunk, held in out.items()
+        ]
+
+    def start_again_now() -> list[Chunk]:
+        """The chunks that were taken from a worker and have not gone out again."""
+        return [chunk for chunk in taken_from_a_worker if chunk not in out]
+
+    def wait_now(rendering: Sequence[Renders]) -> list[Chunk]:
+        """The chunks no worker has: those that are out with none, and those to go out."""
+        with_a_worker = {renders.chunk for renders in rendering if renders.workers}
+        with_a_worker.update(start_again_now())
+        return [
+            chunk
+            for chunk in chunks
+            if chunk not in with_a_worker and (chunk in out or chunk not in handed_out)
+        ]
+
     def gpus_of_the_workers() -> list[str]:
         """The cards workers of the job have had, in the order the job asks for them.
 
@@ -1702,6 +1735,8 @@ def render_on_workers(
         for chunk in others:
             was_at_work = starts.longest_at_work([chunk]) if starts else None
             taken_back.append(was_at_work[1] if was_at_work else 0.0)
+            if was_at_work:
+                taken_from_a_worker.append(chunk)
             held = out.pop(chunk)
             next_on.append(held.calls[-1].way)
             ended_on.add(held.calls[-1].way)
@@ -1739,6 +1774,7 @@ def render_on_workers(
             if stored_after is None:
                 return
             told.append(stored_after)
+            rendering = renders_now()
             first.append(
                 partial(
                     estimate_from,
@@ -1755,6 +1791,9 @@ def render_on_workers(
                     seconds_outside=meter.seconds_outside,
                     at_work=meter.worker_seconds - sum(taken_back) if starts else None,
                     to_start_again=len(taken_back),
+                    rendering=rendering,
+                    again=start_again_now(),
+                    waiting=wait_now(rendering),
                 )
             )
             estimates.append(with_what_is_left(first[0](write=write_seconds())))
@@ -1878,10 +1917,8 @@ def render_on_workers(
         )
         if not estimates and not any(isinstance(got, Exception) for got in results):
             estimate_once_the_chunks_have_ended()
-        if free and next_card_beside:
-            stop_what_was_taken_from_its_worker()
-            free.stop_all()
-            stops_settled()
+        if free and ended_beside_another:
+            free.stop_those_ended(ended_beside_another)
         return results
     finally:
         keep_the_count(leaving=True)
@@ -1963,7 +2000,6 @@ def run_job_on_workers(
         calls_started=side_by_side.started if side_by_side else started_in_turn,
         set_cap=set_cap,
         frame_keys=partial(frame_keys_in, here, job_id),
-        stops_settled=stops.settle,
         count=count,
         own_call=own_call,
         cancel_call=cancel_call,

@@ -1061,6 +1061,81 @@ def test_limits_of_submit_go_to_the_backend_that_renders_the_job(
 
 
 @pytest.mark.parametrize(
+    ("arguments", "frames"),
+    [
+        ([SNAPSHOT_ID], None),
+        ([SNAPSHOT_ID, "--frames", "37"], "37"),
+        ([SNAPSHOT_ID, "--frames", "1-24"], "1-24"),
+        (["--frames", "1-24", SNAPSHOT_ID, "--gpu"], "1-24"),
+    ],
+)
+def test_frames_of_submit_go_to_the_job_as_they_were_asked_for(
+    storage: Storage,
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: list[str],
+    frames: str | None,
+) -> None:
+    passed_on: list[tuple[Any, ...]] = []
+
+    def submit(storage: Storage, backend: object, *of_the_job: Any) -> dict[str, Any]:
+        passed_on.append(of_the_job)
+        return {}
+
+    monkeypatch.setattr(cli, "backend_for", lambda storage, *settings: None)
+    monkeypatch.setattr(cli.operations, "submit", submit)
+
+    assert main(["submit", *arguments]) == 0
+    assert passed_on == [(SNAPSHOT_ID, frames)]
+
+
+@pytest.mark.parametrize(
+    ("frames", "refusal"),
+    [
+        (
+            "five",
+            "Frames are one frame, as 37, or a range of frames, as 1-24, got 'five'.",
+        ),
+        (
+            "1-",
+            "Frames are one frame, as 37, or a range of frames, as 1-24, got '1-'.",
+        ),
+        (
+            "24-1",
+            "The frames 24-1 end before they begin. Name the first frame first, "
+            "as 1-24.",
+        ),
+    ],
+)
+def test_submit_refuses_frames_that_are_no_frame_and_no_range_and_starts_no_job(
+    storage: Storage,
+    capsys: pytest.CaptureFixture[str],
+    frames: str,
+    refusal: str,
+) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        main(["submit", SNAPSHOT_ID, "--frames", frames])
+
+    assert stopped.value.code == 2
+    assert capsys.readouterr().err.endswith(
+        f"berd submit: error: argument --frames: {refusal}\n"
+    )
+    assert list(storage.list()) == []
+
+
+def test_help_of_submit_says_what_frames_a_job_renders(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        main(["submit", "--help"])
+
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert (
+        "--frames FRAMES the frames the job renders: one frame, as 37, or a range, "
+        "as 1-24, among the frames of the scene (default: every frame of the scene)"
+    ) in help_text
+
+
+@pytest.mark.parametrize(
     ("arguments", "taken_for_a_card"),
     [
         ([SNAPSHOT_ID, "--gpu", "H100"], "H100"),
