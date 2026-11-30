@@ -23,6 +23,7 @@ from berd.backends.chunk_start import (
 )
 from berd.backends.cost_limit import STOPPED_SECONDS, CostMeter
 from berd.backends.job_estimate import (
+    SECONDS_WITH_ALL_WORKERS,
     first_frame_times,
     frames_to_tell,
     has_a_frame,
@@ -608,12 +609,13 @@ def test_job_on_fifty_workers_is_stopped_when_they_have_cost_its_limit(
     modal = FewContainers(storage, Clock(), [0] * 50, seconds_a_frame=10_000.0)
     price = modal_app.worker_second(GPU)
     held = 50 * STOPPED_SECONDS * price
-    short_chunks = replace(FIFTY_WORKERS, chunk_size=2, max_cost=5.0)
+    spent_in_a_minute = replace(FIFTY_WORKERS, max_cost=3.0)
 
-    with pytest.raises(JobFailedError, match=r"reached its cost limit of \$5\.00"):
-        render(modal, short_chunks)
+    with pytest.raises(JobFailedError, match=r"reached its cost limit of \$3\.00"):
+        render(modal, spent_in_a_minute)
 
-    seconds_of_fifty = (5.0 - held) / (50 * price + modal_app.JOB_SECOND)
+    seconds_of_fifty = (3.0 - held) / (50 * price + modal_app.JOB_SECOND)
+    assert seconds_of_fifty < SECONDS_WITH_ALL_WORKERS
     assert modal.clock.now == pytest.approx(seconds_of_fifty, abs=3)
     assert set(workers_counted) == {0, 50}
     assert modal.stored == {}
