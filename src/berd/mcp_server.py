@@ -12,6 +12,7 @@ from mcp.types import Tool, ToolAnnotations
 
 from berd import operations, workstation_tools
 from berd.backends.backend_choice import backend_for
+from berd.backends.job_gpus import OFFERED_GPUS
 from berd.core.look import Mode
 from berd.core.snapshot import PreflightError
 from berd.core.storage_setting import chosen_storage
@@ -49,7 +50,8 @@ SUBMIT_RENDER_DESCRIPTION = (
     "Starts a job that renders every frame of a snapshot into a video. "
     "Returns job_id at once: the job runs in the background. "
     "Call job_status to follow it.\n"
-    "gpu: on Modal, the job renders on workers with a GPU."
+    "gpu: on Modal, workers with a GPU: true, or the card, "
+    f"{' or '.join(OFFERED_GPUS)}."
 )
 JOB_STATUS_DESCRIPTION = (
     "How far a job is: state (rendering, stitching, done, failed or cancelled), "
@@ -194,7 +196,7 @@ def save_snapshot(
     description=SUBMIT_RENDER_DESCRIPTION, annotations=ADDS, structured_output=False
 )
 @on_a_thread
-def submit_render(snapshot_id: str, gpu: bool = False) -> dict[str, Any]:
+def submit_render(snapshot_id: str, gpu: bool | str = False) -> dict[str, Any]:
     storage = chosen_storage()
     return operations.submit(storage, backend_for(storage, gpu=gpu), snapshot_id)
 

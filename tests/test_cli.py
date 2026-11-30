@@ -972,9 +972,45 @@ def test_limits_of_submit_go_to_the_backend_that_renders_the_job(
     assert main(["submit", SNAPSHOT_ID, *limits, *wait]) == 0
     assert main(["submit", SNAPSHOT_ID]) == 0
     assert main(["submit", SNAPSHOT_ID, "--gpu"]) == 0
+    assert main(["submit", SNAPSHOT_ID, "--gpu", "l40s"]) == 0
+    assert main(["submit", "--gpu", "RTX-PRO-6000", SNAPSHOT_ID]) == 0
 
-    without_a_gpu, with_a_gpu = (*(None,) * 6, False), (*(None,) * 6, True)
-    assert asked == [(None, None, 8, 2.5, 7, 0.5, False), without_a_gpu, with_a_gpu]
+    without_a_gpu = (*(None,) * 6, None)
+    assert asked == [
+        (None, None, 8, 2.5, 7, 0.5, None),
+        without_a_gpu,
+        (*(None,) * 6, "RTX-PRO-6000"),
+        (*(None,) * 6, "L40S"),
+        (*(None,) * 6, "RTX-PRO-6000"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "taken_for_a_card"),
+    [
+        ([SNAPSHOT_ID, "--gpu", "H100"], "H100"),
+        (["--gpu", SNAPSHOT_ID], SNAPSHOT_ID),
+    ],
+    ids=["a card that is not offered", "the snapshot id after --gpu"],
+)
+def test_submit_refuses_what_is_no_card_after_gpu_and_says_where_the_snapshot_id_goes(
+    storage: Storage,
+    capsys: pytest.CaptureFixture[str],
+    arguments: list[str],
+    taken_for_a_card: str,
+) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        main(["submit", *arguments])
+
+    assert stopped.value.code == 2
+    assert capsys.readouterr().err.endswith(
+        f"berd submit: error: argument --gpu: {taken_for_a_card!r} is not a card a "
+        "job on Modal is given. Name RTX-PRO-6000 or L40S: those are the cards a "
+        "render was measured on that have ray-tracing hardware. A GPU that is "
+        "asked for without a name is the RTX-PRO-6000. The snapshot id goes "
+        "before --gpu.\n"
+    )
+    assert list(storage.list()) == []
 
 
 def test_storage_option_names_another_folder_than_the_variable(

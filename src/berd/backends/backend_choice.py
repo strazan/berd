@@ -15,7 +15,7 @@ def backend_for(
     max_cost: float | None = None,
     keep_days: float | None = None,
     start_minutes: float | None = None,
-    gpu: bool = False,
+    gpu: bool | str | None = None,
 ) -> RenderBackend:
     if isinstance(storage, ModalVolumeStorage):
         return modal_backend(
