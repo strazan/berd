@@ -7,7 +7,6 @@ import pytest
 
 from berd.backends.base import job_status
 from berd.backends.job_estimate import (
-    SHARE_WITH_ALL_WORKERS,
     TEST_FRAMES,
     above_the_limit,
     estimate_from,
@@ -17,6 +16,7 @@ from berd.backends.job_estimate import (
     keep_frame_times,
     longest_write,
     seconds_a_frame,
+    share_with_all_workers,
     start_of_a_chunk,
     start_of_a_later_chunk,
 )
@@ -564,39 +564,67 @@ def test_estimate_above_the_limit_of_a_job_with_a_gpu_names_the_gpu() -> None:
     )
 
 
-def test_chunk_of_a_job_split_to_its_workers_has_the_frames_an_estimate_needs() -> None:
-    assert FEWEST_FRAMES_IN_A_CHUNK >= TEST_FRAMES
+def split_to_its_workers(frame_count: int, workers: int) -> JobSpec:
+    return replace(
+        SPEC,
+        frame_start=1,
+        frame_end=frame_count,
+        chunk_size=None,
+        max_workers=workers,
+    )
 
-    for workers in (*range(1, 11), 50):
-        spec = replace(
-            SPEC,
-            frame_start=1,
-            frame_end=FEWEST_FRAMES_IN_A_CHUNK * workers,
-            chunk_size=None,
-            max_workers=workers,
-        )
 
-        assert [len(chunk.frames) for chunk in spec.chunks()] == (
-            [FEWEST_FRAMES_IN_A_CHUNK] * workers
-        )
+def test_chunk_of_a_job_split_to_its_workers_tells_its_start_apart_from_its_frame() -> (
+    None
+):
+    """With the two frames or more that an estimate takes the time between."""
+    assert FEWEST_FRAMES_IN_A_CHUNK == 2
+
+    for workers in range(1, 65):
+        for frame_count in range(FEWEST_FRAMES_IN_A_CHUNK, 501):
+            chunks = split_to_its_workers(frame_count, workers).chunks()
+
+            assert min(frames_to_tell(chunk) for chunk in chunks) >= 2
+
+    assert start_of_a_chunk([30.0, 40.0]) == 20.0
+    assert start_of_a_chunk([30.0]) == 0.0
 
 
 def test_job_split_to_its_workers_that_has_no_frame_at_the_look_costs_more_than_its_limit() -> (
     None
 ):
-    """Each worker has had its share of the quarter, and a frame costs more than that."""
-    for workers in (*range(1, 11), 50):
-        for frame_count in range(FEWEST_FRAMES_IN_A_CHUNK, 501):
-            spec = replace(
-                SPEC,
-                frame_start=1,
-                frame_end=frame_count,
-                chunk_size=None,
-                max_workers=workers,
-            )
-            out = min(workers, len(spec.chunks()))
+    """Each worker at work has had its part of the share, and a frame costs as much or more."""
+    for workers in range(1, 65):
+        for frame_count in range(1, 501):
+            chunks = split_to_its_workers(frame_count, workers).chunks()
+            out = min(workers, len(chunks))
 
-            assert frame_count * SHARE_WITH_ALL_WORKERS >= out
+            for at_work in range(1, out + 1):
+                of_each_worker = share_with_all_workers(at_work) / at_work
+                assert frame_count * of_each_worker >= 1 or out == 1, (
+                    frame_count,
+                    workers,
+                    at_work,
+                )
+
+
+def test_job_split_to_its_workers_has_as_many_at_work_as_the_estimate_and_the_look_allow() -> (
+    None
+):
+    for workers in range(2, 65):
+        for frame_count in range(1, 501):
+            out = len(split_to_its_workers(frame_count, workers).chunks())
+            if out < workers:
+                one_more = out + 1
+                costs_its_limit = (
+                    frame_count * share_with_all_workers(one_more) >= one_more
+                )
+                has_two_frames_each = frame_count >= FEWEST_FRAMES_IN_A_CHUNK * one_more
+
+                assert not (costs_its_limit and has_two_frames_each), (
+                    frame_count,
+                    workers,
+                )
 
 
 def test_frame_times_a_worker_keeps_are_the_ones_the_job_process_finds(
