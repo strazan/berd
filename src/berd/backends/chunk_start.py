@@ -78,6 +78,19 @@ def never_started(
     )
 
 
+@dataclass(frozen=True)
+class Started:
+    """A chunk a worker was seen to have started on.
+
+    `seconds` is how long it had been at work by then, and `in_a_new_container`
+    whether its container had started on no chunk of the job before.
+    """
+
+    chunk: Chunk
+    seconds: float
+    in_a_new_container: bool
+
+
 @dataclass
 class StartWatch:
     minutes: float | None
@@ -87,9 +100,8 @@ class StartWatch:
     went_out: dict[Chunk, float] = field(default_factory=dict, init=False)
     seen: set[Chunk] = field(default_factory=set, init=False)
     looked: float | None = field(default=None, init=False)
-    not_counted: float = field(default=0.0, init=False)
+    not_told: list[Started] = field(default_factory=list, init=False)
     containers: set[str] = field(default_factory=set, init=False)
-    new_containers: int = field(default=0, init=False)
     later: set[Chunk] = field(default_factory=set, init=False)
     started_at: dict[Chunk, float] = field(default_factory=dict, init=False)
     rendered_at: float | None = field(default=None, init=False)
@@ -116,23 +128,23 @@ class StartWatch:
     def waiting(self) -> int:
         return len(self.went_out.keys() - self.seen)
 
-    def seconds_not_counted(self) -> float:
-        seconds, self.not_counted = self.not_counted, 0.0
-        return seconds
+    def newly_started(self) -> list[Started]:
+        """The chunks seen to have started since this was last asked, each told once."""
+        started, self.not_told = self.not_told, []
+        return started
 
-    def containers_not_counted(self) -> int:
-        new, self.new_containers = self.new_containers, 0
-        return new
+    def came(self, at: float) -> None:
+        """A new container started on a chunk then. `came_at` is when one last did."""
+        self.came_at = at if self.came_at is None else max(self.came_at, at)
 
-    def started_in(self, chunk: Chunk, container: str | None, at: float) -> None:
-        """Notes the container a chunk started in. `came_at` is when a new one last did."""
-        if container is None or container not in self.containers:
-            self.new_containers += 1
-            self.came_at = at if self.came_at is None else max(self.came_at, at)
-        else:
+    def started_in(self, chunk: Chunk, container: str | None) -> bool:
+        """Takes note of the container of a chunk, and says whether it is a new one."""
+        new = container is None or container not in self.containers
+        if not new:
             self.later.add(chunk)
         if container:
             self.containers.add(container)
+        return new
 
     def look(self, out: int) -> None:
         """Looks for the starts of the chunks that wait, and fails a job that stands still.
@@ -150,10 +162,12 @@ class StartWatch:
         self.looked = now
         for chunk, seconds_ago in self.started().items():
             if chunk in self.went_out and chunk not in self.seen:
-                at_work = min(seconds_ago, now - self.went_out[chunk])
-                self.started_in(chunk, self.container(chunk), now - at_work)
+                new = self.started_in(chunk, self.container(chunk))
                 self.seen.add(chunk)
-                self.not_counted += at_work
+                at_work = min(seconds_ago, now - self.went_out[chunk])
+                if new:
+                    self.came(now - at_work)
+                self.not_told.append(Started(chunk, at_work, new))
                 self.started_at[chunk] = now - at_work
         if self.minutes is None:
             return

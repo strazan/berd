@@ -679,6 +679,58 @@ def test_chunk_that_is_called_again_with_no_region_asks_for_the_memory_of_its_fr
     ]
 
 
+def test_way_no_chunk_went_on_to_is_never_asked_of_modal(
+    storage: LocalFolderStorage,
+) -> None:
+    worker = WorkersInRegionsAndOut(Clock(), lambda start: 2.0, rounds=60)
+
+    results, _ = rendered(storage, worker, frame_size=lambda: (4096, 3072))
+
+    assert results == [[1, 2], [3, 4]]
+    assert worker.asked_for == [
+        {"gpu": None, "volumes": {}, "region": ["us", "eu"], "memory": 12396}
+    ]
+    assert set(worker.asked_of_modal) == {IN_REGIONS}
+
+
+def test_second_try_asks_modal_about_the_calls_that_can_be_made_again_and_no_others(
+    storage: LocalFolderStorage,
+) -> None:
+    four_chunks = replace(SPEC, frame_end=8)
+    worker = WorkersInRegionsAndOut(
+        Clock(), lambda start: 2.0 if start == 3 else NEVER, rounds=8
+    )
+    asked: list[tuple[str, bool, bool]] = []
+
+    def listed(function_id: str, calls: int) -> dict[str, set[str]]:
+        went = worker.calls
+        every_chunk_is_out = {call.start for call in went} == {1, 3, 5, 7}
+        with_no_region_by_now = any(call.on == ANYWHERE for call in went)
+        asked.append((function_id, with_no_region_by_now, every_chunk_is_out))
+        return worker.listed(function_id, calls)
+
+    results = render_on_workers(
+        storage,
+        "job-a",
+        None,
+        four_chunks,
+        four_chunks.chunks(),
+        tasks={"5.2.5": worker},
+        clock=worker.clock,
+        containers_listed=listed,
+        stop_worker=lambda container: None,
+    )
+
+    assert results == [[1, 2], [3, 4], [5, 6], [7, 8]]
+    while_a_chunk_waited_in_regions = [
+        function
+        for function, with_no_region_by_now, every_chunk_is_out in asked
+        if with_no_region_by_now and not every_chunk_is_out
+    ]
+    assert len(while_a_chunk_waited_in_regions) > 1
+    assert set(while_a_chunk_waited_in_regions) == {IN_REGIONS}
+
+
 def test_free_container_is_stopped_while_a_chunk_of_the_second_try_still_renders(
     storage: LocalFolderStorage,
 ) -> None:

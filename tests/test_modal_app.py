@@ -100,17 +100,20 @@ from berd.backends.modal_app import (
     WORKER_PLATFORM,
     ChunkTimedOutError,
     ScheduleLimitError,
+    Way,
     chunk_task_name,
     copy_the_kernels_into_the_job,
     fetch_blender,
     frame_size_of,
     job_second,
     no_checkout_for_git,
+    of_one_among,
     render_and_stitch,
     render_on_workers,
     rendered_chunk,
     renders_with_kernels,
     run_job_on_workers,
+    together,
     with_its_volume,
     with_the_folder_of_its_job,
     worker_of_a_job,
@@ -2002,6 +2005,38 @@ def test_function_is_asked_for_with_more_memory_than_it_has_and_no_less(
     assert with_its_volume(with_its_own, storage, memory_mib=2048) is with_its_own
     assert with_its_volume(with_less, storage, memory_mib=1024) is with_less
     assert with_its_own.asked_for == with_less.asked_for == []
+
+
+def test_way_to_ask_for_a_worker_makes_its_function_when_it_is_first_used_and_once() -> (
+    None
+):
+    made: list[WorkerStandIn] = []
+
+    def make() -> WorkerStandIn:
+        made.append(WorkerStandIn())
+        return made[-1]
+
+    way = Way("with no region", 0.001, make)
+
+    assert (made, way.made) == ([], [])
+    assert way.function is way.function is made[0]
+    assert (len(made), way.made) == (1, made)
+
+
+def test_workers_cost_together_what_each_costs_and_those_of_one_price_that_price_times_them() -> (
+    None
+):
+    assert together([]) == 0
+    assert together([0.1, 0.1, 0.1]) == 3 * 0.1
+    assert together([0.0009, 0.0006, 0.0009]) == pytest.approx(0.0024)
+
+
+def test_price_of_one_worker_among_several_is_their_mean_and_exactly_theirs_when_all_agree() -> (
+    None
+):
+    assert of_one_among([], 0.5) == 0.5
+    assert of_one_among([0.1, 0.1, 0.1], 0.5) == 0.1
+    assert of_one_among([0.0009, 0.0006, 0.0006], 0.5) == pytest.approx(0.0007)
 
 
 def test_function_is_asked_for_in_a_region_also_when_it_mounts_no_volume(

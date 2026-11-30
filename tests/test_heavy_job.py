@@ -916,11 +916,11 @@ def test_chunk_a_worker_has_just_started_on_is_not_called_again_though_modal_lis
 
     assert cut_off(workers) == []
     assert [call.chunk for call in workers.calls] == two.chunks()
-    assert f"frames 5 to 8: {TAKEN_MEANWHILE}" in capsys.readouterr().out
-    assert TAKEN_MEANWHILE == (
-        "a worker has started on the chunk by now, so it is not called again with "
-        "no region"
-    )
+    assert (
+        "frames 5 to 8: a worker has started on the chunk by now, so it is not "
+        "called again with no region"
+    ) in capsys.readouterr().out
+    assert TAKEN_MEANWHILE == "a worker has started on the chunk by now"
 
 
 def test_job_that_cannot_read_which_chunks_started_calls_none_again_until_it_can(
