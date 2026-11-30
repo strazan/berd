@@ -14,17 +14,18 @@ scene at 2048 by 1536 with OptiX, on one container for each card:
 
 - **The RTX PRO 6000 is the fastest, so it is the card of a submit that names
   none.** Modal did not always have one: a job that asked for ten got seven,
-  each after 4 to 18 minutes, and an hour later none came at all.
+  each after 4 to 18 minutes, and an hour later none came within 75 seconds.
 - **The L40S takes 1.4 times as long and costs a tenth less a frame.** Modal
-  had one within 10 seconds, and an hour later none in 4.5 minutes.
-- **The A10 is the card Modal had when it had neither.** It came within 3
-  seconds, and a job of ten of them rendered that scene at 4096 by 3072 and
-  250 samples with OptiX: about 105 seconds a frame, and about 175 for the
-  first frame of a worker, with its kernels. It was not measured on the frame
-  of the table. Worked out from that job and one on the RTX PRO 6000 at other
-  samples, it takes three to four times as long as the RTX PRO 6000 and costs
-  about one and a half times as much for a frame. It has 24 GB of memory,
-  where the L40S has 48 and the RTX PRO 6000 96.
+  had one within 10 seconds, and an hour later after 5 minutes 50 seconds.
+- **The A10 is the card Modal had at once when the other two took minutes.**
+  Ten came within 14 seconds, and a job of `berd` on them rendered that scene
+  at 4096 by 3072 and 250 samples with OptiX: 102 seconds a frame, and 178 to
+  234 for the first frame of a worker, about 80 of them for its kernels. It
+  was not measured on the frame of the table, and neither of the other two
+  at 250 samples. Worked out from that job and one on the RTX PRO 6000 at
+  other samples, it takes at least three times as long as the RTX PRO 6000
+  for a frame and costs more for it, at less than half the price a second.
+  It has 24 GB of memory, where the L40S has 48 and the RTX PRO 6000 96.
 - **The B200, the H100 and the H200 are not offered.** They have no
   ray-tracing hardware: a frame took 2.7 to 2.9 times as long as on the
   RTX PRO 6000 and cost 4 to 6 times as much, and their kernels compiled for

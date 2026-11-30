@@ -932,7 +932,7 @@ def render_on_workers(
             mark_as_called(list(to_tell_as_called))
             to_tell_as_called.clear()
         if starts:
-            starts.look()
+            starts.look(running)
             meter.add(starts.seconds_not_counted())
             meter.add_containers(starts.containers_not_counted())
             running = max(0, running - starts.waiting)
