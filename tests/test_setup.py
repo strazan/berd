@@ -1630,6 +1630,7 @@ def test_way_through_a_shell_is_the_one_of_step_5_of_the_guide(
     named = re.findall(r"`berd (\w+)`", last.split(". `berd up` starts")[0])
     assert named == list(dict.fromkeys(in_the_guide))
     assert set(named) <= set(commands)
+    assert f"\n  {last}\n" in guide
     assert f"{heading.strip('# \n')}" in last
 
 
