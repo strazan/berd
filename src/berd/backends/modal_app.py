@@ -1876,12 +1876,12 @@ def render_on_workers(
             say(job_id, f"{NO_ESTIMATE_AT_THE_END} {error!r}")
 
     def count_what_modal_measured() -> None:
-        """Takes the workers at the cores Modal measured, where it has told them since the last round."""
+        """Takes the workers at the cores Modal measured, for the seconds of containers it has told of."""
         measured = cores.look([id_of(way.made[0]) for way in ways if way.made])
         share = measured_share(measured, worker_memory) if measured else None
         if share is None:
             return
-        meter.measured(share)
+        meter.measured(share, measured.asked_for / CHUNK_CPU_CORES * of_a_worker)
         of_a_container = measured.of_a_container(CHUNK_CPU_CORES, CHUNK_CPU_LIMIT)
         if cores_told != [round(of_a_container)]:
             cores_told[:] = [round(of_a_container)]

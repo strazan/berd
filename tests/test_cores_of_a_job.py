@@ -35,27 +35,69 @@ __all__ = ["clock", "looks_every_round", "storage"]
 
 NOW = 1_796_061_600.0
 EIGHT_CORES = Cores(asked_for=400.0, used=400.0)
+FOUR_USED = 4.0
 SHARE_AT_EIGHT_CORES = worker_second(None, cores=8.0) / worker_second(None)
 
 
 class ModalMeasures:
-    """Stands in for Modal's measure of a job's functions: the same cores at every ask, or a failure."""
+    """Stands in for Modal's measure of the worker functions of a job.
+
+    It has seen `containers` containers since the job began, each asking for
+    4 cores and using `used` cores, and is `behind` seconds behind. Before
+    `from_second` it tells of none.
+    """
 
     def __init__(
-        self, cores: Cores | Exception, clock: Clock, from_second: float = 0.0
-    ):
-        self.cores = cores
+        self,
+        used: float | Exception,
+        clock: Clock,
+        containers: int = 4,
+        behind: float = 0.0,
+        from_second: float = 0.0,
+    ) -> None:
+        self.used = used
         self.clock = clock
+        self.containers = containers
+        self.behind = behind
         self.from_second = from_second
         self.asked: list[tuple[str, float, float]] = []
         self.asked_at: list[float] = []
+        self.told: list[Cores] = []
+
+    def seconds_seen(self) -> float:
+        if self.clock.now < self.from_second:
+            return 0.0
+        return self.containers * max(0.0, self.clock.now - self.behind)
 
     def __call__(self, function: str, since: float, until: float) -> Cores:
         self.asked.append((function, since, until))
         self.asked_at.append(self.clock.now)
-        if isinstance(self.cores, Exception):
-            raise self.cores
-        return self.cores if self.clock.now >= self.from_second else Cores()
+        if isinstance(self.used, Exception):
+            raise self.used
+        asked_for = 4.0 * self.seconds_seen()
+        self.told.append(Cores(asked_for, asked_for * self.used / 4.0))
+        return self.told[-1]
+
+    def told_at_full_price(self, meter: CostMeter) -> float:
+        """What the answer the job process took last told of: seconds of containers, at the price a worker is counted at.
+
+        It is one of the last two answers: the last one may have come after
+        the last round.
+        """
+        last_two = [
+            told.asked_for / 4.0 * worker_second(None) for told in self.told[-2:]
+        ]
+        counted = meter.for_workers - meter.taken_off
+        told = min(
+            last_two,
+            key=lambda told: abs(
+                meter.share * told + max(0.0, meter.for_workers - told) - counted
+            ),
+        )
+        assert counted == pytest.approx(
+            meter.share * told + max(0.0, meter.for_workers - told)
+        )
+        return told
 
 
 @pytest.fixture
@@ -111,26 +153,85 @@ def test_workers_without_a_gpu_are_counted_at_the_cores_modal_measured(
     in_a_volume: None,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    modal = ModalMeasures(EIGHT_CORES, clock)
+    """Four containers that each use as many cores as they ask for: 8 cores, where they count at 20."""
+    modal = ModalMeasures(FOUR_USED, clock)
 
     render(storage, light_frames(storage, clock), WITHOUT_A_GPU, cores_measured=modal)
 
     [meter] = meters
-    assert meter.share == pytest.approx(SHARE_AT_EIGHT_CORES)
-    until_the_measure_before = meter.taken_off / (1 - SHARE_AT_EIGHT_CORES)
-    a_measure_apart = 25 * 4 * worker_second(None)
-    assert 0 <= meter.measured_until - until_the_measure_before <= a_measure_apart
-    assert 0 <= meter.for_workers - meter.measured_until <= a_measure_apart
+    told = modal.told_at_full_price(meter)
     of_the_job_process = JOB_SECOND * clock.now
+    assert meter.share == pytest.approx(SHARE_AT_EIGHT_CORES)
+    assert 0.7 * meter.for_workers < told < meter.for_workers
     assert meter.spent == pytest.approx(
-        of_the_job_process + meter.for_workers - meter.taken_off, rel=0.02
+        of_the_job_process + SHARE_AT_EIGHT_CORES * told + meter.for_workers - told,
+        rel=0.02,
     )
-    assert meter.spent < 0.55 * (of_the_job_process + meter.for_workers)
+    assert meter.spent < 0.7 * (of_the_job_process + meter.for_workers)
     assert lines_about(capsys.readouterr().out, CORES_MEASURED) == [
         "Modal measured a worker container of the job at 8.0 cores, the 4 it asks "
         "for and what its containers used, so a worker counts at that and not at "
         "20 cores"
     ]
+
+
+def test_seconds_modal_has_not_told_of_yet_stay_counted_at_twenty_cores(
+    storage: LocalFolderStorage,
+    clock: Clock,
+    meters: list[CostMeter],
+    in_a_volume: None,
+) -> None:
+    """Modal is a minute behind: the job ends with its last minute at 20 cores."""
+    modal = ModalMeasures(FOUR_USED, clock, behind=60.0)
+
+    render(storage, light_frames(storage, clock), WITHOUT_A_GPU, cores_measured=modal)
+
+    [meter] = meters
+    told = modal.told_at_full_price(meter)
+    not_told_of = meter.for_workers - told
+    assert not_told_of > 4 * 55 * worker_second(None)
+    assert meter.spent == pytest.approx(
+        JOB_SECOND * clock.now + SHARE_AT_EIGHT_CORES * told + not_told_of, rel=0.02
+    )
+
+
+def test_containers_modal_saw_for_longer_than_the_job_process_counted_count_for_what_modal_saw(
+    storage: LocalFolderStorage,
+    clock: Clock,
+    meters: list[CostMeter],
+    in_a_volume: None,
+) -> None:
+    """Modal saw eight containers for the whole job, more seconds than the job process counted."""
+    modal = ModalMeasures(FOUR_USED, clock, containers=8)
+
+    render(storage, light_frames(storage, clock), WITHOUT_A_GPU, cores_measured=modal)
+
+    [meter] = meters
+    seen_by_modal = [
+        told.asked_for / 4.0 * worker_second(None) for told in modal.told[-3:]
+    ]
+    counted = meter.for_workers - meter.taken_off
+    assert seen_by_modal[0] > 1.15 * meter.for_workers
+    assert counted >= SHARE_AT_EIGHT_CORES * seen_by_modal[0]
+    assert counted > 1.15 * SHARE_AT_EIGHT_CORES * meter.for_workers
+    assert counted <= SHARE_AT_EIGHT_CORES * seen_by_modal[-1] + 0.1 * meter.for_workers
+
+
+def test_count_goes_above_twenty_cores_a_worker_where_modal_saw_that_much_more(
+    storage: LocalFolderStorage,
+    clock: Clock,
+    meters: list[CostMeter],
+    in_a_volume: None,
+) -> None:
+    """Twelve containers that keep every core busy, where four workers were counted."""
+    modal = ModalMeasures(16.0, clock, containers=12)
+
+    render(storage, light_frames(storage, clock), WITHOUT_A_GPU, cores_measured=modal)
+
+    [meter] = meters
+    assert meter.share == 1.0
+    assert meter.taken_off < 0
+    assert meter.spent > 2 * (JOB_SECOND * clock.now + meter.for_workers)
 
 
 def test_workers_of_a_job_with_large_frames_are_counted_at_the_memory_they_ask_for(
@@ -140,7 +241,7 @@ def test_workers_of_a_job_with_large_frames_are_counted_at_the_memory_they_ask_f
     in_a_volume: None,
 ) -> None:
     """More memory at the same cores: the cores are a smaller part of the price, so less is taken off."""
-    modal = ModalMeasures(EIGHT_CORES, clock)
+    modal = ModalMeasures(FOUR_USED, clock)
 
     render(
         storage,
@@ -166,11 +267,13 @@ def test_log_says_the_cores_modal_measured_each_time_their_whole_number_changes(
 ) -> None:
     class UsedMoreAndMore(ModalMeasures):
         def __call__(self, function: str, since: float, until: float) -> Cores:
-            super().__call__(function, since, until)
-            used = {1: 40.0, 2: 80.0, 3: 110.0, 4: 2600.0}
-            return Cores(400.0, used.get(len(self.asked), 9000.0))
+            told = super().__call__(function, since, until)
+            used = {2: 0.4, 3: 0.8, 4: 1.1, 5: 26.0}
+            return Cores(
+                told.asked_for, told.asked_for * used.get(len(self.asked), 90.0) / 4
+            )
 
-    modal = UsedMoreAndMore(EIGHT_CORES, clock)
+    modal = UsedMoreAndMore(FOUR_USED, clock)
 
     render(storage, light_frames(storage, clock), WITHOUT_A_GPU, cores_measured=modal)
 
@@ -200,7 +303,7 @@ def test_estimate_of_a_job_without_a_gpu_takes_a_worker_at_the_measured_cores(
     [as_today] = render(storage, at_twenty_cores, heavier)
     other_clock = Clock()
     elsewhere = LocalFolderStorage(tmp_path / "another job")
-    modal = ModalMeasures(EIGHT_CORES, other_clock)
+    modal = ModalMeasures(FOUR_USED, other_clock)
     measured = PacedWorkers(elsewhere, other_clock, seconds_a_frame=6.0)
 
     [estimate] = render(elsewhere, measured, heavier, cores_measured=modal)
@@ -231,7 +334,7 @@ def test_limit_holds_as_before_until_modal_has_told_what_the_workers_used(
     def stopped_at(told_from_second: float) -> float:
         other_clock = Clock()
         elsewhere = LocalFolderStorage(tmp_path / f"told from {told_from_second}")
-        modal = ModalMeasures(EIGHT_CORES, other_clock, from_second=told_from_second)
+        modal = ModalMeasures(FOUR_USED, other_clock, from_second=told_from_second)
         workers = PacedWorkers(elsewhere, other_clock, seconds_a_frame=200.0)
         with pytest.raises(JobFailedError, match="reached its cost limit"):
             render(elsewhere, workers, with_a_limit, cores_measured=modal)
@@ -254,7 +357,7 @@ def test_job_is_stopped_at_its_limit_when_its_workers_use_every_core_they_may(
         )
     other_clock = Clock()
     elsewhere = LocalFolderStorage(tmp_path / "another job")
-    modal = ModalMeasures(Cores(400.0, 1600.0), other_clock)
+    modal = ModalMeasures(16.0, other_clock)
     workers = PacedWorkers(elsewhere, other_clock, seconds_a_frame=200.0)
 
     with pytest.raises(JobFailedError, match="reached its cost limit"):
@@ -277,7 +380,7 @@ def test_modal_is_not_asked_for_the_cores_of_workers_that_are_counted_as_before(
     volume: str | None,
 ) -> None:
     monkeypatch.setattr(modal_app, "volume_to_hand_on", lambda storage: volume)
-    modal = ModalMeasures(EIGHT_CORES, clock)
+    modal = ModalMeasures(FOUR_USED, clock)
     job = replace(spec, max_cost=None, frame_end=32)
 
     render(storage, light_frames(storage, clock), job, cores_measured=modal)
@@ -320,7 +423,7 @@ def test_job_counts_as_before_and_goes_on_when_modal_does_not_tell_the_cores(
 def test_modal_is_asked_for_the_functions_the_job_made_since_it_began_beside_its_rounds(
     storage: LocalFolderStorage, clock: Clock, in_a_volume: None
 ) -> None:
-    modal = ModalMeasures(EIGHT_CORES, clock)
+    modal = ModalMeasures(FOUR_USED, clock)
     done_beside: list[int] = []
 
     def beside(work: Callable[[], object]) -> None:
@@ -351,7 +454,7 @@ def test_job_process_that_is_started_again_goes_on_with_what_modal_had_taken_off
     meters: list[CostMeter],
     in_a_volume: None,
 ) -> None:
-    """The second start asks Modal from when the job first began, and takes off no more at its start."""
+    """The second start takes nothing more off until Modal answers it, and asks from when the job first began."""
     two_workers = 2 * worker_second(None)
     before = Kept(
         at=NOW - 10.0,
@@ -363,7 +466,6 @@ def test_job_process_that_is_started_again_goes_on_with_what_modal_had_taken_off
             "containers_a_second": two_workers,
             "worker_seconds": 80.0,
             "for_workers": 0.03,
-            "measured_until": 0.025,
             "taken_off": 0.014,
             "share": 0.44,
         },
@@ -378,16 +480,11 @@ def test_job_process_that_is_started_again_goes_on_with_what_modal_had_taken_off
             [meter] = meters
             if not self.asked:
                 seen_at_the_first_ask.append(
-                    (
-                        meter.taken_off,
-                        meter.measured_until,
-                        meter.for_workers,
-                        meter.spent,
-                    )
+                    (meter.taken_off, meter.share, meter.for_workers, meter.spent)
                 )
             return super().__call__(function, since, until)
 
-    modal = AtItsStart(EIGHT_CORES, clock)
+    modal = AtItsStart(FOUR_USED, clock)
 
     render(
         storage,
@@ -397,14 +494,17 @@ def test_job_process_that_is_started_again_goes_on_with_what_modal_had_taken_off
         count=CountOfAJob(counts, JOB_ID, now=lambda: NOW + clock.now),
     )
 
-    [(taken_off, measured_until, for_workers, spent)] = seen_at_the_first_ask
-    assert (taken_off, measured_until) == (0.014, 0.025)
+    [(taken_off, share, for_workers, spent)] = seen_at_the_first_ask
+    assert (taken_off, share) == (0.014, 0.44)
     assert for_workers == pytest.approx(0.03 + 10 * two_workers)
     assert spent == pytest.approx(0.02 + 10 * (JOB_SECOND + two_workers), rel=0.01)
     assert {since for _, since, _ in modal.asked} == {NOW - 60.0}
     [meter] = meters
-    until_the_measure_before = meter.taken_off / (1 - SHARE_AT_EIGHT_CORES)
-    assert for_workers < until_the_measure_before < meter.measured_until
+    told = modal.told_at_full_price(meter)
+    assert meter.share == pytest.approx(SHARE_AT_EIGHT_CORES)
+    assert meter.taken_off == pytest.approx(
+        (1 - SHARE_AT_EIGHT_CORES) * min(told, meter.for_workers)
+    )
 
 
 def test_job_process_hands_on_what_tells_the_cores_of_its_workers(
@@ -417,7 +517,7 @@ def test_job_process_hands_on_what_tells_the_cores_of_its_workers(
         raise JobFailedError("seen")
 
     monkeypatch.setattr(modal_app, "render_on_workers", rendered)
-    modal = ModalMeasures(EIGHT_CORES, Clock())
+    modal = ModalMeasures(FOUR_USED, Clock())
     storage.put(f"jobs/{JOB_ID}/job.json", WITHOUT_A_GPU.to_json().encode())
     storage.put(f"jobs/{JOB_ID}/open", b"")
 

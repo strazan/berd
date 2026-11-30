@@ -1824,7 +1824,7 @@ class NamesItsCalls(SlowWorker):
 
 
 A_SECOND_OF_BOTH = JOB_SECOND + 2 * worker_second(None)
-NOTHING_TAKEN_OFF = {"measured_until": 0.0, "taken_off": 0.0, "share": 1.0}
+NOTHING_TAKEN_OFF = {"taken_off": 0.0, "share": 1.0}
 COUNT_BEFORE = Kept(
     at=NOW - 10.0,
     seconds=50.0,
@@ -6591,8 +6591,9 @@ def test_job_process_on_modal_is_told_by_modal_what_cores_its_workers_used(
     measured = kept[-1].meter
     print("the count as it was kept last:", measured)
     assert at_four_cores <= measured["share"] <= at_seven_cores
-    assert measured["taken_off"] > 0
-    assert measured["taken_off"] <= (1 - measured["share"]) * measured["measured_until"]
+    assert (
+        0 < measured["taken_off"] <= (1 - measured["share"]) * measured["for_workers"]
+    )
     assert measured["spent"] < 0.6 * (measured["spent"] + measured["taken_off"])
 
 

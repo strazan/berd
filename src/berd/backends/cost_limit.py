@@ -67,7 +67,6 @@ KEPT = (
 )
 KEPT_OF_THE_MEASURE = {
     "for_workers": 0.0,
-    "measured_until": 0.0,
     "taken_off": 0.0,
     "share": 1.0,
 }
@@ -97,10 +96,11 @@ class CostMeter:
     cost the same, a call names the price of the worker it is about.
 
     That price can be the most a worker may cost, where what it costs depends
-    on what it uses. `measured` is then told the share of it that a measure
-    which is not the worker's own found. `for_workers` is what `spent` holds
-    for workers at the price they were counted at, `taken_off` what the
-    measure took off it, and `share` the share it last told.
+    on what it uses. `measured` is then told what a measure that is not the
+    worker's own found. `for_workers` is what was counted for workers at the
+    price they are counted at, `taken_off` what the measure took off it, which
+    is below nothing where the measure found more than was counted, and
+    `share` the share of the price it last told.
     """
 
     limit: float | None
@@ -114,7 +114,6 @@ class CostMeter:
     containers_a_second: float = field(default=0.0, init=False)
     worker_seconds: float = field(default=0.0, init=False)
     for_workers: float = field(default=0.0, init=False)
-    measured_until: float = field(default=0.0, init=False)
     taken_off: float = field(default=0.0, init=False)
     share: float = field(default=1.0, init=False)
 
@@ -161,27 +160,34 @@ class CostMeter:
             workers
         )
         self.spent = seconds * self.job_second + self.for_workers
-        self.measured_until = self.taken_off = 0.0
+        self.taken_off = 0.0
         self.stop_at_the_limit()
 
     def counts_for_workers(self, amount: float) -> None:
         self.spent += amount
         self.for_workers += amount
 
-    def measured(self, share: float) -> None:
-        """Takes off what the workers cost less than they were counted at.
+    def measured(self, share: float, told: float) -> None:
+        """Counts the workers at what was measured, for as much as the measure tells of.
 
-        `share` is the share of the price they are counted at that was
-        measured, over the whole job. It is taken for what was counted for
-        workers until the measure before this one: the measure is some seconds
-        behind, and what was counted since stays as it was counted until the
-        next. A share that has grown puts back what was taken off too much.
+        `told` is how much the measure tells of: the seconds of worker
+        containers it has seen, at the price a worker is counted at. `share`
+        is the share of that price it found for them, over the whole job.
+
+        So much counts at the share. What was counted for workers beyond it
+        stays as it was counted: the measure is behind, and has not told of
+        those seconds yet. Where the measure tells of more than was counted,
+        the more counts, at the share: the measure has seen seconds of a
+        container that the count did not.
+
+        The whole is worked out anew each time, from everything the measure
+        has told since the job began, so what was taken off can be put back.
         """
-        off = self.measured_until * (1.0 - min(1.0, share))
+        share = min(1.0, share)
+        off = self.for_workers - (share * told + max(0.0, self.for_workers - told))
         self.spent += self.taken_off - off
         self.taken_off = off
-        self.share = min(1.0, share)
-        self.measured_until = self.for_workers
+        self.share = share
 
     def add(self, worker_seconds: float, worker_second: float | None = None) -> None:
         self.worker_seconds += worker_seconds
