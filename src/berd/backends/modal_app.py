@@ -144,7 +144,7 @@ from berd.core.storage_setting import on_its_mount, on_its_mount_alone
 from berd.worker.kernel_caches import (
     Folders,
     KernelCaches,
-    kept_prefix,
+    kept_key,
     megabytes,
 )
 from berd.worker.kernel_sets import (
@@ -887,17 +887,25 @@ def copy_the_snapshot_into_the_job(
     say(job_id, SNAPSHOT_COPIED)
 
 
-def remove_the_kernels_of_the_job(storage: Storage, job_id: str, backend: str) -> None:
+def remove_the_kernels_of_the_job(
+    storage: Storage, job_id: str, backend: str, cards: Iterable[str]
+) -> None:
     """Removes what the workers of a closed job kept of their kernels.
 
     It served the workers of that job alone, one archive for each card. No
     later job reads it: a render worker wrote it, and a render worker opens a
-    scene a user gave. The archives are listed and removed, and none is opened.
-    The job stays closed when this fails, and its expiry removes what is left.
+    scene a user gave.
+
+    `cards` are those the job process asked its workers with. It makes the
+    name of each archive from them and looks for that name alone, so it takes
+    no name from what a worker wrote and opens no archive. The job stays
+    closed when this fails, and its expiry removes what is left.
     """
     try:
-        for kept in list(storage.list(kept_prefix(job_id, backend))):
-            storage.delete(kept.key)
+        for card in dict.fromkeys(cards):
+            kept = kept_key(job_id, backend, card)
+            if kept in [stored.key for stored in storage.list(kept)]:
+                storage.delete(kept)
     except Exception as error:
         say(job_id, f"{KERNELS_NOT_REMOVED} {error!r}")
 
@@ -1515,6 +1523,12 @@ def run_job_on_workers(
     side_by_side = Together() if together else None
     if kernels_for_later is None and isinstance(storage, ModalVolumeStorage):
         kernels_for_later = KernelsForLaterJobs(job_id)
+    cards_of_its_workers: list[str] = []
+
+    def workers_are_asked_with(card: str, blender_version: str) -> None:
+        cards_of_its_workers.append(card)
+        if kernels_for_later:
+            kernels_for_later.at_the_start(card, blender_version)
 
     render_chunks = partial(
         render_on_workers,
@@ -1539,11 +1553,7 @@ def run_job_on_workers(
         kernels_of_use=partial(
             renders_with_kernels, here, job_id, partial(say, job_id)
         ),
-        kernels_for_later=(
-            kernels_for_later.at_the_start
-            if kernels_for_later
-            else lambda card, blender: None
-        ),
+        kernels_for_later=workers_are_asked_with,
         called=partial(mark_called, here, job_id),
         forget=partial(forget_marks, here, job_id),
         with_a_frame=partial(has_a_frame, here, job_id),
@@ -1581,7 +1591,7 @@ def run_job_on_workers(
     if kernels_for_later:
         kernels_for_later.at_the_end(here)
     remove_what_workers_left_aside(storage, job_id)
-    remove_the_kernels_of_the_job(here, job_id, GPU_BACKEND)
+    remove_the_kernels_of_the_job(here, job_id, GPU_BACKEND, cards_of_its_workers)
 
 
 @app.function(

@@ -43,18 +43,13 @@ def name_of(part: str) -> str:
     return kept.strip(".") or "_"
 
 
-def kept_prefix(job_id: str, backend: str) -> str:
-    """Where the workers of a job keep their kernel caches, one archive a card."""
-    return f"{job_prefix(job_id)}kernels-kept-{backend}-"
-
-
 def kept_key(job_id: str, backend: str, card: str) -> str:
     """What the workers of a job with one card kept, for the workers with that card.
 
     The driver compiles for its card. A container that started with what a
     worker with another card kept would not take the set of its own card.
     """
-    return f"{kept_prefix(job_id, backend)}{name_of(card)}.tar"
+    return f"{job_prefix(job_id)}kernels-kept-{backend}-{name_of(card)}.tar"
 
 
 def files_of(folders: Folders) -> list[tuple[str, Path]]:

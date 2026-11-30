@@ -965,14 +965,20 @@ def test_job_process_removes_on_its_mount_the_kernel_caches_a_worker_kept(
     seen_while_the_job_ran = job_process.get("jobs/a/kernels-kept-OPTIX-A10.tar")
     worker.put("jobs/a/kernels-kept-OPTIX-A10.tar", b"kept last")
     worker.put("jobs/a/kernels-kept-OPTIX-L40S.tar", b"kept on another card")
+    worker.put(
+        "jobs/a/kernels-kept-OPTIX-T4.tar", b"of a card the job did not ask with"
+    )
     worker.put("jobs/b/kernels-kept-OPTIX-A10.tar", b"of another job")
     job_process.did.clear()
 
-    remove_the_kernels_of_the_job(job_process, "a", "OPTIX")
+    remove_the_kernels_of_the_job(job_process, "a", "OPTIX", ["A10", "L40S", "A10"])
 
     assert seen_while_the_job_ran == b"kept first"
-    assert job_process.did == [RELOAD, COMMIT, COMMIT]
-    assert files_in(job_process.volume) == {"jobs/b/kernels-kept-OPTIX-A10.tar"}
+    assert job_process.did == [RELOAD, COMMIT, RELOAD, COMMIT]
+    assert files_in(job_process.volume) == {
+        "jobs/a/kernels-kept-OPTIX-T4.tar",
+        "jobs/b/kernels-kept-OPTIX-A10.tar",
+    }
 
 
 def test_job_process_whose_workers_kept_no_kernel_caches_only_looks(
@@ -982,7 +988,7 @@ def test_job_process_whose_workers_kept_no_kernel_caches_only_looks(
     worker.put("kernels/OPTIX.tar", b"of an earlier job")
     job_process.did.clear()
 
-    remove_the_kernels_of_the_job(job_process, "a", "OPTIX")
+    remove_the_kernels_of_the_job(job_process, "a", "OPTIX", ["A10"])
 
     assert job_process.did == [RELOAD]
     assert (job_process.volume / "kernels/OPTIX.tar").read_bytes() == (

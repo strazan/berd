@@ -23,7 +23,6 @@ from berd.worker.kernel_caches import (
     KernelCaches,
     fingerprint,
     kept_key,
-    kept_prefix,
     pack,
 )
 
@@ -168,7 +167,6 @@ def test_job_keeps_the_kernel_caches_of_each_card_below_itself() -> None:
         kept_key(JOB_ID, "OPTIX", "L40S")
         == "jobs/3f9a1c0b77e2/kernels-kept-OPTIX-L40S.tar"
     )
-    assert kept_prefix(JOB_ID, "OPTIX") == "jobs/3f9a1c0b77e2/kernels-kept-OPTIX-"
 
 
 @pytest.mark.parametrize(
@@ -180,8 +178,8 @@ def test_no_name_of_a_card_puts_what_a_worker_kept_outside_the_folder_of_its_job
 ) -> None:
     key = kept_key(JOB_ID, BACKEND, card)
 
-    name = key.removeprefix(kept_prefix(JOB_ID, BACKEND))
-    assert key == f"{kept_prefix(JOB_ID, BACKEND)}{name}"
+    name = key.removeprefix("jobs/3f9a1c0b77e2/kernels-kept-OPTIX-")
+    assert key == f"jobs/3f9a1c0b77e2/kernels-kept-OPTIX-{name}"
     assert name.endswith(".tar")
     assert len(name) > len(".tar")
     assert "/" not in name

@@ -176,7 +176,6 @@ from berd.worker.kernel_caches import (
     NONE_KEPT,
     NOT_CHANGED,
     kept_key,
-    kept_prefix,
     pack,
 )
 from berd.worker.kernel_sets import SETS_FOLDER
@@ -1270,7 +1269,7 @@ def test_worker_takes_nothing_a_worker_with_another_card_kept_and_keeps_its_own_
 
     assert found_at_the_render == [False]
     assert sorted(
-        stored.key for stored in storage.list(kept_prefix(job_id, "OPTIX"))
+        stored.key for stored in storage.list(f"{job_prefix(job_id)}kernels-kept")
     ) == sorted([kept_key(job_id, "OPTIX", GPU), kept_key(job_id, "OPTIX", "L40S")])
     assert (
         storage.get(kept_key(job_id, "OPTIX", GPU))
@@ -1306,9 +1305,9 @@ def test_worker_that_is_not_told_its_card_fetches_and_keeps_no_kernel_caches(
 
     assert frames == [1, 2]
     assert found_at_the_render == [False]
-    assert [stored.key for stored in storage.list(kept_prefix(job_id, "OPTIX"))] == [
-        kept_key(job_id, "OPTIX", GPU)
-    ]
+    assert [
+        stored.key for stored in storage.list(f"{job_prefix(job_id)}kernels-kept")
+    ] == [kept_key(job_id, "OPTIX", GPU)]
     told = lines_of(capsys.readouterr().out, job_id)
     assert f"frames 1 to 2: {CARD_NOT_NAMED}" in told
     assert (
@@ -1480,34 +1479,71 @@ class RemovesNoKernels(CountsListings):
         super().delete(key)
 
 
-def test_kernel_caches_the_workers_of_each_card_kept_are_removed_and_nothing_else_of_the_job(
+def test_job_process_removes_what_was_kept_for_the_card_it_asked_with_and_no_other_archive(
     storage: CountsListings, spec: JobSpec
 ) -> None:
     job_id = open_job(storage, spec)
     worker = KeepsKernels([[], []])
     worker.also_on = ("A10", "L40S")
     worker.with_options = lambda **options: worker
-    beside = f"{job_prefix(job_id)}kernels-kept-EEVEE-A10.tar"
-    storage.put(beside, b"of no backend a job renders with")
-    kept_then = []
-    asked_for = worker.spawn
-
-    def spawn(*chunk: Any, **settings: Any):
-        call = asked_for(*chunk, **settings)
-        kept_then.append(
-            sorted(stored.key for stored in storage.list(kept_prefix(job_id, "OPTIX")))
-        )
-        return call
-
-    worker.spawn = spawn
+    named_by_a_worker = [
+        kept_key(job_id, "OPTIX", "A10"),
+        kept_key(job_id, "OPTIX", "L40S"),
+        f"{kept_key(job_id, 'OPTIX', GPU)}.beside",
+        f"{job_prefix(job_id)}kernels-kept-EEVEE-{GPU}.tar",
+    ]
+    for key in named_by_a_worker[2:]:
+        storage.put(key, b"what a worker wrote")
 
     run_job_on_workers(storage, job_id, GPU, tasks={spec.blender_version: worker})
+    looked_for = [listed for listed in storage.listed if "kernels-kept" in listed]
 
-    assert kept_then[0] == sorted(
-        kept_key(job_id, "OPTIX", card) for card in (GPU, "A10", "L40S")
-    )
-    assert list(storage.list(kept_prefix(job_id, "OPTIX"))) == []
-    assert storage.get(beside) == b"of no backend a job renders with"
+    assert len(worker.calls) == 2
+    assert looked_for == [kept_key(job_id, "OPTIX", GPU)]
+    assert sorted(
+        stored.key for stored in storage.list(f"{job_prefix(job_id)}kernels-kept")
+    ) == sorted(named_by_a_worker)
+
+
+def test_job_process_removes_what_was_kept_for_each_card_it_asked_its_workers_with(
+    storage: CountsListings, spec: JobSpec, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_id = open_job(storage, spec)
+    for card in ("A10", "L40S", "T4"):
+        storage.put(kept_key(job_id, "OPTIX", card), b"what a worker kept")
+
+    def asks_with_two_cards(*job: Any, kernels_for_later: Any, **settings: Any) -> list:
+        kernels_for_later("A10", spec.blender_version)
+        kernels_for_later("L40S", spec.blender_version)
+        kernels_for_later("A10", spec.blender_version)
+        return [[], []]
+
+    monkeypatch.setattr(modal_app, "render_on_workers", asks_with_two_cards)
+
+    run_job_on_workers(storage, job_id, "A10,L40S,T4")
+    looked_for = [listed for listed in storage.listed if "kernels-kept" in listed]
+
+    assert looked_for == [
+        kept_key(job_id, "OPTIX", "A10"),
+        kept_key(job_id, "OPTIX", "L40S"),
+    ]
+    assert [
+        stored.key for stored in storage.list(f"{job_prefix(job_id)}kernels-kept")
+    ] == [kept_key(job_id, "OPTIX", "T4")]
+
+
+def test_job_process_looks_for_no_kernel_caches_in_a_job_whose_workers_it_asked_with_no_card(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    job_id = open_job(storage, spec)
+    storage.put(kept_key(job_id, "OPTIX", GPU), b"what a worker wrote")
+    worker = WorkerStandIn([[], []])
+    worker.with_options = lambda **options: worker
+
+    run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+
+    assert [listed for listed in storage.listed if "kernels" in listed] == []
+    assert storage.get(kept_key(job_id, "OPTIX", GPU)) == b"what a worker wrote"
 
 
 def test_kernel_caches_of_a_job_are_removed_on_the_mount_and_after_the_video(
