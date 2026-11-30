@@ -365,6 +365,53 @@ def test_container_that_starts_on_one_chunk_after_another_is_told_once() -> None
     assert watch.later == {third}
 
 
+def test_watch_tells_when_a_new_container_last_started_on_a_chunk() -> None:
+    third, fourth = Chunk(17, 24), Chunk(25, 32)
+    watch, clock = watch_of({FIRST: "a", SECOND: "b", third: "a", fourth: None})
+    before_any = watch.came_at
+    for chunk in (FIRST, SECOND, third, fourth):
+        watch.went(chunk)
+
+    clock.now = 110.0
+    watch.started.started[FIRST] = 4.0
+    watch.look(out=4)
+    first_came = watch.came_at
+    clock.now = 120.0
+    watch.started.started[SECOND] = 13.0
+    watch.look(out=4)
+    one_that_came_sooner_was_seen_later = watch.came_at
+    clock.now = 130.0
+    watch.started.started[third] = 1.0
+    watch.look(out=4)
+    the_first_took_its_next_chunk = watch.came_at
+    clock.now = 140.0
+    watch.started.started[fourth] = 2.0
+    watch.look(out=4)
+
+    assert before_any is None
+    assert first_came == 106.0
+    assert one_that_came_sooner_was_seen_later == 107.0
+    assert the_first_took_its_next_chunk == 107.0
+    assert watch.came_at == 138.0
+
+
+def test_container_seen_after_one_that_came_later_does_not_move_that_time_back() -> (
+    None
+):
+    watch, clock = watch_of({FIRST: "a", SECOND: "b"})
+    watch.went(FIRST)
+    watch.went(SECOND)
+
+    clock.now = 110.0
+    watch.started.started[FIRST] = 1.0
+    watch.look(out=2)
+    clock.now = 120.0
+    watch.started.started[SECOND] = 15.0
+    watch.look(out=2)
+
+    assert watch.came_at == 109.0
+
+
 def test_chunk_whose_start_names_no_container_is_taken_for_a_container_of_its_own() -> (
     None
 ):

@@ -53,6 +53,7 @@ from berd.backends.job_estimate import (
     frames_to_tell,
     has_a_frame,
     longest_write,
+    share_with_all_workers,
     start_of_a_later_chunk,
 )
 from berd.backends.job_process import (
@@ -267,9 +268,8 @@ MEMORY_ASKED_FOR = "for frames of"
 CALL_STARTS = "the job process starts the call of the chunk"
 CALL_STARTED = "the call of the chunk is started,"
 GOES_ON_ALONE = (
-    "a quarter of the cost limit is spent and no worker has stored a frame, so "
-    "this chunk renders on and the other workers are stopped until the job has "
-    "its estimate"
+    "of the cost limit is spent and no worker has stored a frame, so this chunk "
+    "renders on and the other workers are stopped until the job has its estimate"
 )
 FRAMES_NOT_LOOKED_FOR = "the job process could not look for the first frame:"
 MARKS_NOT_REMOVED = "the marks of the chunks that wait again were not removed:"
@@ -280,6 +280,11 @@ CALLS_NOT_MARKED = (
     "the chunks that were handed out were not marked for the status of the job:"
 )
 NO_WORKER_TOOK_IT = "no worker took the chunk within"
+TAKEN_MEANWHILE = "a worker has started on the chunk by now"
+STARTS_NOT_READ = (
+    "the job process could not read which chunks have started, so it calls none "
+    "again for now:"
+)
 JOB_PROCESS_RUNS = "the job process runs, its call is"
 JOB_PROCESS_IN = "the job process is in"
 CALL_ID_WRITTEN = "the id of the call is written to storage"
@@ -939,6 +944,10 @@ def worker_of_a_job(
     )
 
 
+def in_words_of(share: float) -> str:
+    return "a quarter" if share == SHARE_WITH_ALL_WORKERS else f"{share:.0%}"
+
+
 def in_words(regions: Sequence[str]) -> str:
     return " or ".join(regions)
 
@@ -1127,7 +1136,13 @@ def render_on_workers(
         else None
     )
     second = (
-        SecondTry(second_try_seconds, lambda: listed_for(ways[:-1]), clock, beside)
+        SecondTry(
+            second_try_seconds,
+            lambda: listed_for(ways[:-1]),
+            clock,
+            beside,
+            came=lambda: starts.came_at if starts else None,
+        )
         if containers_listed and len(ways) > 1
         else None
     )
@@ -1190,23 +1205,68 @@ def render_on_workers(
             second.ended(call_id)
         out.pop(call_id, None)
 
-    def call_again_the_next_way(call_id: str) -> None:
-        if call_id not in out or out[call_id][1].has_ended():
+    def started_by_now() -> Collection[Chunk] | None:
+        """The chunks a worker wrote that it started on, read now. None when that cannot be read."""
+        if not started:
+            return ()
+        try:
+            return set(started())
+        except Exception as error:
+            say(job_id, f"{STARTS_NOT_READ} {error!r}")
+            return None
+
+    def call_again_the_next_way(call_ids: Sequence[str]) -> None:
+        """Calls again the chunks that no worker took, and leaves the others where they are.
+
+        Modal's list is some seconds behind, so right before the calls are
+        withdrawn the job process reads which chunks a worker wrote that it
+        started on. Such a chunk stays with its worker. A worker that writes
+        this of a chunk it does not have keeps that chunk waiting for a worker
+        the way it was asked for, in its own job, and does nothing else.
+
+        All the calls are withdrawn first and then made again, so that a
+        worker has as little time as can be to take one in between.
+        """
+        waiting = [
+            call_id
+            for call_id in call_ids
+            if call_id in out and not out[call_id][1].has_ended()
+        ]
+        if not waiting:
             return
-        chunk, held = out.pop(call_id)
-        way = on_way[chunk]
-        say(
-            job_id,
-            of_chunk(
-                chunk,
-                f"{NO_WORKER_TOOK_IT} {second_try_seconds:g} seconds "
-                f"{ways[way].asked}, so it is called again {ways[way + 1].asked}",
-            ),
-        )
-        stop([held.call])
-        if free:
-            free.withdrawn(call_id)
-        goes_out(chunk, way + 1, held)
+        have_started = started_by_now()
+        if have_started is None:
+            for call_id in waiting:
+                second.waits_again(call_id)
+            return
+        again: list[tuple[Chunk, int, ChunkOut]] = []
+        for call_id in waiting:
+            chunk, held = out.pop(call_id)
+            way = on_way[chunk]
+            if chunk in have_started:
+                say(
+                    job_id,
+                    of_chunk(
+                        chunk,
+                        f"{TAKEN_MEANWHILE}, so it is not called again "
+                        f"{ways[way + 1].asked}",
+                    ),
+                )
+                continue
+            say(
+                job_id,
+                of_chunk(
+                    chunk,
+                    f"{NO_WORKER_TOOK_IT} {second_try_seconds:g} seconds "
+                    f"{ways[way].asked}, so it is called again {ways[way + 1].asked}",
+                ),
+            )
+            stop([held.call])
+            if free:
+                free.withdrawn(call_id)
+            again.append((chunk, way + 1, held))
+        for chunk, way, held in again:
+            goes_out(chunk, way, held)
 
     def ways_at_work() -> list[int]:
         """The way of each chunk that is out and that a worker has started on."""
@@ -1225,6 +1285,11 @@ def render_on_workers(
     def may_be_out() -> int:
         return 1 if alone and not tells_what_later_chunks_take() else workers
 
+    def at_work(rendering: Sequence[Chunk]) -> int:
+        if starts:
+            return sum(chunk in starts.started_at for chunk in rendering)
+        return len(rendering)
+
     def longest_at_work(rendering: Sequence[Chunk]) -> tuple[Chunk, float] | None:
         if starts:
             return starts.longest_at_work(rendering)
@@ -1240,17 +1305,19 @@ def render_on_workers(
     def to_wait_for_the_estimate(rendering: Sequence[Chunk]) -> Sequence[Chunk]:
         """The chunks to take from their workers when the job is too heavy for all of them.
 
-        The job process looks once: when a quarter of the limit is spent and the
-        worker that started first has been at work for a minute. A job that has
-        a frame by then has its three within the limit. One that has none goes
-        on with that worker alone, so that what is left of the limit goes to
-        the three frames of one chunk.
+        The job process looks once: when its share of the limit is spent, a
+        quarter for up to four workers and more for more, and the worker that
+        started first has been at work for a minute. A job on four workers
+        that has a frame by then has its three within the limit. One that has
+        none goes on with that worker alone, so that what is left of the limit
+        goes to the three frames of one chunk.
         """
+        share = share_with_all_workers(at_work(rendering))
         if (
             looked_for_a_frame
             or estimates
             or len(rendering) < 2
-            or not meter.has_spent(SHARE_WITH_ALL_WORKERS)
+            or not meter.has_spent(share)
         ):
             return ()
         first = longest_at_work(rendering)
@@ -1262,7 +1329,7 @@ def render_on_workers(
         kept = first[0]
         others = [chunk for chunk in rendering if chunk != kept]
         alone.append(kept)
-        say(job_id, of_chunk(kept, GOES_ON_ALONE))
+        say(job_id, of_chunk(kept, f"{in_words_of(share)} {GOES_ON_ALONE}"))
         for chunk in others:
             call_id, way = calls.pop(chunk)
             ended(chunk, call_id, way)
@@ -1379,8 +1446,7 @@ def render_on_workers(
             if free.leaves_some:
                 meter.left_alone()
         if second:
-            for call_id in second.to_call_again():
-                call_again_the_next_way(call_id)
+            call_again_the_next_way(second.to_call_again())
 
     try:
         results = results_of(
