@@ -773,3 +773,85 @@ def test_chunk_is_called_ahead_with_the_first_of_three_cards_alone(
     ]
     assert {call.card for call in alone if call.chunk.start in (9, 13)} == {FAST}
     assert sorted(modal.stored) == [*spec.frames]
+
+
+def test_functions_of_a_job_may_have_no_more_containers_than_it_has_workers_while_chunks_wait_ahead(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every chunk is handed out while two wait ahead: four chunks are out, and the job has two places.
+
+    A container of the first card can still come then, and joins.
+    """
+    monkeypatch.setattr(modal_app, "volume_to_hand_on", lambda storage: "a Volume")
+    caps: list[tuple[str, int, float]] = []
+    clock: list[Clock] = []
+
+    def set_cap(function: Function, containers: int) -> None:
+        caps.append((function.card, containers, clock[0].now))
+
+    modal = ContainersWithCards(Clock(), dict(OWNERS_SCENE), [1000.0], 2)
+    clock.append(modal.clock)
+    results = render_on_workers(
+        LocalFolderStorage(tmp_path / "storage"),
+        JOB_ID,
+        BOTH,
+        TWO_WORKERS,
+        TWO_WORKERS.chunks(),
+        tasks={"5.2.5": modal},
+        clock=modal.clock,
+        container=modal.container,
+        containers_listed=modal.listed,
+        started=modal.started,
+        named=modal.named,
+        frame_keys=modal.frame_keys,
+        stop_worker=modal.stops,
+        set_cap=set_cap,
+    )
+
+    assert results == [[*chunk.frames] for chunk in TWO_WORKERS.chunks()]
+    all_handed_out = max(call.went for call in modal.calls if call.chunk.start == 29)
+    assert all_handed_out < 1000.0
+    assert all(containers <= 2 for _, containers, _ in caps)
+    assert modal.came(FAST) == 1 and modal.frames_of(FAST) > 0
+
+
+def test_chunk_that_waits_ahead_is_a_chunk_no_worker_has_to_the_estimate(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first estimate is made while two chunks wait ahead: its seconds are worked out for the two workers there are."""
+    taken: list[dict[str, Any]] = []
+    estimate_from = modal_app.estimate_from
+
+    def keeps_what_it_is_given(*given: Any, **named: Any) -> Any:
+        taken.append(named)
+        return estimate_from(*given, **named)
+
+    monkeypatch.setattr(modal_app, "estimate_from", keeps_what_it_is_given)
+    modal = ContainersWithCards(Clock(), dict(OWNERS_SCENE), [], 2)
+    kept: list[Any] = []
+    render_on_workers(
+        LocalFolderStorage(tmp_path / "storage"),
+        JOB_ID,
+        BOTH,
+        TWO_WORKERS,
+        TWO_WORKERS.chunks(),
+        tasks={"5.2.5": modal},
+        clock=modal.clock,
+        container=modal.container,
+        containers_listed=modal.listed,
+        started=modal.started,
+        named=modal.named,
+        frame_keys=modal.frame_keys,
+        stop_worker=modal.stops,
+        frame_times=lambda: [113.0, 213.0, 313.0] if modal.clock.now > 400 else None,
+        keep=kept.append,
+    )
+
+    first = taken[0]
+    with_a_worker = [renders for renders in first["rendering"] if renders.workers]
+    ahead = [chunk_of(9), chunk_of(13)]
+    assert len(with_a_worker) == 2
+    assert all(renders.chunk not in ahead for renders in with_a_worker)
+    assert [chunk for chunk in first["waiting"] if chunk in ahead] == ahead
+    assert first["again"] == []
+    assert kept
