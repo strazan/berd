@@ -3536,6 +3536,7 @@ def test_image_takes_blender_from_the_first_source_that_matches_the_pinned_sha25
         version="9.9.9",
         archive=archive.name,
         sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),
+        size=archive.stat().st_size,
         urls=(missing.as_uri(), tampered.as_uri(), archive.as_uri()),
     )
 
@@ -3554,6 +3555,7 @@ def test_image_does_not_build_when_no_source_matches_the_pinned_sha256(
         version="9.9.9",
         archive=archive.name,
         sha256="0" * 64,
+        size=archive.stat().st_size,
         urls=(archive.as_uri(), archive.as_uri()),
     )
 

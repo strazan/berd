@@ -1,5 +1,5 @@
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -30,6 +30,10 @@ class StoredObject:
     modified: datetime | None = field(default=None, compare=False)
 
 
+def counted_by_nobody(count: int) -> None:
+    pass
+
+
 class Storage(Protocol):
     def put(self, key: str, data: bytes) -> None: ...
 
@@ -41,7 +45,17 @@ class Storage(Protocol):
 
     def get(self, key: str) -> bytes: ...
 
-    def get_file(self, key: str, destination: Path) -> None: ...
+    def get_file(
+        self,
+        key: str,
+        destination: Path,
+        arrived: Callable[[int], object] = counted_by_nobody,
+    ) -> None:
+        """Writes the object to a file.
+
+        `arrived` is called while the bytes come, each time with how many
+        have come since it was last called. An error it raises ends the read.
+        """
 
     def rename(self, source: str, destination: str) -> None: ...
 

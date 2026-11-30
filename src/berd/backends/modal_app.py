@@ -863,7 +863,7 @@ def render_on_workers(
         out.pop(call_id, None)
 
     def call_again_with_no_region(call_id: str) -> None:
-        if call_id not in out:
+        if call_id not in out or out[call_id][1].has_ended():
             return
         chunk, held = out.pop(call_id)
         way = on_way[chunk]

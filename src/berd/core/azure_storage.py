@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -15,6 +15,7 @@ from berd.core.storage import (
     ObjectExistsError,
     ObjectNotFoundError,
     StoredObject,
+    counted_by_nobody,
     is_valid_key,
     validate_key,
     validate_link_lifetime,
@@ -129,10 +130,17 @@ class AzureBlobStorage:
     def get(self, key: str) -> bytes:
         return self._download(key).readall()
 
-    def get_file(self, key: str, destination: Path) -> None:
+    def get_file(
+        self,
+        key: str,
+        destination: Path,
+        arrived: Callable[[int], object] = counted_by_nobody,
+    ) -> None:
         download = self._download(key)
         with destination.open("wb") as file:
-            download.readinto(file)
+            for piece in download.chunks():
+                file.write(piece)
+                arrived(len(piece))
 
     def rename(self, source: str, destination: str) -> None:
         source_blob, destination_blob = self._blob(source), self._blob(destination)

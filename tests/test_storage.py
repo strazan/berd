@@ -23,6 +23,10 @@ CLOCK_TOLERANCE = timedelta(seconds=2)
 CREATE_ROUNDS = 40
 
 
+class Stopped(Exception):
+    pass
+
+
 @pytest.fixture
 def storage(each_storage: Storage) -> Storage:
     return each_storage
@@ -179,6 +183,43 @@ def test_get_file_writes_what_put_file_stored(
 
     assert destination.read_bytes() == b"from a file"
     assert storage.get("snapshots/a/pack.tar") == b"from a file"
+
+
+def test_get_file_counts_the_bytes_of_the_object_as_they_arrive(
+    storage: Storage, source: Path, tmp_path: Path
+) -> None:
+    destination = tmp_path / "destination.bin"
+    counts: list[int] = []
+    storage.put_file("snapshots/a/pack.tar", source)
+
+    storage.get_file("snapshots/a/pack.tar", destination, counts.append)
+
+    assert sum(counts) == len(b"from a file")
+    assert all(count > 0 for count in counts)
+    assert destination.read_bytes() == b"from a file"
+
+
+def test_get_file_counts_nothing_of_an_object_that_is_not_there(
+    storage: Storage, tmp_path: Path
+) -> None:
+    counts: list[int] = []
+
+    with pytest.raises(ObjectNotFoundError):
+        storage.get_file("missing.bin", tmp_path / "destination.bin", counts.append)
+
+    assert counts == []
+
+
+def test_get_file_ends_with_the_error_of_what_counts_its_bytes(
+    storage: Storage, source: Path, tmp_path: Path
+) -> None:
+    def stop(count: int) -> None:
+        raise Stopped
+
+    storage.put_file("snapshots/a/pack.tar", source)
+
+    with pytest.raises(Stopped):
+        storage.get_file("snapshots/a/pack.tar", tmp_path / "destination.bin", stop)
 
 
 def test_put_file_that_fails_keeps_the_previous_object(

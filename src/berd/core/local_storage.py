@@ -13,6 +13,7 @@ from berd.core.storage import (
     ObjectExistsError,
     ObjectNotFoundError,
     StoredObject,
+    counted_by_nobody,
     is_valid_key,
     validate_key,
     validate_link_lifetime,
@@ -20,6 +21,7 @@ from berd.core.storage import (
 )
 
 STAGING_DIRECTORY = ".staging"
+PIECE_BYTES = 1024 * 1024
 
 
 def nothing() -> None:
@@ -95,8 +97,19 @@ class LocalFolderStorage:
     def get(self, key: str) -> bytes:
         return self._existing_path(key).read_bytes()
 
-    def get_file(self, key: str, destination: Path) -> None:
-        shutil.copyfile(self._existing_path(key), destination)
+    def get_file(
+        self,
+        key: str,
+        destination: Path,
+        arrived: Callable[[int], object] = counted_by_nobody,
+    ) -> None:
+        path = self._existing_path(key)
+        if destination.exists() and path.samefile(destination):
+            raise shutil.SameFileError(f"{destination} is the file of {key!r} itself")
+        with path.open("rb") as source, destination.open("wb") as file:
+            while piece := source.read(PIECE_BYTES):
+                file.write(piece)
+                arrived(len(piece))
 
     def rename(self, source: str, destination: str) -> None:
         source_path = self._existing_path(source)
