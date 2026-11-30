@@ -42,6 +42,14 @@ class ChunkOut:
 
 
 @dataclass
+class Waiting:
+    """A call that is out: since when, and when a listing first named no container."""
+
+    since: float
+    without_at: float | None = None
+
+
+@dataclass
 class SecondTry:
     """Finds the calls of chunks that no worker has taken after some seconds.
 
@@ -62,8 +70,7 @@ class SecondTry:
     clock: Callable[[], float] = time.monotonic
     beside: Callable[[Callable[[], object]], object] = lambda work: work()
     catches_up: float = LIST_CATCHES_UP_SECONDS
-    went_at: dict[str, float] = field(default_factory=dict, init=False)
-    without_at: dict[str, float] = field(default_factory=dict, init=False)
+    waiting: dict[str, Waiting] = field(default_factory=dict, init=False)
     not_taken: set[str] = field(default_factory=set, init=False)
     looked: float | None = field(default=None, init=False)
     looking: bool = field(default=False, init=False)
@@ -71,12 +78,11 @@ class SecondTry:
 
     def went(self, call_id: str) -> None:
         with self.lock:
-            self.went_at[call_id] = self.clock()
+            self.waiting[call_id] = Waiting(self.clock())
 
     def ended(self, call_id: str) -> None:
         with self.lock:
-            self.went_at.pop(call_id, None)
-            self.without_at.pop(call_id, None)
+            self.waiting.pop(call_id, None)
             self.not_taken.discard(call_id)
 
     def to_call_again(self) -> list[str]:
@@ -86,17 +92,17 @@ class SecondTry:
         """
         with self.lock:
             found = sorted(
-                self.not_taken, key=lambda call_id: (self.went_at[call_id], call_id)
+                self.not_taken,
+                key=lambda call_id: (self.waiting[call_id].since, call_id),
             )
             self.not_taken = set()
             for call_id in found:
-                del self.went_at[call_id]
-                del self.without_at[call_id]
+                del self.waiting[call_id]
             now = self.clock()
             waited = {
                 call_id
-                for call_id, went in self.went_at.items()
-                if now - went >= self.seconds
+                for call_id, waits in self.waiting.items()
+                if now - waits.since >= self.seconds
             }
             due = self.looked is None or now - self.looked >= LOOK_SECONDS
             look = bool(waited) and due and not self.looking
@@ -116,11 +122,11 @@ class SecondTry:
             self.looking = False
             if listed is None:
                 return
-            for call_id in waited & self.went_at.keys():
+            for call_id in waited & self.waiting.keys():
+                waits = self.waiting[call_id]
                 if listed.get(call_id):
-                    del self.went_at[call_id]
-                    self.without_at.pop(call_id, None)
-                elif call_id not in self.without_at:
-                    self.without_at[call_id] = asked_at
-                elif asked_at - self.without_at[call_id] >= self.catches_up:
+                    del self.waiting[call_id]
+                elif waits.without_at is None:
+                    waits.without_at = asked_at
+                elif asked_at - waits.without_at >= self.catches_up:
                     self.not_taken.add(call_id)
