@@ -679,6 +679,21 @@ def test_job_whose_chunks_are_too_short_for_an_estimate_keeps_all_its_workers(
     assert {call.stopped for call in workers.calls} == {clock.now}
 
 
+@pytest.mark.parametrize(
+    "chunks",
+    [{"chunk_size": 3}, {"frame_end": 10}, {"frame_end": 16, "chunk_size": None}],
+    ids=["of-three-frames", "a-last-one-of-two-frames", "split-to-the-workers"],
+)
+def test_job_with_a_chunk_long_enough_for_an_estimate_goes_on_with_one_worker(
+    storage: LocalFolderStorage, clock: Clock, chunks: dict[str, int | None]
+) -> None:
+    workers = PacedWorkers(storage, clock, seconds_a_frame=200.0)
+    job = replace(AT_THE_DEFAULTS, **chunks)
+
+    with pytest.raises(JobFailedError, match="The first 3 frames took 200 seconds"):
+        render(storage, workers, job)
+
+
 def test_job_of_two_workers_goes_on_with_one_when_a_quarter_of_its_limit_is_spent(
     storage: LocalFolderStorage, clock: Clock
 ) -> None:

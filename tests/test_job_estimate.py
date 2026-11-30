@@ -7,6 +7,7 @@ import pytest
 
 from berd.backends.base import job_status
 from berd.backends.job_estimate import (
+    SHARE_WITH_ALL_WORKERS,
     TEST_FRAMES,
     above_the_limit,
     estimate_from,
@@ -20,6 +21,7 @@ from berd.backends.job_estimate import (
 )
 from berd.backends.job_process import open_job
 from berd.core.job import (
+    FEWEST_FRAMES_IN_A_CHUNK,
     VIDEO_SECONDS,
     VIDEO_SECONDS_A_FRAME,
     Chunk,
@@ -451,6 +453,41 @@ def test_estimate_above_the_limit_of_a_job_with_a_gpu_names_the_gpu() -> None:
         "RTX-PRO-6000. At that rate the whole job costs about $3.17, which is "
         "above its cost limit of $1.00, so the job was stopped."
     )
+
+
+def test_chunk_of_a_job_split_to_its_workers_has_the_frames_an_estimate_needs() -> None:
+    assert FEWEST_FRAMES_IN_A_CHUNK >= TEST_FRAMES
+
+    for workers in (*range(1, 11), 50):
+        spec = replace(
+            SPEC,
+            frame_start=1,
+            frame_end=FEWEST_FRAMES_IN_A_CHUNK * workers,
+            chunk_size=None,
+            max_workers=workers,
+        )
+
+        assert [len(chunk.frames) for chunk in spec.chunks()] == (
+            [FEWEST_FRAMES_IN_A_CHUNK] * workers
+        )
+
+
+def test_job_split_to_its_workers_that_has_no_frame_at_the_look_costs_more_than_its_limit() -> (
+    None
+):
+    """Each worker has had its share of the quarter, and a frame costs more than that."""
+    for workers in (*range(1, 11), 50):
+        for frame_count in range(FEWEST_FRAMES_IN_A_CHUNK, 501):
+            spec = replace(
+                SPEC,
+                frame_start=1,
+                frame_end=frame_count,
+                chunk_size=None,
+                max_workers=workers,
+            )
+            out = min(workers, len(spec.chunks()))
+
+            assert frame_count * SHARE_WITH_ALL_WORKERS >= out
 
 
 def test_frame_times_a_worker_keeps_are_the_ones_the_job_process_finds(

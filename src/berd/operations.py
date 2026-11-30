@@ -188,6 +188,7 @@ def submit(
         frame_start=manifest.frame_start,
         frame_end=manifest.frame_end,
         frame_rate=manifest.frame_rate,
+        chunk_size=None,
     )
     try:
         backend.check(spec)
