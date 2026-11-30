@@ -52,6 +52,16 @@ from berd.worker.render_chunk import (
 
 JOB_ID = "3f9a1c0b77e2"
 SPLIT_JOB_ID = "8d41e6a2c905"
+RESOLUTION_JOB_ID = "2b7e91c04f3a"
+SCENE_AT_HALF = "launch-at-half-20261130"
+SAVE_AT_HALF_THE_PERCENTAGE = """
+import sys
+
+import bpy
+
+bpy.context.scene.render.resolution_percentage = 50
+bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
+"""
 SNAPSHOT_ID = "launch-20261125"
 NO_BLENDER = Path("blender-must-not-start")
 BLENDER_TIMEOUT_SECONDS = 120
@@ -453,6 +463,42 @@ def test_chunk_of_a_job_that_names_a_resolution_renders_its_frames_at_that_resol
         image = storage.get(frame_key(SPLIT_JOB_ID, frame))
         assert png_size(image) == (24, 10)
         assert int(FRAME_STAMP.search(image)[1]) == frame
+
+
+def test_resolution_of_a_job_is_the_size_of_its_frames_whatever_percentage_the_scene_has(
+    storage: Storage,
+    spec: JobSpec,
+    scene_file: Path,
+    blender: Path,
+    tmp_path: Path,
+) -> None:
+    at_half = tmp_path / "at-half.blend"
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            scene_file,
+            "--python-exit-code",
+            "1",
+            "--python-expr",
+            SAVE_AT_HALF_THE_PERCENTAGE,
+            "--",
+            at_half,
+        ],
+        check=True,
+        capture_output=True,
+    )
+    storage.put_file(scene_key(SCENE_AT_HALF), at_half)
+    of_that_scene = replace(spec, snapshot_id=SCENE_AT_HALF)
+    named = replace(of_that_scene, width=24, height=10)
+    storage.put(spec_key(SPLIT_JOB_ID), of_that_scene.to_json().encode())
+    storage.put(spec_key(RESOLUTION_JOB_ID), named.to_json().encode())
+
+    render_chunk(storage, SPLIT_JOB_ID, Chunk(2, 2), blender=blender)
+    render_chunk(storage, RESOLUTION_JOB_ID, Chunk(2, 2), blender=blender)
+
+    assert png_size(storage.get(frame_key(SPLIT_JOB_ID, 2))) == (48, 27)
+    assert png_size(storage.get(frame_key(RESOLUTION_JOB_ID, 2))) == (24, 10)
 
 
 def test_job_that_names_the_resolution_of_its_scene_renders_what_a_job_that_names_none_does(
