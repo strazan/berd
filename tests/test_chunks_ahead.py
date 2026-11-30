@@ -133,6 +133,7 @@ class ContainersWithCards:
     asks: int = 0
     stopped: list[str] = field(default_factory=list)
     taken_from_a_worker: list[Call] = field(default_factory=list)
+    frames_left_at_400: dict[str, int] = field(default_factory=dict)
 
     def with_options(self, **options: Any) -> Function:
         return Function(self, options["gpu"])
@@ -242,6 +243,11 @@ class ContainersWithCards:
                 asked_long_ago = now - call.went >= SLOW_COMES
                 if call.card == card and call.waits and asked_long_ago and not free:
                     self.takes(self.comes(card), call)
+        if now == 400.0 - self.step:
+            self.frames_left_at_400 = {
+                container.call.object_id: len(self.left_of(container.call.chunk))
+                for container in self.at_work()
+            }
         at_work = len(self.at_work())
         self.most_at_work = max(self.most_at_work, at_work)
         if at_work > self.workers:
@@ -625,14 +631,15 @@ def test_chunk_called_ahead_is_not_told_as_called_until_it_has_a_place(
         called=called,
     )
 
-    ahead = calls_of(modal, 9)[0]
-    told_at = {chunk.start: at for at, chunk in told}
-    with_the_second = calls_of(modal, 9)[1]
+    ahead, with_the_second = calls_of(modal, 9)[:2]
     assert ahead.card == FAST and with_the_second.card == SLOW
+    assert sorted(chunk.start for _, chunk in told) == [
+        chunk.start for chunk in TWO_WORKERS.chunks()
+    ]
+    told_at = {chunk.start: at for at, chunk in told}
     assert told_at[9] >= with_the_second.went - 2 * modal.step
     assert told_at[9] > ahead.went + 100
     assert told_at[17] == pytest.approx(calls_of(modal, 17)[0].went, abs=1)
-    assert sorted(told_at) == [chunk.start for chunk in TWO_WORKERS.chunks()]
 
 
 def test_place_that_a_worker_of_the_first_card_does_not_come_back_for_goes_to_a_chunk_that_waits_ahead(
@@ -780,7 +787,8 @@ def test_functions_of_a_job_may_have_no_more_containers_than_it_has_workers_whil
 ) -> None:
     """Every chunk is handed out while two wait ahead: four chunks are out, and the job has two places.
 
-    A container of the first card can still come then, and joins.
+    Each function may have two containers then, as it was made: no more, and
+    the first card no fewer, so that a container of it can still come and join.
     """
     monkeypatch.setattr(modal_app, "volume_to_hand_on", lambda storage: "a Volume")
     caps: list[tuple[str, int, float]] = []
@@ -812,6 +820,8 @@ def test_functions_of_a_job_may_have_no_more_containers_than_it_has_workers_whil
     all_handed_out = max(call.went for call in modal.calls if call.chunk.start == 29)
     assert all_handed_out < 1000.0
     assert all(containers <= 2 for _, containers, _ in caps)
+    before_the_card_came = [cap for cap in caps if cap[2] < 1000.0]
+    assert before_the_card_came == []
     assert modal.came(FAST) == 1 and modal.frames_of(FAST) > 0
 
 
@@ -855,3 +865,45 @@ def test_chunk_that_waits_ahead_is_a_chunk_no_worker_has_to_the_estimate(
     assert [chunk for chunk in first["waiting"] if chunk in ahead] == ahead
     assert first["again"] == []
     assert kept
+
+
+THREE_WORKERS = replace(TEN_WORKERS, frame_end=64, chunk_size=4, max_workers=3)
+
+
+def test_slower_worker_that_started_last_is_ended_and_the_one_that_started_before_it_renders_on(
+    tmp_path: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One container of the first card comes at once and takes chunks over, so the slower workers start at different times. A second comes after 400 s."""
+    forgotten: list[Chunk] = []
+
+    modal = rendered(
+        tmp_path,
+        OWNERS_SCENE,
+        [30.0, 400.0],
+        spec=THREE_WORKERS,
+        forget=forgotten.extend,
+    )
+
+    lines = lines_of(capsys.readouterr().out)
+    (joined,) = [line for line in lines if "which waited ahead of its turn" in line]
+    assert joined.endswith("so 4 render, and the job may have 3")
+    on_the_second_then = [
+        call
+        for call in modal.calls
+        if call.card == SLOW
+        and call.taken_at is not None
+        and call.taken_at < 400.0
+        and (call.cancelled_at or math.inf) >= 400.0
+        and not (call.done and modal.frames_left_at_400.get(call.object_id) == 0)
+    ]
+    still_at_work = [
+        call
+        for call in on_the_second_then
+        if call.object_id in modal.frames_left_at_400
+    ]
+    started_first, started_last = sorted(still_at_work, key=lambda call: call.taken_at)
+    assert started_first.taken_at < started_last.taken_at - 60
+    assert 400.0 <= started_last.cancelled_at <= 400.0 + 2 * modal.step
+    assert started_first.cancelled_at is None or started_first.cancelled_at > 420.0
+    assert started_last.chunk in forgotten
+    assert started_first.chunk not in forgotten

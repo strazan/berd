@@ -1,6 +1,5 @@
 import hashlib
 import json
-import math
 import os
 import re
 import shlex
@@ -84,7 +83,13 @@ from berd.backends.job_gpus import (
     cards_of,
 )
 from berd.backends.job_gpus import in_words as gpus_in_words
-from berd.backends.job_places import FIRST_WAY, ChunksOut, GoesOut, PlacesOfAJob
+from berd.backends.job_places import (
+    FIRST_WAY,
+    ChunksOut,
+    GoesOut,
+    HasAChunk,
+    PlacesOfAJob,
+)
 from berd.backends.job_process import (
     JobCancelledError,
     JobFailedError,
@@ -1406,7 +1411,6 @@ def render_on_workers(
     chunks_wait_ahead = next_card_beside and starts is not None
     to_go_out: list[GoesOut] = []
     ahead: set[Chunk] = set()
-    had_a_place: set[str] = set()
     free_since: list[float] = []
     ended_beside_another: set[str] = set()
 
@@ -1728,7 +1732,11 @@ def render_on_workers(
         which names its call. A start that names no call ends nothing.
 
         - The call of a slower card is ended once a faster card has started
-          on the chunk.
+          on the chunk. The worker that lost the chunk leaves its place on
+          its way: where the faster worker had a place of its own, that place
+          is free now and gets a chunk with the slower card alone, which is
+          not taken over in its turn. Where the faster worker is new, no
+          place is free, and the places forget it.
         - The call of a faster card is ended while it waits, once the worker
           with the slower card has one frame of the chunk left: that worker
           ends the chunk sooner than another would that has to start.
@@ -1750,8 +1758,8 @@ def render_on_workers(
                 if call.way > fastest.way:
                     lost_it = starts.has_started(chunk, call.id)
                     ends_a_call(chunk, held, call, f"{with_its_card} {FASTER_HAS_IT}")
-                    if lost_it and fastest.id in had_a_place:
-                        leaves_its_place_to_its_card(call.way)
+                    if lost_it:
+                        places.is_left(call.way)
             if any(call.way < fastest.way for call in held.calls) and one_frame_left(
                 chunk
             ):
@@ -1760,17 +1768,6 @@ def render_on_workers(
                         ends_a_call(
                             chunk, held, call, f"{with_its_card} {ONE_FRAME_LEFT}"
                         )
-
-    def leaves_its_place_to_its_card(way: int) -> None:
-        """A worker lost its chunk to a faster one that had a place: its own place is free.
-
-        The faster worker took the call that waited longest for its card, and
-        left the place of the chunk it had ended. That place gets a chunk on
-        the way of the worker that lost its chunk, and with that card alone,
-        so that it is not taken over in its turn.
-        """
-        if chunks_wait_ahead and places.free(chunks_out()):
-            places.is_left(way)
 
     def gives_free_places_to_chunks_that_wait_ahead() -> None:
         """Calls a chunk that waits ahead of its turn with a later card, where a place is free.
@@ -2029,45 +2026,40 @@ def render_on_workers(
         one_alone = bool(alone) and not tells_what_later_chunks_take()
         if not chunks_wait_ahead or one_alone:
             return ()
-        has: dict[Chunk, CallOut] = {}
+        has: list[HasAChunk] = []
         for chunk, held in out.items():
             named = [
-                call for call in held.calls if starts.named_its_start(chunk, call.id)
+                (call.way, since)
+                for call in held.calls
+                if (since := starts.seconds_since_named(chunk, call.id)) is not None
             ]
             if named:
-                has[chunk] = min(named, key=attrgetter("way"))
-        over = len(has) - places.workers
+                has.append(HasAChunk(chunk, *min(named)))
         took_one_ahead = [
-            chunk
-            for chunk, call in has.items()
-            if chunk in ahead and call.way == FIRST_WAY
+            worker.chunk
+            for worker in has
+            if worker.chunk in ahead and worker.way == FIRST_WAY
         ]
-        on_a_later = [chunk for chunk, call in has.items() if call.way != FIRST_WAY]
-        if over <= 0 or not took_one_ahead or not on_a_later:
+        to_end = places.to_end(has) if took_one_ahead else []
+        if not to_end:
             return ()
-
-        def lost_least(chunk: Chunk) -> tuple[int, float]:
-            since = starts.seconds_since_named(chunk, has[chunk].id)
-            return -has[chunk].way, since if since is not None else math.inf
-
-        ended = sorted(on_a_later, key=lost_least)[:over]
-        came = took_one_ahead[-1]
         say(
             job_id,
             of_chunk(
-                came,
+                took_one_ahead[-1],
                 f"a worker {ways[FIRST_WAY].asked} {TOOK_ONE_AHEAD} {len(has)} "
                 f"{ONE_MORE_THAN_MAY} {places.workers}",
             ),
         )
-        for chunk in ended:
+        ended = [worker.chunk for worker in to_end]
+        for worker in to_end:
             say(
                 job_id,
                 of_chunk(
-                    chunk, f"the worker {ways[has[chunk].way].asked} {STARTED_LAST}"
+                    worker.chunk, f"the worker {ways[worker.way].asked} {STARTED_LAST}"
                 ),
             )
-            comes_back(chunk)
+            comes_back(worker.chunk)
         forget_the_marks_of(ended)
         return ended
 
@@ -2299,8 +2291,6 @@ def render_on_workers(
                     raise
                 raise JobFailedError(f"{stands_still}{before}") from stands_still
             for began in starts.newly_started():
-                if began.call and not began.in_a_new_container:
-                    had_a_place.add(began.call)
                 had_a_worker_on.add(way_of(began))
                 card = asks[way_of(began)].gpu
                 cards_started.setdefault(began.chunk, set()).add(card)

@@ -1,5 +1,6 @@
 """The places a job has for the chunks that are out, and the chunks it calls ahead of their turn."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 FIRST_WAY = 0
@@ -44,6 +45,15 @@ class GoesOut:
 
     way: int = FIRST_WAY
     ahead: bool = False
+
+
+@dataclass(frozen=True)
+class HasAChunk:
+    """A worker that has a chunk: the way it was asked for, and the seconds since it was seen to start."""
+
+    chunk: object
+    way: int
+    seconds: float
 
 
 @dataclass
@@ -101,6 +111,19 @@ class PlacesOfAJob:
             *(GoesOut() for _ in range(with_a_place)),
             *(GoesOut(ahead=True) for _ in range(more - with_a_place)),
         ]
+
+    def to_end(self, workers: Sequence[HasAChunk]) -> list[HasAChunk]:
+        """The workers to end when more have a chunk than the job has places.
+
+        Those on the latest way, and of them the ones that started last: they
+        have lost least. No worker on the first way is ended: the job waits
+        for a card that came and is not to lose it.
+        """
+        over = len(workers) - self.workers
+        on_a_later = [worker for worker in workers if worker.way != FIRST_WAY]
+        if over <= 0:
+            return []
+        return sorted(on_a_later, key=lambda has: (-has.way, has.seconds))[:over]
 
     def is_taken(self, by: GoesOut) -> None:
         """A chunk has gone out as `next_chunks` said: the place it took was left no more."""

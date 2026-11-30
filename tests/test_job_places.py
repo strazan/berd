@@ -1,6 +1,6 @@
 from dataclasses import replace
 
-from berd.backends.job_places import ChunksOut, GoesOut, PlacesOfAJob
+from berd.backends.job_places import ChunksOut, GoesOut, HasAChunk, PlacesOfAJob
 
 
 def test_place_no_chunk_has_had_goes_out_on_the_first_way() -> None:
@@ -189,3 +189,49 @@ def test_job_with_more_at_work_than_workers_has_no_free_place() -> None:
 
     assert PlacesOfAJob(W).free(one_too_many) == 0
     assert one_too_many.have_a_place == 11
+
+
+def has(chunk: str, way: int, seconds: float) -> HasAChunk:
+    return HasAChunk(chunk, way, seconds)
+
+
+def test_no_worker_is_ended_while_no_more_have_a_chunk_than_the_job_has_places() -> (
+    None
+):
+    two = [has("a", 0, 50.0), has("b", 1, 20.0)]
+
+    assert PlacesOfAJob(2).to_end(two) == []
+    assert PlacesOfAJob(3).to_end(two) == []
+
+
+def test_worker_to_end_for_one_too_many_is_the_one_on_a_later_way_that_started_last() -> (
+    None
+):
+    came = has("ahead", 0, 1.0)
+    first, last = has("a", 1, 300.0), has("b", 1, 40.0)
+
+    assert PlacesOfAJob(2).to_end([first, last, came]) == [last]
+    assert PlacesOfAJob(2).to_end([last, came, first]) == [last]
+
+
+def test_worker_on_the_latest_way_is_ended_before_one_on_a_way_before_it() -> None:
+    came = has("ahead", 0, 1.0)
+    on_the_second, on_the_third = has("a", 1, 10.0), has("b", 2, 500.0)
+
+    assert PlacesOfAJob(2).to_end([on_the_second, on_the_third, came]) == [on_the_third]
+
+
+def test_as_many_workers_are_ended_as_are_too_many() -> None:
+    came = [has("ahead 1", 0, 1.0), has("ahead 2", 0, 2.0)]
+    slower = [has("a", 1, 300.0), has("b", 1, 40.0), has("c", 1, 90.0)]
+
+    assert PlacesOfAJob(3).to_end([*slower, *came]) == [slower[1], slower[2]]
+
+
+def test_no_worker_on_the_first_way_is_ended() -> None:
+    """More of the first card than the job has places: Modal let one more container come than the function may have."""
+    three_of_the_first = [has("a", 0, 300.0), has("b", 0, 40.0), has("c", 0, 1.0)]
+    one_slower = [*three_of_the_first, has("d", 1, 70.0)]
+
+    assert PlacesOfAJob(2).to_end(three_of_the_first) == []
+    assert PlacesOfAJob(2).to_end(one_slower) == [one_slower[3]]
