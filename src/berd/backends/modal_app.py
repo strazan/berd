@@ -143,6 +143,7 @@ from berd.backends.modal_sweep import (
 )
 from berd.backends.modal_sweep import sweep as sweep_jobs
 from berd.backends.second_try import CallOut, ChunkOut, SecondTry
+from berd.backends.worker_leaves import LeavesAfterItsJob
 from berd.core.blender_lock import PinnedBlender, pinned_blenders
 from berd.core.job import (
     Chunk,
@@ -453,6 +454,16 @@ def chunk_task_name(blender_version: str) -> str:
     return f"render_chunk_blender_{blender_version.replace('.', '_')}"
 
 
+LEAVES_AFTER_ITS_JOB = LeavesAfterItsJob()
+
+
+def leaves_after_its_job(volume: MountedVolume | None) -> LeavesAfterItsJob | None:
+    """What ends this container after its job, for a worker of the job's own function on Modal."""
+    if volume is None or modal.is_local():
+        return None
+    return LEAVES_AFTER_ITS_JOB
+
+
 def render_chunk_task(
     storage: Storage,
     job_id: str,
@@ -473,6 +484,7 @@ def render_chunk_task(
         gpu_backend=gpu_backend,
         card=card,
         blender_version=blender_version,
+        leaves=leaves_after_its_job(volume),
     )
 
 
@@ -491,10 +503,19 @@ def rendered_chunk(
     blender_version: str | None = None,
     kernel_sets: Path | None = None,
     own_call: Callable[[], str | None] = modal.current_function_call_id,
+    leaves: LeavesAfterItsJob | None = None,
 ) -> list[int]:
     def tell(what: str) -> None:
         say(job_id, of_chunk(chunk, what))
 
+    def its_job_has_ended() -> bool:
+        on_the_mount = on_its_mount_alone(
+            storage, volume, folder_of(job_prefix(job_id)), [SNAPSHOTS_FOLDER]
+        )
+        return has_ended(on_the_mount, job_id)
+
+    if leaves:
+        leaves.call_came()
     tell(CHUNK_RECEIVED)
     tell(f"{WORKER_IN} {region_of_this_container()}")
     began = clock()
@@ -586,6 +607,9 @@ def rendered_chunk(
         return stored
     except TimeoutError as error:
         raise ChunkTimedOutError(reason_of(error)) from error
+    finally:
+        if leaves:
+            leaves.call_ended(its_job_has_ended, tell)
     tell(f"{len(stored_after)} frames are stored, the chunk is done")
     return frames
 

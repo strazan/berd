@@ -438,6 +438,74 @@ def test_submit_starts_a_job_with_the_frames_and_the_frame_rate_of_the_snapshot(
     }
 
 
+@pytest.mark.parametrize(
+    ("frames", "first", "last"),
+    [("5", 5, 5), ("4-9", 4, 9), ("3-10", 3, 10), ("3", 3, 3), ("10", 10, 10)],
+)
+def test_submit_starts_a_job_of_the_frames_it_is_asked_for(
+    storage: Storage, backend: LocalBackend, frames: str, first: int, last: int
+) -> None:
+    store_snapshot(storage)
+
+    submitted = operations.submit(storage, backend, MANIFEST.snapshot_id, frames)
+
+    spec = JobSpec.from_json(storage.get(spec_key(submitted["job_id"])))
+    assert (submitted["frame_start"], submitted["frame_end"]) == (first, last)
+    assert spec == replace(SPEC, frame_start=first, frame_end=last)
+    assert list(spec.frames) == list(range(first, last + 1))
+
+
+@pytest.mark.parametrize("frames", [None, ""])
+def test_submit_that_asks_for_no_frames_renders_every_frame_of_the_scene(
+    storage: Storage, backend: LocalBackend, frames: str | None
+) -> None:
+    store_snapshot(storage)
+
+    submitted = operations.submit(storage, backend, MANIFEST.snapshot_id, frames)
+
+    assert JobSpec.from_json(storage.get(spec_key(submitted["job_id"]))) == SPEC
+
+
+@pytest.mark.parametrize(
+    ("frames", "named"),
+    [
+        ("2", "frame 2 is"),
+        ("11", "frame 11 is"),
+        ("2-5", "2 to 5 are"),
+        ("9-11", "9 to 11 are"),
+        ("0-1048574", "0 to 1048574 are"),
+    ],
+)
+def test_submit_refuses_frames_that_are_not_among_those_of_the_scene_and_starts_nothing(
+    storage: Storage, backend: LocalBackend, frames: str, named: str
+) -> None:
+    store_snapshot(storage)
+
+    with pytest.raises(OperationError) as refused:
+        operations.submit(storage, backend, MANIFEST.snapshot_id, frames)
+
+    assert str(refused.value) == (
+        f"Snapshot {MANIFEST.snapshot_id} has the frames 3 to 10, and {named} not "
+        "among them. Ask for frames of the scene, or set the frame range of the "
+        "scene and save a new snapshot."
+    )
+    assert storage.list("jobs/") == []
+
+
+@pytest.mark.parametrize("frames", ["five", "5-", "5 6", "5;6", "../jobs", "9-4"])
+def test_submit_refuses_frames_that_are_no_numbers_and_starts_nothing(
+    storage: Storage, backend: LocalBackend, frames: str
+) -> None:
+    store_snapshot(storage)
+
+    with pytest.raises(OperationError) as refused:
+        operations.submit(storage, backend, MANIFEST.snapshot_id, frames)
+
+    assert str(refused.value).endswith(".")
+    assert ("as 37" in str(refused.value)) or ("as 4-9" in str(refused.value))
+    assert storage.list("jobs/") == []
+
+
 @pytest.mark.parametrize("snapshot_id", ["3f9a1c0b77e2", "no snapshot", "../jobs"])
 def test_submit_of_a_snapshot_that_is_not_in_storage_starts_nothing(
     storage: Storage, backend: LocalBackend, snapshot_id: str

@@ -137,7 +137,7 @@ export const brief: Block[] = [
   { type: 'heading', text: 'The ten tools', id: 'tools' },
   {
     type: 'text',
-    text: '`berd mcp` serves ten tools, and each has a command that does the same from a shell. Their definitions together are under 5,400 characters. One more command has no tool: `berd fetch`, under the five steps.',
+    text: '`berd mcp` serves ten tools, and each has a command that does the same from a shell. Their definitions together are under 5,400 characters. One more command has no tool: `berd fetch`, which brings the frames and the video into a folder.',
   },
   {
     type: 'steps',
@@ -208,7 +208,7 @@ export const brief: Block[] = [
       },
       {
         lead: '`submit_render`',
-        text: 'pass the `snapshot_id`, and `gpu` as true when `engine` is `CYCLES` or `BLENDER_EEVEE`: that is the RTX PRO 6000, the fastest card. Pass the name of another card, `L40S` or `A10`, only when the user names one. `gpu` also takes several cards in the order the job is to ask for them, as `"RTX-PRO-6000,A10"`: a chunk whose card has not come within a minute is called again with the next, and for the last it waits. That is not shown on Modal yet: no job has gone on to a next card there. Submit once, and tell the user the `job_id`: nothing lists jobs.',
+        text: 'pass the `snapshot_id`, and `gpu` as true when `engine` is `CYCLES` or `BLENDER_EEVEE`: that is the RTX PRO 6000, the fastest card. Pass the name of another card, `L40S` or `A10`, only when the user names one. `gpu` also takes several cards in the order the job is to ask for them, as `"RTX-PRO-6000,A10"`: a chunk whose card has not come within a minute is called with the next as well, and the fastest card that has it renders it. Submit once, and tell the user the `job_id`: nothing lists jobs.',
       },
       {
         lead: '`job_status`',
@@ -289,8 +289,8 @@ export const brief: Block[] = [
         text: 'what renders a job on Modal at once, 50 at most. In a shell, `berd submit --max-workers N` sets it. `submit_render` has no argument for it: it takes `BERD_MAX_WORKERS` of the machine the tools run on. A chunk has 2 frames at the least, and a job with too few frames for its workers renders on fewer of them: it has a chunk for each of 4 workers from 16 frames on, of 10 from 22, of 50 from 100.',
       },
       {
-        lead: '$3.43',
-        text: 'the least cost limit for 50 workers with an RTX PRO 6000, for frames up to 1920 by 1080. More than 10 workers need a limit that pays for their first minute: the submit refuses a job whose limit does not, and names the limit to give. For ten workers or more and 50 frames or more, ask the user for a limit a fifth above what the whole job may cost: with the chunks `berd submit` makes, the job then keeps its workers until their first frames, where a first frame takes up to three times as long as a later one. That is worked out, not measured on Modal. Fewer render than were asked for while Modal has no more to give, and `workers` in the status says how many.',
+        lead: '50 workers',
+        text: 'need a cost limit of $3.43 at the least with an RTX PRO 6000, for frames up to 1920 by 1080. More than 10 workers need a limit that pays for their first minute: the submit refuses a job whose limit does not, and names the limit to give. For ten workers or more and 50 frames or more, ask the user for a limit a fifth above what the whole job may cost: with the chunks `berd submit` makes, the job then keeps its workers until their first frames, where a first frame takes up to three times as long as a later one. That is worked out, not measured on Modal. Fewer render than were asked for while Modal has no more to give, and `workers` in the status says how many.',
       },
       {
         lead: 'No GPU',
@@ -308,33 +308,21 @@ export const brief: Block[] = [
   },
 
   { type: 'heading', text: 'What it costs', id: 'costs' },
-  {
-    type: 'text',
-    text: 'Modal bills the workspace of the token. The two jobs below ran on Modal on 27 November 2026, at 1920 by 1080, on workers with an RTX PRO 6000.',
-  },
+  { type: 'text', text: 'Modal bills the workspace of the token.' },
   {
     type: 'bullets',
-    layout: 'figure',
     items: [
       {
-        lead: '**$0.067**',
-        text: 'what Modal billed for a job of 48 frames of the scene Blender starts with, with EEVEE, on two GPU workers. It took 48.1 seconds from the submit to the link of the video.',
+        text: 'Two jobs of 48 frames at 1920 by 1080 ran on Modal on 27 November 2026, on workers with an RTX PRO 6000. The scene Blender starts with, with EEVEE on two workers, took 48.1 seconds from the submit to the link of the video, and Modal billed $0.067. A scene with Cycles at 256 samples on four workers took 100 seconds, and Modal billed $0.21.',
       },
       {
-        lead: '$0.21',
-        text: 'what Modal billed for a job of 48 frames with Cycles, 256 samples, on four GPU workers. It took 100 seconds from the submit to the link of the video.',
+        text: "A second of a worker with an RTX PRO 6000 is $0.0009. With an L40S it is $0.0006, with an A10 $0.0004, and without a GPU $0.0003. The two for the L40S and the A10 are worked out from Modal's price list, not read from a bill.",
       },
       {
-        lead: '$0.0009',
-        text: "a second of a worker with an RTX PRO 6000. With an L40S it is $0.0006, with an A10 $0.0004, and without a GPU $0.0003. The two for the L40S and the A10 are worked out from Modal's price list, not read from a bill.",
+        text: 'An hour of a workstation at rest is $0.38. With every core busy it is $2.65, and with a GPU about $3.16 and $3.91.',
       },
       {
-        lead: '$0.38',
-        text: 'an hour of a workstation at rest. With every core busy it is $2.65, and with a GPU about $3.16 and $3.91.',
-      },
-      {
-        lead: '1 cent',
-        text: 'about what the deployed app costs a day when nothing renders.',
+        text: 'The deployed app costs about 1 cent a day when nothing renders.',
       },
     ],
   },
