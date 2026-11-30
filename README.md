@@ -380,7 +380,7 @@ Both are worked out from the times storage keeps for the objects of the job, so 
 - **Fewer render also when the job has fewer chunks than workers.** A chunk has 4 frames at the least, so a job of 124 frames that asks for 50 workers has 31 chunks of 4 frames, and 31 workers render it. A job gets a chunk for every one of 50 workers from 200 frames on. See [the chunks of a job](DEVELOPMENT.md#the-chunks-of-a-job).
 - It is `null` for a job that is not `rendering`, and for a job on this machine.
 
-`estimated_seconds` and `estimated_cost` are what a job on Modal works out for the whole job from the first three frames of one of its chunks: see [test render and estimate](DEVELOPMENT.md#test-render-and-estimate). They are `null` until then, and for a job on this machine. In a job with more chunks than workers they can rise once, a chunk later, when the job has measured how a later chunk starts.
+`estimated_seconds` and `estimated_cost` are what a job on Modal works out for the whole job from the first three frames of one of its chunks: see [test render and estimate](DEVELOPMENT.md#test-render-and-estimate). They are `null` until then, and for a job on this machine. A job whose chunks have fewer than three frames works them out from the one or two frames of a chunk. In a job with more chunks than workers they can change once, a chunk later, when the job has measured how a later chunk starts: they rise, or fall where a chunk has one frame.
 
 `berd status` also tells which devices rendered the frames, in `rendered_on`. It has one entry for each range of frames that rendered on the same devices, so a job that rendered on one machine has one entry:
 

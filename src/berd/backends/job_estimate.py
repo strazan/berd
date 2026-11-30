@@ -66,7 +66,7 @@ def told_in(storage: Storage, key: str) -> tuple[list[float], float] | None:
         times, within = told.get(WRITTEN_AFTER), told.get(STORED_WITHIN, 0.0)
     if (
         isinstance(times, list)
-        and len(times) >= 2
+        and times
         and all(type(seconds) in (int, float) for seconds in [*times, within])
     ):
         return times, max(0.0, within)
@@ -103,7 +103,19 @@ def has_a_frame(storage: Storage, job_id: str, chunks: Collection[Chunk]) -> boo
     )
 
 
+def frames_to_tell(chunk: Chunk) -> int:
+    """After how many frames a chunk tells its frame times: three, or all it has."""
+    return min(TEST_FRAMES, len(chunk.frames))
+
+
 def seconds_a_frame(stored_after: Sequence[float]) -> float:
+    """The time between the frames a chunk told.
+
+    A chunk of one frame cannot tell its start from its frame, so its one time
+    is taken for the frame, start and all.
+    """
+    if len(stored_after) == 1:
+        return stored_after[0]
     return (stored_after[-1] - stored_after[0]) / (len(stored_after) - 1)
 
 
@@ -113,14 +125,24 @@ def start_of_a_chunk(stored_after: Sequence[float]) -> float:
 
 
 def start_of_a_later_chunk(
-    storage: Storage, job_id: str, later: Collection[Chunk]
+    storage: Storage,
+    job_id: str,
+    later: Collection[Chunk],
+    first: Sequence[float] = (),
 ) -> float | None:
-    """The start of one of these chunks, once one of them has written its frame times."""
+    """The start of one of these chunks, once one of them has written its frame times.
+
+    `first` is what the first chunk told. A later chunk of one frame is held
+    against its time of a frame: where that one time was a frame with the start
+    of a new container, a later chunk takes less, and its start is below zero.
+    """
     prefix = frame_times_prefix(job_id)
     for stored in storage.list(prefix):
         frames = OF_A_CHUNK.fullmatch(stored.key.removeprefix(prefix))
         if frames and Chunk(int(frames[1]), int(frames[2])) in later:
             times = frame_times_in(storage, stored.key)
+            if times and len(times) == 1 and first:
+                return times[0] - seconds_a_frame(first)
             if times:
                 return start_of_a_chunk(times)
     return None
@@ -172,7 +194,9 @@ def estimate_from(
         of_the_first_chunks = max(0.0, whole - at_work, (at_once - there) * start)
     else:
         of_the_first_chunks = frames_left * per_frame
-    rendering = of_the_first_chunks + (chunks - at_once) * later_start + chunks * write
+    rendering = max(
+        0.0, of_the_first_chunks + (chunks - at_once) * later_start + chunks * write
+    )
     left = rendering / at_once + video_seconds(len(spec.frames))
     to_start = outside_chunks(
         max(0, at_once - min(containers, there)), worker_second, seconds_outside
@@ -190,9 +214,14 @@ def above_the_limit(
     estimate: Estimate, limit: float, gpu: str | None = None
 ) -> JobFailedError:
     on_a_gpu = f" on workers with the GPU {gpu}" if gpu else ""
+    took = (
+        f"The first frame took {estimate.seconds_per_frame:g} seconds"
+        if estimate.frames == 1
+        else f"The first {estimate.frames} frames took "
+        f"{estimate.seconds_per_frame:g} seconds each"
+    )
     return JobFailedError(
-        f"The first {estimate.frames} frames took {estimate.seconds_per_frame:g} "
-        f"seconds each{on_a_gpu}. At that rate the whole job costs about "
+        f"{took}{on_a_gpu}. At that rate the whole job costs about "
         f"{about(estimate.cost)}, which is above its cost limit of "
         f"{dollars(limit)}, so the job was stopped. {RAISE_THE_LIMIT}"
     )

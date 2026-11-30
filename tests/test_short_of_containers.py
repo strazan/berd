@@ -16,13 +16,17 @@ from berd.backends import (
 from berd.backends.base import job_status
 from berd.backends.chunk_start import (
     container_of,
+    forget_marks,
     mark_called,
     mark_started,
     started_chunks,
 )
 from berd.backends.cost_limit import STOPPED_SECONDS, CostMeter
 from berd.backends.job_estimate import (
+    SECONDS_WITH_ALL_WORKERS,
     first_frame_times,
+    frames_to_tell,
+    has_a_frame,
     keep_frame_times,
     start_of_a_later_chunk,
 )
@@ -72,6 +76,7 @@ class Call:
         self.rendered = 0
         self.cancelled = False
         self.ended: float | None = None
+        self.blender_starts = BLENDER_STARTS
 
     @property
     def is_out(self) -> bool:
@@ -79,25 +84,27 @@ class Call:
 
     def take(self, container: str) -> None:
         modal = self.modal
+        if modal.took(container) and modal.start_of_a_later_chunk is not None:
+            self.blender_starts = modal.start_of_a_later_chunk
         self.container, self.taken = container, modal.clock.now
         self.to_render = [f for f in self.chunk.frames if f not in modal.stored]
         mark_started(modal.storage, JOB_ID, self.chunk, container)
 
     def work(self) -> None:
         modal, now = self.modal, self.modal.clock.now
-        rendering = now - self.taken - BLENDER_STARTS
+        rendering = now - self.taken - self.blender_starts
         due = min(len(self.to_render), int(rendering // modal.seconds_a_frame))
         for frame in self.to_render[self.rendered : max(0, due)]:
             modal.storage.put(frame_key(JOB_ID, frame), b"a frame")
             modal.stored[frame] = now
             self.rendered += 1
-            if self.tells and self.rendered == 3:
-                first = BLENDER_STARTS + modal.seconds_a_frame
+            if self.tells and self.rendered == frames_to_tell(self.chunk):
+                first = self.blender_starts + modal.seconds_a_frame
                 keep_frame_times(
                     modal.storage,
                     JOB_ID,
                     self.chunk,
-                    [first + n * modal.seconds_a_frame for n in range(3)],
+                    [first + n * modal.seconds_a_frame for n in range(self.rendered)],
                 )
 
     def get(self, timeout: float) -> object:
@@ -129,7 +136,9 @@ class FewContainers:
         come_after: Sequence[float],
         seconds_a_frame: float,
         chunks_of_each: int | None = None,
+        start_of_a_later_chunk: float | None = None,
     ) -> None:
+        self.start_of_a_later_chunk = start_of_a_later_chunk
         self.storage = storage
         self.clock = clock
         self.come_after = come_after
@@ -228,6 +237,8 @@ def render(
         later_start=partial(start_of_a_later_chunk, storage, JOB_ID),
         containers_listed=modal.listed,
         stop_worker=modal.stop,
+        forget=partial(forget_marks, storage, JOB_ID),
+        with_a_frame=partial(has_a_frame, storage, JOB_ID),
     )
     return estimates
 
@@ -446,6 +457,95 @@ def test_estimate_of_workers_that_start_seconds_apart_counts_what_each_has_done(
     )
 
 
+@pytest.mark.parametrize(("chunk_size", "frames"), [(1, 1), (2, 2), (3, 3), (8, 3)])
+def test_job_has_its_estimate_whatever_the_size_of_its_chunks(
+    storage: LocalFolderStorage, chunk_size: int, frames: int
+) -> None:
+    modal = FewContainers(storage, Clock(), [0] * 4, seconds_a_frame=30.0)
+    four_workers = replace(
+        TEN_WORKERS, frame_end=48, max_workers=4, chunk_size=chunk_size
+    )
+
+    estimates = render(modal, four_workers)
+
+    assert {estimate.frames for estimate in estimates} == {frames}
+    assert estimates[-1].cost == pytest.approx(
+        what_the_count_ends_at(modal, four_workers), rel=0.05
+    )
+    assert sorted(modal.stored) == list(range(1, 49))
+
+
+def test_estimate_from_chunks_of_one_frame_takes_what_a_later_chunk_took_for_those_to_come(
+    storage: LocalFolderStorage,
+) -> None:
+    modal = FewContainers(
+        storage, Clock(), [0] * 4, seconds_a_frame=30.0, start_of_a_later_chunk=2.0
+    )
+    chunks_of_one = replace(TEN_WORKERS, frame_end=48, max_workers=4, chunk_size=1)
+    price = modal_app.worker_second(GPU)
+
+    at_first, with_a_later_chunk = render(modal, chunks_of_one)
+
+    as_the_first_frame = 48 * (BLENDER_STARTS + 30.0) * price
+    as_the_later_ones = (4 * (BLENDER_STARTS + 30.0) + 44 * (2.0 + 30.0)) * price
+    assert at_first.cost == pytest.approx(as_the_first_frame, rel=0.05)
+    assert with_a_later_chunk.cost == pytest.approx(as_the_later_ones, rel=0.05)
+    assert with_a_later_chunk.cost == pytest.approx(
+        what_the_count_ends_at(modal, chunks_of_one), rel=0.05
+    )
+    assert at_first.cost > 1.15 * with_a_later_chunk.cost
+
+
+def test_estimate_from_a_chunk_of_one_frame_stops_no_job_before_a_later_chunk_has_told(
+    storage: LocalFolderStorage,
+) -> None:
+    clock = Clock()
+    modal = FewContainers(storage, clock, [0] * 4, seconds_a_frame=30.0)
+    price = modal_app.worker_second(GPU)
+    forty_eight_chunks = replace(
+        TEN_WORKERS, frame_end=48, max_workers=4, chunk_size=1, max_cost=1.0
+    )
+    every_frame_with_its_start = 48 * (BLENDER_STARTS + 30.0) * price
+    assert every_frame_with_its_start > 1.0
+
+    with pytest.raises(JobFailedError) as failed:
+        render(modal, forty_eight_chunks)
+
+    assert str(failed.value).startswith(
+        "The first frame took 40 seconds on workers with the GPU RTX-PRO-6000. At "
+        "that rate the whole job costs about $1."
+    )
+    the_first_frames = BLENDER_STARTS + 30.0
+    the_frames_of_the_chunks_after_them = 2 * the_first_frames
+    assert clock.now == pytest.approx(the_frames_of_the_chunks_after_them, abs=10)
+    assert len(modal.stored) == 8
+
+
+def test_heavy_job_with_chunks_of_one_frame_stays_with_one_worker_until_a_later_chunk_tells(
+    storage: LocalFolderStorage,
+) -> None:
+    clock = Clock()
+    modal = FewContainers(storage, clock, [0] * 4, seconds_a_frame=200.0)
+    at_the_defaults = replace(TEN_WORKERS, max_workers=4, chunk_size=1, max_cost=1.0)
+
+    with pytest.raises(JobFailedError) as failed:
+        render(modal, at_the_defaults)
+
+    assert str(failed.value).startswith(
+        "The first frame took 210 seconds on workers with the GPU RTX-PRO-6000. At "
+        "that rate the whole job costs about $2"
+    )
+    kept, *taken_back, again, one_more = modal.calls
+    assert [call.cancelled for call in taken_back] == [True] * 3
+    assert again.chunk == taken_back[0].chunk
+    assert again.container == kept.container
+    assert again.called == pytest.approx(kept.ended, abs=1)
+    assert sorted(modal.stored) == [1, 2]
+    two_frames_one_after_the_other = 2 * (BLENDER_STARTS + 200.0)
+    assert clock.now == pytest.approx(two_frames_one_after_the_other, abs=5)
+    assert one_more.rendered == 0
+
+
 def test_chunk_that_waits_for_a_container_costs_nothing(
     storage: LocalFolderStorage,
 ) -> None:
@@ -509,12 +609,13 @@ def test_job_on_fifty_workers_is_stopped_when_they_have_cost_its_limit(
     modal = FewContainers(storage, Clock(), [0] * 50, seconds_a_frame=10_000.0)
     price = modal_app.worker_second(GPU)
     held = 50 * STOPPED_SECONDS * price
-    short_chunks = replace(FIFTY_WORKERS, chunk_size=2, max_cost=5.0)
+    spent_in_a_minute = replace(FIFTY_WORKERS, max_cost=3.0)
 
-    with pytest.raises(JobFailedError, match=r"reached its cost limit of \$5\.00"):
-        render(modal, short_chunks)
+    with pytest.raises(JobFailedError, match=r"reached its cost limit of \$3\.00"):
+        render(modal, spent_in_a_minute)
 
-    seconds_of_fifty = (5.0 - held) / (50 * price + modal_app.JOB_SECOND)
+    seconds_of_fifty = (3.0 - held) / (50 * price + modal_app.JOB_SECOND)
+    assert seconds_of_fifty < SECONDS_WITH_ALL_WORKERS
     assert modal.clock.now == pytest.approx(seconds_of_fifty, abs=3)
     assert set(workers_counted) == {0, 50}
     assert modal.stored == {}

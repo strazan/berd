@@ -69,8 +69,6 @@ from berd.core.job import (
     JobState,
     JobStatus,
     cancel_key,
-    frame_key,
-    frames_prefix,
     job_prefix,
     spec_key,
     video_key,
@@ -1745,17 +1743,14 @@ def test_job_on_modal_with_one_worker_is_stopped_when_it_has_cost_what_it_may(
     deployed_app: str,
     modal_volume_storage: ModalVolumeStorage,
     blender_version: str,
-    scene_file: Path,
+    heavy_scene_file: Path,
 ) -> None:
-    modal_volume_storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    modal_volume_storage.put_file(scene_key(SNAPSHOT_ID), heavy_scene_file)
     backend = ModalBackend(
         modal_volume_storage, app=deployed_app, max_workers=1, max_cost=0.018
     )
-    too_short_for_an_estimate = 2
     job_id = backend.submit(
-        replace(
-            job(blender_version), frame_end=400, chunk_size=too_short_for_an_estimate
-        )
+        replace(job(blender_version), frame_end=FRAMES, chunk_size=FRAMES)
     )
 
     stopped = wait_until(lambda status: status.state not in RUNNING, backend, job_id)
@@ -1764,15 +1759,7 @@ def test_job_on_modal_with_one_worker_is_stopped_when_it_has_cost_what_it_may(
     assert stopped.last_error.startswith(
         "The job reached its cost limit of $0.018, and its workers were stopped."
     )
-    assert stopped.estimated_cost is None
-    time.sleep(LAST_FRAME_SECONDS)
-    rendered = sorted(
-        stored.key for stored in modal_volume_storage.list(frames_prefix(job_id))
-    )
-    assert rendered == [frame_key(job_id, frame + 1) for frame in range(len(rendered))]
-    assert len(rendered) < 400
-    time.sleep(LAST_FRAME_SECONDS)
-    assert backend.status(job_id).frames_done == len(rendered)
+    assert (stopped.frames_done, stopped.estimated_cost) == (0, None)
 
 
 @pytest.mark.modal
