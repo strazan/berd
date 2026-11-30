@@ -137,7 +137,7 @@ export const brief: Block[] = [
   { type: 'heading', text: 'The ten tools', id: 'tools' },
   {
     type: 'text',
-    text: '`berd mcp` serves ten tools, and each has a command that does the same from a shell. Their definitions together are under 5,300 characters. One more command has no tool: `berd fetch`, under the five steps.',
+    text: '`berd mcp` serves ten tools, and each has a command that does the same from a shell. Their definitions together are under 5,400 characters. One more command has no tool: `berd fetch`, under the five steps.',
   },
   {
     type: 'steps',
@@ -165,7 +165,7 @@ export const brief: Block[] = [
       },
       {
         lead: '`job_status`, `berd status`',
-        text: 'says how far the job is: `state`, `frames_done`, `estimated_cost`. With `wait_seconds` it waits, 30 seconds at most.',
+        text: 'says how far the job is: `state`, `frames_done`, `estimated_cost`, and in `workers` how many render now, `rendering`, of how many the job asked for, `asked`. With `wait_seconds` it waits, 30 seconds at most.',
       },
       {
         lead: '`fetch_preview_frame`, `berd preview`',
@@ -286,7 +286,11 @@ export const brief: Block[] = [
       },
       {
         lead: '4 workers',
-        text: 'what renders a job on Modal at once, 10 at most.',
+        text: 'what renders a job on Modal at once, 50 at most. In a shell, `berd submit --max-workers N` sets it. `submit_render` has no argument for it: it takes `BERD_MAX_WORKERS` of the machine the tools run on. A chunk has 4 frames at the least, so a job has a chunk for each of 50 workers from 200 frames on.',
+      },
+      {
+        lead: '$3.43',
+        text: 'the least cost limit for 50 workers with an RTX PRO 6000, for frames up to 1920 by 1080. More than 10 workers need a limit that pays for their first minute: the submit refuses a job whose limit does not, and names the limit to give. Ask the user for a limit of what the whole job may cost. Fewer render than were asked for while Modal has no more to give, and `workers` in the status says how many.',
       },
       {
         lead: 'No GPU',
