@@ -14,6 +14,7 @@ from berd.backends.modal_containers import (
     LIST_IS_BEHIND_SECONDS,
     LOOK_SECONDS,
     Beside,
+    TakenLate,
     WorkersOfAJob,
     calls_to_list,
     containers_of_calls,
@@ -53,9 +54,11 @@ class Job:
         self.calls: dict[str, CallStandIn] = {}
         self.watched_calls: dict[str, ChunkCall] = {}
 
-    def goes_out(self, call: str, to: str | None = None) -> None:
+    def goes_out(
+        self, call: str, to: str | None = None, card: str | None = None
+    ) -> None:
         self.calls[call] = CallStandIn()
-        self.watched_calls[call] = self.workers.watched(call, self.calls[call])
+        self.watched_calls[call] = self.workers.watched(call, self.calls[call], card)
         if to:
             self.listed_by_modal[call] = {to}
 
@@ -66,6 +69,13 @@ class Job:
     def look_later(self) -> None:
         self.now += LOOK_SECONDS
         self.workers.look()
+
+
+def came_alone(*containers: str, left: bool = False) -> TakenLate:
+    return TakenLate(frozenset(containers), left)
+
+
+NO_CONTAINER_CAME_ALONE = came_alone()
 
 
 def test_no_container_is_stopped_while_a_chunk_has_not_gone_out() -> None:
@@ -822,7 +832,7 @@ def test_container_that_takes_a_withdrawn_call_is_stopped_when_modal_is_asked_ag
 
     job.now += ASK_AGAIN_SECONDS - 1
     job.workers.look_for_those_taken_late()
-    assert job.stopped == [] and job.workers.taken_late() == set()
+    assert job.stopped == [] and job.workers.taken_late() == {}
 
     job.now += 1
     job.workers.look_for_those_taken_late()
@@ -830,8 +840,8 @@ def test_container_that_takes_a_withdrawn_call_is_stopped_when_modal_is_asked_ag
     assert ASK_AGAIN_SECONDS == 20
     assert job.stopped == ["ta-2"]
     assert job.told == ["the worker container ta-2 has no chunk left and is stopped"]
-    assert job.workers.taken_late() == {SECOND}
-    assert job.workers.taken_late() == set()
+    assert job.workers.taken_late() == {SECOND: came_alone("ta-2")}
+    assert job.workers.taken_late() == {}
 
 
 def test_container_that_takes_a_call_modal_named_none_for_when_it_was_taken_back_is_stopped() -> (
@@ -849,7 +859,7 @@ def test_container_that_takes_a_call_modal_named_none_for_when_it_was_taken_back
     job.workers.look_for_those_taken_late()
 
     assert job.stopped == ["ta-3", "ta-2"]
-    assert job.workers.taken_late() == {SECOND}
+    assert job.workers.taken_late() == {SECOND: came_alone("ta-2")}
 
 
 def test_withdrawn_call_stays_a_call_of_the_job_whose_container_is_stopped_at_the_end() -> (
@@ -897,7 +907,7 @@ def test_modal_is_asked_again_after_twice_as_long_each_time_and_six_times_in_all
 
     assert ASKS_AGAIN == 6
     assert asked == [20, 40, 80, 160, 320, 640]
-    assert job.stopped == [] and job.workers.taken_late() == set()
+    assert job.stopped == [] and job.workers.taken_late() == {}
 
 
 def test_modal_is_not_asked_again_for_a_call_it_named_a_container_for() -> None:
@@ -911,7 +921,7 @@ def test_modal_is_not_asked_again_for_a_call_it_named_a_container_for() -> None:
     job.workers.look_for_those_taken_late()
 
     assert asked == []
-    assert job.workers.taken_late() == set()
+    assert job.workers.taken_late() == {}
 
 
 def test_container_found_late_is_not_asked_for_again() -> None:
@@ -929,7 +939,7 @@ def test_container_found_late_is_not_asked_for_again() -> None:
     assert job.stopped == ["ta-1"]
 
 
-def test_container_that_took_a_cancelled_call_and_now_holds_one_that_renders_is_not_stopped() -> (
+def test_container_that_took_a_cancelled_call_and_now_holds_one_that_renders_is_a_worker_and_is_not_stopped() -> (
     None
 ):
     job = Job(chunks=3)
@@ -942,7 +952,119 @@ def test_container_that_took_a_cancelled_call_and_now_holds_one_that_renders_is_
     job.workers.look_for_those_taken_late()
 
     assert job.stopped == []
-    assert job.workers.taken_late() == {FIRST}
+    assert job.workers.taken_late() == {FIRST: NO_CONTAINER_CAME_ALONE}
+
+
+def test_worker_that_takes_a_cancelled_call_after_its_chunk_is_done_is_a_worker_and_is_left_alone() -> (
+    None
+):
+    """The look for free containers stops it when the job has nothing left for it."""
+    job = Job(chunks=3)
+    job.goes_out(FIRST, to="ta-1")
+    job.ends(FIRST)
+    job.goes_out(SECOND)
+    job.workers.withdrawn(SECOND)
+    job.listed_by_modal[SECOND] = {"ta-1"}
+
+    job.now += ASK_AGAIN_SECONDS
+    job.workers.look_for_those_taken_late()
+
+    assert job.stopped == []
+    assert job.workers.taken_late() == {SECOND: NO_CONTAINER_CAME_ALONE}
+
+
+def test_container_modal_listed_for_a_chunk_before_is_a_worker_when_its_chunk_has_left_the_list() -> (
+    None
+):
+    job = Job(chunks=3)
+    job.goes_out(FIRST, to="ta-1")
+    job.goes_out(SECOND)
+    job.workers.withdrawn(SECOND)
+    job.workers.listed_for_this_job()
+    del job.listed_by_modal[FIRST]
+    job.listed_by_modal[SECOND] = {"ta-1"}
+
+    job.now += ASK_AGAIN_SECONDS
+    job.workers.look_for_those_taken_late()
+
+    assert job.stopped == []
+    assert job.workers.taken_late() == {SECOND: NO_CONTAINER_CAME_ALONE}
+
+
+def test_container_of_a_call_that_was_withdrawn_is_no_worker_for_having_taken_it() -> (
+    None
+):
+    """A call counts for a worker while it is out for a chunk, not once it was ended."""
+    job = Job(chunks=3)
+    job.goes_out(FIRST)
+    job.goes_out(SECOND)
+    job.workers.withdrawn(FIRST)
+    job.workers.withdrawn(SECOND)
+    job.listed_by_modal[FIRST] = {"ta-9"}
+    job.workers.listed_for_this_job()
+    job.listed_by_modal[SECOND] = {"ta-9"}
+
+    job.now += ASK_AGAIN_SECONDS
+    job.workers.look_for_those_taken_late()
+
+    assert job.stopped == ["ta-9"]
+    assert job.workers.taken_late() == {
+        FIRST: came_alone("ta-9"),
+        SECOND: came_alone("ta-9"),
+    }
+
+
+def test_container_that_came_for_a_cancelled_call_is_left_while_a_chunk_waits_for_its_card() -> (
+    None
+):
+    """That chunk's call is what it takes next. It is told all the same."""
+    job = Job(chunks=3)
+    job.goes_out(FIRST, card="fast")
+    job.goes_out(SECOND, card="fast")
+    job.workers.withdrawn(SECOND)
+    job.listed_by_modal[SECOND] = {"ta-2"}
+
+    job.now += ASK_AGAIN_SECONDS
+    job.workers.look_for_those_taken_late()
+
+    assert job.stopped == []
+    assert job.workers.taken_late() == {SECOND: came_alone("ta-2", left=True)}
+
+
+@pytest.mark.parametrize(
+    "the_other_call",
+    [
+        "waits for another card",
+        "has a container",
+        "is done",
+        "is done and was never listed",
+        "was withdrawn",
+    ],
+)
+def test_container_that_came_for_a_cancelled_call_is_stopped_when_no_chunk_waits_for_its_card(
+    the_other_call: str,
+) -> None:
+    job = Job(chunks=3)
+    if the_other_call == "waits for another card":
+        job.goes_out(FIRST, card="slow")
+    elif the_other_call == "is done and was never listed":
+        job.goes_out(FIRST, card="fast")
+    else:
+        job.goes_out(FIRST, to="ta-1", card="fast")
+    if the_other_call.startswith("is done"):
+        job.ends(FIRST)
+    if the_other_call == "was withdrawn":
+        del job.listed_by_modal[FIRST]
+        job.workers.withdrawn(FIRST)
+    job.goes_out(SECOND, card="fast")
+    job.workers.withdrawn(SECOND)
+    job.listed_by_modal[SECOND] = {"ta-2"}
+
+    job.now += ASK_AGAIN_SECONDS
+    job.workers.look_for_those_taken_late()
+
+    assert job.stopped == ["ta-2"]
+    assert job.workers.taken_late() == {SECOND: came_alone("ta-2")}
 
 
 def test_list_that_modal_does_not_give_when_asked_again_stops_nothing_and_is_asked_for_later() -> (
@@ -973,7 +1095,7 @@ def test_list_that_modal_does_not_give_when_asked_again_stops_nothing_and_is_ask
     job.workers.look_for_those_taken_late()
 
     assert job.stopped == ["ta-1"]
-    assert job.workers.taken_late() == {FIRST}
+    assert job.workers.taken_late() == {FIRST: came_alone("ta-1")}
 
 
 def test_asking_again_asks_nothing_of_modal_on_the_thread_that_renders() -> None:

@@ -101,6 +101,7 @@ from berd.backends.modal_call import (
 from berd.backends.modal_containers import (
     Beside,
     Containers,
+    TakenLate,
     WorkersOfAJob,
     at_once,
     calls_to_list,
@@ -315,10 +316,10 @@ NO_WORKER_TOOK_IT = "no worker took the chunk within"
 CHUNKS_WAIT = "chunks wait for a worker"
 HAVE_COME = "such workers have come"
 TAKEN_MEANWHILE = "a worker has started on the chunk by now"
-TAKEN_LATE = (
-    "a container took a call after it was cancelled, is stopped, and is counted as "
-    "one that rendered nothing: the call"
-)
+CAME_LATE = "a container came for a call after it was ended,"
+IS_STOPPED = "is stopped,"
+IS_LEFT = "is left for a chunk that waits for its card,"
+COUNTED_LATE = "and is counted as one that rendered nothing:"
 STAYS_CALLED = "and it stays called"
 FASTER_HAS_IT = "has started on the chunk, so its call"
 ONE_FRAME_LEFT = "has one frame of the chunk left, so its call"
@@ -1358,6 +1359,7 @@ def render_on_workers(
     taken_back: list[float] = []
     taken_from_a_worker: list[Chunk] = []
     had_a_worker: set[str] = set()
+    came_late: set[str] = set()
     ended_beside_another: set[str] = set()
 
     noting = threading.Lock()
@@ -1382,7 +1384,7 @@ def render_on_workers(
         with noting:
             if starts:
                 starts.went(chunk, id_of(call), beside=beside_the_others)
-            watched = free.watched(id_of(call), call) if free else call
+            watched = free.watched(id_of(call), call, way) if free else call
             return CallOut(id_of(call), way, watched)
 
     def mark_as_called(handed_out: Sequence[Chunk]) -> None:
@@ -1843,6 +1845,14 @@ def render_on_workers(
         if taken:
             free.taken_back(taken)
 
+    def count_those_that_came_late(late: TakenLate) -> None:
+        """Counts each container that came for ended calls alone, once, whatever calls it took."""
+        for container in sorted(late.containers - came_late):
+            came_late.add(container)
+            what_is_done = IS_LEFT if late.left else IS_STOPPED
+            say(job_id, f"{CAME_LATE} {what_is_done} {COUNTED_LATE} {container}")
+            meter.took_a_cancelled_call(1)
+
     def keep_the_count(leaving: bool = False) -> None:
         """Keeps the count for a start that may follow, every few seconds and on the way out.
 
@@ -1895,9 +1905,9 @@ def render_on_workers(
             stop_what_was_taken_from_its_worker()
             meter.set_aside(len(free.calls_not_named() & had_a_worker))
             free.look_for_those_taken_late()
-            for call_id in free.taken_late() - had_a_worker:
-                say(job_id, f"{TAKEN_LATE} {call_id}")
-                meter.took_a_cancelled_call(1)
+            for call_id, late in free.taken_late().items():
+                if call_id not in had_a_worker:
+                    count_those_that_came_late(late)
             free.look()
             if free.leaves_some:
                 meter.left_alone()
