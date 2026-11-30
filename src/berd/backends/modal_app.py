@@ -4,6 +4,7 @@ import os
 import re
 import shlex
 import subprocess
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
@@ -26,6 +27,7 @@ from berd.backends.chunk_calls import (
     Together,
     one_after_another,
     results_of,
+    started_in_turn,
     stop,
 )
 from berd.backends.chunk_start import (
@@ -67,6 +69,7 @@ from berd.backends.job_process import (
     stitch_failed,
     stitch_staged,
 )
+from berd.backends.modal_build import JOB_VARIABLE, other_build
 from berd.backends.modal_call import (
     WATCH_SECONDS,
     EndWatch,
@@ -444,6 +447,9 @@ def rendered_chunk(
             [SNAPSHOTS_FOLDER],
         )
         tell(VOLUME_MOUNTED if here is not storage else NO_VOLUME_MOUNTED)
+        refusal = other_build("this worker", here, job_id, source_fingerprint())
+        if refusal:
+            raise refusal
         mark_started(here, job_id, chunk, call=own_call())
         tell(START_WRITTEN)
         looks: list[float] = []
@@ -804,13 +810,22 @@ def with_its_volume(
     gpu: str | None = None,
     region: str | None = None,
     memory_mib: int = JOB_MEMORY_MIB,
+    job_id: str | None = None,
 ) -> modal.Function:
     """The function with the Volume of the storage mounted, in the region named.
 
     `memory_mib` is asked for when it is more than the job process has by itself.
+
+    With a `job_id` the function is asked for with the job in a variable of
+    its environment, so with options no call before it had. Modal makes the
+    function for such options from the app as it is deployed then. For options
+    it has seen before it can start a container of the build deployed before,
+    in the seconds after a deploy.
     """
     volumes = volumes_to_mount(storage)
     options: dict[str, Any] = {"gpu": gpu, "volumes": volumes, "region": region}
+    if job_id:
+        options["env"] = {JOB_VARIABLE: job_id}
     if memory_mib > JOB_MEMORY_MIB:
         options["memory"] = memory_mib
     if gpu or volumes or region or "memory" in options:
@@ -1024,6 +1039,9 @@ def render_on_workers(
     with_a_frame: Callable[[Collection[Chunk]], bool] = lambda chunks: False,
     frame_size: Callable[[], Resolution | None] = lambda: None,
     asked: Callable[[Sequence[ChunkCall]], Iterable[Answer]] = one_after_another,
+    calls_started: Callable[
+        [Callable[[Chunk], ChunkCall], Sequence[Chunk]], Sequence[ChunkCall]
+    ] = started_in_turn,
     kernels_for_later: Callable[[str, str], object] = lambda card, blender: None,
 ) -> list[object]:
     if spec.blender_version not in tasks:
@@ -1136,9 +1154,14 @@ def render_on_workers(
     taken_back: list[float] = []
     had_a_worker: set[str] = set()
 
+    noting = threading.Lock()
+
     def call_of(chunk: Chunk, way: int) -> tuple[str, ChunkCall]:
+        """Starts the call of a chunk. Modal is asked outside the lock, so calls start side by side."""
+        with noting:
+            on = ways[way].function
         say(job_id, of_chunk(chunk, CALL_STARTS))
-        call = ways[way].function.spawn(
+        call = on.spawn(
             storage,
             job_id,
             chunk.start,
@@ -1150,9 +1173,10 @@ def render_on_workers(
             blender_version=spec.blender_version,
         )
         say(job_id, of_chunk(chunk, f"{CALL_STARTED} {id_of(call)}"))
-        if starts:
-            starts.went(chunk, id_of(call))
-        return id_of(call), free.watched(id_of(call), call) if free else call
+        with noting:
+            if starts:
+                starts.went(chunk, id_of(call))
+            return id_of(call), free.watched(id_of(call), call) if free else call
 
     def mark_as_called(handed_out: Sequence[Chunk]) -> None:
         try:
@@ -1163,20 +1187,24 @@ def render_on_workers(
     def goes_out(chunk: Chunk, way: int, held: ChunkOut | None = None) -> ChunkOut:
         """Calls a chunk on one of the ways, for the first time or again."""
         call_id, call = call_of(chunk, way)
-        calls[chunk] = (call_id, way)
-        on_way[chunk] = way
-        if held is None:
-            held = ChunkOut(call, lambda: None)
-        held.call = call
-        held.ended = lambda: ended(chunk, call_id, way)
-        if second and way + 1 < len(ways):
-            out[call_id] = (chunk, held)
-            second.went(call_id)
-        return held
+        with noting:
+            calls[chunk] = (call_id, way)
+            on_way[chunk] = way
+            if held is None:
+                held = ChunkOut(call, lambda: None)
+            held.call = call
+            held.ended = lambda: ended(chunk, call_id, way)
+            if second and way + 1 < len(ways):
+                out[call_id] = (chunk, held)
+                second.went(call_id)
+            return held
 
     def start(chunk: Chunk) -> ChunkCall:
-        held = goes_out(chunk, next_on.pop(0) if next_on else 0)
-        to_tell_as_called.append(chunk)
+        with noting:
+            way = next_on.pop(0) if next_on else 0
+        held = goes_out(chunk, way)
+        with noting:
+            to_tell_as_called.append(chunk)
         return held
 
     def ended(chunk: Chunk, call_id: str, way: int) -> None:
@@ -1441,6 +1469,7 @@ def render_on_workers(
             each_round=each_round,
             back=to_wait_for_the_estimate,
             asked=asked,
+            started=calls_started,
         )
         if not estimates and not any(isinstance(got, Exception) for got in results):
             estimate_once_the_chunks_have_ended()
@@ -1461,11 +1490,18 @@ def run_job_on_workers(
     containers_listed: Callable[[str, int], Containers] | None = None,
     stop_worker: Callable[[str], object] = stop_container,
     second_try_seconds: float = SECOND_TRY_SECONDS,
+    together: bool = False,
     kernels_for_later: KernelsForLaterJobs | None = None,
 ) -> None:
+    """Runs a job on the workers of the app, to its video.
+
+    With `together`, the calls of the chunks are asked at the same time and
+    started at the same time, each on a thread of its own. Without it, one
+    after the other on this thread.
+    """
     here = on_its_mount(storage)
     stops = Beside()
-    asked_together = Together()
+    side_by_side = Together() if together else None
     if kernels_for_later is None and isinstance(storage, ModalVolumeStorage):
         kernels_for_later = KernelsForLaterJobs(job_id)
 
@@ -1502,7 +1538,8 @@ def run_job_on_workers(
         with_a_frame=partial(has_a_frame, here, job_id),
         second_try_seconds=second_try_seconds,
         frame_size=partial(frame_size_of, here, job_id, partial(say, job_id)),
-        asked=asked_together,
+        asked=side_by_side or one_after_another,
+        calls_started=side_by_side.started if side_by_side else started_in_turn,
     )
 
     def work() -> str:
@@ -1515,6 +1552,9 @@ def run_job_on_workers(
                 say(job_id, CALL_ID_WRITTEN)
             if has_ended(here, job_id):
                 raise JobCancelledError
+            refusal = other_build("the job process", here, job_id, source_fingerprint())
+            if refusal:
+                raise refusal
             return render_and_stitch(here, job_id, render_chunks, ffmpeg, storage)
         except InputCancellation as stopped:
             if is_cancelled(here, job_id):
@@ -1524,7 +1564,8 @@ def run_job_on_workers(
     try:
         job_process.run_job(here, job_id, work)
     finally:
-        asked_together.close()
+        if side_by_side:
+            side_by_side.close()
         stops.wait()
     if kernels_for_later:
         kernels_for_later.at_the_end(here)
@@ -1554,6 +1595,7 @@ def run_job(
         start_minutes=start_minutes,
         containers_listed=containers_of_calls,
         second_try_seconds=second_try_seconds,
+        together=True,
     )
 
 

@@ -116,6 +116,7 @@ from berd.backends.modal_app import (
     rendered_chunk,
     renders_with_kernels,
     run_job_on_workers,
+    source_fingerprint,
     the_kernels_berd_compiled,
     together,
     with_its_volume,
@@ -123,6 +124,7 @@ from berd.backends.modal_app import (
     worker_of_a_job,
     worker_second,
 )
+from berd.backends.modal_build import build_key, keep_build
 from berd.backends.modal_call import WATCH_SECONDS, EndWatch, call_key
 from berd.backends.modal_containers import calls_to_list, containers_of_calls
 from berd.backends.modal_jobs import NotEnded
@@ -2618,13 +2620,15 @@ def test_job_whose_chunks_write_no_frame_times_renders_without_an_estimate(
 
 
 class TellsWhereItIsAsked(WorkerStandIn):
-    """A worker whose calls keep the name of the thread each was asked on."""
+    """A worker that keeps the name of the thread each call was started and asked on."""
 
     def __init__(self) -> None:
         super().__init__()
         self.asked_on: list[str] = []
+        self.started_on: list[str] = []
 
     def spawn(self, *arguments: Any, **settings: Any) -> "AskedSomewhere":
+        self.started_on.append(threading.current_thread().name)
         return AskedSomewhere(self.asked_on)
 
 
@@ -2640,7 +2644,7 @@ class AskedSomewhere:
         pass
 
 
-def test_job_process_asks_the_calls_of_its_chunks_together_and_closes_the_threads(
+def test_job_process_starts_and_asks_its_calls_together_and_closes_the_threads(
     storage: CountsListings,
     spec: JobSpec,
     monkeypatch: pytest.MonkeyPatch,
@@ -2662,12 +2666,60 @@ def test_job_process_asks_the_calls_of_its_chunks_together_and_closes_the_thread
     worker = TellsWhereItIsAsked()
     job_id = open_job(storage, replace(spec, max_workers=2))
 
-    run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+    run_job_on_workers(
+        storage, job_id, tasks={spec.blender_version: worker}, together=True
+    )
 
     assert len(worker.asked_on) == 2
     assert all(name.startswith("asks") for name in worker.asked_on)
+    assert len(worker.started_on) == 2
+    assert all(name.startswith("asks") for name in worker.started_on)
     assert len(made) == 1
     assert closed == made
+
+
+def test_job_process_starts_and_asks_its_calls_in_turn_unless_it_is_told_otherwise(
+    storage: CountsListings,
+    spec: JobSpec,
+    monkeypatch: pytest.MonkeyPatch,
+    no_pause: None,
+) -> None:
+    def no_threads() -> Together:
+        raise AssertionError("The job process made threads to ask on")
+
+    monkeypatch.setattr(modal_app, "Together", no_threads)
+    worker = TellsWhereItIsAsked()
+    job_id = open_job(storage, replace(spec, max_workers=2))
+
+    run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+
+    here = threading.current_thread().name
+    assert (worker.started_on, worker.asked_on) == ([here] * 2, [here] * 2)
+
+
+def test_job_process_on_modal_starts_and_asks_its_calls_together(
+    storage: CountsListings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    monkeypatch.setattr(
+        modal_app,
+        "run_job_on_workers",
+        lambda *arguments, **settings: given.append((arguments, settings)),
+    )
+
+    modal_app.run_job.local(storage, "job-a", GPU, 3.0, 12.0)
+
+    assert given == [
+        (
+            (storage, "job-a", GPU),
+            {
+                "start_minutes": 3.0,
+                "containers_listed": containers_of_calls,
+                "second_try_seconds": 12.0,
+                "together": True,
+            },
+        )
+    ]
 
 
 def test_chunks_are_asked_in_turn_where_nothing_says_to_ask_them_together(
@@ -2680,6 +2732,7 @@ def test_chunks_are_asked_in_turn_where_nothing_says_to_ask_them_together(
     )
 
     assert worker.asked_on == [threading.current_thread().name] * 2
+    assert worker.started_on == [threading.current_thread().name] * 2
 
 
 def test_job_process_tells_each_chunk_it_called_once_and_those_of_a_round_together(
@@ -3306,6 +3359,100 @@ def test_worker_names_its_call_in_the_start_it_writes(
     assert container_of(storage, job_id, Chunk(3, 4)) == chunk_start.THIS_CONTAINER
 
 
+BUILD_BEFORE = "fedcba9876543210"
+
+
+def test_worker_of_another_build_than_the_job_names_renders_nothing_of_it(
+    storage: CountsListings, spec: JobSpec, capsys: pytest.CaptureFixture[str]
+) -> None:
+    job_id = open_job(storage, spec)
+    keep_build(storage, job_id, BUILD_BEFORE)
+    handed: list[Chunk] = []
+
+    with pytest.raises(JobFailedError) as refused:
+        rendered_chunk(
+            storage,
+            job_id,
+            Chunk(1, 2),
+            lambda storage, job_id, chunk, **settings: handed.append(chunk),
+        )
+
+    assert str(refused.value) == (
+        "Modal started this worker on another build of the app than the one the "
+        f"job was submitted to: on the build from source {source_fingerprint()}, "
+        "where the job names fedcba9876543210. That can happen in the seconds "
+        "after a deploy. Nothing was rendered there. Submit the snapshot again."
+    )
+    assert handed == []
+    assert started_chunks(storage, job_id) == {}
+
+
+def test_worker_of_the_build_the_job_names_renders_its_chunk(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    job_id = open_job(storage, spec)
+    keep_build(storage, job_id, source_fingerprint())
+
+    stored = rendered_chunk(
+        storage,
+        job_id,
+        Chunk(1, 2),
+        lambda storage, job_id, chunk, **settings: [1, 2],
+    )
+
+    assert stored == [1, 2]
+    assert set(started_chunks(storage, job_id)) == {Chunk(1, 2)}
+
+
+def test_job_process_of_another_build_than_the_job_names_fails_the_job_and_calls_no_worker(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    worker = WorkerStandIn([[1, 2], [3, 4]])
+    job_id = open_job(storage, spec)
+    keep_build(storage, job_id, BUILD_BEFORE)
+
+    run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+
+    status = job_status(storage, job_id)
+    assert status.state is JobState.FAILED
+    assert status.last_error == (
+        "Modal started the job process on another build of the app than the one "
+        f"the job was submitted to: on the build from source {source_fingerprint()}, "
+        "where the job names fedcba9876543210. That can happen in the seconds "
+        "after a deploy. Nothing was rendered there. Submit the snapshot again."
+    )
+    assert worker.calls == []
+    assert worker.asked_for == []
+
+
+def test_job_process_of_the_build_the_job_names_hands_out_its_chunks(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    worker = WorkerStandIn([[], []])
+    job_id = open_job(storage, spec)
+    keep_build(storage, job_id, source_fingerprint())
+
+    run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+
+    assert [call[2:4] for call in worker.calls] == [(1, 2), (3, 4)]
+
+
+def test_job_process_of_a_job_is_asked_for_with_the_job_in_its_environment() -> None:
+    storage = LocalFolderStorage(Path("unused"))
+    function = WorkerStandIn()
+    function.with_options = lambda **options: options
+
+    of_a_job = with_its_volume(function, storage, region="us-east", job_id="5c07d2e9")
+
+    assert of_a_job == {
+        "gpu": None,
+        "volumes": {},
+        "region": "us-east",
+        "env": {"BERD_JOB": "5c07d2e9"},
+    }
+    assert "env" not in with_its_volume(function, storage, region="us-east")
+
+
 class CountsReads(LocalFolderStorage):
     def __init__(self, root: Path) -> None:
         super().__init__(root)
@@ -3339,7 +3486,7 @@ def test_worker_has_the_render_look_for_the_end_of_its_job_every_five_seconds(
 
     assert handed == [WATCH_SECONDS] == [5]
     assert stored == [1]
-    assert storage.read == [job_process.claim_key(job_id)] * 3
+    assert storage.read == [build_key(job_id), *[job_process.claim_key(job_id)] * 3]
     told = lines_of(capsys.readouterr().out, job_id)
     took = [line for line in told if "the first look for the end of the job" in line]
     assert len(took) == 1

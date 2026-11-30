@@ -47,6 +47,7 @@ from berd.core.job import (
     waiting_for_a_worker,
     with_times,
     workers_of,
+    workers_with_a_chunk,
 )
 
 JOB_ID = "3f9a1c0b77e2"
@@ -307,24 +308,85 @@ def test_job_that_names_no_chunk_size_has_a_chunk_for_each_worker_in_every_round
 @pytest.mark.parametrize(
     ("frames", "workers", "expected"),
     [
-        (124, 50, [4] * 31),
-        (150, 50, [5] * 2 + [4] * 35),
-        (39, 10, [5, 5, 5, 4, 4, 4, 4, 4, 4]),
-        (16, 10, [4, 4, 4, 4]),
-        (15, 4, [5, 5, 5]),
-        (10, 4, [5, 5]),
-        (8, 4, [4, 4]),
-        (7, 4, [7]),
-        (2, 4, [2]),
-        (1, 10, [1]),
+        (124, 50, [3] * 24 + [2] * 26),
+        (150, 50, [3] * 50),
+        (100, 50, [2] * 50),
+        (39, 10, [4] * 9 + [3]),
+        (22, 10, [3, 3] + [2] * 8),
+        (24, 12, [2] * 12),
     ],
 )
-def test_job_with_fewer_than_four_frames_for_each_worker_has_chunks_for_fewer_workers(
+def test_job_with_under_four_frames_for_each_worker_has_a_chunk_for_each_worker(
     frames: int, workers: int, expected: list[int]
 ) -> None:
     spec = replace(SPEC, frame_end=frames, chunk_size=None, max_workers=workers)
 
     assert frames_of(spec.chunks()) == expected
+
+
+@pytest.mark.parametrize(
+    ("frames", "workers", "expected"),
+    [
+        (99, 50, [3] + [2] * 48),
+        (62, 50, [2] * 31),
+        (25, 50, [3] + [2] * 11),
+        (23, 50, [3] + [2] * 10),
+        (21, 10, [3] * 3 + [2] * 6),
+        (18, 10, [3] * 6),
+        (17, 10, [4, 4, 3, 3, 3]),
+        (16, 10, [4, 4, 4, 4]),
+        (15, 4, [5, 5, 5]),
+        (10, 4, [5, 5]),
+        (8, 4, [4, 4]),
+        (7, 4, [7]),
+        (3, 50, [3]),
+        (2, 4, [2]),
+        (1, 10, [1]),
+    ],
+)
+def test_job_with_too_few_frames_for_its_workers_has_chunks_for_fewer_workers(
+    frames: int, workers: int, expected: list[int]
+) -> None:
+    spec = replace(SPEC, frame_end=frames, chunk_size=None, max_workers=workers)
+
+    assert frames_of(spec.chunks()) == expected
+
+
+@pytest.mark.parametrize(
+    ("workers", "frames"),
+    [
+        (1, 1),
+        (2, 8),
+        (3, 12),
+        (4, 16),
+        (5, 17),
+        (6, 18),
+        (10, 22),
+        (11, 23),
+        (12, 24),
+        (13, 26),
+        (31, 62),
+        (50, 100),
+    ],
+)
+def test_job_has_a_chunk_for_each_worker_from_so_many_frames_on(
+    workers: int, frames: int
+) -> None:
+    assert workers_with_a_chunk(frames, workers) == workers
+    assert workers_with_a_chunk(frames, 64) == workers
+    assert workers_with_a_chunk(frames - 1, workers) == max(1, workers - 1)
+    assert workers_with_a_chunk(MAX_FRAME + 1, workers) == workers
+
+
+def test_job_of_up_to_four_workers_or_of_four_frames_for_each_is_split_as_it_was() -> (
+    None
+):
+    for frame_count in range(1, 501):
+        for workers in range(1, 65):
+            if workers <= 4 or frame_count >= 4 * workers:
+                assert workers_with_a_chunk(frame_count, workers) == max(
+                    1, min(workers, frame_count // 4)
+                ), (frame_count, workers)
 
 
 def test_chunks_that_fit_the_workers_cover_every_frame_once_in_whole_rounds() -> None:
@@ -340,7 +402,7 @@ def test_chunks_that_fit_the_workers_cover_every_frame_once_in_whole_rounds() ->
                 )
                 chunks = spec.chunks()
                 sizes = frames_of(chunks)
-                at_once = max(1, min(workers, frame_count // 4))
+                at_once = workers_with_a_chunk(frame_count, workers)
 
                 covered = [frame for chunk in chunks for frame in chunk.frames]
                 assert covered == list(spec.frames)
@@ -348,7 +410,7 @@ def test_chunks_that_fit_the_workers_cover_every_frame_once_in_whole_rounds() ->
                 assert sizes == sorted(sizes, reverse=True)
                 assert sizes[0] - sizes[-1] <= 1
                 assert sizes[0] <= DEFAULT_CHUNK_SIZE
-                assert sizes[-1] >= min(4, frame_count)
+                assert sizes[-1] >= min(2, frame_count)
                 assert (len(chunks) - at_once) * DEFAULT_CHUNK_SIZE < frame_count
 
 
@@ -364,7 +426,7 @@ def test_workers_of_a_job_that_names_no_chunk_size_end_within_a_frame_of_each_ot
             ends = ends_of_workers(spec.chunks(), workers)
 
             assert max(ends) - min(ends) <= 1, (frame_count, workers)
-            assert len(ends) == min(workers, max(1, frame_count // 4))
+            assert len(ends) == workers_with_a_chunk(frame_count, workers)
 
 
 def test_workers_of_a_job_with_chunks_of_one_size_can_end_a_chunk_apart() -> None:

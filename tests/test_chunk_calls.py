@@ -12,6 +12,7 @@ from berd.backends.chunk_calls import (
     answer_of,
     one_after_another,
     results_of,
+    started_in_turn,
 )
 from berd.core.job import Chunk
 
@@ -413,3 +414,157 @@ def test_threads_that_ask_are_gone_once_they_are_closed() -> None:
     for thread in threads:
         thread.join(timeout=5)
     assert not any(thread.is_alive() for thread in threads)
+
+
+class StartsWhenAllStart:
+    """Starts a call only while the call of every other chunk is being started too."""
+
+    def __init__(self, chunks: int) -> None:
+        self.all_start = threading.Barrier(chunks, timeout=10)
+        self.started_on: dict[int, threading.Thread] = {}
+
+    def __call__(self, chunk: Chunk) -> CallStandIn:
+        self.all_start.wait()
+        self.started_on[chunk.start] = threading.current_thread()
+        return CallStandIn(chunk, rounds=0)
+
+
+def test_calls_started_together_are_all_being_started_at_the_same_time(
+    together: Together,
+) -> None:
+    start = StartsWhenAllStart(len(CHUNKS))
+
+    calls = together.started(start, CHUNKS)
+
+    assert [call.chunk for call in calls] == CHUNKS
+    assert len(set(start.started_on.values())) == len(CHUNKS)
+    assert threading.current_thread() not in start.started_on.values()
+
+
+def test_calls_started_in_turn_cannot_all_be_started_at_the_same_time() -> None:
+    start = StartsWhenAllStart(2)
+    start.all_start = threading.Barrier(2, timeout=0.2)
+
+    with pytest.raises(threading.BrokenBarrierError):
+        started_in_turn(start, CHUNKS[:2])
+
+
+def test_calls_started_together_come_in_the_order_of_the_chunks_whichever_starts_first(
+    together: Together,
+) -> None:
+    def start(chunk: Chunk) -> CallStandIn:
+        time.sleep(0.05 if chunk.start < 5 else 0)
+        return CallStandIn(chunk, rounds=0)
+
+    calls = together.started(start, CHUNKS)
+
+    assert [call.chunk for call in calls] == CHUNKS
+
+
+def test_one_call_is_started_on_the_thread_that_hands_out(together: Together) -> None:
+    started_on: list[threading.Thread] = []
+
+    def start(chunk: Chunk) -> CallStandIn:
+        started_on.append(threading.current_thread())
+        return CallStandIn(chunk, rounds=0)
+
+    (call,) = together.started(start, CHUNKS[:1])
+
+    assert call.chunk == CHUNKS[0]
+    assert started_on == [threading.current_thread()]
+    assert together.started(start, []) == []
+
+
+class CannotStart:
+    """Starts calls, but for the chunks that begin at these frames."""
+
+    def __init__(self, *frames: int, error: type[BaseException] = OSError) -> None:
+        self.frames = frames
+        self.error = error
+        self.calls: list[CallStandIn] = []
+
+    def __call__(self, chunk: Chunk) -> CallStandIn:
+        if chunk.start in self.frames:
+            raise self.error(f"Modal took no call for frame {chunk.start}")
+        call = CallStandIn(chunk, rounds=5)
+        self.calls.append(call)
+        return call
+
+    def cancelled(self) -> list[int]:
+        return sorted(call.chunk.start for call in self.calls if call.cancelled)
+
+
+def test_call_that_cannot_be_started_in_turn_stops_the_ones_before_it() -> None:
+    start = CannotStart(5)
+
+    with pytest.raises(OSError, match="no call for frame 5"):
+        started_in_turn(start, CHUNKS)
+
+    assert [call.chunk.start for call in start.calls] == [1, 3]
+    assert start.cancelled() == [1, 3]
+
+
+def test_call_that_cannot_be_started_together_with_others_stops_all_that_started(
+    together: Together,
+) -> None:
+    start = CannotStart(5, 9)
+
+    with pytest.raises(OSError, match="no call for frame 5"):
+        together.started(start, CHUNKS)
+
+    assert sorted(call.chunk.start for call in start.calls) == [1, 3, 7]
+    assert start.cancelled() == [1, 3, 7]
+
+
+@pytest.mark.parametrize("at_once", [False, True], ids=["in turn", "together"])
+def test_cancel_while_calls_start_stops_the_ones_that_started(
+    together: Together, at_once: bool
+) -> None:
+    start = CannotStart(7, error=Cancelled)
+    started = together.started if at_once else started_in_turn
+
+    with pytest.raises(Cancelled):
+        started(start, CHUNKS)
+
+    assert start.cancelled() == [call.chunk.start for call in start.calls]
+    assert start.cancelled()[:2] == [1, 3]
+
+
+def test_round_starts_the_chunks_there_is_room_for_in_one_go() -> None:
+    workers = Workers({1: 1, 3: 1, 5: 1, 7: 1, 9: 1})
+    goes: list[list[int]] = []
+
+    def started(start: Callable[[Chunk], CallStandIn], chunks: list[Chunk]) -> list:
+        goes.append([chunk.start for chunk in chunks])
+        return started_in_turn(start, chunks)
+
+    results = results_of(workers.start, CHUNKS, 3, workers.pause, started=started)
+
+    assert results == [[1, 2], [3, 4], [5, 6], [7, 8], [9, 10]]
+    assert [go for go in goes if go] == [[1, 3, 5], [7, 9]]
+
+
+def test_calls_started_together_are_handed_out_as_calls_started_in_turn(
+    together: Together,
+) -> None:
+    in_turn = Workers({1: 2, 3: 0, 5: 1, 7: 2, 9: 0})
+    at_once = Workers({1: 2, 3: 0, 5: 1, 7: 2, 9: 0})
+
+    one_by_one = results_of(in_turn.start, CHUNKS, 2, in_turn.pause)
+    side_by_side = results_of(
+        at_once.start, CHUNKS, 2, at_once.pause, started=together.started
+    )
+
+    assert side_by_side == one_by_one == [[1, 2], [3, 4], [5, 6], [7, 8], [9, 10]]
+    assert sorted(call.chunk.start for call in at_once.calls) == [1, 3, 5, 7, 9]
+    assert at_once.pauses == in_turn.pauses
+
+
+def test_chunk_that_cannot_be_started_stops_the_chunks_that_are_out() -> None:
+    start = CannotStart(7)
+
+    with pytest.raises(OSError, match="no call for frame 7"):
+        results_of(start, CHUNKS, lambda: 2 if not start.calls else 4, lambda s: None)
+
+    assert [call.chunk.start for call in start.calls] == [1, 3, 5]
+    assert start.cancelled() == [1, 3, 5]
