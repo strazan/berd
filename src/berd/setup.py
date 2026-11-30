@@ -103,10 +103,11 @@ NO_DISPLAY_AND_NO_CLIENT = (
     "This machine has no display, so nobody can open Blender on it, and no AI "
     "client was found on it. {in_a_shell} the commands of berd take a scene to "
     "a video on Modal, in this order: {steps}. `berd up` starts a Blender on "
-    "Modal, which costs money while it runs; `berd down` stops it. The README "
-    'has each step with what it takes, as step 5 of "An agent with only a Modal '
-    'token". An AI client that is installed later does the same with the tool '
-    "start_workstation; the render-flow skill says when and how."
+    "Modal, which costs money while it runs; `berd down` stops it. The guide of "
+    "berd, GUIDE.md in its source archive, has each step with what it takes, as "
+    'step 5 of "An agent with only a Modal token". An AI client that is installed '
+    "later does the same with the tool start_workstation; the render-flow skill "
+    "says when and how."
 )
 SCENE_FILE = (
     "A scene file that is rendered as it is needs no Blender on Modal: `berd "

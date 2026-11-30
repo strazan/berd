@@ -83,13 +83,13 @@ Not covered, so compiled inside the look: OSL shaders; with OptiX, hair and poin
 
 ### How it reaches Blender
 
-`berd mcp` runs on the machine Blender runs on, as the same user. It sends its own code straight to the socket of the MCP add-on in Blender and reads the image file Blender writes. The one exception is a [workstation on Modal](../README.md#a-workstation-from-the-tools): there Blender runs on Modal, `berd mcp` stays on the machine of the agent, and each call goes to that Blender through Modal. No Blender MCP server is involved, so `look` works with or without one running.
+`berd mcp` runs on the machine Blender runs on, as the same user. It sends its own code straight to the socket of the MCP add-on in Blender and reads the image file Blender writes. The one exception is a [workstation on Modal](../GUIDE.md#a-workstation-from-the-tools): there Blender runs on Modal, `berd mcp` stays on the machine of the agent, and each call goes to that Blender through Modal. No Blender MCP server is involved, so `look` works with or without one running.
 
 It works with three add-ons, and nothing has to be set to say which one Blender has:
 
 | Add-on | Comes with |
 | --- | --- |
-| `berd` | `berd` itself: [`berd blender addon`](../README.md#the-add-on-of-berd) puts it into Blender. It answers in the format of the Blender Lab add-on |
+| `berd` | `berd` itself: [`berd blender addon`](../GUIDE.md#the-add-on-of-berd) puts it into Blender. It answers in the format of the Blender Lab add-on |
 | MCP, from Blender Lab | The official Blender MCP server |
 | MCP for Blender | `mcp-for-blender`, the community server |
 
@@ -109,9 +109,9 @@ It works with three add-ons, and nothing has to be set to say which one Blender 
 
 ### Connecting an AI client
 
-[`berd setup`](../README.md#setting-up-a-machine) does everything in this section, and installs the add-on, the rule and the skills as well. By hand it goes like this.
+[`berd setup`](../GUIDE.md#setting-up-a-machine) does everything in this section, and installs the add-on, the rule and the skills as well. By hand it goes like this.
 
-Install `berd` as [Installing](../README.md#installing) says. Then:
+Install `berd` as [Installing](../GUIDE.md#installing) says. Then:
 
 ```bash
 uv tool dir --bin
@@ -138,7 +138,7 @@ Claude Code:
 claude mcp add --scope user berd -- /Users/you/.local/bin/berd mcp
 ```
 
-Blender must be open with an MCP add-on enabled; [`berd blender addon`](../README.md#the-add-on-of-berd) puts the one of `berd` into it. `look` is marked as read-only, so a client can be set to run it without asking each time.
+Blender must be open with an MCP add-on enabled; [`berd blender addon`](../GUIDE.md#the-add-on-of-berd) puts the one of `berd` into it. `look` is marked as read-only, so a client can be set to run it without asking each time.
 
 `berd skills` then gives the client the rule and the skills. See [Installing the rule and the skills](#installing-the-rule-and-the-skills).
 
@@ -150,15 +150,15 @@ That block is for a Blender on the same machine as the AI client. For a Blender 
 
 | Tools | For |
 | --- | --- |
-| `save_snapshot`, `submit_render`, `job_status`, `fetch_preview_frame`, `fetch_video`, `cancel_job` | Taking the open scene, or [a scene file](../README.md#a-snapshot-of-a-scene-file), to a video. [As MCP tools](../README.md#as-mcp-tools) describes them |
-| [`run_python`](../README.md#run_python) | Changing the scene |
-| `start_workstation`, `stop_workstation` | A Blender on Modal, for a machine that has none to open. See [A workstation from the tools](../README.md#a-workstation-from-the-tools) |
+| `save_snapshot`, `submit_render`, `job_status`, `fetch_preview_frame`, `fetch_video`, `cancel_job` | Taking the open scene, or [a scene file](../GUIDE.md#a-snapshot-of-a-scene-file), to a video. [As MCP tools](../GUIDE.md#as-mcp-tools) describes them |
+| [`run_python`](../GUIDE.md#run_python) | Changing the scene |
+| `start_workstation`, `stop_workstation` | A Blender on Modal, for a machine that has none to open. See [A workstation from the tools](../GUIDE.md#a-workstation-from-the-tools) |
 
 The fast-preview rule names `submit_render` as the way to render final frames.
 
-Where `submit_render` renders is decided by the storage of the server: see [Where a job renders](../README.md#where-a-job-renders). With a Modal token and no storage setting the job renders on Modal, and the machine needs neither Blender nor ffmpeg for it. The rest of this section is for a job that renders on the machine the server runs on.
+Where `submit_render` renders is decided by the storage of the server: see [Where a job renders](../GUIDE.md#where-a-job-renders). With a Modal token and no storage setting the job renders on Modal, and the machine needs neither Blender nor ffmpeg for it. The rest of this section is for a job that renders on the machine the server runs on.
 
-There `submit_render` starts Blender and ffmpeg on that machine. It finds the Blender that [`berd blender install`](../README.md#installing-blender) installed without a setting. An app that is not started from a shell does not search the shell's `PATH` for any other Blender, or for ffmpeg. When `submit_render` reports that one was not found, or to render with another Blender than the installed one, name them in the entry of the server:
+There `submit_render` starts Blender and ffmpeg on that machine. It finds the Blender that [`berd blender install`](../GUIDE.md#installing-blender) installed without a setting. An app that is not started from a shell does not search the shell's `PATH` for any other Blender, or for ffmpeg. When `submit_render` reports that one was not found, or to render with another Blender than the installed one, name them in the entry of the server:
 
 ```json
 {
@@ -175,7 +175,7 @@ There `submit_render` starts Blender and ffmpeg on that machine. It finds the Bl
 }
 ```
 
-`BERD_STORAGE` in the same place names the storage for snapshots, frames and videos: a folder, or `modal://<name>` for a [Modal Volume](../DEVELOPMENT.md#modal-volume). Without it they go to the Modal Volume `berd` when the server has a Modal token, and the job renders on Modal; without a token they go to the folder `berd` in the home directory, and the job renders on the machine. See [Where a job renders](../README.md#where-a-job-renders).
+`BERD_STORAGE` in the same place names the storage for snapshots, frames and videos: a folder, or `modal://<name>` for a [Modal Volume](../DEVELOPMENT.md#modal-volume). Without it they go to the Modal Volume `berd` when the server has a Modal token, and the job renders on Modal; without a token they go to the folder `berd` in the home directory, and the job renders on the machine. See [Where a job renders](../GUIDE.md#where-a-job-renders).
 
 ## Render flow
 
@@ -229,9 +229,9 @@ Claude Desktop reads no folder. Upload the zip files in /Users/alice/berd-skills
 - **One folder for each client.** Each client gets the skills in its own folder, once.
 - **Claude Code only where it is.** Its files are written when `claude` is on `PATH` or `~/.claude` exists. Otherwise the command says that it skipped Claude Code. A machine with only Cursor then holds each skill once.
 - **Cursor reads Claude's folder too.** Cursor also loads skills from `~/.claude/skills/`, unless "Include third-party Plugins, Skills, and other configs" is switched off in its settings. On a machine with both clients it finds each skill in both folders, with the same text. If it lists a skill twice, switch that setting off: Cursor then reads only its own folder.
-- **Claude Desktop only where it is, for the upload.** The zip files are written on every machine. The last line says to upload them only where Claude Desktop is found, by the check [`berd setup`](../README.md#setting-up-a-machine) makes for its line `Claude Desktop`. On another machine it reads `No Claude Desktop was found on this machine: the zip files in /home/agent/berd-skills are for one that is installed later.`
+- **Claude Desktop only where it is, for the upload.** The zip files are written on every machine. The last line says to upload them only where Claude Desktop is found, by the check [`berd setup`](../GUIDE.md#setting-up-a-machine) makes for its line `Claude Desktop`. On another machine it reads `No Claude Desktop was found on this machine: the zip files in /home/agent/berd-skills are for one that is installed later.`
 - **Uploading.** Upload each zip file under Customize, Skills, with the + button. Skills there need code execution switched on. After a line that says `Updated` for a zip file, upload it again.
-- **The skills match the `berd` that installed them.** Run `berd skills` again after an update of `berd`. With [`berd connect`](#blender-on-another-machine) the tools are those of the `berd` on the Blender host, so keep both machines on one version: [`berd --version`](../README.md#updating-and-which-berd-is-installed) prints the same line on both when they match.
+- **The skills match the `berd` that installed them.** Run `berd skills` again after an update of `berd`. With [`berd connect`](#blender-on-another-machine) the tools are those of the `berd` on the Blender host, so keep both machines on one version: [`berd --version`](../GUIDE.md#updating-and-which-berd-is-installed) prints the same line on both when they match.
 - **`berd connect` installs no rule and no skill.** A Blender on this machine needs them as well, and there `berd connect` never runs.
 
 ### What happens to a file that is already there

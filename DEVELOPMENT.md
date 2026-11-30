@@ -1,6 +1,6 @@
 # Developing berd
 
-The tooling and the tests of `berd`, and how its parts work inside. [README.md](README.md) says how to set it up and use it.
+The tooling and the tests of `berd`, and how its parts work inside. [GUIDE.md](GUIDE.md) says how to set it up and use it.
 
 ## Development
 
@@ -34,7 +34,7 @@ The tests of `berd connect` run MCP sessions through an SSH server they start th
 
 `src/berd/locks/versions.toml` pins the Blender version and, per platform, the archive, its SHA256, its size in bytes and where to download it. The file is part of the package, so an installed `berd` has the same pins as the checkout it was built from. `berd.core.blender_lock` reads it: `pinned_version()` is the Blender version, and `pinned_blenders(platform)` lists the builds pinned for a platform such as `linux-x86_64`, each with its version, archive, SHA256, size and sources. A platform without a pinned build has an empty list.
 
-[`uv run berd blender install`](README.md#installing-blender) installs the build pinned for the current platform, and a second run does nothing. A checkout has no Blender of its own: the tests use the one in the data folder of the user. CI keeps that folder in its cache under the hash of the pins.
+[`uv run berd blender install`](GUIDE.md#installing-blender) installs the build pinned for the current platform, and a second run does nothing. A checkout has no Blender of its own: the tests use the one in the data folder of the user. CI keeps that folder in its cache under the hash of the pins.
 
 Tests reach Blender through the `blender` fixture, which is the path of the executable. It is the installed build unless `BERD_BLENDER` points at another one. The `blender_version` fixture is the pinned version. On a platform without a pinned build, install the pinned version and set `BERD_BLENDER`.
 
@@ -157,7 +157,7 @@ scene = fetch_snapshot(storage, manifest.snapshot_id, folder)
 2. A second Blender, in the background, finds the files the copy uses with [Blender Asset Tracer](https://projects.blender.org/blender/blender-asset-tracer) and makes every path relative to the scene. It also checks the scene; see pre-flight below.
 3. The scene and its files go to storage. The manifest is written last, so a snapshot that has a manifest is complete.
 
-`save_snapshot_of_file(storage, scene, blender, *, project=None, force=False)` saves the snapshot of a `.blend` file, for [`berd snapshot --scene`](README.md#a-snapshot-of-a-scene-file). It talks to no Blender that is open. Only step 1 differs:
+`save_snapshot_of_file(storage, scene, blender, *, project=None, force=False)` saves the snapshot of a `.blend` file, for [`berd snapshot --scene`](GUIDE.md#a-snapshot-of-a-scene-file). It talks to no Blender that is open. Only step 1 differs:
 
 - **The Blender `blender` is started in the background for the copy.** It opens the file with the file's scripts off, in `blender_scripts/copy_scene_file.py`, and saves the copy with `save_copy.py`, the code the running Blender is sent. It starts with the factory settings and needs no display.
 - **Steps 2 and 3 are the same code,** so the packing, the pre-flight check and the manifest are those of the open scene. `source` is the path of the file.
@@ -208,7 +208,7 @@ Not checked: bakes of Geometry Nodes simulation zones, and add-ons other than th
 - **The engine is read from the file, not asked of Blender.** A Blender that does not have the add-on of an engine names EEVEE as the engine of such a scene, and renders it with EEVEE. So a Blender without the add-on, as a worker is, would say nothing and render other frames than the scene's. The second Blender therefore reads the name out of the copy with Blender Asset Tracer's reader of `.blend` files, for the scene that renders. A scene that renders from a linked library is not in the copy; its engine is asked of Blender, as before. The copy is written by the Blender that saves the snapshot, so an engine that was renamed has its new name there: a scene from Blender 4.5 names `BLENDER_EEVEE_NEXT`, and its copy from Blender 5.2.5 names `BLENDER_EEVEE`. Reading it took 0.2 seconds for a scene file of 66 MB.
 - **Which files of an image sequence count.** Those the frames of the scene use, worked out as Blender does from the frames, the start frame, the offset and the repeat of each use of the image. A file of the sequence that no frame of the scene uses may be missing. The uses that are read are the image texture and environment texture nodes of materials, worlds, lights, line styles and node groups, the image node of the compositor, and image textures with their nodes. A sequence that is used only otherwise is checked for the one path the scene holds: a frame that geometry nodes pick, a movie clip of numbered images, an image strip of the sequencer, a volume of numbered files.
 - **What goes into the snapshot of a sequence** is unchanged: every file of it that is on disk, also those no frame uses.
-- The rules for the frame and its file are in `blender_scripts/sequence_files.py`, which the workstation uses too when it [sends a scene's files](README.md#a-scene-file-in-a-workstation). `tests/test_open_scene.py` compares them with what the pinned Blender works out.
+- The rules for the frame and its file are in `blender_scripts/sequence_files.py`, which the workstation uses too when it [sends a scene's files](GUIDE.md#a-scene-file-in-a-workstation). `tests/test_open_scene.py` compares them with what the pinned Blender works out.
 
 ## Worker
 
@@ -248,7 +248,7 @@ berd-worker stitch --job <job id>
 - **What the backend wants stored beside the frames goes with them.** `beside_the_frames` gives such objects, and each is taken once. They go into the next write of frames when frames wait for one, so they cost no write of their own. When no frame waits they get a write of their own at once, while Blender renders on, and what is left at the end of the chunk is stored then. The worker on Modal stores its frame times this way.
 - **The last line a chunk tells** says where the time went: "Blender wrote the 8 frames in 3.47 seconds, and they went to storage in 6 writes, the last one 0.66 seconds after it was written". The first number is Blender's pace alone, from its start to its last frame.
 
-`render-chunk` also records which devices rendered the chunk, in the write of its first frame: `jobs/<job id>/devices/frames_0001_0008.<8 hex digits>.json`, with the `scene_device`, `devices` and `note` that [`berd status`](README.md#rendering-a-scene) shows. The hex digits are a hash of the record, so chunks that rendered on the same devices have the same digits, and `berd status` reads one record for all of them. Where the devices come from depends on the engine:
+`render-chunk` also records which devices rendered the chunk, in the write of its first frame: `jobs/<job id>/devices/frames_0001_0008.<8 hex digits>.json`, with the `scene_device`, `devices` and `note` that [`berd status`](GUIDE.md#rendering-a-scene) shows. The hex digits are a hash of the record, so chunks that rendered on the same devices have the same digits, and `berd status` reads one record for all of them. Where the devices come from depends on the engine:
 
 - **Cycles:** Blender runs with `--log cycles --log-level info`, and the record holds the devices of the line `Path tracing on:` in the report of the first frame.
 - **EEVEE and Workbench**, which Blender draws: after each frame the render script asks Blender what it drew with (`gpu.platform`) and prints it as a line `berd-device {"type": "OPENGL", "name": "…"}`. The type is `CPU` when Blender says it draws in software (`device_type_get()` is `SOFTWARE`, as with Mesa's llvmpipe), and else the backend it draws with. The name is the renderer. The record has `scene_device` `null`, since such a scene has no device setting, and no note.
@@ -350,7 +350,7 @@ A job renders its frames in chunks. One Blender process renders the frames of a 
 berd deploy
 ```
 
-`berd deploy` puts the app, named `berd`, into the Modal workspace of [the Modal token of the machine](README.md#where-a-job-renders), and prints what it deployed:
+`berd deploy` puts the app, named `berd`, into the Modal workspace of [the Modal token of the machine](GUIDE.md#where-a-job-renders), and prints what it deployed:
 
 ```json
 {
@@ -1095,7 +1095,7 @@ A worker that cannot start cannot say so: Modal refuses a cut-off container the 
 
 ## Workstation with a GPU
 
-`berd.workstation` starts a workstation; [the README](README.md#a-workstation-with-a-gpu) says what one with a GPU is for its user, with what was measured. This is how it is built, and what one workstation with a GPU on Modal showed.
+`berd.workstation` starts a workstation; [the guide](GUIDE.md#a-workstation-with-a-gpu) says what one with a GPU is for its user, with what was measured. This is how it is built, and what one workstation with a GPU on Modal showed.
 
 - **No GPU unless it is asked for.** `up(..., gpu=None)` gives `modal.Sandbox.create` no `gpu` at all; `berd up --gpu` and `gpu` of `start_workstation` pass `GPU`, which is the GPU of a job, `"RTX-PRO-6000"`. `test_up_asks_for_no_gpu_and_opens_no_port_of_the_sandbox` holds the options of a start without one.
 - **The image.** `workstation_image(blender, gpu)` is the image without a GPU with two more layers before the package: `GPU_PACKAGES` (`xprintidle`, and three libraries VirtualGL needs) and VirtualGL 3.1.5.
@@ -1121,7 +1121,7 @@ A worker that cannot start cannot say so: Modal refuses a cut-off container the 
   - No limit is set on the cores. With `cpu=(2, 4)` a render look of a workstation without a GPU took three to four times as long.
 - **The tests give Modal no GPU and start no card.** Modal is a stand-in. The start command itself runs for real, with Xvnc. `vglrun` and `xprintidle` are stand-ins in most tests and the real ones in those that are about them.
 
-**What a workstation with a GPU on Modal showed.** One, on 28 November 2026, from `berd up --gpu` to its own end 31 minutes later; the figures for its user are in [the README](README.md#a-workstation-with-a-gpu). Its display was Xvfb, shown by x11vnc: that is what the rows of the live view and of the end by itself were read with.
+**What a workstation with a GPU on Modal showed.** One, on 28 November 2026, from `berd up --gpu` to its own end 31 minutes later; the figures for its user are in [the guide](GUIDE.md#a-workstation-with-a-gpu). Its display was Xvfb, shown by x11vnc: that is what the rows of the live view and of the end by itself were read with.
 
 | Question | Seen |
 | --- | --- |
@@ -1227,7 +1227,7 @@ Modal does not always have a machine with a GPU at once. For a sandbox with a GP
 - **A workstation that ends while it waits,** as when `berd down` or `stop_workstation` stops it, makes `Sandbox.create` raise Modal's `ConflictError`; `up` says that the workstation ended before Modal had a machine for it, with Modal's words.
 - **What tells of the wait.** `up` takes `without_a_machine`. Left out, it is `ToldOfTheWait`, which writes to stderr: a first line when the wait is 10 seconds old (`FIRST_WORD_SECONDS`), one every 30 seconds (`NEXT_WORD_SECONDS`), one when the machine is there, and nothing for a wait under 10 seconds. The tools pass their own, `note_the_wait`, which keeps the seconds for the answer `starting`.
 - **The tools.** `still_starting` puts `waiting_for_a_machine` into the answer, and the sentence of the first line into `next`. Both are for a start with `gpu`: without one no wait is told, so the field stays null.
-- **Why 10 minutes** is in [the README](README.md#workstation-on-modal), with the waits seen on 28 Nov 2026. It is the value of `DEFAULT_START_MINUTES`, which a chunk of a job gets for its worker, and a test holds the two equal. A job has an option and a variable for it; a workstation has neither, since no start has needed more.
+- **Why 10 minutes** is in [the guide](GUIDE.md#workstation-on-modal), with the waits seen on 28 Nov 2026. It is the value of `DEFAULT_START_MINUTES`, which a chunk of a job gets for its worker, and a test holds the two equal. A job has an option and a variable for it; a workstation has neither, since no start has needed more.
 - **Why the wait is not read off `Sandbox.create` alone.** A start whose image builds would count as waiting for a machine. And a workstation of the same name that another call started in that time would be found under the name and stopped at the limit, though it runs. With the image built first, a sandbox found under the name while `Sandbox.create` has not returned is the one this call asked for: Modal refuses a second sandbox of a name at once.
 - **Not changed.** An `up` that finds a workstation another `up` started, while that one still waits for its machine: `wait_until_ready` of the client waits for the machine without a limit and then for the window, so that `up` cannot tell the two apart. It gives the workstation 3 minutes and then says that Modal did not answer.
 - **In the tests** Modal is a stand-in whose `create` puts the sandbox under its name and returns when the workspace has a machine, or raises `Sandbox was cancelled by user` when the sandbox was stopped.
@@ -1453,7 +1453,7 @@ berd snapshot --storage modal://renders
 BERD_STORAGE=modal://renders berd submit <snapshot id>
 ```
 
-A job whose storage is a Modal Volume renders on Modal as well: see [the Modal backend](#the-modal-backend). Without the setting, a machine that has a Modal token uses the Volume named `berd`, and a machine without one uses the folder and renders on itself: see [Where a job renders](README.md#where-a-job-renders). `berd video` gives a link to the video of such a job; see [Links](#links-to-objects-in-a-modal-volume).
+A job whose storage is a Modal Volume renders on Modal as well: see [the Modal backend](#the-modal-backend). Without the setting, a machine that has a Modal token uses the Volume named `berd`, and a machine without one uses the folder and renders on itself: see [Where a job renders](GUIDE.md#where-a-job-renders). `berd video` gives a link to the video of such a job; see [Links](#links-to-objects-in-a-modal-volume).
 
 - **The name** is that of the Volume: 1 to 64 letters, digits, dots, dashes and underscores. Anything else is refused when the storage is made.
 - **Token.** Every call goes through the Modal client, which signs in with `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, or with the token in Modal's config. `MODAL_ENVIRONMENT` picks another environment of the workspace than its default. Inside a Modal container the client signs in as the container, with no token in the environment.
@@ -1548,7 +1548,7 @@ One setting picks the storage: the `--storage` option of a command, or `BERD_STO
 
 ### The files of a job in a folder
 
-`fetch(storage, job_id, folder, say)` in `berd.job_fetch` is what [`berd fetch`](README.md#the-frames-and-the-video-in-a-folder) calls. It brings the frames and the video of a job into a folder, tells `say` what it does, one line at a time, and returns the line that ends the command.
+`fetch(storage, job_id, folder, say)` in `berd.job_fetch` is what [`berd fetch`](GUIDE.md#the-frames-and-the-video-in-a-folder) calls. It brings the frames and the video of a job into a folder, tells `say` what it does, one line at a time, and returns the line that ends the command.
 
 - **It reaches the files through `Storage` only:** one `get` of `job.json`, one `list` of `jobs/<job id>/`, and a `get_file` for each file. So it works on every storage, and a test runs it against each of them.
 - **What it fetches comes from that one listing:** the frames of the job's range that are stored, with their sizes, and the video when it is stored. The state it tells is the one `status_from_keys` gives for the same listing, so the two cannot disagree.
@@ -1560,7 +1560,7 @@ One setting picks the storage: the `--storage` option of a command, or `BERD_STO
   - **Why at once.** The line came after the wait before. On Modal the wait was 3.9 s with nothing on the screen, which asks for a second Ctrl-C. A second one lands in the wait and cuts it short: tried by hand against a storage folder whose reads end late, the command ended at once, and the folder it wrote aside in was removed all the same.
 - **Tried on Modal on 30 Nov 2026,** by workers with a token, with the code as #236 and #239 left it.
   - **The four tests marked `modal` passed:** `tests/test_job_fetch.py::test_fetch_brings_the_files_of_a_job_from_every_storage[modal]`, and the three `[modal]` tests of `get_file` in `tests/test_storage.py`.
-  - **One fetch of a real job.** 124 frames of 56 to 58 MB and the video, 7.07 GB, came from a Volume into an empty folder on a cloud machine in 38.9 s, about 180 MB a second. Each frame had the size the Volume lists for it. A second run fetched nothing, in 1.4 s. The README has [the rest](README.md#the-frames-and-the-video-in-a-folder).
+  - **One fetch of a real job.** 124 frames of 56 to 58 MB and the video, 7.07 GB, came from a Volume into an empty folder on a cloud machine in 38.9 s, about 180 MB a second. Each frame had the size the Volume lists for it. A second run fetched nothing, in 1.4 s. The guide has [the rest](GUIDE.md#the-frames-and-the-video-in-a-folder).
   - **A read that was stopped ended late.** In the test, a read of a small object that `arrived` ends with an error took 2.9 s, where the read to its end took 0.7 s. The fetch that was stopped with Ctrl-C ended 3.9 s after the key, where it ended after 0.2 s on a storage folder. It left 35 whole frames and no folder `.fetching-`, and the same command fetched the rest.
   - **Why, and what changed.** The Modal client tried each block of such a read four more times. [The storage now ends such a read at once](#modal-volume). Seen on Modal since, later that day, in one run each: the six tests marked `modal` of the read and of the fetch passed, `test_get_file_after_one_that_was_ended_brings_the_object_whole[modal]` among them, and the read that is stopped took 0.75 s. A fetch of the same job that Ctrl-C stopped 15 s in ended 0.27 s after the key, by the signal. The line of how many files came, 31 of 125, was on the terminal at the key, and nothing after it. The folder held 31 frames of the sizes the Volume lists and no folder `.fetching-`, and the same command fetched the other 93 frames and the video.
   - **Not seen on Modal:** a file that stands still on a Volume, a job that still renders, a fetch from a machine that is not a cloud machine, a Ctrl-C at another moment than while frames arrive, and a second Ctrl-C.
