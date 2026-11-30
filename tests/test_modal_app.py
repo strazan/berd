@@ -1515,20 +1515,35 @@ def no_pause(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("max_workers", "at_once"), [(1, 1), (3, 3), (50, MAX_WORKERS)]
+    ("max_workers", "at_once"),
+    [(1, 1), (3, 3), (11, 11), (50, 50), (80, MAX_WORKERS)],
 )
 def test_job_renders_on_no_more_workers_at_once_than_it_may(
     storage: CountsListings, no_pause: None, max_workers: int, at_once: int
 ) -> None:
-    spec = replace(WIDE_SPEC, frame_end=24, chunk_size=1, max_workers=max_workers)
+    spec = replace(WIDE_SPEC, frame_end=120, chunk_size=1, max_workers=max_workers)
     worker = SlowWorker(rounds=2)
 
     results = render_on_workers(
         storage, "job-a", None, spec, spec.chunks(), tasks={"5.2.5": worker}
     )
 
-    assert results == [[]] * 24
+    assert MAX_WORKERS == 50
+    assert results == [[]] * 120
     assert worker.most_at_once == at_once
+
+
+def test_job_with_fewer_chunks_than_workers_renders_on_one_worker_for_each_chunk(
+    storage: CountsListings, no_pause: None
+) -> None:
+    spec = replace(WIDE_SPEC, frame_end=124, chunk_size=8, max_workers=50)
+    worker = SlowWorker(rounds=2)
+
+    render_on_workers(
+        storage, "job-a", None, spec, spec.chunks(), tasks={"5.2.5": worker}
+    )
+
+    assert len(spec.chunks()) == worker.most_at_once == 16
 
 
 def test_cost_of_a_job_is_counted_at_the_memory_its_frames_ask_for(

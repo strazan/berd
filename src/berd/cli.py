@@ -30,7 +30,7 @@ from berd.backends.backend_choice import backend_for
 from berd.backends.chunk_start import DEFAULT_START_MINUTES
 from berd.backends.job_gpus import DEFAULT_GPU, job_gpu, offered
 from berd.backends.local import BLENDER_VARIABLE, FFMPEG_VARIABLE
-from berd.backends.modal_app import PACKAGE, source_fingerprint
+from berd.backends.modal_app import MAX_WORKERS, PACKAGE, source_fingerprint
 from berd.backends.modal_backend import (
     DEFAULT_MAX_COST,
     DEFAULT_MAX_WORKERS,
@@ -458,8 +458,8 @@ def add_render_commands(commands: Any) -> None:
         type=workers,
         metavar="N",
         help=(
-            "most workers that render a job on Modal at once "
-            f"(default: ${MAX_WORKERS_VARIABLE}, then {DEFAULT_MAX_WORKERS})"
+            f"most workers that render a job on Modal at once, {MAX_WORKERS} at "
+            f"most (default: ${MAX_WORKERS_VARIABLE}, then {DEFAULT_MAX_WORKERS})"
         ),
     )
     command.add_argument(

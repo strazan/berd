@@ -24,6 +24,7 @@ from berd.core.job import (
     JobStatus,
     RenderedOn,
     WaitingForAWorker,
+    Workers,
     called_key,
     cancel_key,
     device_record,
@@ -45,6 +46,7 @@ from berd.core.job import (
     video_seconds,
     waiting_for_a_worker,
     with_times,
+    workers_of,
 )
 
 JOB_ID = "3f9a1c0b77e2"
@@ -507,6 +509,7 @@ def test_status_serializes_to_plain_json() -> None:
         "estimated_cost": None,
         "gpu": None,
         "waiting_for_a_worker": None,
+        "workers": None,
     }
 
 
@@ -1013,6 +1016,50 @@ def test_wait_for_a_worker_is_no_time_when_the_clock_is_behind_the_storage() -> 
     written = {called_key(JOB_ID, Chunk(1, 8)): after(2)}
 
     assert waiting_for_a_worker(JOB_ID, written, after(-30)) == WaitingForAWorker(1, 0)
+
+
+def test_workers_of_a_job_are_those_that_started_on_a_chunk_and_have_frames_of_it_left(
+    files: dict[str, bytes],
+) -> None:
+    done, half_done, started = Chunk(1, 8), Chunk(9, 16), Chunk(17, 24)
+    for chunk in (done, half_done, started):
+        files[called_key(JOB_ID, chunk)] = b""
+        files[started_key(JOB_ID, chunk)] = b"a container"
+    add_frames(files, [*done.frames, 9, 10, 11])
+
+    assert workers_of(JOB_ID, replace(SPEC, max_workers=50), files) == Workers(
+        rendering=2, asked=50
+    )
+
+
+def test_chunk_that_was_called_and_has_no_worker_yet_is_no_worker_that_renders(
+    files: dict[str, bytes],
+) -> None:
+    for chunk in SPEC.chunks():
+        files[called_key(JOB_ID, chunk)] = b""
+    files[started_key(JOB_ID, SPEC.chunks()[0])] = b"a container"
+
+    assert workers_of(JOB_ID, replace(SPEC, max_workers=3), files) == Workers(1, 3)
+
+
+def test_workers_are_counted_by_the_marks_of_their_chunks_whatever_the_chunks_of_the_job(
+    files: dict[str, bytes],
+) -> None:
+    files[called_key(JOB_ID, Chunk(1, 3))] = b""
+    for chunk in (Chunk(1, 3), Chunk(4, 5), Chunk(6, 24)):
+        files[started_key(JOB_ID, chunk)] = b"a container"
+    add_frames(files, [1, 2, 3, 4])
+
+    assert Chunk(4, 5) not in SPEC.chunks()
+    assert workers_of(JOB_ID, SPEC, files).rendering == 2
+
+
+def test_job_that_called_no_chunk_has_no_workers_to_tell_of(
+    files: dict[str, bytes],
+) -> None:
+    add_frames(files, [1, 2])
+
+    assert workers_of(JOB_ID, SPEC, files) is None
 
 
 def test_keys_of_the_chunks_that_were_called_lie_beside_those_that_started() -> None:

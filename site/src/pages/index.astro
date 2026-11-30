@@ -34,19 +34,19 @@ const plateSizes = '(min-width: 64rem) 61vw, 86vw';
   <header class="heads">
     <div class="heads__human">
       <span class="wordmark">berd</span>
-      <span class="heads__to">For you</span>
+      <span class="heads__to">For human</span>
       {!release.released && <span class="status">Not released yet</span>}
       <div class="heads__switch" data-switch hidden>
         <button type="button" data-face="human" aria-pressed="true">
-          You
+          Human
         </button>
         <button type="button" data-face="agent" aria-pressed="false">
-          Your agent
+          Agent
         </button>
       </div>
     </div>
     <div class="heads__agent">
-      <span class="heads__to">For your agent</span>
+      <span class="heads__to">For agent</span>
       <a class="heads__file" href={twin}>
         {site.twin}
       </a>
@@ -66,7 +66,7 @@ const plateSizes = '(min-width: 64rem) 61vw, 86vw';
   </div>
 
   <main>
-    <Pair id="top" verb="For you" subject="what berd is" heard="For your agent" lines={told('top')}>
+    <Pair id="top" verb="For human" subject="what berd is" heard="For agent" lines={told('top')}>
       <h1 class="display display--hero">
         Scene in. <em>Video out.</em>
       </h1>

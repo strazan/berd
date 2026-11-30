@@ -52,7 +52,7 @@ function describe(element: HTMLElement): void {
   element.setAttribute('aria-valuenow', String(human));
   element.setAttribute(
     'aria-valuetext',
-    `Your side ${String(human)}%, your agent's side ${String(100 - human)}%`,
+    `Human side ${String(human)}%, agent side ${String(100 - human)}%`,
   );
 }
 

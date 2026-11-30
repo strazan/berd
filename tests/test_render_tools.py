@@ -151,6 +151,7 @@ def progress(status: dict[str, Any]) -> dict[str, Any]:
         "estimated_cost",
         "gpu",
         "waiting_for_a_worker",
+        "workers",
     )
     return {name: value for name, value in status.items() if name not in beside}
 
