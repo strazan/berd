@@ -526,7 +526,7 @@ def test_cancel_while_calls_start_stops_the_ones_that_started(
     with pytest.raises(Cancelled):
         started(start, CHUNKS)
 
-    assert start.cancelled() == [call.chunk.start for call in start.calls]
+    assert start.cancelled() == sorted(call.chunk.start for call in start.calls)
     assert start.cancelled()[:2] == [1, 3]
 
 
