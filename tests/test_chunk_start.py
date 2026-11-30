@@ -943,3 +943,69 @@ def test_chunk_that_went_out_with_no_call_named_takes_any_mark_for_its_start() -
 
     assert watch.waiting == 0
     assert marks.read == []
+
+
+def test_start_that_names_its_call_is_timed_by_the_clock_of_the_watch_that_saw_it() -> (
+    None
+):
+    clock = Clock()
+    started = Looks()
+    marks = Marks()
+    watch = StartWatch(1, started, clock, named=marks)
+    watch.went(FIRST, "fc-1")
+    clock.now += 50
+    started.started[FIRST] = 40.0
+    marks.names[FIRST] = "fc-1"
+
+    assert watch.seconds_since_named(FIRST, "fc-1") is None
+    watch.look(out=1)
+    clock.now += 7
+
+    assert watch.seconds_since_named(FIRST, "fc-1") == 7
+    assert watch.longest_at_work([FIRST]) == (FIRST, 47.0)
+    assert watch.seconds_since_named(FIRST, "fc-2") is None
+    assert watch.seconds_since_named(SECOND, "fc-1") is None
+
+
+def test_start_that_names_no_call_is_no_start_by_its_name() -> None:
+    clock = Clock()
+    watch = StartWatch(1, Looks(FIRST), clock, named=Marks())
+    watch.went(FIRST, "fc-1")
+
+    watch.look(out=1)
+
+    assert watch.has_started(FIRST, "fc-1")
+    assert watch.seconds_since_named(FIRST, "fc-1") is None
+
+
+def test_chunk_that_comes_back_or_is_called_again_has_no_start_by_its_name() -> None:
+    clock = Clock()
+    marks = Marks()
+    marks.names[FIRST] = "fc-1"
+    marks.names[SECOND] = "fc-2"
+    watch = StartWatch(1, Looks(FIRST, SECOND), clock, named=marks)
+    watch.went(FIRST, "fc-1")
+    watch.went(SECOND, "fc-2")
+    watch.look(out=2)
+    assert watch.seconds_since_named(FIRST, "fc-1") == 0
+    assert watch.seconds_since_named(SECOND, "fc-2") == 0
+
+    watch.came_back(FIRST)
+    watch.went(SECOND, "fc-3")
+
+    assert watch.seconds_since_named(FIRST, "fc-1") is None
+    assert watch.seconds_since_named(SECOND, "fc-2") is None
+
+
+def test_call_that_is_out_no_longer_has_no_start_by_its_name() -> None:
+    marks = Marks()
+    marks.names[FIRST] = "fc-1"
+    watch = StartWatch(1, Looks(FIRST), Clock(), named=marks)
+    watch.went(FIRST, "fc-1")
+    watch.went(FIRST, "fc-2", beside=True)
+    watch.look(out=1)
+    assert watch.seconds_since_named(FIRST, "fc-1") == 0
+
+    watch.is_out_no_longer(FIRST, "fc-1")
+
+    assert watch.seconds_since_named(FIRST, "fc-1") is None

@@ -1,6 +1,9 @@
+import heapq
 import json
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
+from types import MappingProxyType
 
 from berd.backends.cost_limit import (
     LEFT_ALONE_SECONDS,
@@ -161,6 +164,56 @@ def start_of_a_later_chunk(
     return None
 
 
+@dataclass(frozen=True)
+class AtWork:
+    """A worker that renders a chunk: how long until it has rendered it, and what a frame takes it."""
+
+    ends_in: float
+    seconds_a_frame: float
+
+
+def seconds_to_the_last_chunk(
+    at_work: Sequence[Sequence[AtWork]],
+    waiting: Sequence[int],
+    start: float = 0.0,
+    write: float = 0.0,
+) -> float:
+    """How long until the last chunk of a job ends, on the workers that are at work.
+
+    `at_work` has, for each chunk that renders, the workers that render it. A
+    chunk ends when the first of them has rendered it, and all of them are
+    free then.
+
+    `waiting` is the frames of each chunk no worker has, in the order the
+    chunks go out. Each goes to the worker that is free first, which is what
+    Modal does with a call that waits: it takes `start` before its first
+    frame, its frames at that worker's time of a frame, and `write` after its
+    last. A worker the job asked for and has no container for renders nothing
+    here.
+    """
+    free_in: list[tuple[float, int, float]] = []
+    for workers in at_work:
+        ends_in = min(worker.ends_in for worker in workers)
+        for worker in workers:
+            free_in.append((ends_in, len(free_in), worker.seconds_a_frame))
+    if not free_in:
+        return 0.0
+    heapq.heapify(free_in)
+    for frames in waiting:
+        at, worker, a_frame = heapq.heappop(free_in)
+        ends = at + start + frames * a_frame + write
+        heapq.heappush(free_in, (ends, worker, a_frame))
+    return max(at for at, _, _ in free_in)
+
+
+@dataclass(frozen=True)
+class Renders:
+    """A chunk that renders: for each worker that has it, the seconds since it started and its card."""
+
+    chunk: Chunk
+    workers: Sequence[tuple[float, str | None]]
+
+
 def estimate_from(
     spec: JobSpec,
     stored_after: Sequence[float],
@@ -176,6 +229,10 @@ def estimate_from(
     at_work: float | None = None,
     to_start_again: int = 0,
     frames_left: int | None = None,
+    rendering: Sequence[Renders] = (),
+    again: Sequence[Chunk] = (),
+    waiting: Sequence[Chunk] = (),
+    told_by_card: Mapping[str | None, Sequence[float]] = MappingProxyType({}),
 ) -> Estimate:
     """The whole job, from the first frames of a chunk.
 
@@ -189,8 +246,22 @@ def estimate_from(
     the job had its estimate: each starts again as that chunk started, in a
     container of its own, and what its worker had done is not in `at_work`.
 
-    The seconds are for the job on all the workers it asked for, whether or
-    not each has a container yet.
+    `rendering` is the chunks that render and `waiting` the chunks no worker
+    has, in the order they go out. With them the seconds are when the last
+    chunk ends on the workers the job has: a worker it asked for and has no
+    container for is not counted, so the job is done sooner if more come.
+    `again` is the chunks that were taken from their workers until the job had
+    its estimate. Each is taken to start again now on a worker of its own, in
+    a new container, as the cost takes it.
+
+    The cost takes the job process for the time the job lasts with all the
+    workers it asked for, whatever the seconds say: a job that has few of its
+    workers when it is estimated is not stopped for the hours they would take
+    alone, since more may come.
+    `told_by_card` is the frame times a chunk told on each card. A worker with
+    a card none of whose chunks has told is taken to render as the chunk of
+    `stored_after` did. Where no chunk is told to render, the seconds are the
+    work that is left shared among all the workers asked for.
 
     `frames_left` says how many frames are still to render where that is
     known: none, for a job whose chunks have all ended.
@@ -207,14 +278,39 @@ def estimate_from(
         of_the_first_chunks = max(0.0, whole - at_work, (at_once - there) * start)
     else:
         of_the_first_chunks = frames_left * per_frame
-    rendering = max(
+    work_left = max(
         0.0, of_the_first_chunks + (chunks - at_once) * later_start + chunks * write
     )
-    left = rendering / at_once + video_seconds(len(spec.frames))
+
+    def renders(frames: int, since: float, card: str | None) -> AtWork:
+        told = told_by_card.get(card, stored_after)
+        a_frame = seconds_a_frame(told)
+        whole = start_of_a_chunk(told) + frames * a_frame + write
+        return AtWork(max(0.0, whole - since), a_frame)
+
+    at_work_now = [
+        [renders(len(out.chunk.frames), since, card) for since, card in out.workers]
+        for out in rendering
+        if out.workers
+    ]
+    if at_work_now:
+        at_work_now += [[renders(len(chunk.frames), 0.0, None)] for chunk in again]
+    video = video_seconds(len(spec.frames))
+    with_all_asked_for = work_left / at_once + video
+    left = (
+        seconds_to_the_last_chunk(
+            at_work_now, [len(chunk.frames) for chunk in waiting], later_start, write
+        )
+        + video
+        if at_work_now
+        else with_all_asked_for
+    )
     to_start = outside_chunks(
         max(0, at_once - min(containers, there)), worker_second, seconds_outside
     )
-    cost = spent + to_start + rendering * worker_second + left * job_second
+    cost = (
+        spent + to_start + work_left * worker_second + with_all_asked_for * job_second
+    )
     return Estimate(
         seconds=round(elapsed + left),
         cost=round(cost, 4),
