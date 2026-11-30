@@ -1,8 +1,49 @@
-"""The places a job has for the chunks that are out."""
+"""The places a job has for the chunks that are out, and the chunks it calls ahead of their turn."""
 
 from dataclasses import dataclass, field
 
 FIRST_WAY = 0
+
+
+@dataclass(frozen=True)
+class ChunksOut:
+    """The chunks that are out, by what the job process knows of each.
+
+    A worker has a chunk when it wrote that it started on one of its calls.
+    A chunk no worker has waits: for a later card when it is called with one,
+    else for the first card alone. `first_card_waits` counts the chunks whose
+    call with the first card no worker has taken, whatever else they are out
+    with.
+    """
+
+    at_work_on_the_first: int = 0
+    at_work_on_a_later: int = 0
+    wait_for_a_later: int = 0
+    wait_for_the_first_alone: int = 0
+    first_card_waits: int = 0
+
+    @property
+    def have_a_place(self) -> int:
+        """The chunks that hold a place: a worker has them, or a later card was asked for them."""
+        return (
+            self.at_work_on_the_first + self.at_work_on_a_later + self.wait_for_a_later
+        )
+
+    @property
+    def on_a_later_card(self) -> int:
+        return self.at_work_on_a_later + self.wait_for_a_later
+
+
+@dataclass(frozen=True)
+class GoesOut:
+    """How the next chunk goes out: on which way, and whether ahead of its turn.
+
+    A chunk that goes out ahead takes no place: it is called with the first
+    card alone, for a container of that card that comes, and no worker has it.
+    """
+
+    way: int = FIRST_WAY
+    ahead: bool = False
 
 
 @dataclass
@@ -30,3 +71,38 @@ class PlacesOfAJob:
     def for_chunks(self, one_alone: bool = False) -> int:
         """How many chunks may be out: one for each worker, or one while the job goes on with one worker alone."""
         return 1 if one_alone else self.workers
+
+    def free(self, out: ChunksOut) -> int:
+        """The places no chunk holds."""
+        return max(0, self.workers - out.have_a_place)
+
+    def next_chunks(self, out: ChunksOut) -> list[GoesOut]:
+        """The chunks to hand out now, for a job that calls a chunk with several cards.
+
+        - A free place that a worker on a later card left gets a chunk with
+          that card alone: its worker is free and takes it at once.
+        - Every other free place, and every chunk that is out on a later card,
+          has a call that waits for the first card: a container of that card
+          that comes finds one. Where fewer wait, chunks go out with the first
+          card. One that finds no place free goes out ahead of its turn.
+
+        A place that was left and is free no more is forgotten: a worker of
+        the first card has taken it. Asked again before a chunk has gone out,
+        this gives the same chunks.
+        """
+        free = self.free(out)
+        self.left = [way for way in self.left if way != FIRST_WAY][:free]
+        for_the_first = free - len(self.left)
+        wanted = out.on_a_later_card + len(self.left) + for_the_first
+        more = max(0, wanted - out.first_card_waits)
+        with_a_place = min(more, max(0, for_the_first - out.wait_for_the_first_alone))
+        return [
+            *(GoesOut(way) for way in self.left),
+            *(GoesOut() for _ in range(with_a_place)),
+            *(GoesOut(ahead=True) for _ in range(more - with_a_place)),
+        ]
+
+    def is_taken(self, by: GoesOut) -> None:
+        """A chunk has gone out as `next_chunks` said: the place it took was left no more."""
+        if by.way in self.left:
+            self.left.remove(by.way)
