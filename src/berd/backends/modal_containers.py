@@ -119,7 +119,7 @@ class WorkersOfAJob:
     not_listed: str | None = field(default=None, init=False)
     not_stopped: set[str] = field(default_factory=set, init=False)
     taken: set[str] = field(default_factory=set, init=False)
-    not_named: int = field(default=0, init=False)
+    not_named: set[str] = field(default_factory=set, init=False)
     lock: threading.Lock = field(default_factory=threading.Lock, init=False)
 
     @property
@@ -150,7 +150,7 @@ class WorkersOfAJob:
         Such a call is no chunk that is out, and its container holds nothing:
         Modal would keep it for up to half a minute. Modal is asked once which
         container held each call. A call it names none for stops nothing and
-        is counted by `containers_not_named`.
+        is told by `calls_not_named`.
         """
         with self.lock:
             calls = self.out & set(call_ids)
@@ -166,16 +166,16 @@ class WorkersOfAJob:
             return
         with self.lock:
             rendering = self.out - self.done
-            self.not_named += len(calls - containers.keys())
+            self.not_named |= calls - containers.keys()
         self.stop_all_but(
             {call: containers[call] for call in calls & containers.keys()},
             {c for call in rendering & containers.keys() for c in containers[call]},
         )
 
-    def containers_not_named(self) -> int:
-        """How many calls that were taken back Modal named no container for, told once."""
+    def calls_not_named(self) -> Set[str]:
+        """The calls that were taken back and that Modal named no container for, told once."""
         with self.lock:
-            not_named, self.not_named = self.not_named, 0
+            not_named, self.not_named = self.not_named, set()
         return not_named
 
     def look(self) -> None:
