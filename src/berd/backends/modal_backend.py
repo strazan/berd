@@ -16,7 +16,7 @@ from berd.backends.base import CannotRunJobError, job_status
 from berd.backends.chunk_start import DEFAULT_START_MINUTES
 from berd.backends.cost_limit import about, dollars, until_the_first_look
 from berd.backends.job_estimate import SECONDS_WITH_ALL_WORKERS
-from berd.backends.job_gpus import DEFAULT_GPU, job_gpu
+from berd.backends.job_gpus import DEFAULT_GPU, cards_of, job_gpu
 from berd.backends.job_process import (
     Cancel,
     cancel_job,
@@ -156,7 +156,8 @@ class ModalBackend:
                 f"{self.max_workers} were asked for. Ask for {MAX_WORKERS} or fewer."
             )
         try:
-            gpu_second(self.gpu)
+            for card in cards_of(self.gpu) or [None]:
+                gpu_second(card)
         except NoPriceError as error:
             raise CannotRunJobError(str(error)) from error
         try:
@@ -329,13 +330,16 @@ class ModalBackend:
         Such a job would reach its limit before it has a frame, and before
         the job process looks whether to go on with one worker. Up to ten
         workers at the default limit pay for that minute with every card, so
-        for them the limit is left to the job process.
+        for them the limit is left to the job process. Of a job that names
+        several cards, each worker is taken at the dearest.
         """
         workers = min(self.max_workers, len(self._with_limits(job).chunks()))
         if workers <= WORKERS_AT_ANY_LIMIT:
             return
         size = self._ask(partial(self._frame_size, job.snapshot_id))
-        of_a_worker = worker_second(self.gpu, chunk_memory_mib(size))
+        memory = chunk_memory_mib(size)
+        cards = cards_of(self.gpu) or [None]
+        of_a_worker = max(worker_second(card, memory) for card in cards)
         held, a_minute = until_the_first_look(
             workers, of_a_worker, SECONDS_WITH_ALL_WORKERS
         )

@@ -903,6 +903,22 @@ def test_chunks_with_the_same_record_are_told_as_one_range_from_one_read(
     assert len(read) == 1
 
 
+def test_chunks_that_rendered_on_different_cards_are_told_each_with_its_card(
+    files: dict[str, bytes],
+) -> None:
+    first, second, third = SPEC.chunks()
+    slower = Device("OPTIX", "NVIDIA A10")
+    add_device_record(files, first, "GPU", OPTIX)
+    add_device_record(files, second, "GPU", slower)
+    add_device_record(files, third, "GPU", OPTIX)
+
+    assert rendered_on_in(files) == [
+        RenderedOn(first.start, first.end, "GPU", [OPTIX], None),
+        RenderedOn(second.start, second.end, "GPU", [slower], None),
+        RenderedOn(third.start, third.end, "GPU", [OPTIX], None),
+    ]
+
+
 def test_status_as_plain_json_names_the_devices_of_each_range() -> None:
     status = JobStatus(
         JobState.DONE, 24, 24, rendered_on=[RenderedOn(1, 24, "GPU", [CPU], NO_GPU)]

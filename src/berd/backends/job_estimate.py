@@ -9,6 +9,7 @@ from berd.backends.cost_limit import (
     dollars,
     outside_chunks,
 )
+from berd.backends.job_gpus import in_words
 from berd.backends.job_process import JobFailedError
 from berd.core.job import (
     Chunk,
@@ -223,9 +224,9 @@ def estimate_from(
 
 
 def above_the_limit(
-    estimate: Estimate, limit: float, gpu: str | None = None
+    estimate: Estimate, limit: float, gpus: Sequence[str] = ()
 ) -> JobFailedError:
-    on_a_gpu = f" on workers with the GPU {gpu}" if gpu else ""
+    on_a_gpu = f" on workers with {in_words(gpus)}" if gpus else ""
     took = (
         f"The first frame took {estimate.seconds_per_frame:g} seconds"
         if estimate.frames == 1
