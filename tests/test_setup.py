@@ -122,7 +122,7 @@ NO_DISPLAY_AND_NO_CLIENT = (
     "This machine has no display, so nobody can open Blender on it, and no AI "
     "client was found on it. {in_a_shell} the commands of berd take a scene to a "
     "video on Modal, in this order: `berd up`, `berd look`, `berd python`, "
-    "`berd snapshot`, `berd submit`, `berd status`, `berd down`, `berd "
+    "`berd snapshot`, `berd down`, `berd submit`, `berd status`, `berd "
     "preview` and `berd video`. `berd up` starts a Blender on Modal, which costs "
     "money while it runs; `berd down` stops it. The guide of berd, GUIDE.md in its "
     'source archive, has each step with what it takes, as step 5 of "An agent with '
