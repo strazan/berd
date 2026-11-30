@@ -773,7 +773,9 @@ def test_gpu_whose_price_is_not_known_is_refused_because_its_cost_has_no_limit(
     assert on_modal.spawned == []
 
 
-def snapshot_that_renders_with(storage: Storage, engine: str) -> None:
+def snapshot_that_renders_with(
+    storage: Storage, engine: str, resolution: tuple[int, int] = (16, 16)
+) -> None:
     manifest = Manifest(
         snapshot_id=SNAPSHOT_ID,
         created_at="2026-11-27T22:00:00+00:00",
@@ -785,7 +787,7 @@ def snapshot_that_renders_with(storage: Storage, engine: str) -> None:
         frame_end=4,
         frame_step=1,
         frame_rate=24,
-        resolution=(16, 16),
+        resolution=resolution,
         size=5,
         sha256="ab" * 32,
         files=(PackedFile(path="scene.blend", size=5, sha256="cd" * 32),),
@@ -1003,6 +1005,42 @@ def test_job_process_of_a_job_in_a_modal_volume_is_started_with_the_volume_mount
 
     assert on_modal.options == [{"gpu": None, "volumes": volumes, "region": "us-east"}]
     assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None, 10.0)]
+
+
+def test_job_process_of_a_job_with_large_frames_is_started_with_the_memory_its_video_needs(
+    storage: LocalFolderStorage, on_modal: ModalStandIn, backend: ModalBackend
+) -> None:
+    snapshot_that_renders_with(storage, "CYCLES", (4096, 3072))
+
+    job_id = backend.submit(job())
+
+    in_its_region = {"gpu": None, "volumes": {}, "region": "us-east"}
+    assert on_modal.options == [{**in_its_region, "memory": 8691}]
+    assert on_modal.spawned == [(APP_NAME, JOB_PROCESS, storage, job_id, None, 10.0)]
+
+
+@pytest.mark.parametrize("resolution", [(1920, 1080), (16, 16)])
+def test_job_process_of_a_job_with_small_frames_is_started_as_it_was_before(
+    storage: LocalFolderStorage,
+    on_modal: ModalStandIn,
+    backend: ModalBackend,
+    resolution: tuple[int, int],
+) -> None:
+    snapshot_that_renders_with(storage, "CYCLES", resolution)
+
+    backend.submit(job())
+
+    assert on_modal.options == [{"gpu": None, "volumes": {}, "region": "us-east"}]
+
+
+def test_job_process_of_a_snapshot_whose_manifest_is_no_manifest_is_started_as_before(
+    storage: LocalFolderStorage, on_modal: ModalStandIn, backend: ModalBackend
+) -> None:
+    storage.put(manifest_key(SNAPSHOT_ID), b"{}")
+
+    backend.submit(job())
+
+    assert on_modal.options == [{"gpu": None, "volumes": {}, "region": "us-east"}]
 
 
 def test_job_process_is_asked_for_in_the_region_of_modals_servers_whatever_the_storage(

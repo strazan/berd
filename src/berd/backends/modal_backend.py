@@ -48,6 +48,7 @@ from berd.backends.modal_jobs import (
     not_ended_on,
     stops_them,
 )
+from berd.backends.modal_memory import Resolution, job_memory_mib
 from berd.backends.modal_prices import NoPriceError, gpu_second
 from berd.backends.modal_regions import JOB_REGION
 from berd.backends.modal_registers import registers_of
@@ -56,7 +57,7 @@ from berd.blender_executable import ENGINES_THAT_DRAW
 from berd.core.blender_lock import pinned_blenders
 from berd.core.job import JobError, JobSpec, JobStatus
 from berd.core.modal_sign_in import not_signed_in
-from berd.core.snapshot import read_manifest
+from berd.core.snapshot import SnapshotError, read_manifest
 from berd.core.storage import InvalidKeyError, ObjectNotFoundError, Storage
 from berd.core.time_limit import TookTooLongError, within
 
@@ -195,7 +196,7 @@ class ModalBackend:
                 f"was started. {SUBMIT_AGAIN}"
             ) from error
         try:
-            call = self._ask(partial(self._start, job_id), stop)
+            call = self._ask(partial(self._start, job_id, job.snapshot_id), stop)
         except TookTooLongError as error:
             raise ModalBackendError(
                 f"{self._no_answer()} when job {job_id} was to be started. "
@@ -252,13 +253,21 @@ class ModalBackend:
     def _no_answer(self) -> str:
         return f"Modal did not answer within {self.answer_seconds:g} seconds"
 
-    def _start(self, job_id: str) -> Any:
+    def _start(self, job_id: str, snapshot_id: str) -> Any:
         self._register()[job_id] = self.storage
         self._storages()[self.storage] = self.keep_days
         job_process = self.find_function(self.app, JOB_PROCESS)
-        return with_its_volume(job_process, self.storage, region=JOB_REGION).spawn(
-            self.storage, job_id, self.gpu, self.start_minutes
+        memory = job_memory_mib(self._frame_size(snapshot_id))
+        with_its_memory = with_its_volume(
+            job_process, self.storage, region=JOB_REGION, memory_mib=memory
         )
+        return with_its_memory.spawn(self.storage, job_id, self.gpu, self.start_minutes)
+
+    def _frame_size(self, snapshot_id: str) -> Resolution | None:
+        try:
+            return read_manifest(self.storage, snapshot_id).resolution
+        except (ObjectNotFoundError, InvalidKeyError, SnapshotError):
+            return None
 
     def _call_off(self, job_id: str) -> None:
         cancel_job(self.storage, job_id)
