@@ -128,8 +128,28 @@ REMOVE_ENGINE_OF_AN_ADDON = """
 import bpy
 
 for engine in bpy.types.RenderEngine.__subclasses__():
-    if getattr(engine, "bl_idname", None) == "FARMLESS":
+    if getattr(engine, "bl_idname", None) == "FARMLESS" and engine.is_registered:
         bpy.utils.unregister_class(engine)
+"""
+RENDER_A_SCENE_OF_A_LIBRARY = """
+import sys
+
+import bpy
+
+library, scene_file = sys.argv[-2:]
+bpy.context.scene.name = "Linked"
+bpy.context.scene.render.engine = "BLENDER_WORKBENCH"
+bpy.ops.wm.save_as_mainfile(filepath=library)
+bpy.ops.wm.read_factory_settings()
+with bpy.data.libraries.load(library, link=True) as (_, linked):
+    linked.scenes = ["Linked"]
+bpy.context.window.scene = linked.scenes[0]
+bpy.ops.wm.save_as_mainfile(filepath=scene_file)
+"""
+ENGINE_BLENDER_NAMES = """
+import bpy
+
+result = {"engine": bpy.context.scene.render.engine}
 """
 
 
@@ -504,6 +524,7 @@ def test_each_sequence_with_missing_files_gets_one_finding_that_names_ten_of_the
 ):
     plate = [f"/film/plates/plate_{frame:04d}.exr" for frame in range(1, 2001)]
     report = {
+        "engine": "CYCLES",
         "missing": [],
         "sequences": [
             {"sequence": plate[0], "missing": plate[1:]},
@@ -514,7 +535,7 @@ def test_each_sequence_with_missing_files_gets_one_finding_that_names_ten_of_the
         "files": [],
     }
 
-    findings = preflight("CYCLES", report, None)
+    findings = preflight(report, None)
 
     assert findings == [
         Finding(
@@ -654,6 +675,59 @@ def test_render_engine_of_an_addon_stops_the_snapshot(
         ),
     )
     assert stored(storage) == {}
+
+
+def test_engine_of_an_addon_that_blender_does_not_have_stops_the_snapshot_too(
+    blender_with_project: LiveBlender, storage: RecordsWrites
+) -> None:
+    blender_with_project.run(USE_ENGINE_OF_AN_ADDON)
+    blender_with_project.run(REMOVE_ENGINE_OF_AN_ADDON)
+    finding = Finding(
+        severity="error",
+        check="engine",
+        message=(
+            "The render engine FARMLESS comes from an add-on, "
+            "which render workers do not have."
+        ),
+    )
+
+    with pytest.raises(PreflightError) as refused:
+        save_snapshot(storage, blender_with_project)
+
+    assert blender_with_project.run(ENGINE_BLENDER_NAMES) == {"engine": "BLENDER_EEVEE"}
+    assert refused.value.findings == (finding,)
+    assert stored(storage) == {}
+
+    manifest = save_snapshot(storage, blender_with_project, force=True)
+
+    assert (manifest.engine, manifest.findings) == ("FARMLESS", (finding,))
+
+
+def test_engine_of_a_scene_that_renders_from_a_library_is_the_one_blender_names(
+    blender: Path, tmp_path: Path
+) -> None:
+    scene_file = tmp_path / "shot.blend"
+    subprocess.run(
+        [
+            blender,
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python-expr",
+            RENDER_A_SCENE_OF_A_LIBRARY,
+            "--",
+            tmp_path / "library.blend",
+            scene_file,
+        ],
+        check=True,
+        capture_output=True,
+        timeout=BLENDER_TIMEOUT_SECONDS,
+    )
+
+    report = pack_scene(str(blender), scene_file, tmp_path / "report")
+
+    assert report["engine"] == "BLENDER_WORKBENCH"
 
 
 def test_scene_that_cannot_be_packed_fails_with_what_blender_said(

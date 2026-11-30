@@ -1,7 +1,8 @@
 import re
 import time
 import uuid
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -28,6 +29,14 @@ def mark_started(
 def mark_called(storage: Storage, job_id: str, chunks: Collection[Chunk]) -> None:
     """Marks chunks as handed out, so that a status can tell that they wait for a worker."""
     storage.put_all({called_key(job_id, chunk): b"" for chunk in chunks})
+
+
+def forget_marks(storage: Storage, job_id: str, chunks: Collection[Chunk]) -> None:
+    """Removes the marks of chunks that were taken from their workers and wait again."""
+    for chunk in chunks:
+        for key in (started_key(job_id, chunk), called_key(job_id, chunk)):
+            with suppress(ObjectNotFoundError):
+                storage.delete(key)
 
 
 def container_of(storage: Storage, job_id: str, chunk: Chunk) -> str | None:
@@ -74,9 +83,24 @@ class StartWatch:
     containers: set[str] = field(default_factory=set, init=False)
     new_containers: int = field(default=0, init=False)
     later: set[Chunk] = field(default_factory=set, init=False)
+    started_at: dict[Chunk, float] = field(default_factory=dict, init=False)
 
     def went(self, chunk: Chunk) -> None:
         self.went_out[chunk] = self.clock()
+
+    def came_back(self, chunk: Chunk) -> None:
+        """A chunk that was taken from its worker waits again from its next call."""
+        self.went_out.pop(chunk, None)
+        self.seen.discard(chunk)
+        self.started_at.pop(chunk, None)
+
+    def longest_at_work(self, chunks: Sequence[Chunk]) -> tuple[Chunk, float] | None:
+        """The one of these chunks whose worker started first, and its seconds since."""
+        started = [chunk for chunk in chunks if chunk in self.started_at]
+        if not started:
+            return None
+        first = min(started, key=self.started_at.__getitem__)
+        return first, self.clock() - self.started_at[first]
 
     @property
     def waiting(self) -> int:
@@ -109,7 +133,9 @@ class StartWatch:
             if chunk in self.went_out and chunk not in self.seen:
                 self.started_in(chunk, self.container(chunk))
                 self.seen.add(chunk)
-                self.not_counted += min(seconds_ago, now - self.went_out[chunk])
+                at_work = min(seconds_ago, now - self.went_out[chunk])
+                self.not_counted += at_work
+                self.started_at[chunk] = now - at_work
         if self.minutes is None:
             return
         for chunk, since in self.went_out.items():

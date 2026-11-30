@@ -12,7 +12,6 @@ def save_copy(path: str) -> dict[str, object]:
         "blender_version": ".".join(map(str, bpy.app.version)),
         "source": bpy.data.filepath,
         "scene": scene.name,
-        "engine": render.engine,
         "frame_start": scene.frame_start,
         "frame_end": scene.frame_end,
         "frame_step": scene.frame_step,

@@ -78,6 +78,16 @@ class CostMeter:
             self.spent += self.containers * more * self.worker_second
             self.seconds_outside = LEFT_ALONE_SECONDS
 
+    def set_aside(self, containers: int) -> None:
+        """Counts containers whose chunk was taken from them as ones that nobody stops."""
+        more = LEFT_ALONE_SECONDS - self.seconds_outside
+        if more > 0:
+            self.spent += containers * more * self.worker_second
+
+    def has_spent(self, share: float) -> bool:
+        """Whether this share of the limit is spent. Of no limit, none ever is."""
+        return self.limit is not None and self.spent >= share * self.limit
+
     def must_hold(self, workers: int) -> None:
         held = self.held_for(workers)
         if self.limit is not None and self.limit <= held:
