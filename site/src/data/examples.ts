@@ -5,7 +5,7 @@ import splashFox from '../assets/media/examples/splash-fox.jpg';
 
 export interface Licence {
   name: string;
-  url: string;
+  deed: string | null;
   shareAlike: boolean;
 }
 
@@ -40,13 +40,13 @@ export interface Example {
 
 const BY_SA_3: Licence = {
   name: 'CC BY-SA 3.0',
-  url: 'https://creativecommons.org/licenses/by-sa/3.0/',
+  deed: 'https://creativecommons.org/licenses/by-sa/3.0/',
   shareAlike: true,
 };
 
 const BY: Licence = {
   name: 'CC BY',
-  url: 'https://creativecommons.org/licenses/by/4.0/',
+  deed: null,
   shareAlike: false,
 };
 
@@ -83,7 +83,7 @@ export const singularityExample: Example = {
   title: 'Singularity',
   author: 'Blender Studio',
   licence: BY,
-  source: { name: 'studio.blender.org', url: 'https://studio.blender.org/' },
+  source: DEMO_FILES,
   picture: singularity,
   alt: 'A small glowing yellow creature on a rock, among swirls of blue ice, with purple birds around it',
   frames: 1,

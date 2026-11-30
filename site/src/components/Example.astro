@@ -44,7 +44,8 @@ const told = `${what}, rendered by a berd job on Modal${measured}`;
   )}
   <figcaption>
     <b>Fig. {figure}</b>
-    {title}, a scene by {author}, <a href={licence.url}>{licence.name}</a>, from
+    {title}, a scene by {author},
+    {licence.deed ? <a href={licence.deed}>{licence.name}</a> : licence.name}, from
     <a href={source.url}>{source.name}</a>. {told}
     {!job && <mark class="todo">time and cost to come</mark>}
     {licence.shareAlike && `This ${thing} is offered under ${licence.name}.`}
