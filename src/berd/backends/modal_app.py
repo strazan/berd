@@ -153,7 +153,7 @@ from berd.backends.modal_sweep import (
 )
 from berd.backends.modal_sweep import sweep as sweep_jobs
 from berd.backends.second_try import CallOut, ChunkOut, SecondTry
-from berd.backends.worker_cores import Cores, MeasuredCores, cores_of
+from berd.backends.worker_cores import Cores, MeasuredCores, Minute, cores_of
 from berd.backends.worker_leaves import LeavesAfterItsJob
 from berd.core.blender_lock import PinnedBlender, pinned_blenders
 from berd.core.job import (
@@ -328,6 +328,7 @@ CALLS_NOT_MARKED = (
 NO_WORKER_TOOK_IT = "no worker took the chunk within"
 CORES_MEASURED = "Modal measured a worker container of the job at"
 COUNTS_AT_THAT = "so a worker counts at that and not at"
+FOR_SETTLED_MINUTES = "for the minutes that ended a minute ago or more"
 ALL_IT_MAY_USE = "which is all it may use, so a worker counts at"
 CHUNKS_WAIT = "chunks wait for a worker"
 HAVE_COME = "such workers have come"
@@ -1227,7 +1228,7 @@ def render_on_workers(
     kernels_for_later: Callable[[str, str], object] = lambda card, blender: None,
     set_cap: Callable[[modal.Function, int], object] | None = None,
     frame_keys: Callable[[], Iterable[str]] = lambda: (),
-    cores_measured: Callable[[str, float, float], Cores] | None = None,
+    cores_measured: Callable[[str, float, float], dict[Minute, Cores]] | None = None,
     count: CountOfAJob | None = None,
     own_call: Callable[[], str | None] = lambda: None,
     cancel_call: Callable[[str], object] = lambda call_id: None,
@@ -1344,22 +1345,22 @@ def render_on_workers(
         else None
     )
     handed_out: set[Chunk] = set()
-    time_of_day = count.now if count else time.time
+    began = clock()
+    began_at = count.now() if count else time.time()
     cores = (
         MeasuredCores(
             cores_measured,
-            time_of_day() - ran_before,
+            began_at - ran_before,
             clock,
             beside,
             partial(say, job_id),
-            time_of_day,
+            lambda: began_at + clock() - began,
         )
         if cores_measured and volume and not gpu
         else None
     )
     cores_told: list[int] = []
 
-    began = clock()
     kept_at: list[float] = []
 
     def ran() -> float:
@@ -2045,8 +2046,7 @@ def render_on_workers(
                     stored_after,
                     ran(),
                     workers,
-                    meter.share
-                    * of_one_among(
+                    of_one_among(
                         [ways[way].second for way in ways_at_work()], of_a_worker
                     ),
                     of_the_job_process,
@@ -2111,7 +2111,7 @@ def render_on_workers(
                 + (
                     f"{ALL_IT_MAY_USE} {CHUNK_CPU_LIMIT:g} cores"
                     if every_core
-                    else f"{COUNTS_AT_THAT} {CHUNK_CPU_LIMIT:g} cores"
+                    else f"{COUNTS_AT_THAT} {CHUNK_CPU_LIMIT:g} cores, {FOR_SETTLED_MINUTES}"
                 ),
             )
 
@@ -2243,7 +2243,7 @@ def run_job_on_workers(
     together: bool = False,
     kernels_for_later: KernelsForLaterJobs | None = None,
     set_cap: Callable[[modal.Function, int], object] | None = None,
-    cores_measured: Callable[[str, float, float], Cores] | None = None,
+    cores_measured: Callable[[str, float, float], dict[Minute, Cores]] | None = None,
     counts: MutableMapping[str, str] | None = None,
     cancel_call: Callable[[str], object] = lambda call_id: None,
 ) -> None:
