@@ -66,6 +66,8 @@ from berd.backends.job_estimate import (
     SHARE_WITH_ALL_WORKERS,
     Renders,
     above_the_limit,
+    above_the_limit_by_card,
+    cost_by_card,
     estimate_from,
     first_frame_times,
     frame_times_of_chunks,
@@ -1353,6 +1355,7 @@ def render_on_workers(
     most_at_work = [0]
     looked_again: list[float] = []
     kept_last: list[Estimate] = []
+    standing: list[tuple[Estimate, bool]] = []
     not_made_again: list[str] = []
     several_cards = len({ask.gpu for ask in asks}) > 1
     starts = (
@@ -2137,25 +2140,75 @@ def render_on_workers(
         most_at_work[0] = max(most_at_work[0], at_work)
         return replace(estimate, seconds=round(ran() + left), left=round(left, 1))
 
+    def stands(estimate: Estimate) -> None:
+        """Takes an estimate as the one that stands, with its cost by card where a second card has told.
+
+        The cost by card is each worker at the time and the price of its own
+        card. It is worked out when a card other than the first has told, and
+        for the estimate a job makes after that.
+        """
+        cost = None
+        if len(told_by_card) > 1:
+            rendering = renders_now()
+            cost = cost_by_card(
+                spec,
+                told[0],
+                rendering,
+                told_by_card,
+                {ask.gpu: ask.second for ask in asks},
+                of_one_among([ways[way].second for way in ways_at_work()], of_a_worker),
+                of_the_job_process,
+                workers,
+                meter.spent,
+                meter.containers,
+                start_again_now(),
+                wait_now(rendering),
+                later_starts[-1] if later_starts else 0.0,
+                writes[-1],
+                meter.seconds_outside,
+            )
+        if cost is None:
+            standing.append((estimate, False))
+        else:
+            standing.append((replace(estimate, cost=round(cost, 4)), True))
+
+    def stop_above_the_limit() -> None:
+        """Fails a job whose estimate that stands is above its cost limit, once it may be stopped by one."""
+        may_stop = not later_chunks or tells_what_later_chunks_take()
+        estimate, by_card = standing[-1]
+        if not may_stop or spec.max_cost is None or estimate.cost <= spec.max_cost:
+            return
+        if by_card:
+            raise above_the_limit_by_card(estimate.cost, spec.max_cost, told_by_card)
+        raise above_the_limit(estimate, spec.max_cost, gpus_of_the_workers())
+
     def seconds_again() -> None:
         """Makes the seconds of the estimate again when more workers render or a card has told.
 
-        The cost of the estimate stays, and no job is stopped here.
+        When a card other than the first has told, the cost is made again as
+        well, by card, and a job whose cost is then above its limit is
+        stopped. In every other case the cost stays and no job is stopped.
         """
         if not estimates or not starts:
             return
         if looked_again and clock() - looked_again[-1] < FRAME_TIMES_LOOK_SECONDS:
             return
         looked_again.append(clock())
+        a_card_told = False
         try:
             a_card_told = what_cards_told()
+            if a_card_told:
+                stands(estimates[-1])
             at_work = sum(len(renders.workers) for renders in renders_now())
             if a_card_told or at_work > most_at_work[0]:
-                keep_once(with_the_seconds_now(estimates[-1]))
+                keep_once(with_the_seconds_now(standing[-1][0]))
         except Exception as error:
             if not_made_again[-1:] != [repr(error)]:
                 say(job_id, f"{SECONDS_NOT_MADE_AGAIN} {error!r}")
             not_made_again.append(repr(error))
+            return
+        if a_card_told:
+            stop_above_the_limit()
 
     def estimate() -> None:
         if looked and clock() - looked[-1] < FRAME_TIMES_LOOK_SECONDS:
@@ -2199,14 +2252,9 @@ def render_on_workers(
             )
             writes.append(write_seconds())
             estimates.append(with_what_is_left(first[0](write=writes[-1])))
-        keep_once(with_the_seconds_now(estimates[-1]))
-        may_stop = not later_chunks or tells_what_later_chunks_take()
-        if (
-            may_stop
-            and spec.max_cost is not None
-            and estimates[-1].cost > spec.max_cost
-        ):
-            raise above_the_limit(estimates[-1], spec.max_cost, gpus_of_the_workers())
+        stands(estimates[-1])
+        keep_once(with_the_seconds_now(standing[-1][0]))
+        stop_above_the_limit()
 
     def estimate_once_the_chunks_have_ended() -> None:
         """Gives a job that has no estimate one, when its last chunk has ended.

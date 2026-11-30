@@ -2,19 +2,24 @@ import json
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from berd.backends.base import job_status
+from berd.backends.cost_limit import outside_chunks
 from berd.backends.job_estimate import (
     TEST_FRAMES,
     AtWork,
     Renders,
     above_the_limit,
+    above_the_limit_by_card,
+    cost_by_card,
     estimate_from,
     first_frame_times,
     frame_times_of_chunks,
     frames_to_tell,
+    free_for_good,
     has_a_frame,
     keep_frame_times,
     longest_write,
@@ -1098,3 +1103,166 @@ def test_chunk_that_renders_ends_after_the_write_of_its_last_frames() -> None:
         )
 
     assert estimate(6.0).seconds == estimate(0.0).seconds + 6
+
+
+def test_each_worker_is_free_for_good_after_the_last_chunk_it_takes_and_keeps_its_price() -> (
+    None
+):
+    fast, slow = AtWork(10.0, 10.0, 0.0009), AtWork(30.0, 100.0, 0.0004)
+
+    assert free_for_good([], waiting=[2, 2]) == []
+    assert sorted(free_for_good([[fast], [slow]], waiting=[])) == [
+        (10.0, 0.0009),
+        (30.0, 0.0004),
+    ]
+    assert sorted(
+        free_for_good([[fast], [slow]], waiting=[2, 2, 2], start=1.0, write=0.5)
+    ) == [(10.0 + 2 * 21.5, 0.0009), (30.0 + 201.5, 0.0004)]
+
+
+TWO_ON_TWO_CARDS = replace(
+    SPEC, frame_start=1, frame_end=24, chunk_size=8, max_workers=2
+)
+FAST_TOLD, SLOW_TOLD = [12.0, 22.0, 32.0], [35.0, 65.0, 95.0]
+A_SECOND = {"RTX-PRO-6000": 0.0009, "A10": 0.0004}
+
+
+def by_card(**changed: Any) -> float | None:
+    first, second, third = TWO_ON_TWO_CARDS.chunks()
+    given: dict[str, Any] = {
+        "spec": TWO_ON_TWO_CARDS,
+        "stored_after": FAST_TOLD,
+        "rendering": [
+            Renders(first, [(32.0, "RTX-PRO-6000")]),
+            Renders(second, [(32.0, "A10")]),
+        ],
+        "told_by_card": {"RTX-PRO-6000": FAST_TOLD, "A10": SLOW_TOLD},
+        "a_second_by_card": A_SECOND,
+        "worker_second": 0.00065,
+        "job_second": 0.0001,
+        "workers": 2,
+        "spent": 0.05,
+        "containers": 2,
+        "waiting": [third],
+        "later_start": 3.0,
+        "write": 1.0,
+    }
+    return cost_by_card(**{**given, **changed})
+
+
+def test_cost_by_card_takes_each_worker_at_the_time_and_the_price_of_its_card() -> None:
+    fast_ends_in = 2.0 + 8 * 10.0 + 1.0 - 32.0
+    slow_ends_in = 5.0 + 8 * 30.0 + 1.0 - 32.0
+    the_third_on_the_fast_one = 3.0 + 8 * 10.0 + 1.0
+    assert fast_ends_in + the_third_on_the_fast_one < slow_ends_in
+
+    assert by_card() == pytest.approx(
+        0.05
+        + (fast_ends_in + the_third_on_the_fast_one) * 0.0009
+        + slow_ends_in * 0.0004
+        + (slow_ends_in + video_seconds(24)) * 0.0001
+    )
+
+
+def test_cost_by_card_takes_a_card_that_has_told_nothing_as_the_first_chunk() -> None:
+    slow_as_the_fast = 2.0 + 8 * 10.0 + 1.0 - 32.0
+    the_third = 3.0 + 8 * 10.0 + 1.0
+
+    assert by_card(told_by_card={"RTX-PRO-6000": FAST_TOLD}) == pytest.approx(
+        0.05
+        + (slow_as_the_fast + the_third) * 0.0009
+        + slow_as_the_fast * 0.0004
+        + (slow_as_the_fast + the_third + video_seconds(24)) * 0.0001
+    )
+
+
+def test_cost_by_card_is_none_where_no_chunk_is_known_to_render() -> None:
+    first, second, _ = TWO_ON_TWO_CARDS.chunks()
+
+    assert by_card(rendering=[]) is None
+    assert by_card(rendering=[Renders(first, [])], again=[second]) is None
+
+
+def test_cost_by_card_takes_a_chunk_that_starts_again_at_the_price_of_a_worker() -> (
+    None
+):
+    first, second, _ = TWO_ON_TWO_CARDS.chunks()
+    one_renders = [Renders(first, [(32.0, "RTX-PRO-6000")])]
+    fast_ends_in = 2.0 + 8 * 10.0 + 1.0 - 32.0
+    again_ends_in = 2.0 + 8 * 10.0 + 1.0
+
+    cost = by_card(rendering=one_renders, again=[second], waiting=[])
+
+    assert cost == pytest.approx(
+        0.05
+        + fast_ends_in * 0.0009
+        + again_ends_in * 0.00065
+        + (again_ends_in + video_seconds(24)) * 0.0001
+    )
+
+
+def test_cost_by_card_holds_the_start_and_the_stay_of_each_worker_the_count_has_not_seen() -> (
+    None
+):
+    held_for_one = outside_chunks(1, 0.00065)
+
+    assert by_card(containers=1) == pytest.approx(by_card() + held_for_one)
+    assert by_card(containers=0) == pytest.approx(by_card() + 2 * held_for_one)
+    assert by_card(containers=5) == by_card()
+    as_many_as_chunks = by_card(workers=3, containers=3)
+    assert by_card(workers=9, containers=3) == as_many_as_chunks
+    assert by_card(workers=9, containers=0) == pytest.approx(
+        as_many_as_chunks + 3 * held_for_one
+    )
+    assert by_card(containers=1, seconds_outside=15.0) == pytest.approx(
+        by_card() + outside_chunks(1, 0.00065, 15.0)
+    )
+
+
+def test_cost_by_card_counts_the_job_process_for_the_time_with_all_the_workers_asked_for() -> (
+    None
+):
+    first, second, third = TWO_ON_TWO_CARDS.chunks()
+    one_renders = [Renders(first, [(32.0, "RTX-PRO-6000")])]
+    fast_ends_in = 2.0 + 8 * 10.0 + 1.0 - 32.0
+    a_later_chunk = 3.0 + 8 * 10.0 + 1.0
+    of_the_workers = (fast_ends_in + 2 * a_later_chunk) * 0.0009
+
+    on_the_one_it_has = by_card(
+        rendering=one_renders, waiting=[second, third], workers=1, containers=1
+    )
+    with_two_asked_for = by_card(
+        rendering=one_renders, waiting=[second, third], workers=2, containers=2
+    )
+
+    assert on_the_one_it_has == pytest.approx(
+        0.05
+        + of_the_workers
+        + (fast_ends_in + 2 * a_later_chunk + video_seconds(24)) * 0.0001
+    )
+    assert with_two_asked_for == pytest.approx(
+        0.05
+        + of_the_workers
+        + (fast_ends_in + a_later_chunk + video_seconds(24)) * 0.0001
+    )
+
+
+def test_job_stopped_at_its_cost_by_card_says_what_a_frame_took_on_each_card() -> None:
+    stopped = above_the_limit_by_card(
+        5.4321, 5.0, {"L40S": [41.6, 76.0], "A10": [101.7, 200.3]}
+    )
+
+    assert str(stopped) == (
+        "A frame took 34.4 seconds on workers with the GPU L40S and 98.6 seconds on "
+        "workers with the GPU A10. At that rate the whole job costs about $5.43, "
+        "which is above its cost limit of $5.00, so the job was stopped. To render "
+        "the whole job, submit the snapshot again with a higher limit: "
+        "`berd submit --max-cost`, or BERD_MAX_COST."
+    )
+    three = above_the_limit_by_card(
+        5.4321, 5.0, {"L40S": [10.0, 20.0], "A10": [10.0, 40.0], "T4": [10.0, 70.0]}
+    )
+    assert str(three).startswith(
+        "A frame took 10 seconds on workers with the GPU L40S, 30 seconds on workers "
+        "with the GPU A10 and 60 seconds on workers with the GPU T4. At that rate"
+    )
