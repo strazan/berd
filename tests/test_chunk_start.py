@@ -7,6 +7,7 @@ from berd.backends.chunk_start import (
     DEFAULT_START_MINUTES,
     LOOK_SECONDS,
     THIS_CONTAINER,
+    Started,
     StartWatch,
     container_of,
     forget_marks,
@@ -87,17 +88,17 @@ def test_seconds_a_worker_was_at_work_before_the_watch_saw_it_are_told_once() ->
     watch = StartWatch(10, started, clock)
     watch.went(FIRST)
     watch.look()
-    assert watch.seconds_not_counted() == 0
+    assert watch.newly_started() == []
 
     clock.now += LOOK_SECONDS
     started.started[FIRST] = 1.5
     watch.look()
 
-    assert watch.seconds_not_counted() == 1.5
-    assert watch.seconds_not_counted() == 0
+    assert watch.newly_started() == [Started(FIRST, 1.5, in_a_new_container=True)]
+    assert watch.newly_started() == []
     clock.now += LOOK_SECONDS
     watch.look()
-    assert watch.seconds_not_counted() == 0
+    assert watch.newly_started() == []
 
 
 def test_worker_is_not_taken_to_have_started_before_its_chunk_went_out() -> None:
@@ -110,7 +111,7 @@ def test_worker_is_not_taken_to_have_started_before_its_chunk_went_out() -> None
     clock.now += 4
     watch.look()
 
-    assert watch.seconds_not_counted() == 4
+    assert watch.newly_started() == [Started(FIRST, 4, in_a_new_container=True)]
     assert watch.waiting == 1
 
 
@@ -258,7 +259,11 @@ def start(watch: StartWatch, clock: Clock, *chunks: Chunk) -> int:
         watch.started.started[chunk] = 0.0
     clock.now += LOOK_SECONDS
     watch.look()
-    return watch.containers_not_counted()
+    return new_containers(watch)
+
+
+def new_containers(watch: StartWatch) -> int:
+    return sum(began.in_a_new_container for began in watch.newly_started())
 
 
 def test_container_that_starts_on_one_chunk_after_another_is_told_once() -> None:
@@ -266,7 +271,7 @@ def test_container_that_starts_on_one_chunk_after_another_is_told_once() -> None
     watch, clock = watch_of({FIRST: "a", SECOND: "b", third: "a", fourth: "c"})
 
     assert start(watch, clock, FIRST, SECOND) == 2
-    assert watch.containers_not_counted() == 0
+    assert new_containers(watch) == 0
     assert watch.later == set()
     assert start(watch, clock, third) == 0
     assert start(watch, clock, fourth) == 1
@@ -287,6 +292,31 @@ def test_chunk_whose_start_names_no_container_is_taken_for_a_container_of_its_ow
     assert StartWatch(10, Looks(), clock).container(FIRST) is None
 
 
+def test_each_chunk_that_started_is_told_with_its_seconds_and_whether_its_container_is_new() -> (
+    None
+):
+    third = Chunk(17, 24)
+    watch, clock = watch_of({FIRST: "a", SECOND: "b", third: "a"})
+    for chunk, at_work in ((FIRST, 0.5), (SECOND, 1.0)):
+        watch.went(chunk)
+        watch.started.started[chunk] = at_work
+    clock.now += LOOK_SECONDS
+    watch.look()
+
+    assert watch.newly_started() == [
+        Started(FIRST, 0.5, in_a_new_container=True),
+        Started(SECOND, 1.0, in_a_new_container=True),
+    ]
+
+    watch.went(third)
+    watch.started.started[third] = 0.25
+    clock.now += LOOK_SECONDS
+    watch.look()
+
+    assert watch.newly_started() == [Started(third, 0.25, in_a_new_container=False)]
+    assert watch.newly_started() == []
+
+
 def test_container_of_a_chunk_no_worker_started_on_is_not_told() -> None:
     watch, clock = watch_of({FIRST: "a", SECOND: "b"})
     watch.went(FIRST)
@@ -296,7 +326,7 @@ def test_container_of_a_chunk_no_worker_started_on_is_not_told() -> None:
 
     watch.look()
 
-    assert watch.containers_not_counted() == 1
+    assert new_containers(watch) == 1
     assert watch.containers == {"a"}
 
 
@@ -352,7 +382,7 @@ def test_chunk_that_came_back_waits_for_a_worker_again_from_its_next_call() -> N
     started.started[FIRST] = 0.0
     watch.look()
     assert watch.waiting == 0
-    assert watch.seconds_not_counted() == 0
+    assert watch.newly_started() == [Started(FIRST, 0, in_a_new_container=True)]
 
     watch.came_back(FIRST)
     del started.started[FIRST]
@@ -375,7 +405,7 @@ def test_chunk_that_came_back_is_counted_from_when_its_next_worker_started() -> 
     watch.went(FIRST)
     started.started[FIRST] = 0.0
     watch.look()
-    watch.containers_not_counted()
+    watch.newly_started()
 
     watch.came_back(FIRST)
     clock.now += 500
@@ -384,6 +414,5 @@ def test_chunk_that_came_back_is_counted_from_when_its_next_worker_started() -> 
     started.started[FIRST] = 3.0
     watch.look()
 
-    assert watch.seconds_not_counted() == 3.0
-    assert watch.containers_not_counted() == 1
+    assert watch.newly_started() == [Started(FIRST, 3.0, in_a_new_container=True)]
     assert watch.longest_at_work([FIRST]) == (FIRST, 3.0)

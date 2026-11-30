@@ -52,6 +52,12 @@ def reached(limit: float) -> JobFailedError:
 
 @dataclass
 class CostMeter:
+    """Counts what a job costs while it runs, and stops it at its limit.
+
+    A worker counts at `worker_second`. Where the workers of a job do not all
+    cost the same, a call names the price of the worker it is about.
+    """
+
     limit: float | None
     job_second: float
     worker_second: float
@@ -60,44 +66,58 @@ class CostMeter:
     seconds_outside: float = LEFT_ALONE_SECONDS
     counted_until: float | None = field(default=None, init=False)
     containers: int = field(default=0, init=False)
+    containers_a_second: float = field(default=0.0, init=False)
 
-    def add(self, worker_seconds: float) -> None:
-        self.spent += worker_seconds * self.worker_second
+    def price(self, worker_second: float | None) -> float:
+        return self.worker_second if worker_second is None else worker_second
 
-    def held_for(self, containers: int) -> float:
-        return outside_chunks(containers, self.worker_second, self.seconds_outside)
+    def add(self, worker_seconds: float, worker_second: float | None = None) -> None:
+        self.spent += worker_seconds * self.price(worker_second)
 
-    def add_containers(self, new: int) -> None:
+    def held_for(self, containers: int, worker_second: float | None = None) -> float:
+        return outside_chunks(
+            containers, self.price(worker_second), self.seconds_outside
+        )
+
+    def add_containers(self, new: int, worker_second: float | None = None) -> None:
         self.containers += new
-        self.spent += self.held_for(new)
+        self.containers_a_second += new * self.price(worker_second)
+        self.spent += self.held_for(new, worker_second)
 
     def left_alone(self) -> None:
         """Counts every container, also those counted so far, as one that nobody stops."""
         more = LEFT_ALONE_SECONDS - self.seconds_outside
         if more > 0:
-            self.spent += self.containers * more * self.worker_second
+            self.spent += self.containers_a_second * more
             self.seconds_outside = LEFT_ALONE_SECONDS
 
-    def set_aside(self, containers: int) -> None:
+    def set_aside(self, containers: int, worker_second: float | None = None) -> None:
         """Counts containers whose chunk was taken from them as ones that nobody stops."""
         more = LEFT_ALONE_SECONDS - self.seconds_outside
         if more > 0:
-            self.spent += containers * more * self.worker_second
+            self.spent += containers * more * self.price(worker_second)
 
     def has_spent(self, share: float) -> bool:
         """Whether this share of the limit is spent. Of no limit, none ever is."""
         return self.limit is not None and self.spent >= share * self.limit
 
-    def must_hold(self, workers: int) -> None:
-        held = self.held_for(workers)
+    def must_hold(self, workers: int, worker_second: float | None = None) -> None:
+        held = self.held_for(workers, worker_second)
         if self.limit is not None and self.limit <= held:
             raise too_low_for(self.limit, workers, held)
 
-    def count(self, workers: int) -> None:
+    def count(self, workers: int, workers_a_second: float | None = None) -> None:
+        """Counts the time since the last count, for the workers that are at work.
+
+        `workers_a_second` is what they cost together for a second, where they
+        do not all cost `worker_second`.
+        """
         now = self.clock()
         if self.counted_until is not None:
             seconds = now - self.counted_until
-            self.spent += seconds * (self.job_second + workers * self.worker_second)
+            if workers_a_second is None:
+                workers_a_second = workers * self.worker_second
+            self.spent += seconds * (self.job_second + workers_a_second)
         self.counted_until = now
         if self.limit is not None and self.spent >= self.limit:
             raise reached(self.limit)
