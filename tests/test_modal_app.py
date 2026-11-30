@@ -101,6 +101,7 @@ from berd.backends.modal_app import (
     SWEEP,
     WORKER_PLATFORM,
     ChunkTimedOutError,
+    KernelsForLaterJobs,
     ScheduleLimitError,
     chunk_task_name,
     compile_task_name,
@@ -108,6 +109,7 @@ from berd.backends.modal_app import (
     fetch_blender,
     frame_size_of,
     job_second,
+    kernel_set_missing_key,
     kernel_sets_volume,
     no_checkout_for_git,
     render_and_stitch,
@@ -1270,6 +1272,64 @@ def test_driver_keeps_its_caches_where_the_image_tells_it_and_in_its_home() -> N
         "compute": Path.home() / ".nv" / "ComputeCache",
     }
     assert modal_app.OPTIX_CACHE == "/var/cache/berd/kernels/optix"
+
+
+class LeavesItsMarkAndRewritesItsJob(WorkerStandIn):
+    """A worker that writes what it likes into the folder of its job."""
+
+    def spawn(self, storage: Storage, job_id: str, *more: Any, **settings: Any):
+        storage.put(kernel_set_missing_key(job_id), b"compile for the B200")
+        of_the_worker = replace(
+            JobSpec.from_json(storage.get(spec_key(job_id))), gpu="B200"
+        )
+        storage.put(spec_key(job_id), of_the_worker.to_json().encode())
+        return super().spawn(storage, job_id, *more, **settings)
+
+
+def test_job_whose_worker_left_its_mark_has_kernels_compiled_once_for_the_card_it_asked_for(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    job_id = open_job(storage, replace(spec, gpu=GPU))
+    worker = LeavesItsMarkAndRewritesItsJob([[], []])
+    worker.with_options = lambda **options: worker
+    asked: list[tuple[str, str, str]] = []
+    kernels = KernelsForLaterJobs(
+        job_id, lambda card, blender: True, lambda *call: asked.append(call)
+    )
+
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={spec.blender_version: worker},
+        kernels_for_later=kernels,
+    )
+
+    assert JobSpec.from_json(storage.get(spec_key(job_id))).gpu == "B200"
+
+    assert len(worker.calls) == 2
+    assert asked == [(job_id, GPU, spec.blender_version)]
+
+
+def test_job_without_a_gpu_and_job_on_a_folder_ask_for_no_kernels(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    job_id = open_job(storage, spec)
+    asked: list[tuple[str, str, str]] = []
+    kernels = KernelsForLaterJobs(
+        job_id, lambda card, blender: False, lambda *call: asked.append(call)
+    )
+    storage.put(kernel_set_missing_key(job_id), b"")
+
+    run_job_on_workers(
+        storage,
+        job_id,
+        None,
+        tasks={spec.blender_version: WorkerStandIn([[], []])},
+        kernels_for_later=kernels,
+    )
+
+    assert asked == []
+    assert kernels.asked_with is None
 
 
 class KeepsKernels(WorkerStandIn):
@@ -3786,6 +3846,22 @@ def test_workers_and_the_function_that_compiles_kernels_are_declared_without_net
     }
 
 
+def test_container_of_the_function_that_compiles_kernels_ends_with_its_one_call(
+    tmp_path: Path,
+) -> None:
+    assert declared_with("single_use_containers", tmp_path) == {
+        **{chunk_task_name(version): False for version in CHUNK_TASKS},
+        **{compile_task_name(version): True for version in COMPILE_TASKS},
+        JOB_PROCESS: False,
+        LINKS_FUNCTION: False,
+        SWEEP: False,
+        EXPIRY: False,
+    }
+    assert declared_with("timeout", tmp_path)[
+        compile_task_name(next(iter(COMPILE_TASKS)))
+    ] == (10 * 60)
+
+
 def test_app_has_one_scheduled_function_and_it_is_the_sweep(tmp_path: Path) -> None:
     scheduled = {
         function: schedule
@@ -4329,9 +4405,12 @@ def test_deploy_leaves_the_job_process_and_a_worker_for_each_pinned_blender(
     }
     assert links.startswith("https://")
     assert deployed_app in links
-    for function in (JOB_PROCESS, SWEEP, EXPIRY, *deployed["workers"].values()):
+    compiles = [compile_task_name(version) for version in sorted(COMPILE_TASKS)]
+    workers = deployed["workers"].values()
+    for function in (JOB_PROCESS, SWEEP, EXPIRY, *workers, *compiles):
         modal.Function.from_name(deployed_app, function).hydrate()
         assert not modal.Function.from_name(deployed_app, function).get_web_url()
+    assert modal.Volume.from_name(KERNEL_SETS_VOLUME).hydrate().object_id
 
 
 @pytest.mark.modal

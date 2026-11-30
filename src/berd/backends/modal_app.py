@@ -7,7 +7,7 @@ import subprocess
 import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from functools import partial
 from importlib.metadata import version
@@ -177,7 +177,9 @@ OPTIX_CACHE = f"{KERNEL_CACHE}/optix"
 # read; only the function that compiles them writes to it.
 KERNEL_SETS_VOLUME = "berd-kernel-sets"
 COMPILE_SCRIPT = Path(__file__).parent.parent / "blender_scripts" / "compile_kernels.py"
-COMPILE_TIMEOUT = timedelta(minutes=30)
+# Four sets took 160 seconds on an A10. Nothing counts what this function
+# costs against the limit of a job, so its time is short.
+COMPILE_TIMEOUT = timedelta(minutes=10)
 BLENDER_LIBRARIES = (
     "libegl1",
     "libgl1",
@@ -246,6 +248,9 @@ KERNELS_NOT_ASKED_FOR = "berd was not asked to compile the kernels of the"
 SET_IS_THERE = "the kernels are compiled already for"
 SET_IS_KEPT = "the kernels are compiled and kept for"
 SETS_NOT_LISTED = "the kernels berd compiled were not listed:"
+MARK_NOT_LOOKED_FOR = (
+    "the mark of a worker whose card had no kernels was not looked for:"
+)
 ENGINE_WITH_KERNELS = "CYCLES"
 ENGINE_NOT_READ = (
     "the render engine of the scene was not read, so the job goes on as for Cycles:"
@@ -608,6 +613,9 @@ COMPILE_TASKS: dict[str, modal.Function] = {
         timeout=int(COMPILE_TIMEOUT.total_seconds()),
         max_containers=1,
         scaledown_window=IDLE_SECONDS,
+        # A card and a driver are compiled once, so no second call comes. Without
+        # this Modal kept the container and its GPU for 37 seconds after a call.
+        single_use_containers=True,
         restrict_modal_access=True,
         block_network=True,
         volumes={SETS_FOLDER: kernel_sets_volume()},
@@ -654,43 +662,65 @@ def compile_kernels_beside(
     )
 
 
-def kernels_for_later_jobs(
-    job_id: str,
-    card: str,
-    blender_version: str,
-    has_a_set: Callable[[str, str], bool] = card_has_a_set,
-    compiles: Callable[[str, str, str], object] = compile_kernels_beside,
-) -> bool:
-    """At the start of a job with a GPU: its card gets its kernels compiled if it has none."""
-    try:
-        there = has_a_set(card, blender_version)
-    except Exception as error:
-        say(job_id, f"{SETS_NOT_LISTED} {error!r}")
-        return False
-    if not there:
-        compiles(job_id, card, blender_version)
-    return not there
+def a_worker_left_its_mark(storage: Storage, job_id: str) -> bool:
+    """Whether a worker of the job said that its card and driver had no set.
 
-
-def kernels_a_worker_missed(
-    storage: Storage,
-    job_id: str,
-    gpu: str | None,
-    compiles: Callable[[str, str, str], object] = compile_kernels_beside,
-) -> None:
-    """At the end of a job: a worker found no set for its driver, so one is compiled.
-
-    The card may have a set of an older driver. Only a worker knows the driver
-    of its machine, and it says so with a mark in the folder of its job.
+    Only that the mark is there is taken. What it holds is never read: a worker
+    wrote it, and a worker runs a scene that may be hostile.
     """
+    key = kernel_set_missing_key(job_id)
     try:
-        storage.get(kernel_set_missing_key(job_id))
-        spec = JobSpec.from_json(storage.get(spec_key(job_id)))
-    except Exception:
-        return
-    card = gpu or spec.gpu
-    if card:
-        compiles(job_id, card, spec.blender_version)
+        return any(stored.key == key for stored in storage.list(key))
+    except Exception as error:
+        say(job_id, f"{MARK_NOT_LOOKED_FOR} {error!r}")
+        return False
+
+
+@dataclass
+class KernelsForLaterJobs:
+    """Has the kernels of a job's card compiled for the jobs after it: once at the most.
+
+    The card and the Blender are those the job process asked its workers with,
+    which it read before a worker ran. Nothing in the folder of the job names
+    them afterwards: a worker can write every file there, also `job.json`.
+    Of what a worker wrote, only whether its mark is there is taken.
+
+    So a worker can bring about one call of the function that compiles, for the
+    card of its own job, and no more. That function names the set by the driver
+    of its own machine and ends at once when that set is there.
+    """
+
+    job_id: str
+    has_a_set: Callable[[str, str], bool] = card_has_a_set
+    compiles: Callable[[str, str, str], object] = compile_kernels_beside
+    asked_with: tuple[str, str] | None = None
+    called: bool = False
+
+    def at_the_start(self, card: str, blender_version: str) -> None:
+        """The card of the job gets its kernels compiled when berd holds none for it."""
+        self.asked_with = (card, blender_version)
+        try:
+            there = self.has_a_set(card, blender_version)
+        except Exception as error:
+            say(self.job_id, f"{SETS_NOT_LISTED} {error!r}")
+            return
+        if not there:
+            self.compile()
+
+    def at_the_end(self, storage: Storage) -> None:
+        """A worker found no set for its driver, so one is compiled.
+
+        The card may have a set of an older driver. Only a worker knows the
+        driver of its machine.
+        """
+        if self.asked_with and a_worker_left_its_mark(storage, self.job_id):
+            self.compile()
+
+    def compile(self) -> None:
+        if self.called or self.asked_with is None:
+            return
+        self.called = True
+        self.compiles(self.job_id, *self.asked_with)
 
 
 def worker_second(gpu: str | None, memory_mib: int = CHUNK_MEMORY_MIB) -> float:
@@ -1275,16 +1305,13 @@ def run_job_on_workers(
     containers_listed: Callable[[str, int], Containers] | None = None,
     stop_worker: Callable[[str], object] = stop_container,
     second_try_seconds: float = SECOND_TRY_SECONDS,
+    kernels_for_later: KernelsForLaterJobs | None = None,
 ) -> None:
     here = on_its_mount(storage)
     stops = Beside()
     # Workers have the place of berd's own kernels only beside a Modal Volume.
-    with_sets = isinstance(storage, ModalVolumeStorage)
-    compiled_beside: list[str] = []
-
-    def asked_for_kernels(card: str, blender_version: str) -> None:
-        if with_sets and kernels_for_later_jobs(job_id, card, blender_version):
-            compiled_beside.append(card)
+    if kernels_for_later is None and isinstance(storage, ModalVolumeStorage):
+        kernels_for_later = KernelsForLaterJobs(job_id)
 
     render_chunks = partial(
         render_on_workers,
@@ -1308,7 +1335,11 @@ def run_job_on_workers(
         kernels_of_use=partial(
             renders_with_kernels, here, job_id, partial(say, job_id)
         ),
-        kernels_for_later=asked_for_kernels,
+        kernels_for_later=(
+            kernels_for_later.at_the_start
+            if kernels_for_later
+            else lambda card, blender: None
+        ),
         called=partial(mark_called, here, job_id),
         forget=partial(forget_marks, here, job_id),
         with_a_frame=partial(has_a_frame, here, job_id),
@@ -1336,8 +1367,8 @@ def run_job_on_workers(
         job_process.run_job(here, job_id, work)
     finally:
         stops.wait()
-    if with_sets and not compiled_beside:
-        kernels_a_worker_missed(here, job_id, gpu)
+    if kernels_for_later:
+        kernels_for_later.at_the_end(here)
     remove_what_workers_left_aside(storage, job_id)
     take_over_the_kernels_of_the_job(here, job_id, GPU_BACKEND)
 

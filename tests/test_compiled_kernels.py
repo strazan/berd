@@ -1,5 +1,6 @@
 import json
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -10,19 +11,20 @@ from berd.backends.modal_app import (
     COMPILE_SCRIPT,
     KERNELS_ARE_COMPILED,
     KERNELS_NOT_ASKED_FOR,
+    MARK_NOT_LOOKED_FOR,
     SET_IS_KEPT,
     SET_IS_THERE,
     SETS_NOT_LISTED,
+    KernelsForLaterJobs,
+    a_worker_left_its_mark,
     card_has_a_set,
     compile_kernels_beside,
     compiled_by_berd,
     compiled_kernels,
     kernel_set_missing_key,
-    kernels_a_worker_missed,
-    kernels_for_later_jobs,
     tell_the_job_of_the_missing_set,
 )
-from berd.core.job import JobSpec
+from berd.core.job import JobSpec, spec_key
 from berd.core.local_storage import LocalFolderStorage
 from berd.worker.kernel_caches import Folders
 from berd.worker.kernel_sets import (
@@ -259,41 +261,166 @@ def lines_of(written: str) -> list[str]:
     return [line.split(f"berd job {JOB_ID}: ", 1)[1] for line in written.splitlines()]
 
 
+class Asked:
+    """Stands where the function that compiles is asked for."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, str]] = []
+
+    def __call__(self, job_id: str, card: str, blender_version: str) -> None:
+        self.calls.append((job_id, card, blender_version))
+
+
+def kernels_of_a_job(
+    asked: Asked, there: bool | Exception = False, job_id: str = JOB_ID
+) -> KernelsForLaterJobs:
+    def has_a_set(card: str, blender_version: str) -> bool:
+        if isinstance(there, Exception):
+            raise there
+        return there
+
+    return KernelsForLaterJobs(job_id, has_a_set, asked)
+
+
 def test_job_with_a_gpu_has_the_kernels_of_its_card_compiled_when_berd_holds_none(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    asked: list[tuple[str, str, str]] = []
+    none, some = Asked(), Asked()
 
-    def compiles(job_id: str, card: str, blender_version: str) -> None:
-        asked.append((job_id, card, blender_version))
+    kernels_of_a_job(none, there=False).at_the_start(CARD, BLENDER)
+    kernels_of_a_job(some, there=True).at_the_start("L40S", BLENDER)
 
-    none = kernels_for_later_jobs(
-        JOB_ID, CARD, BLENDER, lambda card, blender: False, compiles
-    )
-    some = kernels_for_later_jobs(
-        JOB_ID, "L40S", BLENDER, lambda card, blender: True, compiles
-    )
-
-    assert (none, some) == (True, False)
-    assert asked == [(JOB_ID, CARD, BLENDER)]
+    assert none.calls == [(JOB_ID, CARD, BLENDER)]
+    assert some.calls == []
     assert capsys.readouterr().out == ""
 
 
 def test_job_goes_on_and_compiles_nothing_when_the_sets_cannot_be_listed(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    def modal_is_down(card: str, blender_version: str) -> bool:
-        raise ConnectionError("Modal did not answer")
+    asked = Asked()
+    kernels = kernels_of_a_job(asked, ConnectionError("Modal did not answer"))
 
-    def compiles(job_id: str, card: str, blender_version: str) -> None:
-        raise AssertionError("nothing is compiled on a guess")
+    kernels.at_the_start(CARD, BLENDER)
 
-    assert (
-        kernels_for_later_jobs(JOB_ID, CARD, BLENDER, modal_is_down, compiles) is False
-    )
-
+    assert asked.calls == []
     assert lines_of(capsys.readouterr().out) == [
         f"{SETS_NOT_LISTED} ConnectionError('Modal did not answer')"
+    ]
+
+
+def job_in(tmp_path: Path, gpu: str | None = CARD) -> tuple[LocalFolderStorage, str]:
+    storage = LocalFolderStorage(tmp_path)
+    return storage, open_job(storage, spec_with(gpu))
+
+
+def test_mark_of_a_worker_has_the_kernels_of_the_jobs_card_compiled_at_its_end(
+    tmp_path: Path,
+) -> None:
+    storage, job_id = job_in(tmp_path)
+    without, with_a_mark = Asked(), Asked()
+    told: list[str] = []
+
+    before = kernels_of_a_job(without, there=True, job_id=job_id)
+    before.at_the_start(CARD, BLENDER)
+    before.at_the_end(storage)
+    tell_the_job_of_the_missing_set(storage, job_id, told.append)
+    after = kernels_of_a_job(with_a_mark, there=True, job_id=job_id)
+    after.at_the_start(CARD, BLENDER)
+    after.at_the_end(storage)
+
+    assert storage.get(kernel_set_missing_key(job_id)) == b""
+    assert kernel_set_missing_key(job_id) == f"jobs/{job_id}/kernel-set-missing"
+    assert without.calls == []
+    assert with_a_mark.calls == [(job_id, CARD, BLENDER)]
+    assert told == []
+
+
+def test_job_asks_for_the_function_once_though_its_card_had_no_set_and_a_worker_left_its_mark(
+    tmp_path: Path,
+) -> None:
+    storage, job_id = job_in(tmp_path)
+    tell_the_job_of_the_missing_set(storage, job_id, lambda line: None)
+    asked = Asked()
+    kernels = kernels_of_a_job(asked, there=False, job_id=job_id)
+
+    kernels.at_the_start(CARD, BLENDER)
+    kernels.at_the_end(storage)
+    kernels.at_the_end(storage)
+    kernels.at_the_start(CARD, BLENDER)
+
+    assert asked.calls == [(job_id, CARD, BLENDER)]
+
+
+class MarkIsNotRead(LocalFolderStorage):
+    def get(self, key: str) -> bytes:
+        raise AssertionError(f"{key} is read")
+
+    def get_file(self, key: str, path: Path) -> None:
+        raise AssertionError(f"{key} is read")
+
+
+def test_what_a_worker_wrote_into_its_mark_and_into_its_job_names_no_card_and_is_not_read(
+    tmp_path: Path,
+) -> None:
+    storage, job_id = job_in(tmp_path)
+    storage.put(kernel_set_missing_key(job_id), b"compile for the B200" * 1000)
+    of_the_worker = replace(spec_with("B200"), blender_version="9.9.9")
+    storage.put(spec_key(job_id), of_the_worker.to_json().encode())
+    asked = Asked()
+    kernels = kernels_of_a_job(asked, there=True, job_id=job_id)
+
+    kernels.at_the_start(CARD, BLENDER)
+    kernels.at_the_end(MarkIsNotRead(tmp_path))
+
+    assert asked.calls == [(job_id, CARD, BLENDER)]
+
+
+def test_mark_in_a_job_that_asked_for_no_kernels_compiles_nothing(
+    tmp_path: Path,
+) -> None:
+    storage, job_id = job_in(tmp_path, gpu="B200")
+    tell_the_job_of_the_missing_set(storage, job_id, lambda line: None)
+    asked = Asked()
+
+    kernels_of_a_job(asked, there=False, job_id=job_id).at_the_end(storage)
+
+    assert asked.calls == []
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "kernel-set-missing/below",
+        "kernel-set-missing-of-another-name",
+        "frames/kernel-set-missing",
+    ],
+)
+def test_file_beside_or_below_the_place_of_the_mark_is_no_mark(
+    tmp_path: Path, written: str
+) -> None:
+    storage, job_id = job_in(tmp_path)
+    storage.put(f"jobs/{job_id}/{written}", b"")
+
+    assert a_worker_left_its_mark(storage, job_id) is False
+
+
+def test_mark_that_cannot_be_looked_for_compiles_nothing_and_the_job_says_so(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class CannotList(LocalFolderStorage):
+        def list(self, prefix: str = "") -> list[object]:
+            raise OSError("The connection was lost")
+
+    asked = Asked()
+    kernels = kernels_of_a_job(asked, there=True)
+
+    kernels.at_the_start(CARD, BLENDER)
+    kernels.at_the_end(CannotList(tmp_path))
+
+    assert asked.calls == []
+    assert lines_of(capsys.readouterr().out) == [
+        f"{MARK_NOT_LOOKED_FOR} OSError('The connection was lost')"
     ]
 
 
@@ -360,36 +487,6 @@ def spec_with(gpu: str | None) -> JobSpec:
         frame_rate=24,
         gpu=gpu,
     )
-
-
-def test_mark_of_a_worker_that_found_no_set_has_one_compiled_at_the_end_of_its_job(
-    tmp_path: Path,
-) -> None:
-    storage = LocalFolderStorage(tmp_path)
-    job_id = open_job(storage, spec_with(CARD))
-    asked: list[tuple[str, str, str]] = []
-    told: list[str] = []
-
-    kernels_a_worker_missed(storage, job_id, None, lambda *call: asked.append(call))
-    tell_the_job_of_the_missing_set(storage, job_id, told.append)
-    kernels_a_worker_missed(storage, job_id, None, lambda *call: asked.append(call))
-    kernels_a_worker_missed(storage, job_id, "L40S", lambda *call: asked.append(call))
-
-    assert storage.get(kernel_set_missing_key(job_id)) == b""
-    assert kernel_set_missing_key(job_id) == f"jobs/{job_id}/kernel-set-missing"
-    assert asked == [(job_id, CARD, BLENDER), (job_id, "L40S", BLENDER)]
-    assert told == []
-
-
-def test_mark_in_a_job_without_a_gpu_compiles_nothing(tmp_path: Path) -> None:
-    storage = LocalFolderStorage(tmp_path)
-    job_id = open_job(storage, spec_with(None))
-    tell_the_job_of_the_missing_set(storage, job_id, lambda line: None)
-
-    def compiles(*call: str) -> None:
-        raise AssertionError("a job without a GPU has no card")
-
-    kernels_a_worker_missed(storage, job_id, None, compiles)
 
 
 def test_worker_that_cannot_leave_its_mark_says_so_and_goes_on(tmp_path: Path) -> None:
