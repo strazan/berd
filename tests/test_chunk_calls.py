@@ -1,8 +1,18 @@
-from collections.abc import Callable
+import threading
+import time
+from collections.abc import Callable, Iterator
 
 import pytest
 
-from berd.backends.chunk_calls import POLL_SECONDS, results_of
+from berd.backends.chunk_calls import (
+    ASKED_AT_ONCE,
+    POLL_SECONDS,
+    Answer,
+    Together,
+    answer_of,
+    one_after_another,
+    results_of,
+)
 from berd.core.job import Chunk
 
 CHUNKS = [Chunk(1, 2), Chunk(3, 4), Chunk(5, 6), Chunk(7, 8), Chunk(9, 10)]
@@ -19,9 +29,11 @@ class CallStandIn:
         self.fails = fails
         self.cancelled = False
         self.cancel_fails = False
+        self.asked_on: list[threading.Thread] = []
 
     def get(self, timeout: float) -> object:
         assert timeout == 0
+        self.asked_on.append(threading.current_thread())
         if self.rounds_left:
             self.rounds_left -= 1
             raise TimeoutError
@@ -239,3 +251,165 @@ def test_number_of_chunks_that_may_be_out_is_asked_each_round() -> None:
     assert results == [[1, 2], [3, 4], [5, 6], [7, 8], [9, 10]]
     assert max(out_when_started) == 2
     assert out_when_started[0] == 0
+
+
+@pytest.fixture
+def together() -> Iterator[Together]:
+    asked = Together()
+    yield asked
+    asked.close()
+
+
+class AnswersWhenAllAreAsked(CallStandIn):
+    """A call that gives its result only while every other call is being asked too."""
+
+    def __init__(self, chunk: Chunk, all_asked: threading.Barrier) -> None:
+        super().__init__(chunk, rounds=0)
+        self.all_asked = all_asked
+
+    def get(self, timeout: float) -> object:
+        self.all_asked.wait()
+        return super().get(timeout)
+
+
+def test_calls_asked_together_are_all_being_asked_at_the_same_time(
+    together: Together,
+) -> None:
+    all_asked = threading.Barrier(len(CHUNKS), timeout=10)
+    calls: list[AnswersWhenAllAreAsked] = []
+
+    def start(chunk: Chunk) -> AnswersWhenAllAreAsked:
+        calls.append(AnswersWhenAllAreAsked(chunk, all_asked))
+        return calls[-1]
+
+    results = results_of(start, CHUNKS, len(CHUNKS), asked=together)
+
+    assert results == [[1, 2], [3, 4], [5, 6], [7, 8], [9, 10]]
+    asked_on = {call.asked_on[0] for call in calls}
+    assert len(asked_on) == len(CHUNKS)
+    assert threading.current_thread() not in asked_on
+
+
+def test_calls_asked_one_after_another_cannot_all_be_asked_at_the_same_time() -> None:
+    all_asked = threading.Barrier(2, timeout=0.2)
+    calls = [AnswersWhenAllAreAsked(chunk, all_asked) for chunk in CHUNKS[:2]]
+
+    first, second = one_after_another(calls)
+
+    assert isinstance(first.failure, threading.BrokenBarrierError)
+    assert isinstance(second.failure, threading.BrokenBarrierError)
+
+
+class TakesAWhile(CallStandIn):
+    def get(self, timeout: float) -> object:
+        time.sleep(0.05)
+        return super().get(timeout)
+
+
+def test_look_at_fifty_calls_together_takes_far_less_than_fifty_answers(
+    together: Together,
+) -> None:
+    calls = [TakesAWhile(Chunk(frame, frame), rounds=1) for frame in range(1, 51)]
+    assert len(calls) <= ASKED_AT_ONCE
+
+    began = time.monotonic()
+    answers = list(together(calls))
+    took = time.monotonic() - began
+
+    assert answers == [Answer()] * 50
+    assert took < 50 * 0.05 / 3
+
+
+def test_more_calls_than_are_asked_at_once_are_still_all_answered_in_their_order() -> (
+    None
+):
+    two_at_once = Together(at_once=2)
+    calls = [CallStandIn(chunk, rounds=0) for chunk in CHUNKS]
+
+    answers = list(two_at_once(calls))
+    two_at_once.close()
+
+    assert [answer.result for answer in answers] == [
+        [1, 2],
+        [3, 4],
+        [5, 6],
+        [7, 8],
+        [9, 10],
+    ]
+    assert len({call.asked_on[0] for call in calls}) <= 2
+
+
+def test_one_call_is_asked_on_the_thread_that_hands_out(together: Together) -> None:
+    workers = Workers({1: 2})
+
+    results = results_of(workers.start, CHUNKS[:1], 3, workers.pause, asked=together)
+
+    assert results == [[1, 2]]
+    assert set(workers.calls[0].asked_on) == {threading.current_thread()}
+
+
+def test_answer_of_a_call_is_nothing_yet_its_result_or_its_failure() -> None:
+    renders = CallStandIn(CHUNKS[0], rounds=1)
+    fails = CallStandIn(CHUNKS[1], rounds=0, fails=True)
+
+    assert answer_of(renders) == Answer(ended=False)
+    assert answer_of(renders) == Answer(ended=True, result=[1, 2])
+    failed = answer_of(fails)
+    assert (failed.ended, failed.result) == (True, None)
+    assert str(failed.failure) == "no scene for frame 3"
+
+
+def test_call_after_one_that_failed_is_not_asked_when_they_are_asked_in_turn() -> None:
+    workers = Workers({1: 5, 3: 0, 5: 5}, failing=3)
+
+    results_of(workers.start, CHUNKS, 3, workers.pause)
+
+    first, failed, after = workers.calls
+    assert (len(first.asked_on), len(failed.asked_on), len(after.asked_on)) == (1, 1, 0)
+
+
+def test_failure_found_together_with_results_ends_the_work_as_one_found_in_turn(
+    together: Together,
+) -> None:
+    in_turn, at_once = Workers({}, failing=3), Workers({}, failing=3)
+
+    one_by_one = results_of(in_turn.start, CHUNKS, 3, in_turn.pause)
+    all_at_once = results_of(at_once.start, CHUNKS, 3, at_once.pause, asked=together)
+
+    for results in (one_by_one, all_at_once):
+        assert results[0] == [1, 2]
+        assert str(results[1]) == "no scene for frame 3"
+        assert results[2:] == [None, None, None]
+    assert [len(call.asked_on) for call in at_once.calls] == [1, 1, 1]
+    assert at_once.cancelled() == [5]
+
+
+def test_of_two_failures_found_together_the_first_chunk_s_is_the_one_told(
+    together: Together,
+) -> None:
+    calls: list[CallStandIn] = []
+
+    def start(chunk: Chunk) -> CallStandIn:
+        calls.append(CallStandIn(chunk, rounds=0, fails=chunk.start in (3, 5)))
+        return calls[-1]
+
+    results = results_of(start, CHUNKS, 5, asked=together)
+
+    assert [str(result) for result in results[:3]] == [
+        "[1, 2]",
+        "no scene for frame 3",
+        "None",
+    ]
+
+
+def test_threads_that_ask_are_gone_once_they_are_closed() -> None:
+    asked = Together()
+    list(asked([CallStandIn(chunk, rounds=0) for chunk in CHUNKS]))
+    threads = set(asked.threads._threads)
+    assert threads
+
+    asked.close()
+
+    for thread in threads:
+        thread.join(timeout=5)
+    assert not any(thread.is_alive() for thread in threads)
