@@ -73,6 +73,7 @@ class Call:
         self.rendered = 0
         self.cancelled = False
         self.ended: float | None = None
+        self.blender_starts = BLENDER_STARTS
 
     @property
     def is_out(self) -> bool:
@@ -80,20 +81,22 @@ class Call:
 
     def take(self, container: str) -> None:
         modal = self.modal
+        if modal.took(container) and modal.start_of_a_later_chunk is not None:
+            self.blender_starts = modal.start_of_a_later_chunk
         self.container, self.taken = container, modal.clock.now
         self.to_render = [f for f in self.chunk.frames if f not in modal.stored]
         mark_started(modal.storage, JOB_ID, self.chunk, container)
 
     def work(self) -> None:
         modal, now = self.modal, self.modal.clock.now
-        rendering = now - self.taken - BLENDER_STARTS
+        rendering = now - self.taken - self.blender_starts
         due = min(len(self.to_render), int(rendering // modal.seconds_a_frame))
         for frame in self.to_render[self.rendered : max(0, due)]:
             modal.storage.put(frame_key(JOB_ID, frame), b"a frame")
             modal.stored[frame] = now
             self.rendered += 1
             if self.tells and self.rendered == frames_to_tell(self.chunk):
-                first = BLENDER_STARTS + modal.seconds_a_frame
+                first = self.blender_starts + modal.seconds_a_frame
                 keep_frame_times(
                     modal.storage,
                     JOB_ID,
@@ -130,7 +133,9 @@ class FewContainers:
         come_after: Sequence[float],
         seconds_a_frame: float,
         chunks_of_each: int | None = None,
+        start_of_a_later_chunk: float | None = None,
     ) -> None:
+        self.start_of_a_later_chunk = start_of_a_later_chunk
         self.storage = storage
         self.clock = clock
         self.come_after = come_after
@@ -419,6 +424,27 @@ def test_job_has_its_estimate_whatever_the_size_of_its_chunks(
         what_the_count_ends_at(modal, four_workers), rel=0.05
     )
     assert sorted(modal.stored) == list(range(1, 49))
+
+
+def test_estimate_from_chunks_of_one_frame_takes_what_a_later_chunk_took_for_those_to_come(
+    storage: LocalFolderStorage,
+) -> None:
+    modal = FewContainers(
+        storage, Clock(), [0] * 4, seconds_a_frame=30.0, start_of_a_later_chunk=2.0
+    )
+    chunks_of_one = replace(TEN_WORKERS, frame_end=48, max_workers=4, chunk_size=1)
+    price = modal_app.worker_second(GPU)
+
+    at_first, with_a_later_chunk = render(modal, chunks_of_one)
+
+    as_the_first_frame = 48 * (BLENDER_STARTS + 30.0) * price
+    as_the_later_ones = (4 * (BLENDER_STARTS + 30.0) + 44 * (2.0 + 30.0)) * price
+    assert at_first.cost == pytest.approx(as_the_first_frame, rel=0.05)
+    assert with_a_later_chunk.cost == pytest.approx(as_the_later_ones, rel=0.05)
+    assert with_a_later_chunk.cost == pytest.approx(
+        what_the_count_ends_at(modal, chunks_of_one), rel=0.05
+    )
+    assert at_first.cost > 1.15 * with_a_later_chunk.cost
 
 
 def test_estimate_from_a_chunk_of_one_frame_stops_no_job_before_a_later_chunk_has_told(
