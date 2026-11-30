@@ -10,6 +10,7 @@ import pytest
 
 from berd.backends import chunk_calls, chunk_start, modal_app, modal_containers
 from berd.backends.cost_limit import STOPPED_SECONDS, CostMeter
+from berd.backends.job_count import CountOfAJob, Kept
 from berd.backends.job_gpus import NEXT_CARD_SECONDS
 from berd.backends.job_process import JobFailedError
 from berd.backends.modal_app import (
@@ -940,6 +941,48 @@ def test_job_on_two_cards_is_stopped_at_its_cost_limit_while_both_render(
     a_second = worker_second(FAST) + worker_second(SLOW) + JOB_SECOND
     assert workers.clock.now == pytest.approx(0.25 / a_second + 40, abs=45)
     assert all(call.cancelled for call in workers.calls)
+
+
+class KeepsEveryCount(dict):
+    """The counts of an app, with every count that was kept there, in order."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.written: list[Kept] = []
+
+    def __setitem__(self, key: str, value: str) -> None:
+        self.written.append(Kept.from_json(value))
+        super().__setitem__(key, value)
+
+
+def test_count_kept_for_a_second_start_has_both_calls_of_a_chunk_that_is_out_on_two_cards(
+    storage: LocalFolderStorage,
+) -> None:
+    workers = WorkersWithCards(
+        Clock(), {FAST: {1: 10.0, 3: NEVER}, SLOW: 5.0}, rounds=40
+    )
+    counts = KeepsEveryCount()
+
+    rendered(
+        storage,
+        workers,
+        frame_keys=lambda: (),
+        count=CountOfAJob(counts, "job-a", now=lambda: 0.0),
+    )
+
+    first_on_fast, second_on_fast, second_on_slow = workers.calls
+    at_first = counts.written[1]
+    assert at_first.calls == (first_on_fast.object_id, second_on_fast.object_id)
+    assert at_first.calls_a_second == pytest.approx(2 * worker_second(FAST))
+    on_both_cards = [
+        kept for kept in counts.written if second_on_slow.object_id in kept.calls
+    ]
+    assert len(on_both_cards) > 3
+    for kept in on_both_cards:
+        assert kept.calls == (second_on_fast.object_id, second_on_slow.object_id)
+        assert kept.calls_a_second == pytest.approx(
+            worker_second(FAST) + worker_second(SLOW)
+        )
 
 
 def test_containers_of_the_calls_that_were_ended_are_stopped_before_the_chunks_are_given_back(

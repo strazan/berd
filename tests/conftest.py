@@ -32,7 +32,7 @@ from berd import blender_executable, blender_scripts, workstation
 from berd.backends import modal_app
 from berd.backends.modal_app import APP_NAME
 from berd.backends.modal_expiry import STORAGES
-from berd.backends.modal_registers import registers_of
+from berd.backends.modal_registers import counts_of, registers_of
 from berd.backends.modal_sweep import REGISTER
 from berd.core import azure_storage, modal_storage
 from berd.core.azure_storage import AzureBlobStorage
@@ -991,7 +991,7 @@ def left_aside() -> Callable[[ModalVolumeStorage, str], list[str]]:
 def stop_modal_app(name: str) -> None:
     with contextlib.suppress(NotFoundError):
         modal.App.lookup(name).stop()
-    for register in registers_of(name):
+    for register in (*registers_of(name), counts_of(name)):
         modal.Dict.objects.delete(register, allow_missing=True)
 
 
