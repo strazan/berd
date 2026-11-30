@@ -18,6 +18,8 @@ from berd.core.job import (
     Chunk,
     Estimate,
     JobSpec,
+    first_frame_key,
+    first_frames_prefix,
     frame_key,
     frame_times_key,
     frame_times_prefix,
@@ -132,6 +134,58 @@ def frame_times_of_chunks(
         if found:
             told[chunk] = (found[0], found[2])
     return told
+
+
+def first_frame_to_keep(
+    job_id: str, chunk: Chunk, written_after: float, call: str | None = None
+) -> dict[str, bytes]:
+    """What a worker stores when its first frame is written: after how many seconds, and its call."""
+    told: dict[str, object] = {WRITTEN_AFTER: round(written_after, 3)}
+    if call:
+        told[CALL] = call
+    return {first_frame_key(job_id, chunk): json.dumps(told).encode()}
+
+
+def first_frames_of_chunks(
+    storage: Storage, job_id: str, chunks: Collection[Chunk]
+) -> dict[Chunk, tuple[float, str | None]]:
+    """After how many seconds the first frame of each of these chunks was written, with the call named.
+
+    Only these chunks are read, and one whose worker has told none is not there.
+    """
+    prefix = first_frames_prefix(job_id)
+    told: dict[Chunk, tuple[float, str | None]] = {}
+    for stored in storage.list(prefix):
+        frames = OF_A_CHUNK.fullmatch(stored.key.removeprefix(prefix))
+        chunk = Chunk(int(frames[1]), int(frames[2])) if frames else None
+        if chunk not in chunks:
+            continue
+        try:
+            found = json.loads(storage.get(stored.key))
+        except (ValueError, ObjectNotFoundError):
+            continue
+        after = found.get(WRITTEN_AFTER) if isinstance(found, dict) else None
+        if type(after) in (int, float) and after > 0:
+            call = found.get(CALL)
+            told[chunk] = (after, call if isinstance(call, str) else None)
+    return told
+
+
+def as_told_from_a_first_frame(
+    written_after: float, stored_after: Sequence[float]
+) -> list[float] | None:
+    """Frame times for a card of which only a first frame is known, or None where it tells nothing.
+
+    The first frame of a worker has its start in it. The start is taken to be
+    what the chunk of `stored_after` measured, on another card, and the rest
+    of the time is the frame. A first frame that came sooner than that start
+    tells nothing.
+    """
+    start = start_of_a_chunk(stored_after)
+    a_frame = written_after - start
+    if a_frame <= 0:
+        return None
+    return [start + a_frame, start + 2 * a_frame]
 
 
 def first_frame_times(storage: Storage, job_id: str) -> list[float] | None:
