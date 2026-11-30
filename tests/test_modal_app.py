@@ -43,6 +43,7 @@ from berd.backends import (
     modal_rate_limit,
 )
 from berd.backends.base import job_status
+from berd.backends.chunk_calls import Together
 from berd.backends.chunk_start import (
     container_of,
     mark_called,
@@ -2458,6 +2459,71 @@ def test_job_whose_chunks_write_no_frame_times_renders_without_an_estimate(
     ]
     assert estimate_key(job_id) not in [stored.key for stored in storage.list()]
     assert job_status(storage, job_id).estimated_cost is None
+
+
+class TellsWhereItIsAsked(WorkerStandIn):
+    """A worker whose calls keep the name of the thread each was asked on."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked_on: list[str] = []
+
+    def spawn(self, *arguments: Any, **settings: Any) -> "AskedSomewhere":
+        return AskedSomewhere(self.asked_on)
+
+
+class AskedSomewhere:
+    def __init__(self, asked_on: list[str]) -> None:
+        self.asked_on = asked_on
+
+    def get(self, timeout: float) -> object:
+        self.asked_on.append(threading.current_thread().name)
+        return []
+
+    def cancel(self) -> None:
+        pass
+
+
+def test_job_process_asks_the_calls_of_its_chunks_together_and_closes_the_threads(
+    storage: CountsListings,
+    spec: JobSpec,
+    monkeypatch: pytest.MonkeyPatch,
+    no_pause: None,
+) -> None:
+    made: list[Together] = []
+    closed: list[Together] = []
+
+    class Kept(Together):
+        def __init__(self) -> None:
+            super().__init__()
+            made.append(self)
+
+        def close(self) -> None:
+            closed.append(self)
+            super().close()
+
+    monkeypatch.setattr(modal_app, "Together", Kept)
+    worker = TellsWhereItIsAsked()
+    job_id = open_job(storage, replace(spec, max_workers=2))
+
+    run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+
+    assert len(worker.asked_on) == 2
+    assert all(name.startswith("asks") for name in worker.asked_on)
+    assert len(made) == 1
+    assert closed == made
+
+
+def test_chunks_are_asked_in_turn_where_nothing_says_to_ask_them_together(
+    storage: CountsListings, no_pause: None
+) -> None:
+    worker = TellsWhereItIsAsked()
+
+    render_on_workers(
+        storage, "job-a", None, WIDE_SPEC, WIDE_SPEC.chunks(), tasks={"5.2.5": worker}
+    )
+
+    assert worker.asked_on == [threading.current_thread().name] * 2
 
 
 def test_job_process_tells_each_chunk_it_called_once_and_those_of_a_round_together(
