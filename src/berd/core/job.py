@@ -12,7 +12,9 @@ from operator import attrgetter
 from typing import Self
 
 DEFAULT_CHUNK_SIZE = 8
-FEWEST_FRAMES_IN_A_CHUNK = 4
+FEWEST_FRAMES_IN_A_CHUNK = 2
+FRAMES_FOR_EACH_OF_FEW_WORKERS = 4
+FRAMES_BEYOND_ONE_FOR_EACH_WORKER = 12
 MAX_FRAME = 1_048_574
 JOB_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 DEVICE_RECORD_NAME = re.compile(r"frames_(\d+)_(\d+)\.([0-9a-f]{8})\.json")
@@ -57,12 +59,10 @@ def in_whole_rounds(frames: range, workers: int) -> list[Chunk]:
     late or is slow holds few frames, and a chunk stays within the two hours it
     may take. The job has the fewest rounds that allows.
 
-    A chunk has `FEWEST_FRAMES_IN_A_CHUNK` frames or more: a job with fewer for
-    each worker has fewer chunks than workers. The estimate of a job on Modal
-    takes three frames of one chunk, and with four a job whose workers have no
-    frame for a quarter of its cost limit costs more than the limit.
+    A job with too few frames for its workers has fewer chunks than workers:
+    see `workers_with_a_chunk`.
     """
-    at_once = max(1, min(workers, len(frames) // FEWEST_FRAMES_IN_A_CHUNK))
+    at_once = workers_with_a_chunk(len(frames), workers)
     rounds = -(-len(frames) // (at_once * DEFAULT_CHUNK_SIZE))
     count = at_once * rounds
     size, longer = divmod(len(frames), count)
@@ -73,6 +73,30 @@ def in_whole_rounds(frames: range, workers: int) -> list[Chunk]:
         chunks.append(Chunk(start, end))
         start = end + 1
     return chunks
+
+
+def workers_with_a_chunk(frames: int, workers: int) -> int:
+    """How many of its workers a job of so many frames has a chunk for at a time.
+
+    All of them, when the frames are enough for two things.
+
+    A chunk has `FEWEST_FRAMES_IN_A_CHUNK` frames or more. From two frames a
+    chunk tells the time of a frame apart from its start, which the estimate
+    of a job on Modal goes by. A chunk of one frame cannot.
+
+    And a job on Modal whose workers have no frame when their share of its
+    cost limit is spent must cost more than the limit, since it then goes on
+    with one worker. Each worker has had that share divided by the workers,
+    and every frame costs as much or more. The share is a quarter for up to
+    four workers, so the job has `FRAMES_FOR_EACH_OF_FEW_WORKERS` frames for
+    each. For more workers the share leaves twelve times what each has had, so
+    the job has `FRAMES_BEYOND_ONE_FOR_EACH_WORKER` frames more than workers.
+    """
+    for_the_look = max(
+        frames // FRAMES_FOR_EACH_OF_FEW_WORKERS,
+        frames - FRAMES_BEYOND_ONE_FOR_EACH_WORKER,
+    )
+    return max(1, min(workers, frames // FEWEST_FRAMES_IN_A_CHUNK, for_the_look))
 
 
 @dataclass(frozen=True)
