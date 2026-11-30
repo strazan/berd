@@ -99,8 +99,8 @@ export const singularityExample: Example = {
   loop: null,
   job: {
     frames: 'One Cycles frame, 2560 × 1440',
-    workers: 'one A10 worker',
-    time: '17 min 46 s',
+    workers: 'one RTX PRO 6000 worker',
+    time: '4 min 52 s',
     beside: null,
     date: MEASURED_ON,
   },
