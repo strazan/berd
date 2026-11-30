@@ -40,6 +40,8 @@ from berd.backends.chunk_start import (
     mark_started,
     started_chunks,
 )
+from berd.backends.container_cap import CapOfAJob
+from berd.backends.container_cap import set_on_modal as cap_on_modal
 from berd.backends.cost_limit import (
     LEFT_ALONE_SECONDS,
     STOPPED_SECONDS,
@@ -1083,6 +1085,7 @@ def render_on_workers(
         [Callable[[Chunk], ChunkCall], Sequence[Chunk]], Sequence[ChunkCall]
     ] = started_in_turn,
     kernels_for_later: Callable[[str, str], object] = lambda card, blender: None,
+    set_cap: Callable[[modal.Function, int], object] | None = None,
 ) -> list[object]:
     if spec.blender_version not in tasks:
         raise no_worker_for(spec.blender_version, list(tasks))
@@ -1139,6 +1142,12 @@ def render_on_workers(
     ended_on: set[int] = set()
     out: dict[str, tuple[Chunk, ChunkOut]] = {}
     volume = volume_to_hand_on(storage)
+    cap = (
+        CapOfAJob(workers, set_cap, beside, partial(say, job_id))
+        if set_cap and volume
+        else None
+    )
+    handed_out: set[Chunk] = set()
 
     began = clock()
     estimates: list[Estimate] = []
@@ -1247,6 +1256,7 @@ def render_on_workers(
         held = goes_out(chunk, way)
         with noting:
             to_tell_as_called.append(chunk)
+            handed_out.add(chunk)
         return held
 
     def ended(chunk: Chunk, call_id: str, way: int) -> None:
@@ -1405,6 +1415,7 @@ def render_on_workers(
                 had_a_worker.add(call_id)
             if starts:
                 starts.came_back(chunk)
+            handed_out.discard(chunk)
         try:
             forget(others)
         except Exception as error:
@@ -1486,10 +1497,18 @@ def render_on_workers(
         except Exception as error:
             say(job_id, f"{NO_ESTIMATE_AT_THE_END} {error!r}")
 
+    def made_so_far() -> dict[int, modal.Function]:
+        """The function of each way a chunk was called on, by the place of the way."""
+        return {index: way.made[0] for index, way in enumerate(ways) if way.made}
+
     def each_round(running: int) -> None:
         if to_tell_as_called:
             mark_as_called(list(to_tell_as_called))
             to_tell_as_called.clear()
+        if cap:
+            cap.look(
+                len(chunks) - len(handed_out), list(on_way.values()), made_so_far()
+            )
         if starts:
             starts.look(running)
             for began in starts.newly_started():
@@ -1532,6 +1551,8 @@ def render_on_workers(
             estimate_once_the_chunks_have_ended()
         return results
     finally:
+        if cap:
+            cap.look(0, [], made_so_far())
         if free:
             free.stop_all()
 
@@ -1549,6 +1570,7 @@ def run_job_on_workers(
     second_try_seconds: float = SECOND_TRY_SECONDS,
     together: bool = False,
     kernels_for_later: KernelsForLaterJobs | None = None,
+    set_cap: Callable[[modal.Function, int], object] | None = None,
 ) -> None:
     """Runs a job on the workers of the app, to its video.
 
@@ -1599,6 +1621,7 @@ def run_job_on_workers(
         frame_size=partial(frame_size_of, here, job_id, partial(say, job_id)),
         asked=side_by_side or one_after_another,
         calls_started=side_by_side.started if side_by_side else started_in_turn,
+        set_cap=set_cap,
     )
 
     def work() -> str:
@@ -1655,6 +1678,7 @@ def run_job(
         containers_listed=containers_of_calls,
         second_try_seconds=second_try_seconds,
         together=True,
+        set_cap=cap_on_modal,
     )
 
 
