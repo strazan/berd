@@ -208,7 +208,7 @@ export const brief: Block[] = [
       },
       {
         lead: '`submit_render`',
-        text: 'pass the `snapshot_id`, and `gpu` as true when `engine` is `CYCLES` or `BLENDER_EEVEE`: that is the RTX PRO 6000, the fastest card. Pass the name of another card, `L40S` or `A10`, only when the user names one. `gpu` also takes several cards in the order the job is to ask for them, as `"RTX-PRO-6000,A10"`: a chunk whose card has not come within a minute is called with the next as well, and the fastest card that has it renders it. Submit once, and tell the user the `job_id`: nothing lists jobs.',
+        text: 'pass the `snapshot_id`, and `gpu` as true when `engine` is `CYCLES` or `BLENDER_EEVEE`: that is the RTX PRO 6000, the fastest card. Pass the name of another card, `L40S` or `A10`, only when the user names one. `gpu` also takes several cards in the order the job is to ask for them, as `"RTX-PRO-6000,A10"`: a chunk that no worker has taken is called with the next card as well, and stays called with the first. That is after 20 seconds where more chunks wait for the card than workers have come with it, and after a minute otherwise. The fastest card that has the chunk renders it. The 20 seconds have not run on Modal yet. Submit once, and tell the user the `job_id`: nothing lists jobs.',
       },
       {
         lead: '`job_status`',
