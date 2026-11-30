@@ -104,10 +104,32 @@ def render_no_pass_but_the_image(scene: bpy.types.Scene) -> None:
             layer.aovs.remove(aov)
 
 
+def render_with(scene: bpy.types.Scene, samples: int) -> None:
+    """Has the scene render each frame with this number of samples.
+
+    For Cycles it is the number of the scene, and of each view layer that has
+    one of its own. The noise threshold and the time limit stay as they are.
+    For EEVEE it is the number of its render samples.
+    """
+    if scene.render.engine == "CYCLES":
+        scene.cycles.samples = samples
+        for layer in scene.view_layers:
+            if layer.samples:
+                layer.samples = samples
+    elif scene.render.engine == "BLENDER_EEVEE":
+        scene.eevee.taa_render_samples = samples
+    else:
+        sys.exit(
+            f"The job asks for {samples} samples, and its scene renders with "
+            f"{scene.render.engine}, whose samples a job does not set."
+        )
+
+
 def options() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--gpu-backend")
     parser.add_argument("--resolution", nargs=2, type=int, metavar=("WIDTH", "HEIGHT"))
+    parser.add_argument("--samples", type=int)
     parser.add_argument("blender_version")
     parser.add_argument("scene_file")
     parser.add_argument("output_directory")
@@ -136,6 +158,8 @@ def main() -> None:
     if asked.resolution:
         scene.render.resolution_x, scene.render.resolution_y = asked.resolution
         scene.render.resolution_percentage = 100
+    if asked.samples:
+        render_with(scene, asked.samples)
     scene.render.image_settings.media_type = "IMAGE"
     scene.render.image_settings.file_format = "PNG"
     scene.render.use_file_extension = False
