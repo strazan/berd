@@ -17,6 +17,7 @@ from berd import (
     blender_addon,
     blender_executable,
     connect,
+    job_fetch,
     mcp_server,
     operations,
     setup,
@@ -101,7 +102,19 @@ WHERE_A_JOB_RENDERS = (
     "not used."
 )
 
-Verb = Callable[[argparse.Namespace], dict[str, Any]]
+WHAT_FETCH_DOES = (
+    f" The frames go to FOLDER/{job_fetch.FRAMES_FOLDER} as the PNG files the job "
+    f"stored, and the video to FOLDER/{job_fetch.VIDEO_NAME}. A file that is in the "
+    "folder already, with the size it has in storage, is left out: the same "
+    "command goes on where an earlier one ended. A file appears in the folder "
+    "whole or not at all. Of a job that is not done, what storage holds is "
+    "fetched, and the last line says that the job is not done. What is fetched "
+    "and how much, and then the progress, go to stderr; the last line, which "
+    "names the folder, goes to stdout. A file of which no byte comes for "
+    f"{job_fetch.SILENT_SECONDS:g} seconds ends the command."
+)
+
+Verb = Callable[[argparse.Namespace], Any]
 
 
 def serve_mcp(options: argparse.Namespace) -> int:
@@ -218,7 +231,26 @@ def video(options: argparse.Namespace) -> dict[str, Any]:
     return operations.fetch_video(storage, options.job, options.expires_in)
 
 
-def report(name: str, verb: Verb, options: argparse.Namespace) -> int:
+def fetch(options: argparse.Namespace) -> str:
+    storage = chosen_storage(options.storage)
+    folder = options.folder and options.folder.expanduser()
+    return job_fetch.fetch(storage, options.job, folder, say)
+
+
+def say(line: str) -> None:
+    print(line, file=sys.stderr, flush=True)
+
+
+def as_json(result: dict[str, Any]) -> str:
+    return json.dumps(result, indent=2)
+
+
+def report(
+    name: str,
+    verb: Verb,
+    options: argparse.Namespace,
+    shown: Callable[[Any], str] = as_json,
+) -> int:
     try:
         result = verb(options)
     except AuthError as error:
@@ -237,7 +269,7 @@ def report(name: str, verb: Verb, options: argparse.Namespace) -> int:
     ) as error:
         print(f"berd {name}: {error}", file=sys.stderr)
         return 1
-    print(json.dumps(result, indent=2))
+    print(shown(result))
     return 0
 
 
@@ -343,7 +375,11 @@ def add_scene_commands(commands: Any) -> None:
 
 def add_render_commands(commands: Any) -> None:
     def add(
-        name: str, verb: Verb, help: str, more: str = ""
+        name: str,
+        verb: Verb,
+        help: str,
+        more: str = "",
+        shown: Callable[[Any], str] = as_json,
     ) -> argparse.ArgumentParser:
         command = commands.add_parser(
             name, help=help, description=f"{help[0].upper()}{help[1:]}.{more}"
@@ -357,7 +393,7 @@ def add_render_commands(commands: Any) -> None:
                 f"if this machine has a Modal token, then ~/{DEFAULT_STORAGE_FOLDER})"
             ),
         )
-        command.set_defaults(run=partial(report, name, verb))
+        command.set_defaults(run=partial(report, name, verb, shown=shown))
         return command
 
     command = add(
@@ -500,6 +536,25 @@ def add_render_commands(commands: Any) -> None:
         help=(
             "minutes the link stays valid "
             f"(default: {DEFAULT_LINK_LIFETIME // timedelta(minutes=1)})"
+        ),
+    )
+    command = add(
+        "fetch",
+        fetch,
+        "fetch the frames and the video of a job to a folder on this machine",
+        WHAT_FETCH_DOES,
+        shown=str,
+    )
+    command.add_argument("job", help="job id")
+    command.add_argument(
+        "folder",
+        nargs="?",
+        type=Path,
+        metavar="FOLDER",
+        help=(
+            "folder the files go to, made when it is not there (default: "
+            f"{job_fetch.FOLDER_OF_A_JOB.format(job_id='<job id>')} in the folder "
+            "the command runs in)"
         ),
     )
     add("cancel", cancel, "stop a job").add_argument("job", help="job id")

@@ -114,6 +114,7 @@ The way from a bare cloud machine to a video, for an agent that was given a Moda
      scene.render.resolution_percentage = 100
      ```
    - Without a scene file, `start_workstation` and `berd up` show the scene Blender starts with, and `run_python` builds a scene from there.
+   - **The frames and the video as files** are one command further, which has no tool: `berd fetch <job id> <folder>` brings them into a folder on the machine it runs on. See [the frames and the video in a folder](#the-frames-and-the-video-in-a-folder).
    - **A scene file that is rendered as it is needs no workstation.** `berd snapshot --scene FILE`, or `save_snapshot` with `scene`, saves the snapshot from the file on this machine, with no window and for no money on Modal. It stands in for the first three rows of the table. It needs a Blender on the machine, which the setup of step 2 did not download: `berd blender install` first, 366 MB for Linux. The last line of that setup says so. A workstation is for seeing the scene or changing it, and so for the short job of a job that was stopped at its estimate. See [A snapshot of a scene file](#a-snapshot-of-a-scene-file).
    - [The render-flow skill](agent/README.md#render-flow), which step 2 installed, says for each step what to read in the answer, what to tell the user and what to do when it fails.
    - The steps in detail: [Workstation on Modal](#workstation-on-modal), [Rendering a scene](#rendering-a-scene) and [As MCP tools](#as-mcp-tools).
@@ -288,6 +289,7 @@ berd submit <snapshot id>
 berd status <job id>
 berd preview <job id>
 berd video <job id>
+berd fetch <job id> <folder>
 ```
 
 | Command | Does | Prints |
@@ -297,9 +299,10 @@ berd video <job id>
 | `berd status <job id>` | Shows how far the job is | `state` (`rendering`, `stitching`, `done`, `failed` or `cancelled`), `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left`, `rendered_on`, `estimated_seconds`, `estimated_cost`, `gpu`, `waiting_for_a_worker` |
 | `berd preview <job id>` | Writes one rendered frame as a JPEG, scaled down to at most 1024 pixels on its longer side | `frame`, `image` (the path of the JPEG), `width`, `height` |
 | `berd video <job id>` | Gives a link to the video of a job that is `done` | `link`, `size` in bytes, `duration` in seconds, `expires_at` |
+| `berd fetch <job id> <folder>` | Brings the frames and the video of a job into a folder on this machine. See [the frames and the video in a folder](#the-frames-and-the-video-in-a-folder) | Sentences, not JSON: what it fetches and how far it is on stderr, and one last line on stdout that names the folder |
 | `berd cancel <job id>` | Stops a job. A job that has ended stays as it is | The same as `status` |
 
-Every command prints one JSON object and exits 0. When it cannot do its work it prints `berd <command>: <reason>` on stderr and exits 1. A command line it does not understand exits 2.
+Every command but `fetch` prints one JSON object and exits 0. When a command cannot do its work it prints `berd <command>: <reason>` on stderr and exits 1. A command line it does not understand exits 2.
 
 | Option | Command | Default | Sets |
 | --- | --- | --- | --- |
@@ -319,6 +322,7 @@ Every command prints one JSON object and exits 0. When it cannot do its work it 
 | `--size PIXELS` | `preview` | 1024 | Longer side of the image at most, 512 to 1024. A smaller frame is not enlarged |
 | `--output FILE` | `preview` | `berd-previews/<job id>_frame_0001.jpg` in the temporary directory | Where the JPEG is written |
 | `--expires-in MINUTES` | `video` | 60 | How long the link stays valid. A link into a storage folder is a `file://` address and does not expire |
+| `FOLDER`, after the job id | `fetch` | `berd-<job id>` in the folder the command runs in | Folder the frames and the video go to. It is made when it is not there |
 
 `berd snapshot` takes the Blender that `look` takes, by [one rule](#which-blender-a-tool-or-a-command-takes): a workstation that was named, else a Blender that is open on this machine with an MCP add-on enabled, on the port in `BLENDER_MCP_PORT` (default 9876), else the workstation of this machine while it runs. [`berd blender addon`](#the-add-on-of-berd) puts the add-on of `berd` into a Blender on this machine. With `--scene` it takes none of them: see [A snapshot of a scene file](#a-snapshot-of-a-scene-file). When the pre-flight check finds an error, the command prints every finding, saves nothing and exits 1.
 
@@ -394,7 +398,34 @@ Both are worked out from the times storage keeps for the objects of the job, so 
 - `note` is a sentence when the frames rendered on another kind of device than the scene is set to. Otherwise it is `null`. There are two: the one above, when the scene is set to GPU compute and only the CPU rendered, and "The scene is set to the CPU, and the job was given a GPU, so it rendered on the GPU." Both are about Cycles.
 - A range appears once the first frame of its chunk is rendered. Frames that Cycles did not render and Blender did not draw, as with the engine of an add-on, have no entry.
 
-The same operations are plain functions in `berd.operations`: `snapshot`, `submit`, `status`, `cancel`, `fetch_preview` and `fetch_video`. `berd` only parses the command line, calls them and prints what they return.
+The same operations are plain functions in `berd.operations`: `snapshot`, `submit`, `status`, `cancel`, `fetch_preview` and `fetch_video`. `berd` only parses the command line, calls them and prints what they return. `berd fetch` calls `fetch` in `berd.job_fetch`.
+
+### The frames and the video in a folder
+
+`berd fetch <job id> <folder>` brings the files of a job to the machine it runs on: every frame as the PNG file the job stored, and the video. It reads them from the storage of the job, a Modal Volume or a storage folder, so it takes the `--storage` and the `BERD_STORAGE` of the other commands, and for a job on Modal it needs the Modal token and nothing else of Modal: no app has to be deployed.
+
+```bash
+berd fetch 5c07d2e9a1b4 box
+```
+
+```
+Job 5c07d2e9a1b4 is done. Storage holds all 124 frames and the video of it, 7.08 GB.
+Fetching 124 frames and the video, 7.08 GB, into /Users/me/box.
+0.61 of 7.08 GB, 9 of 125 files
+1.27 of 7.08 GB, 20 of 125 files
+/Users/me/box has all 124 frames and the video of job 5c07d2e9a1b4.
+```
+
+- **Where the files go.** The frames to `<folder>/frames/frame_0001.png` and so on, numbered as the scene numbers them, and the video to `<folder>/render.mp4`. Without a folder it is `berd-<job id>` in the folder the command runs in. The folder is made when it is not there, and what else is in it stays.
+- **What it prints.** First the state of the job and what storage holds of it, then what it fetches, how much that is and where to. While it fetches, a line with the bytes and the files that have come, every 5 seconds at the most. Those go to stderr. The last line names the folder and what it has. It alone goes to stdout. The command exits 0.
+- **A file that is there already is left out.** That is a file of the same name with the size it has in storage. So the same command goes on where an earlier one ended, whether that one was stopped with Ctrl-C, lost its connection or ran while the job still rendered, and a second run of a fetch that was complete fetches nothing. What is compared is the name and the size, not the bytes: fetch one job into one folder.
+- **A file is in the folder whole or not at all.** Each one is written aside first, in a folder `.fetching-` and some letters inside the folder, and moved to its name when all of it has come. That folder is removed when the command ends, also when it fails or is stopped with Ctrl-C.
+- **A job that is not done.** What storage holds is fetched: the frames that are rendered so far, and no video before the job is `done`. The first and the last line say that the job is still rendering, is still making its video, failed or was cancelled, and how many of its frames the folder has: `/Users/me/box has 31 of 124 frames of job 5c07d2e9a1b4, which is still rendering. The same command fetches the rest later.` It exits 0 then as well. With no frame and no video in storage it fetches nothing, makes no folder and exits 1.
+- **A time limit on every file.** A file may take as long as its bytes keep coming. When no byte of a file has come for 60 seconds, the command ends with `berd fetch: No byte of frame_0031.png came for 60 seconds, so the fetch was ended.` and exits 1; the line before says how many files came. The files that had come stay, and the same command fetches the rest. Any other failure of a file ends the command the same way, with what the storage said. The requests before the first file, which read the job and list its files, have [the 60 seconds of every request to Modal](DEVELOPMENT.md#modal-volume).
+- **Four files at once.** For a Modal Volume the Modal client also reads the blocks of one file, 8 MiB each, as many at once as the machine has cores.
+- **Which job.** A job on Modal is found in the Modal environment it was submitted in. `MODAL_ENVIRONMENT` names another one than the default of the workspace, for this command as for every other.
+- **Not measured on Modal yet.** The command was written and tested on a machine without a Modal token, against a storage folder, the storage emulators and a stand-in for the Modal client. From a storage folder on the same disk, 124 frames of 57 MB and a video, 7.07 GB, took 2.5 seconds on 30 November 2026. How long they take from a Volume is not known. Modal's own command, `modal volume get`, took 24 seconds for 124 such frames on a cloud machine that day.
+- **There is no tool for it.** See [As MCP tools](#as-mcp-tools).
 
 ### A snapshot of a scene file
 
@@ -508,7 +539,7 @@ The storage decides it, and nothing else does.
 - **Without a token, every command and tool that needs Modal says the same line**, and asks Modal nothing: ``No Modal token was found: MODAL_TOKEN_ID and MODAL_TOKEN_SECRET are not both set in the environment berd was started with, and Modal's config holds none. `berd setup` in a terminal signs in to Modal with the browser. An agent sets MODAL_TOKEN_ID and MODAL_TOKEN_SECRET and runs `berd setup --store-token`, which stores the token in Modal's config; an AI client that is running then has to start its server again.`` That is `berd up`, `berd down`, `berd deploy`, every command and tool whose storage is a Modal Volume, `start_workstation` and `stop_workstation`, and `look`, `run_python` and `save_snapshot`, as tools and as the commands `berd look`, `berd python` and `berd snapshot`, when a workstation is named. With one of the two variables set, the line names the one that is missing, and the line of `berd setup` for Modal is the same: ``No Modal token was found: MODAL_TOKEN_ID is set in the environment berd was started with and MODAL_TOKEN_SECRET is not, and Modal's config holds none. Set MODAL_TOKEN_SECRET as well and run `berd setup --store-token`, or unset MODAL_TOKEN_ID and run `berd setup` in a terminal to sign in to Modal with the browser.`` With a variable that is set and empty, the line names that one: ``No Modal token was found: MODAL_TOKEN_ID is set in the environment berd was started with and is empty, which hides the token in Modal's config. Give MODAL_TOKEN_ID a value, or unset it; `berd setup` then says whether Modal is set up.`` The words about the config are there when the config holds a token, and with both variables empty the line names both. A token that Modal refuses reads `Modal refuses the Modal token berd found.`, then the same two ways to give one, then what Modal said.
 - **A machine with a Modal token and a Blender of its own renders on Modal.** `BERD_BLENDER`, `BERD_FFMPEG`, `--blender`, `--ffmpeg` and the Blender of `berd blender install` are for a job on this machine, and a job on Modal does not use them. The Blender that is open is still the one `berd snapshot` and `look` talk to.
 - **To render on this machine although it has a token, name a folder:** `BERD_STORAGE=~/berd`, or `--storage ~/berd` on every command of the job.
-- **A job stays where it was submitted.** `status`, `preview`, `video` and `cancel` find it only with the storage it was submitted with. A machine that gets a token later no longer sees the jobs in `~/berd` unless the folder is named.
+- **A job stays where it was submitted.** `status`, `preview`, `video`, `fetch` and `cancel` find it only with the storage it was submitted with. A machine that gets a token later no longer sees the jobs in `~/berd` unless the folder is named.
 - **The process that runs a job on Modal runs in Modal's region `us-east`,** in Virginia, where Modal's own servers are: every step of it goes through them, and placed in Europe or Asia it took two to four times as long, so the video came 20 seconds later. Modal charges 1.75 times its price for a container that is asked for in one region, which is a tenth of a cent on a job of 100 seconds; the job's cost limit and `estimated_cost` count it. More in [the Modal app](DEVELOPMENT.md#the-modal-app).
 - **The workers of a job without a GPU run in the United States or Europe:** they are asked for in Modal's regions `us` and `eu`. With no region, about one worker in five landed in the Middle East or Asia, where every step that stores something took several times as long: one such worker made a job of about 55 seconds take 85. Modal charges 1.15 times its price for that, and the job's cost limit and `estimated_cost` count it: a worker costs $0.00032 a second at the most, $0.002 more on that job. A chunk that no worker there took within 30 seconds is handed out again with no region, about 38 seconds after it was first handed out, so the regions cannot hold a job up. Workers with a GPU are asked for in no region: none of them has landed far away so far, and the regions would add 15 percent to every second of a GPU.
 - **Rendering on Modal is billed to the Modal workspace of the token.** The first `berd submit` puts [the app that renders](DEVELOPMENT.md#the-modal-backend) into that workspace by itself, and the first `berd snapshot` makes the Volume.
@@ -534,6 +565,11 @@ The storage decides it, and nothing else does.
 - **Settings.** The server takes one option, [`--workstation`](#the-blender-of-a-workstation-as-the-blender-of-berd-mcp). It reads `BERD_STORAGE`, `BERD_BLENDER`, `BERD_FFMPEG`, `BERD_MAX_WORKERS`, `BERD_MAX_COST`, `BERD_KEEP_DAYS`, `BERD_START_MINUTES`, `BLENDER_MCP_PORT` and `BERD_WORKSTATION` from its environment and falls back to the defaults of the commands. So it renders with the Blender that `berd blender install` installed when nothing names another one. With a Modal token it keeps the files on Modal and `submit_render` renders there, unless `BERD_STORAGE` names a folder; see [Where a job renders](#where-a-job-renders). An AI client starts the server with the environment its configuration gives it, which is not the one of a shell: a token that is only in the variables of a shell may not reach the server. The token in `~/.modal.toml` does, and [`berd setup --store-token`](#an-agent-with-a-modal-token) puts the token of the variables there.
 - **Version.** The server tells a client the version of the `berd` package it runs from, as the version of the server `berd`. A client that shows the versions of its servers shows which `berd` answers. In a shell, [`berd --version`](#updating-and-which-berd-is-installed) prints it.
 - **Where the files are.** The tools run on the machine `berd mcp` runs on. With a storage folder, the link of `fetch_video` is a `file://` address on that machine. With a Modal Volume it is an `https://` address that opens anywhere.
+- **No tool fetches the frames and the video into a folder.** [`berd fetch`](#the-frames-and-the-video-in-a-folder) is a command only.
+  - **A fetch takes longer than a client waits for a tool.** The frames of one job were 7 GB, and the shortest time found after which a client gives up on a call is 60 seconds. So a tool would have to start the fetch in the background, and further calls would have to follow it.
+  - **A tool would put the files where the command puts them:** on the machine `berd mcp` runs on. An agent with a shell there runs the command, and sees its progress. An agent without one gives the user the command line.
+  - **What an agent mostly needs it has:** the link of `fetch_video`.
+  - **Every tool costs every client context.** The definitions are at 5,232 of their 5,300 characters, and a draft of this tool's took 440.
 - **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job`, `run_python`, `start_workstation` and `stop_workstation` as destructive: a start with a `scene` replaces what is open in the workstation, and a stop loses it.
 - **Size.** The definitions of all ten tools together stay under 5,300 characters, so they cost a client little context. A test fails when they grow past that. They are at 5,232. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800, 4,800 before `gpu` of `submit_render`, which takes 100, 4,900 before `gpu` of `start_workstation`, which takes 100, 5,000 before `waiting_for_a_worker` of `job_status`, which takes 73, and 5,100 before `scene` of `save_snapshot`, which takes 162. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
 - **Order.** [The render-flow skill](agent/README.md#render-flow) teaches an agent which tool to call when, from the open scene to the video. [`berd skills`](agent/README.md#installing-the-rule-and-the-skills) installs it for Cursor, Claude Code and Claude Desktop.

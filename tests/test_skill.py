@@ -96,6 +96,7 @@ COMMANDS_THAT_ARE_NO_STEP = {
     "blender",
     "deploy",
 }
+COMMANDS_WITHOUT_A_TOOL = {"fetch"}
 WORK_OF_THE_WORKSTATION = ["started", "down"]
 WORK_ON_THE_SCENE = ["look", "run_python"]
 RESERVED_BY_CLAUDE = ("anthropic", "claude")
@@ -320,7 +321,15 @@ def test_skill_has_a_step_for_every_command_of_berd_that_is_not_about_setup() ->
     commands = set(commands_of(cli.command_line())) - COMMANDS_THAT_ARE_NO_STEP
 
     named = [arguments_of(step.command)[0] for step in steps() if step.command]
-    assert sorted(named) == sorted(commands)
+    assert sorted(named) == sorted(commands - COMMANDS_WITHOUT_A_TOOL)
+
+
+def test_skill_gives_the_command_line_of_every_command_that_has_no_tool() -> None:
+    body = skill()[1]
+
+    named = {arguments_of(command)[0] for command in commands_in(body)}
+    assert named >= COMMANDS_WITHOUT_A_TOOL
+    assert "**One command has no tool:** `berd fetch <job id> <folder>`" in body
 
 
 def test_every_command_line_in_the_skill_is_one_berd_understands() -> None:
