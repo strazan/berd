@@ -205,7 +205,7 @@ def write_snapshot(
         scene_file = Path(directory) / SCENE_NAME
         scene = copy_the_scene(scene_file)
         report = pack_scene(scene["blender"], scene_file, Path(directory) / "report")
-        findings = preflight(scene["engine"], report, project and project.absolute())
+        findings = preflight(report, project and project.absolute())
         if not force and any(finding.severity == "error" for finding in findings):
             raise PreflightError(findings)
         with scene_file.open("rb") as file:
@@ -227,7 +227,7 @@ def write_snapshot(
         blender_version=scene["blender_version"],
         source=scene["source"] or None,
         scene=scene["scene"],
-        engine=scene["engine"],
+        engine=report["engine"],
         frame_start=scene["frame_start"],
         frame_end=scene["frame_end"],
         frame_step=scene["frame_step"],
@@ -325,9 +325,8 @@ def run_in_the_background(
         )
 
 
-def preflight(
-    engine: str, report: dict[str, Any], project: Path | None
-) -> list[Finding]:
+def preflight(report: dict[str, Any], project: Path | None) -> list[Finding]:
+    engine = report["engine"]
     findings = []
     if report["missing"]:
         findings.append(
