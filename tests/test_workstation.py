@@ -1,4 +1,5 @@
 import contextlib
+import fcntl
 import io
 import json
 import logging
@@ -11,6 +12,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -85,7 +87,8 @@ pytestmark = pytest.mark.usefixtures("machine_has_a_modal_token")
 PROGRAM_SECONDS = 120
 WINDOW_SECONDS = 120
 ENDS_WITHIN = timedelta(seconds=WINDOW_SECONDS)
-DISPLAYS = range(60, 100)
+DISPLAYS = range(60, 99)
+TAKEN_BY_A_TEST = str(Path(tempfile.gettempdir()) / "berd-test-display-{number}")
 PACKAGE = Path(workstation.__file__).parent
 URL = "https://a-ta-01-6p3fp-nrgpa.w.modal.host"
 TOKEN = "header.payload.signature-of_the.token"
@@ -121,6 +124,7 @@ SCREEN_PROGRAMS = {
     "Xtigervnc": "tigervnc-standalone-server",
     "tigervncpasswd": "tigervnc-tools",
 }
+TAKES_NO_VIEWER = b"RFB 003.003\n"
 ASKS_A_PASSWORD = 2
 LISTENS = "0A"
 THIS_MACHINE_ITSELF = {"0100007F", "00000000000000000000000001000000"}
@@ -228,7 +232,11 @@ def arguments_of(program: Path) -> list[str]:
 class Viewer:
     def __init__(self, port: int, password: str, alone: bool = False) -> None:
         self.screen = socket.create_connection(("127.0.0.1", port), timeout=10)
-        self.read(12)
+        if self.read(12) == TAKES_NO_VIEWER:
+            self.read(4)
+            raise ConnectionRefusedError(
+                self.read(struct.unpack(">I", self.read(4))[0]).decode()
+            )
         self.screen.sendall(b"RFB 003.008\n")
         self.asked_for = list(self.read(self.read(1)[0]))
         self.screen.sendall(bytes([ASKS_A_PASSWORD]))
@@ -281,10 +289,21 @@ def listeners_on(port: int) -> set[str]:
     return addresses
 
 
-def free_display() -> int:
+def free_display(kept: list[int]) -> int:
     for number in sorted(DISPLAYS, key=lambda _: uuid.uuid4().int):
         taken = (Path(f"/tmp/.X11-unix/X{number}"), Path(f"/tmp/.X{number}-lock"))
-        if not any(path.exists() for path in taken):
+        if any(path.exists() for path in taken):
+            continue
+        with contextlib.suppress(OSError):
+            mine = os.open(
+                TAKEN_BY_A_TEST.format(number=number), os.O_CREAT | os.O_RDWR
+            )
+            try:
+                fcntl.flock(mine, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                os.close(mine)
+                raise
+            kept.append(mine)
             return number
     pytest.fail("No free display number for a virtual display.")
 
@@ -371,6 +390,7 @@ def start(tmp_path: Path) -> Iterator[Start]:
         pytest.skip("The start command of a workstation runs on Linux.")
     needed(SCREEN_PROGRAMS)
     started: list[Started] = []
+    displays: list[int] = []
 
     def start_on_this_machine(
         blender: Path | str,
@@ -409,7 +429,7 @@ def start(tmp_path: Path) -> Iterator[Start]:
             blender=str(blender),
             package=str(PACKAGE),
             session=str(tmp_path / "session"),
-            display=free_display(),
+            display=free_display(displays),
             screen_port=free_port(),
             viewer_port=free_port(),
             blender_port=free_port(),
@@ -444,6 +464,8 @@ def start(tmp_path: Path) -> Iterator[Start]:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(workstation_here.process.pid, signal.SIGTERM)
         workstation_here.process.wait()
+    for mine in displays:
+        os.close(mine)
 
 
 def test_start_command_opens_blender_with_a_window_on_a_display_of_its_own(
@@ -614,7 +636,7 @@ def test_screen_takes_no_new_viewer_after_five_wrong_passwords_and_keeps_who_is_
     for _ in range(5):
         assert not Viewer(port, "n0tAp4ss").let_in
 
-    with pytest.raises(OSError):
+    with pytest.raises(OSError, match="Too many security failures"):
         started.viewer("control")
     assert there.is_shown_the_screen()
 

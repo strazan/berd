@@ -1,3 +1,4 @@
+import fcntl
 import io
 import json
 import os
@@ -7,6 +8,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
 import time
 from collections.abc import Callable
@@ -252,7 +254,7 @@ def test_help_of_a_command_that_takes_a_blender_says_which_one(
 def test_command_that_ctrl_c_ends_prints_no_traceback_and_ends_by_the_signal(
     tmp_path: Path,
 ) -> None:
-    code = tmp_path / "code that never comes"
+    code = tmp_path / "code that never comes whole"
     os.mkfifo(code)
     written_by: list[int] = []
 
@@ -263,11 +265,17 @@ def test_command_that_ctrl_c_ends_prints_no_traceback_and_ends_by_the_signal(
             return False
         return True
 
+    def waits_for_more() -> bool:
+        unread = fcntl.ioctl(written_by[0], termios.FIONREAD, bytes(4))
+        return int.from_bytes(unread, sys.byteorder) == 0
+
     process = subprocess.Popen(
         [BERD, "python", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE
     )
     try:
         wait_until(reads_its_code, "the command reads its code")
+        os.write(written_by[0], b"result = {}\n")
+        wait_until(waits_for_more, "the command has read the first line of its code")
         process.send_signal(signal.SIGINT)
         out, err = process.communicate(timeout=BERD_TIMEOUT_SECONDS)
     finally:

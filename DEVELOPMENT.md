@@ -32,8 +32,8 @@ A test runs while other tests run, on the same machine. So a test:
 
 - **listens on a port the system gives it** (port 0, or the `unused_port` fixture), never on a number it picked;
 - **writes below `tmp_path`**, or below a folder of `tmp_path_factory` for what a process keeps for its run;
-- **starts its own display** with `xvfb-run --auto-servernum`, or as `tests/test_workstation.py` does;
-- **holds when every core is busy.** A bound in seconds is met on a machine where eight processes render at once, or the test waits for what it expects instead of a time.
+- **starts its own display** with `xvfb-run --auto-servernum`, which tries the next number when one is taken, or with a number it keeps: `tests/test_workstation.py` holds a lock on a file of the temporary folder for each display number while a test uses it, so two tests never start a screen on the same number;
+- **holds when every core is busy.** A bound in seconds is met on a machine where eight processes render at once, or the test waits for what it expects instead of for a time. A test that expects one thing to happen before another makes sure of the order itself: it does not send a signal to a program before it has seen the program wait, and it does not take a connection for closed before it has read what the other side sent.
 
 The tests of `berd connect` run MCP sessions through an SSH server they start themselves, as the current user and on a free port of `127.0.0.1`. They need `ssh`, `sshd` and `libnss_wrapper`, which lets `ssh` take a temporary folder for the home directory (`sudo apt-get install openssh-server libnss-wrapper`). `libnss_wrapper` exists on Linux only; on other systems the tests that need it are skipped.
 
