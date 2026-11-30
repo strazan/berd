@@ -52,10 +52,12 @@ from berd.backends.chunk_start import (
 from berd.backends.cost_limit import (
     LEFT_ALONE_SECONDS,
     STOPPED_SECONDS,
+    CostMeter,
     about,
     outside_chunks,
 )
 from berd.backends.job_estimate import (
+    estimate_from,
     first_frame_times,
     keep_frame_times,
     longest_write,
@@ -99,6 +101,8 @@ from berd.backends.modal_app import (
     chunk_task_name,
     copy_the_kernels_into_the_job,
     fetch_blender,
+    frame_size_of,
+    job_second,
     no_checkout_for_git,
     render_and_stitch,
     render_on_workers,
@@ -168,6 +172,9 @@ from .test_stitch import png
 SNAPSHOT_ID = "launch-20261127"
 OTHER_BLENDER_VERSION = "4.5.0"
 GPU = "RTX-PRO-6000"
+LARGE_FRAME = (4096, 3072)
+WORKER_MIB_OF_A_LARGE_FRAME = 12396
+JOB_MIB_OF_A_LARGE_FRAME = 8691
 WIDE_SPEC = JobSpec(
     snapshot_id=SNAPSHOT_ID,
     blender_version="5.2.5",
@@ -558,6 +565,86 @@ def test_chunks_go_to_the_worker_of_the_blender_version_without_a_gpu(
     assert other.calls == []
 
 
+def test_worker_of_a_job_with_large_frames_is_asked_for_with_the_memory_they_need(
+    storage: CountsListings,
+) -> None:
+    worker = WorkerStandIn([[1, 2]])
+
+    render_on_workers(
+        storage,
+        "job-a",
+        None,
+        WIDE_SPEC,
+        [Chunk(1, 2)],
+        tasks={"5.2.5": worker},
+        frame_size=lambda: LARGE_FRAME,
+    )
+
+    in_regions = {"gpu": None, "volumes": {}, "region": ["us", "eu"]}
+    assert worker.asked_for == [{**in_regions, "memory": WORKER_MIB_OF_A_LARGE_FRAME}]
+    assert worker.calls == [(storage, "job-a", 1, 2, None)]
+
+
+def test_worker_with_a_gpu_of_a_job_with_large_frames_is_asked_for_with_their_memory(
+    storage: CountsListings,
+) -> None:
+    worker = WorkerStandIn([[1, 2]])
+
+    render_on_workers(
+        storage,
+        "job-a",
+        GPU,
+        WIDE_SPEC,
+        [Chunk(1, 2)],
+        tasks={"5.2.5": worker},
+        frame_size=lambda: LARGE_FRAME,
+    )
+
+    assert worker.asked_for == [
+        {"gpu": GPU, "volumes": {}, "memory": WORKER_MIB_OF_A_LARGE_FRAME}
+    ]
+
+
+@pytest.mark.parametrize("size", [(1920, 1080), (1280, 720), None])
+def test_worker_of_a_job_with_small_frames_is_asked_for_as_a_worker_was_before(
+    storage: CountsListings, size: tuple[int, int] | None
+) -> None:
+    worker = WorkerStandIn([[1, 2]])
+
+    render_on_workers(
+        storage,
+        "job-a",
+        None,
+        WIDE_SPEC,
+        [Chunk(1, 2)],
+        tasks={"5.2.5": worker},
+        frame_size=lambda: size,
+    )
+
+    assert worker.asked_for == [{"gpu": None, "volumes": {}, "region": ["us", "eu"]}]
+
+
+def test_job_process_says_what_memory_it_asks_for_and_is_counted_at(
+    storage: CountsListings, capsys: pytest.CaptureFixture[str]
+) -> None:
+    worker = WorkerStandIn([[1, 2]])
+
+    render_on_workers(
+        storage,
+        "job-a",
+        None,
+        WIDE_SPEC,
+        [Chunk(1, 2)],
+        tasks={"5.2.5": worker},
+        frame_size=lambda: LARGE_FRAME,
+    )
+
+    assert (
+        "for frames of 4096 by 3072 a worker asks for 12396 MiB, and the job "
+        "process is counted at 8691 MiB"
+    ) in lines_of(capsys.readouterr().out, "job-a")
+
+
 def test_gpu_of_a_job_is_asked_of_the_worker_for_that_job_only(
     storage: CountsListings,
 ) -> None:
@@ -892,7 +979,7 @@ def test_worker_of_a_job_with_a_gpu_keeps_what_its_driver_compiled_for_the_next_
 
 
 def job_of_a_scene_that_renders_with(
-    storage: Storage, spec: JobSpec, engine: str
+    storage: Storage, spec: JobSpec, engine: str, resolution: tuple[int, int] = (16, 16)
 ) -> str:
     manifest = Manifest(
         snapshot_id=spec.snapshot_id,
@@ -905,7 +992,7 @@ def job_of_a_scene_that_renders_with(
         frame_end=spec.frame_end,
         frame_step=1,
         frame_rate=spec.frame_rate,
-        resolution=(16, 16),
+        resolution=resolution,
         size=5,
         sha256="ab" * 32,
         files=(PackedFile(path="scene.blend", size=5, sha256="cd" * 32),),
@@ -913,6 +1000,54 @@ def job_of_a_scene_that_renders_with(
     )
     storage.put(manifest_key(spec.snapshot_id), manifest.to_json().encode())
     return open_job(storage, spec)
+
+
+def test_frame_size_of_a_job_is_the_resolution_of_its_snapshot(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    job_id = job_of_a_scene_that_renders_with(storage, spec, "CYCLES", LARGE_FRAME)
+    told: list[str] = []
+
+    assert frame_size_of(storage, job_id, told.append) == LARGE_FRAME
+    assert told == []
+
+
+def test_job_whose_frame_size_cannot_be_read_goes_on_with_the_memory_of_a_small_frame(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    job_id = open_job(storage, spec)
+    told: list[str] = []
+
+    assert frame_size_of(storage, job_id, told.append) is None
+    (line,) = told
+    assert line.startswith(
+        "the size of the frames was not read, so the job goes on with the memory "
+        "of a small frame: ObjectNotFoundError("
+    )
+
+
+def test_job_process_asks_for_workers_with_the_memory_of_the_frames_of_its_snapshot(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    worker = WorkerStandIn([[], []])
+    job_id = job_of_a_scene_that_renders_with(storage, spec, "CYCLES", LARGE_FRAME)
+
+    run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+
+    assert [asked["memory"] for asked in worker.asked_for] == [
+        WORKER_MIB_OF_A_LARGE_FRAME
+    ]
+
+
+def test_job_process_asks_for_workers_as_before_where_the_snapshot_has_small_frames(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    worker = WorkerStandIn([[], []])
+    job_id = job_of_a_scene_that_renders_with(storage, spec, "CYCLES", (1920, 1080))
+
+    run_job_on_workers(storage, job_id, tasks={spec.blender_version: worker})
+
+    assert worker.asked_for == [{"gpu": None, "volumes": {}, "region": ["us", "eu"]}]
 
 
 def put_kernels_compiled_earlier(storage: Storage, tmp_path: Path) -> None:
@@ -1394,6 +1529,36 @@ def test_job_renders_on_no_more_workers_at_once_than_it_may(
     assert worker.most_at_once == at_once
 
 
+def test_cost_of_a_job_is_counted_at_the_memory_its_frames_ask_for(
+    storage: CountsListings, no_pause: None
+) -> None:
+    spec = replace(WIDE_SPEC, frame_end=3, chunk_size=1, max_cost=0.042)
+
+    def rounds_until_the_limit(size: tuple[int, int] | None) -> int:
+        worker = SlowWorker(rounds=1_000)
+        with pytest.raises(JobFailedError, match="reached its cost limit"):
+            render_on_workers(
+                storage,
+                "job-a",
+                None,
+                spec,
+                spec.chunks(),
+                tasks={"5.2.5": worker},
+                clock=JumpingClock(0.25),
+                frame_size=lambda: size,
+            )
+        return worker.rounds - worker.running[0].rounds_left
+
+    a_second_with_small_frames = JOB_SECOND + 2 * worker_second(None)
+    a_second_with_large_frames = job_second(
+        JOB_MIB_OF_A_LARGE_FRAME
+    ) + 2 * worker_second(None, WORKER_MIB_OF_A_LARGE_FRAME)
+    assert a_second_with_large_frames > 1.06 * a_second_with_small_frames
+    with_small_frames = rounds_until_the_limit((1920, 1080))
+    assert rounds_until_the_limit(None) == with_small_frames
+    assert rounds_until_the_limit(LARGE_FRAME) < with_small_frames
+
+
 def test_job_that_reaches_its_cost_limit_fails_and_its_chunks_are_stopped(
     storage: CountsListings, no_pause: None
 ) -> None:
@@ -1779,6 +1944,49 @@ def test_job_process_is_counted_at_what_a_container_with_a_narrow_region_costs()
     assert pytest.approx(0.0000307, abs=0.00000001) == JOB_SECOND
 
 
+def test_worker_is_counted_at_the_memory_it_asks_for() -> None:
+    gib = WORKER_MIB_OF_A_LARGE_FRAME / 1024
+    twenty_cores = 20 * 0.0000131
+    four_cores_and_the_card = 4 * 0.0000131 + 0.000842
+
+    assert worker_second(None, WORKER_MIB_OF_A_LARGE_FRAME) == pytest.approx(
+        1.15 * (twenty_cores + gib * 0.00000222)
+    )
+    assert worker_second(GPU, WORKER_MIB_OF_A_LARGE_FRAME) == pytest.approx(
+        four_cores_and_the_card + gib * 0.00000222
+    )
+    assert worker_second(None, 8192) == worker_second(None)
+    assert worker_second(GPU, 8192) == worker_second(GPU)
+
+
+def test_job_process_is_counted_at_the_memory_it_asks_for() -> None:
+    gib = JOB_MIB_OF_A_LARGE_FRAME / 1024
+
+    assert job_second(JOB_MIB_OF_A_LARGE_FRAME) == pytest.approx(
+        1.75 * (0.0000131 + gib * 0.00000222)
+    )
+    assert job_second(2048) == job_second() == JOB_SECOND
+
+
+def test_function_is_asked_for_with_more_memory_than_it_has_and_no_less(
+    storage: CountsListings,
+) -> None:
+    with_more, with_its_own, with_less = (
+        WorkerStandIn(),
+        WorkerStandIn(),
+        WorkerStandIn(),
+    )
+
+    with_its_volume(with_more, storage, memory_mib=JOB_MIB_OF_A_LARGE_FRAME)
+
+    assert with_more.asked_for == [
+        {"gpu": None, "volumes": {}, "region": None, "memory": 8691}
+    ]
+    assert with_its_volume(with_its_own, storage, memory_mib=2048) is with_its_own
+    assert with_its_volume(with_less, storage, memory_mib=1024) is with_less
+    assert with_its_own.asked_for == with_less.asked_for == []
+
+
 def test_function_is_asked_for_in_a_region_also_when_it_mounts_no_volume(
     storage: CountsListings,
 ) -> None:
@@ -1874,7 +2082,10 @@ SIX_CHUNKS = replace(WIDE_SPEC, frame_end=48, chunk_size=8, max_workers=2)
 
 
 def estimates_of(
-    storage: Storage, worker: "RendersInContainers", spec: JobSpec = SIX_CHUNKS
+    storage: Storage,
+    worker: "RendersInContainers",
+    spec: JobSpec = SIX_CHUNKS,
+    frame_size: tuple[int, int] | None = None,
 ) -> list[Estimate]:
     render_on_workers(
         storage,
@@ -1889,6 +2100,7 @@ def estimates_of(
         started=partial(started_chunks, storage, "job-a"),
         container=partial(container_of, storage, "job-a"),
         later_start=partial(start_of_a_later_chunk, storage, "job-a"),
+        frame_size=lambda: frame_size,
     )
     return worker.estimates
 
@@ -1925,6 +2137,85 @@ def test_estimate_counts_the_slow_start_once_for_a_worker_and_then_what_a_later_
         at_first.seconds,
         with_the_later_start.seconds,
     )
+
+
+@pytest.mark.parametrize(
+    ("size", "worker_mib", "job_mib"),
+    [
+        (LARGE_FRAME, WORKER_MIB_OF_A_LARGE_FRAME, JOB_MIB_OF_A_LARGE_FRAME),
+        ((1920, 1080), 8192, 2048),
+        (None, 8192, 2048),
+    ],
+)
+def test_cost_count_and_estimate_take_each_container_at_the_memory_it_asks_for(
+    storage: CountsListings,
+    looks_every_round: None,
+    monkeypatch: pytest.MonkeyPatch,
+    size: tuple[int, int] | None,
+    worker_mib: int,
+    job_mib: int,
+) -> None:
+    counted_at: list[tuple[float, float]] = []
+    estimated_at: list[tuple[float, float]] = []
+
+    def meter(
+        limit: float | None, job: float, worker: float, *more: Any, **named: Any
+    ) -> CostMeter:
+        counted_at.append((job, worker))
+        return CostMeter(limit, job, worker, *more, **named)
+
+    def estimate(*given: Any, **named: Any) -> Estimate:
+        worker, job = given[4:6]
+        estimated_at.append((job, worker))
+        return estimate_from(*given, **named)
+
+    monkeypatch.setattr(modal_app, "CostMeter", meter)
+    monkeypatch.setattr(modal_app, "estimate_from", estimate)
+    worker = RendersInContainers(
+        rounds=3,
+        containers=2,
+        in_a_new_one=[12.4, 12.9, 13.4],
+        in_one_that_rendered=[2.5, 3.0, 3.5],
+    )
+
+    estimates_of(storage, worker, frame_size=size)
+
+    asked_for = (job_second(job_mib), worker_second(None, worker_mib))
+    assert counted_at == [asked_for]
+    assert set(estimated_at) == {asked_for}
+    assert len(estimated_at) == 2
+
+
+def test_estimate_of_a_job_with_large_frames_counts_the_memory_they_ask_for(
+    storage: CountsListings, looks_every_round: None
+) -> None:
+    worker = RendersInContainers(
+        rounds=3,
+        containers=2,
+        in_a_new_one=[12.4, 12.9, 13.4],
+        in_one_that_rendered=[2.5, 3.0, 3.5],
+    )
+
+    at_first, with_the_later_start = estimates_of(
+        storage, worker, frame_size=LARGE_FRAME
+    )
+
+    of_a_worker = worker_second(None, WORKER_MIB_OF_A_LARGE_FRAME)
+    of_the_job_process = job_second(JOB_MIB_OF_A_LARGE_FRAME)
+    frames_left, later_chunks, later_start = 48 - 2 * 3, 6 - 2, 2.0
+    held = outside_chunks(2, of_a_worker)
+    job_process = at_first.seconds * of_the_job_process
+    assert at_first.cost == pytest.approx(
+        held + frames_left * 0.5 * of_a_worker + job_process, abs=0.0005
+    )
+    later = later_chunks * later_start * of_a_worker + 4 * of_the_job_process
+    assert with_the_later_start.cost == pytest.approx(at_first.cost + later, abs=0.0001)
+    with_small_frames = (
+        outside_chunks(2, worker_second(None))
+        + frames_left * 0.5 * worker_second(None)
+        + at_first.seconds * JOB_SECOND
+    )
+    assert at_first.cost > with_small_frames + 0.001
 
 
 def test_job_is_stopped_when_the_start_of_its_later_chunks_takes_it_above_its_limit(
@@ -3932,6 +4223,32 @@ def test_job_given_to_the_deployed_app_renders_on_its_workers_and_ends_with_a_vi
     assert set(started_chunks(modal_volume_storage, job_id)) == set(spec.chunks())
     modal_volume_storage.get_file(video_key(job_id), tmp_path / "render.mp4")
     assert probe_video(tmp_path / "render.mp4")["nb_read_frames"] == "4"
+
+
+@pytest.mark.modal
+def test_job_on_modal_whose_frames_ask_for_more_memory_starts_and_ends_with_a_video(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    scene_file: Path,
+) -> None:
+    """The scene is small. Its manifest says 4096 by 3072, and the memory follows that."""
+    storage = modal_volume_storage
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    job_id = job_of_a_scene_that_renders_with(storage, spec, "CYCLES", LARGE_FRAME)
+    job_process = with_its_volume(
+        modal.Function.from_name(deployed_app, JOB_PROCESS),
+        storage,
+        region=JOB_REGION,
+        memory_mib=JOB_MIB_OF_A_LARGE_FRAME,
+    )
+
+    job_process.remote(storage, job_id)
+
+    assert job_status(storage, job_id) == JobStatus(JobState.DONE, 4, 4)
+    assert video_key(job_id) in [
+        found.key for found in storage.list(job_prefix(job_id))
+    ]
 
 
 def wait_for(done: Callable[[], bool], seconds: float, what: str) -> None:
