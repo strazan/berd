@@ -20,7 +20,6 @@ export interface Job {
   frames: string;
   workers: string;
   time: string;
-  billed: string;
   beside: string | null;
   date: string;
 }
@@ -64,7 +63,6 @@ export const splashFoxExample: Example = {
     frames: 'One EEVEE frame, 2560 × 1440',
     workers: 'one A10 worker',
     time: '100 s',
-    billed: '$0.02',
     beside: null,
     date: MEASURED_ON,
   },
@@ -86,8 +84,7 @@ export const redForestExample: Example = {
     frames: '100 EEVEE frames, 1920 × 1080, played forward then back',
     workers: '25 A10 workers',
     time: '1 min 51 s',
-    billed: '$0.72',
-    beside: 'on four workers 6 min 36 s and $0.57',
+    beside: 'on four workers 6 min 36 s',
     date: MEASURED_ON,
   },
 };
@@ -104,7 +101,6 @@ export const singularityExample: Example = {
     frames: 'One Cycles frame, 2560 × 1440',
     workers: 'one A10 worker',
     time: '17 min 46 s',
-    billed: '$0.46',
     beside: null,
     date: MEASURED_ON,
   },
