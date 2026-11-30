@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import Protocol
 
 from berd.core.job import job_prefix
 from berd.core.storage import ObjectNotFoundError, Storage
@@ -24,6 +25,12 @@ NOT_FETCHED = "the kernel caches were not fetched, the driver compiles its kerne
 NOT_KEPT = "the kernel caches were not kept:"
 
 Folders = Mapping[str, Path]
+
+
+class TakenFromBerd(Protocol):
+    """The kernels `berd` compiled for this machine's card, unpacked when there are some."""
+
+    def unpack_into(self, folders: Folders) -> bool: ...
 
 
 def kernels_key(backend: str) -> str:
@@ -128,6 +135,7 @@ class KernelCaches:
     tell: Callable[[str], object]
     clock: Callable[[], float] = time.monotonic
     held: str | None = None
+    compiled_by_berd: TakenFromBerd | None = None
 
     def fetch(self) -> None:
         try:
@@ -146,21 +154,27 @@ class KernelCaches:
         if fingerprint(self.folders) is not None:
             self.tell(HELD_ALREADY)
             return
+        if self._fetch_from_storage(kept_key(self.job_id, self.backend)):
+            return
+        if self.compiled_by_berd and self.compiled_by_berd.unpack_into(self.folders):
+            return
+        if not self._fetch_from_storage(kernels_key(self.backend)):
+            self.tell(NONE_IN_STORAGE)
+
+    def _fetch_from_storage(self, key: str) -> bool:
         began = self.clock()
         with tempfile.TemporaryDirectory() as scratch:
             archive = Path(scratch) / "kernels.tar"
-            for key in (kept_key(self.job_id, self.backend), kernels_key(self.backend)):
-                try:
-                    self.storage.get_file(key, archive)
-                except ObjectNotFoundError:
-                    continue
-                unpack(archive, self.folders)
-                self.tell(
-                    f"the kernel caches are fetched from storage: {megabytes(archive)} "
-                    f"in {self.clock() - began:.2f} seconds"
-                )
-                return
-        self.tell(NONE_IN_STORAGE)
+            try:
+                self.storage.get_file(key, archive)
+            except ObjectNotFoundError:
+                return False
+            unpack(archive, self.folders)
+            self.tell(
+                f"the kernel caches are fetched from storage: {megabytes(archive)} "
+                f"in {self.clock() - began:.2f} seconds"
+            )
+        return True
 
     def _keep(self) -> None:
         now = fingerprint(self.folders)
