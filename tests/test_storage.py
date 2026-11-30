@@ -222,6 +222,23 @@ def test_get_file_ends_with_the_error_of_what_counts_its_bytes(
         storage.get_file("snapshots/a/pack.tar", tmp_path / "destination.bin", stop)
 
 
+def test_get_file_after_one_that_was_ended_brings_the_object_whole(
+    storage: Storage, source: Path, tmp_path: Path
+) -> None:
+    def stop(count: int) -> None:
+        raise Stopped
+
+    destination = tmp_path / "destination.bin"
+    storage.put_file("snapshots/a/pack.tar", source)
+    with pytest.raises(Stopped):
+        storage.get_file("snapshots/a/pack.tar", destination, stop)
+
+    storage.get_file("snapshots/a/pack.tar", destination)
+
+    assert destination.read_bytes() == b"from a file"
+    assert storage.get("snapshots/a/pack.tar") == b"from a file"
+
+
 def test_put_file_that_fails_keeps_the_previous_object(
     storage: Storage, tmp_path: Path
 ) -> None:
