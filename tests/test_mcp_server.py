@@ -340,6 +340,52 @@ def test_submit_render_gives_a_job_no_gpu_unless_it_is_asked_to(
     ) in submit_render.description
 
 
+def test_submit_render_takes_the_frames_of_a_job_and_renders_all_unless_it_is_given_some(
+    unused_port: int,
+) -> None:
+    listing = in_session(unused_port, lambda session: session.list_tools())
+
+    submit_render = {tool.name: tool for tool in listing.tools}["submit_render"]
+    assert submit_render.inputSchema["properties"]["frames"] == {
+        "default": "",
+        "type": "string",
+    }
+    assert "frames: one, or a range as 1-24. Default: all." in submit_render.description
+
+
+@pytest.mark.parametrize(
+    ("asked", "frames"),
+    [({}, ""), ({"frames": "37"}, "37"), ({"frames": "1-24", "gpu": True}, "1-24")],
+)
+def test_submit_render_passes_on_the_frames_it_is_asked_for(
+    monkeypatch: pytest.MonkeyPatch, asked: dict[str, Any], frames: str
+) -> None:
+    passed_on: list[tuple[Any, ...]] = []
+
+    def submit(storage: object, backend: object, *of_the_job: Any) -> dict[str, Any]:
+        passed_on.append(of_the_job)
+        return {}
+
+    monkeypatch.setattr(mcp_server, "chosen_storage", lambda: None)
+    monkeypatch.setattr(mcp_server, "backend_for", lambda storage, gpu: None)
+    monkeypatch.setattr(mcp_server.operations, "submit", submit)
+
+    arguments = {"snapshot_id": "launch", **asked}
+    asyncio.run(mcp_server.server.call_tool("submit_render", arguments))
+
+    assert passed_on == [("launch", frames)]
+
+
+@pytest.mark.parametrize("frames", [5, 1.5, ["1", "24"], {"first": 1}])
+def test_submit_render_refuses_frames_that_are_no_text(frames: object) -> None:
+    with pytest.raises(ToolError, match="frames"):
+        asyncio.run(
+            mcp_server.server.call_tool(
+                "submit_render", {"snapshot_id": "launch", "frames": frames}
+            )
+        )
+
+
 @pytest.mark.parametrize(
     ("asked", "given"),
     [

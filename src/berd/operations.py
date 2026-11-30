@@ -17,10 +17,12 @@ from berd.blender_executable import BLENDER_VARIABLE
 from berd.blender_executable import chosen_blender as chosen_executable
 from berd.core.job import (
     RUNNING,
+    JobError,
     JobSpec,
     JobState,
     JobStatus,
     frame_key,
+    frames_asked,
     frames_prefix,
     rendered_frames,
     spec_key,
@@ -167,9 +169,32 @@ def not_ready(error: PreflightError, way_out: str) -> OperationError:
     return OperationError("\n".join(lines))
 
 
+def frames_of_the_job(manifest: Manifest, asked: str | None) -> tuple[int, int]:
+    """The frames a job renders: those of the scene, or the ones asked for among them."""
+    of_the_scene = manifest.frame_start, manifest.frame_end
+    if not asked:
+        return of_the_scene
+    try:
+        first, last = frames_asked(asked)
+    except JobError as error:
+        raise OperationError(f"{error}.") from error
+    if not of_the_scene[0] <= first <= last <= of_the_scene[1]:
+        named = f"frame {first} is" if first == last else f"{first} to {last} are"
+        raise OperationError(
+            f"Snapshot {manifest.snapshot_id} has the frames {of_the_scene[0]} to "
+            f"{of_the_scene[1]}, and {named} not among them. Ask for frames of "
+            "the scene, or set the frame range of the scene and save a new snapshot."
+        )
+    return first, last
+
+
 def submit(
-    storage: Storage, backend: RenderBackend, snapshot_id: str
+    storage: Storage,
+    backend: RenderBackend,
+    snapshot_id: str,
+    frames: str | None = None,
 ) -> dict[str, Any]:
+    """Starts a job that renders a snapshot: every frame of the scene, or the `frames` asked for."""
     try:
         manifest = read_manifest(storage, snapshot_id)
     except (ObjectNotFoundError, InvalidKeyError) as error:
@@ -182,11 +207,12 @@ def submit(
             "and a job renders every frame of its range. "
             "Set the frame step of the scene to 1 and save a new snapshot."
         )
+    frame_start, frame_end = frames_of_the_job(manifest, frames)
     spec = JobSpec(
         snapshot_id=snapshot_id,
         blender_version=manifest.blender_version,
-        frame_start=manifest.frame_start,
-        frame_end=manifest.frame_end,
+        frame_start=frame_start,
+        frame_end=frame_end,
         frame_rate=manifest.frame_rate,
         chunk_size=None,
     )

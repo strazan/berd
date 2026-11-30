@@ -14,6 +14,7 @@ from typing import Any, get_protocol_members
 
 import pytest
 
+from berd import job_fetch
 from berd.backends import local
 from berd.backends.base import CannotRunJobError, RenderBackend, job_status
 from berd.backends.job_process import (
@@ -32,6 +33,7 @@ from berd.backends.local import (
     local_backend,
 )
 from berd.core.job import (
+    Chunk,
     JobError,
     JobSpec,
     JobState,
@@ -375,6 +377,64 @@ def test_24_frame_job_renders_and_stitches_into_a_playable_video(
         error = sum(abs(a - b) for a, b in zip(shown, rendered, strict=True))
         assert error / frame_bytes < MAX_MEAN_CHANNEL_ERROR
     assert len(set(rendered_frames)) == 24
+
+
+def test_job_of_one_frame_ends_with_its_frame_and_a_video_of_one_frame(
+    storage: Storage,
+    run_to_the_end: Callable[..., str],
+    scene_file: Path,
+    scene_size: tuple[int, int],
+    blender: Path,
+    blender_version: str,
+    ffmpeg: Path,
+    probe_video: Callable[[Path], dict[str, Any]],
+    read_pixels: Callable[[Path], bytes],
+    tmp_path: Path,
+) -> None:
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    backend = LocalBackend(storage, blender=blender, ffmpeg=ffmpeg)
+    a_still = JobSpec(
+        snapshot_id=SNAPSHOT_ID,
+        blender_version=blender_version,
+        frame_start=7,
+        frame_end=7,
+        frame_rate=24,
+        chunk_size=None,
+    )
+
+    job_id = run_to_the_end(backend, a_still)
+
+    assert a_still.chunks() == [Chunk(7, 7)]
+    assert backend.status(job_id) == JobStatus(JobState.DONE, 1, 1)
+    assert [key for key in keys(storage, job_id) if "/frames/" in key] == [
+        frame_key(job_id, 7)
+    ]
+    said: list[str] = []
+    folder = tmp_path / "fetched"
+    last = job_fetch.fetch(storage, job_id, folder, said.append)
+    assert sorted(path.name for path in folder.rglob("*") if path.is_file()) == [
+        "frame_0007.png",
+        "render.mp4",
+    ]
+    assert said[0].startswith(
+        f"Job {job_id} is done. Storage holds the 1 frame and the video of it, "
+    )
+    assert last == f"{folder} has the 1 frame and the video of job {job_id}."
+    width, height = scene_size
+    assert probe_video(folder / "render.mp4") == {
+        "codec_name": "h264",
+        "pix_fmt": "yuv420p",
+        "width": width,
+        "height": height,
+        "r_frame_rate": "24/1",
+        "nb_read_frames": "1",
+        "color_space": "bt709",
+    }
+    still = read_pixels(folder / "frames" / "frame_0007.png")
+    shown = read_pixels(folder / "render.mp4")
+    assert len(shown) == len(still) == width * height * 3
+    error = sum(abs(a - b) for a, b in zip(shown, still, strict=True))
+    assert error / len(still) < MAX_MEAN_CHANNEL_ERROR
 
 
 def test_job_keeps_running_after_the_process_that_submitted_it_exits(

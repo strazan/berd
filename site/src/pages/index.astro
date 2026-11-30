@@ -99,18 +99,12 @@ const plateSizes = '(min-width: 64rem) 61vw, 86vw';
           quality={68}
         />
         <figcaption>
-          <b>Fig. 2</b> A still of the viewer tab of a workstation with a GPU on Modal, 28 November
-          2026.
+          <span>
+            <b>Fig. 2</b> The viewer tab of a workstation with a GPU · Modal, 28 November 2026
+          </span>
         </figcaption>
       </figure>
       <dl class="figs">
-        <div>
-          <dt>$0.38</dt>
-          <dd>
-            An hour at rest, and $2.65 with every core busy. With a GPU, about $3.16 and about
-            $3.91.
-          </dd>
-        </div>
         <div>
           <dt>~10 s</dt>
           <dd>
@@ -213,11 +207,14 @@ const plateSizes = '(min-width: 64rem) 61vw, 86vw';
         48 frames, <em>48.1 seconds.</em>
       </h2>
       <Replay />
-      <p class="fine">
-        <b>Fig. 4</b> One job, replayed {SPEED} times faster than it ran on Modal on 27 November
-        2026. The frames are the job's own and the times come from its measured steps. Which of the
-        two workers took which chunk is assumed. Which step of the brief an agent would be at is
-        assumed, not measured.
+      <p class="caption">
+        <span>
+          <b>Fig. 4</b> One job, replayed {SPEED} times faster than it ran
+        </span>
+        <span>
+          The job's own frames and measured times · Modal, 27 November 2026 · assumed: which worker
+          took which chunk, and which step of the brief an agent is at
+        </span>
       </p>
     </Pair>
     <Pair id="limits" topic="Limits" subject="the limits" lines={told('limits')}>
@@ -227,7 +224,7 @@ const plateSizes = '(min-width: 64rem) 61vw, 86vw';
       <dl class="figs">
         <div>
           <dt>$1</dt>
-          <dd>A job is stopped when it has cost $1, unless you set its limit to another amount.</dd>
+          <dd>Where a job is stopped, unless you set its limit to another amount.</dd>
         </div>
         <div>
           <dt>3</dt>
@@ -246,10 +243,6 @@ const plateSizes = '(min-width: 64rem) 61vw, 86vw';
         <div>
           <dt class="figs__flag">--gpu</dt>
           <dd>No job and no workstation gets a GPU unless its command asks for one.</dd>
-        </div>
-        <div>
-          <dt>1¢</dt>
-          <dd>A day, about: what the deployed app costs when nothing renders.</dd>
         </div>
       </dl>
     </Pair>
@@ -280,10 +273,10 @@ const plateSizes = '(min-width: 64rem) 61vw, 86vw';
       </div>
       <dl class="figs">
         <div>
-          <dt>$0.21</dt>
+          <dt>100 s</dt>
           <dd>
-            What Modal billed for 48 of those Cycles frames on four GPU workers, 100 s from the
-            submit to the link of the video.
+            For 48 of those Cycles frames on four GPU workers, from the submit to the link of the
+            video.
           </dd>
         </div>
         <div>
