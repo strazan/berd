@@ -1,3 +1,4 @@
+import math
 import threading
 import time
 from collections.abc import Callable, Mapping, Set
@@ -63,6 +64,11 @@ class SecondTry:
     call is found only when a second listing, read at least `catches_up`
     seconds after the first, names none either. A call a worker took within
     the seconds is then never found.
+
+    The seconds count from the call, and from when a new worker last came to
+    the job, which `came` tells: while workers still come, the regions do not
+    hold the job up, and a call that waits is about to be taken by one of
+    them. A listing from before a worker came counts for nothing.
     """
 
     seconds: float
@@ -70,6 +76,7 @@ class SecondTry:
     clock: Callable[[], float] = time.monotonic
     beside: Callable[[Callable[[], object]], object] = lambda work: work()
     catches_up: float = LIST_CATCHES_UP_SECONDS
+    came: Callable[[], float | None] = lambda: None
     waiting: dict[str, Waiting] = field(default_factory=dict, init=False)
     not_taken: set[str] = field(default_factory=set, init=False)
     looked: float | None = field(default=None, init=False)
@@ -85,25 +92,36 @@ class SecondTry:
             self.waiting.pop(call_id, None)
             self.not_taken.discard(call_id)
 
+    def waits_again(self, call_id: str) -> None:
+        """A call that was found and was not called again waits its seconds once more."""
+        self.went(call_id)
+
     def to_call_again(self) -> list[str]:
         """The calls two listings found without a container, each told once.
 
-        In the order they were made.
+        In the order they were made. A call is told only while it has waited
+        its seconds since the last worker came.
         """
+        came = self.came()
         with self.lock:
+            now = self.clock()
+            nobody_came_since = -math.inf if came is None else came
+            due = {
+                call_id
+                for call_id, waits in self.waiting.items()
+                if now - max(waits.since, nobody_came_since) >= self.seconds
+            }
+            for call_id, waits in self.waiting.items():
+                if call_id not in due:
+                    waits.without_at = None
             found = sorted(
-                self.not_taken,
+                self.not_taken & due,
                 key=lambda call_id: (self.waiting[call_id].since, call_id),
             )
             self.not_taken = set()
             for call_id in found:
                 del self.waiting[call_id]
-            now = self.clock()
-            waited = {
-                call_id
-                for call_id, waits in self.waiting.items()
-                if now - waits.since >= self.seconds
-            }
+            waited = due - set(found)
             due = self.looked is None or now - self.looked >= LOOK_SECONDS
             look = bool(waited) and due and not self.looking
             if look:

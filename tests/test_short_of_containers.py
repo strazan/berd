@@ -28,6 +28,7 @@ from berd.backends.job_estimate import (
     frames_to_tell,
     has_a_frame,
     keep_frame_times,
+    share_with_all_workers,
     start_of_a_later_chunk,
 )
 from berd.backends.job_process import JobFailedError
@@ -626,14 +627,15 @@ def test_job_on_fifty_workers_with_no_frame_after_a_minute_goes_on_with_one(
 ) -> None:
     modal = FewContainers(storage, Clock(), [0] * 50, seconds_a_frame=10_000.0)
     price = modal_app.worker_second(GPU)
-    five_dollars = replace(FIFTY_WORKERS, max_cost=5.0)
+    four_dollars = replace(FIFTY_WORKERS, max_cost=4.0)
 
-    with pytest.raises(JobFailedError, match=r"reached its cost limit of \$5\.00"):
-        render(modal, five_dollars)
+    with pytest.raises(JobFailedError, match=r"reached its cost limit of \$4\.00"):
+        render(modal, four_dollars)
 
     after_a_minute_of_fifty = 50 * (STOPPED_SECONDS + 60) * price
-    one_worker_on = (5.0 - after_a_minute_of_fifty) / (price + modal_app.JOB_SECOND)
+    one_worker_on = (4.0 - after_a_minute_of_fifty) / (price + modal_app.JOB_SECOND)
     assert after_a_minute_of_fifty == pytest.approx(3.42, abs=0.01)
+    assert after_a_minute_of_fifty > share_with_all_workers(50) * 4.0
     assert modal.clock.now == pytest.approx(60 + one_worker_on, rel=0.05)
     assert (workers_counted[59], workers_counted[-1]) == (50, 1)
 
