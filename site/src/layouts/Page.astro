@@ -29,8 +29,18 @@ const fontFaces = `
     <link rel="preload" href={serifItalic} as="font" type="font/woff2" crossorigin />
     <link rel="preload" href={mono} as="font" type="font/woff2" crossorigin />
     <style is:inline set:html={fontFaces} />
-    <script is:inline>
+    <script is:inline define:vars={{ splitStore: site.splitStore }}>
       document.documentElement.classList.add('js');
+      const kept = (() => {
+        try {
+          return Number.parseFloat(localStorage.getItem(splitStore) ?? '');
+        } catch {
+          return Number.NaN;
+        }
+      })();
+      if (kept > 0 && kept < 100) {
+        document.documentElement.style.setProperty('--split', String(kept));
+      }
     </script>
   </head>
   <body>
