@@ -545,6 +545,18 @@ def test_workstation_is_stopped_once_the_snapshot_is_saved_and_before_the_submit
         assert "once the job has its estimate" not in text
 
 
+def test_guide_quotes_the_refusal_of_frames_that_are_not_of_the_scene() -> None:
+    snapshot = replace(
+        MANIFEST, snapshot_id="4f9c2a7d1e3b", frame_start=1, frame_end=124
+    )
+
+    with pytest.raises(OperationError) as refused:
+        operations.frames_of_the_job(snapshot, "120-130")
+
+    assert f"nothing starts: `{refused.value}`" in GUIDE.read_text()
+    assert "new snapshot" not in str(refused.value)
+
+
 def test_skill_deploys_before_the_first_job_in_the_step_that_submits() -> None:
     [step] = STEP_THAT_SUBMITS.findall(skill()[1])
 
