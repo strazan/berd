@@ -1,5 +1,6 @@
 import type { ImageMetadata } from 'astro';
 import redForest from '../assets/media/examples/red-forest.jpg';
+import redForestLoop from '../assets/media/examples/red-forest.mp4';
 import singularity from '../assets/media/examples/singularity.jpg';
 import splashFox from '../assets/media/examples/splash-fox.jpg';
 
@@ -16,14 +17,20 @@ export interface Source {
 
 export interface Loop {
   video: string;
-  seconds: number;
+  width: number;
+  height: number;
+  made: string;
 }
 
 export interface Job {
+  frames: string;
+  size: string;
+  engine: string;
   date: string;
-  time: string;
-  cost: string;
   workers: string;
+  time: string;
+  until: string;
+  billed: string | null;
 }
 
 export interface Example {
@@ -33,9 +40,8 @@ export interface Example {
   source: Source;
   picture: ImageMetadata;
   alt: string;
-  frames: number;
   loop: Loop | null;
-  job: Job | null;
+  job: Job;
 }
 
 const BY_SA_3: Licence = {
@@ -55,6 +61,8 @@ const DEMO_FILES: Source = {
   url: 'https://www.blender.org/download/demo-files/',
 };
 
+const MEASURED_ON = '30 November 2026';
+
 export const splashFoxExample: Example = {
   title: 'Splash Fox',
   author: 'Daniel Bystedt',
@@ -62,9 +70,17 @@ export const splashFoxExample: Example = {
   source: DEMO_FILES,
   picture: splashFox,
   alt: 'A fox painted in strokes of red, yellow and blue, among glowing yellow flowers against deep blue',
-  frames: 1,
   loop: null,
-  job: null,
+  job: {
+    frames: 'One frame',
+    size: '2,560 by 1,440',
+    engine: 'EEVEE at 16 samples',
+    date: MEASURED_ON,
+    workers: 'one worker with an A10',
+    time: '100 seconds',
+    until: 'the frame',
+    billed: '$0.02',
+  },
 };
 
 export const redForestExample: Example = {
@@ -73,10 +89,23 @@ export const redForestExample: Example = {
   licence: BY_SA_3,
   source: DEMO_FILES,
   picture: redForest,
-  alt: 'A walker on a hill of orange grass, with red and orange trees behind and large white clouds above',
-  frames: 100,
-  loop: null,
-  job: null,
+  alt: 'A walker on a hill of orange grass, with red and orange trees behind and large white clouds above, as the camera drifts',
+  loop: {
+    video: redForestLoop,
+    width: 1280,
+    height: 720,
+    made: "The loop plays the job's 100 frames forward and then back, in a file put together from them afterwards.",
+  },
+  job: {
+    frames: '100 frames',
+    size: '1,920 by 1,080',
+    engine: 'EEVEE at 64 samples',
+    date: MEASURED_ON,
+    workers: '25 workers with an A10',
+    time: '1 minute 51 seconds',
+    until: 'the video',
+    billed: null,
+  },
 };
 
 export const singularityExample: Example = {
@@ -86,7 +115,15 @@ export const singularityExample: Example = {
   source: DEMO_FILES,
   picture: singularity,
   alt: 'A small glowing yellow creature on a rock, among swirls of blue ice, with purple birds around it',
-  frames: 1,
   loop: null,
-  job: null,
+  job: {
+    frames: 'One frame',
+    size: '2,560 by 1,440',
+    engine: 'Cycles at 150 samples',
+    date: MEASURED_ON,
+    workers: 'one worker with an A10',
+    time: '17 minutes 46 seconds',
+    until: 'the frame',
+    billed: '$0.46',
+  },
 };
