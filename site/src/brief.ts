@@ -137,7 +137,7 @@ export const brief: Block[] = [
   { type: 'heading', text: 'The ten tools', id: 'tools' },
   {
     type: 'text',
-    text: '`berd mcp` serves ten tools, and each has a command that does the same from a shell. One more command has no tool: `berd fetch`, under the five steps. Their definitions together are under 5,300 characters.',
+    text: '`berd mcp` serves ten tools, and each has a command that does the same from a shell. Their definitions together are under 5,300 characters. One more command has no tool: `berd fetch`, under the five steps.',
   },
   {
     type: 'steps',
