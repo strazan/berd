@@ -8,10 +8,15 @@ import pytest
 
 from berd.backends import chunk_calls, chunk_start, modal_containers, second_try
 from berd.backends.modal_app import render_on_workers
-from berd.backends.modal_regions import SECOND_TRY_SECONDS, WORKER_REGIONS
+from berd.backends.modal_regions import (
+    LIST_CATCHES_UP_SECONDS,
+    SECOND_TRY_SECONDS,
+    WORKER_REGIONS,
+)
 from berd.backends.second_try import ChunkOut, SecondTry
 from berd.core.job import JobSpec
 from berd.core.local_storage import LocalFolderStorage
+from berd.worker.render_chunk import RenderError
 
 SPEC = JobSpec(
     snapshot_id="launch-20261127",
@@ -52,7 +57,7 @@ def tried(listing: Listing, clock: Clock) -> SecondTry:
     return SecondTry(30.0, listing, clock)
 
 
-def test_call_that_no_container_has_taken_after_its_seconds_is_told_once() -> None:
+def test_call_is_told_once_when_two_listings_name_no_container_for_it() -> None:
     clock, listing = Clock(), Listing({"fc-taken": {"ta-1"}})
     second = tried(listing, clock)
     second.went("fc-taken")
@@ -62,15 +67,60 @@ def test_call_that_no_container_has_taken_after_its_seconds_is_told_once() -> No
     before = second.to_call_again()
     asked_before = listing.asked
     clock.now = 30.0
-    at_the_look = second.to_call_again()
+    after_one_listing = [second.to_call_again(), second.to_call_again()]
+    asked_once = listing.asked
+    clock.now = 38.0
+    at_the_second = second.to_call_again()
     after = second.to_call_again()
     later = second.to_call_again()
 
     assert (before, asked_before) == ([], 0)
-    assert at_the_look == []
+    assert (after_one_listing, asked_once) == ([[], []], 1)
+    assert at_the_second == []
     assert after == ["fc-waits"]
     assert later == []
-    assert listing.asked == 1
+    assert listing.asked == 2
+
+
+@pytest.mark.parametrize(
+    ("second_listing_at", "told"),
+    [(37.9, []), (38.0, ["fc-waits"])],
+    ids=["sooner", "eight seconds after the first"],
+)
+def test_second_listing_counts_once_modals_list_has_caught_up_with_the_first(
+    second_listing_at: float, told: list[str]
+) -> None:
+    clock, listing = Clock(), Listing({})
+    second = tried(listing, clock)
+    second.went("fc-waits")
+    assert LIST_CATCHES_UP_SECONDS == 8
+
+    clock.now = 30.0
+    second.to_call_again()
+    clock.now = second_listing_at
+    second.to_call_again()
+
+    assert second.to_call_again() == told
+    assert listing.asked == 2
+
+
+def test_call_a_later_listing_names_a_container_for_is_never_told() -> None:
+    clock, listing = Clock(), Listing({})
+    second = tried(listing, clock)
+    second.went("fc-taken-late")
+
+    clock.now = 30.0
+    found = [second.to_call_again()]
+    listing.listed = {"fc-taken-late": {"ta-1"}}
+    clock.now = 34.0
+    found += [second.to_call_again(), second.to_call_again()]
+    listing.listed = {}
+    for later in (38.0, 46.0, 400.0):
+        clock.now = later
+        found += [second.to_call_again(), second.to_call_again()]
+
+    assert found == [[]] * 9
+    assert listing.asked == 2
 
 
 def test_calls_no_container_took_are_told_in_the_order_they_were_made() -> None:
@@ -81,6 +131,8 @@ def test_calls_no_container_took_are_told_in_the_order_they_were_made() -> None:
         second.went(call_id)
 
     clock.now = 31.0
+    second.to_call_again()
+    clock.now = 39.0
     second.to_call_again()
 
     assert second.to_call_again() == ["fc-3", "fc-1", "fc-2"]
@@ -107,11 +159,13 @@ def test_call_that_modal_lists_with_no_container_counts_as_not_taken() -> None:
 
     clock.now = 31.0
     second.to_call_again()
+    clock.now = 39.0
+    second.to_call_again()
 
     assert second.to_call_again() == ["fc-waits"]
 
 
-def test_call_that_has_ended_is_not_told_although_the_listing_found_it() -> None:
+def test_call_that_has_ended_is_not_told_although_the_listings_found_it() -> None:
     clock, listing = Clock(), Listing({})
     second = tried(listing, clock)
     second.went("fc-ends")
@@ -119,24 +173,47 @@ def test_call_that_has_ended_is_not_told_although_the_listing_found_it() -> None
 
     clock.now = 31.0
     second.to_call_again()
+    clock.now = 39.0
+    second.to_call_again()
     second.ended("fc-ends")
 
     assert second.to_call_again() == ["fc-waits"]
 
 
-def test_listing_that_fails_tells_no_call_and_is_asked_again() -> None:
+def test_call_that_ended_between_the_two_listings_is_not_told() -> None:
+    clock, listing = Clock(), Listing({})
+    second = tried(listing, clock)
+    second.went("fc-ends")
+
+    clock.now = 31.0
+    second.to_call_again()
+    second.ended("fc-ends")
+    clock.now = 39.0
+    found = [second.to_call_again(), second.to_call_again()]
+
+    assert found == [[], []]
+    assert listing.asked == 1
+
+
+def test_listing_that_fails_is_no_listing_and_is_asked_again() -> None:
     clock, listing = Clock(), Listing(ConnectionError("no answer"))
     second = tried(listing, clock)
     second.went("fc-waits")
 
     clock.now = 31.0
     found = [second.to_call_again(), second.to_call_again()]
-    clock.now = 34.0
+    clock.now = 39.0
+    found += [second.to_call_again(), second.to_call_again()]
     listing.listed = {}
+    clock.now = 41.0
+    found += [second.to_call_again(), second.to_call_again()]
+    clock.now = 48.9
+    found += [second.to_call_again(), second.to_call_again()]
+    clock.now = 51.0
     found += [second.to_call_again(), second.to_call_again()]
 
-    assert found == [[], [], [], ["fc-waits"]]
-    assert listing.asked == 2
+    assert found == [[]] * 9 + [["fc-waits"]]
+    assert listing.asked == 5
 
 
 def test_modal_is_asked_no_more_often_than_every_two_seconds() -> None:
@@ -150,18 +227,24 @@ def test_modal_is_asked_no_more_often_than_every_two_seconds() -> None:
     clock.now = 30.0
     second.to_call_again()
     clock.now = 31.9
-    found_meanwhile = second.to_call_again()
+    second.to_call_again()
     asked_within_two_seconds = listing.asked
     clock.now = 32.0
     second.to_call_again()
+    asked_after_two_seconds = listing.asked
+    clock.now = 38.0
+    second.to_call_again()
+    found_first = second.to_call_again()
+    clock.now = 40.0
+    second.to_call_again()
 
-    assert found_meanwhile == ["fc-first"]
-    assert asked_within_two_seconds == 1
-    assert listing.asked == 2
+    assert (asked_within_two_seconds, asked_after_two_seconds) == (1, 2)
+    assert found_first == ["fc-first"]
     assert second.to_call_again() == ["fc-second"]
+    assert listing.asked == 4
 
 
-def test_listing_runs_beside_and_what_it_found_is_told_at_the_next_round() -> None:
+def test_listing_runs_beside_and_counts_from_when_it_was_asked() -> None:
     clock, listing = Clock(), Listing({})
     put_off: list[Callable[[], object]] = []
     second = SecondTry(30.0, listing, clock, put_off.append)
@@ -170,10 +253,14 @@ def test_listing_runs_beside_and_what_it_found_is_told_at_the_next_round() -> No
     clock.now = 30.0
     while_it_runs = [second.to_call_again(), second.to_call_again()]
     asked_while_it_runs = listing.asked
-    (work,) = put_off
-    work()
+    clock.now = 35.0
+    put_off.pop()()
+    clock.now = 38.0
+    while_the_second_runs = second.to_call_again()
+    put_off.pop()()
 
     assert (while_it_runs, asked_while_it_runs) == ([[], []], 0)
+    assert while_the_second_runs == []
     assert second.to_call_again() == ["fc-waits"]
 
 
@@ -181,8 +268,10 @@ class Call:
     def __init__(self, result: object) -> None:
         self.result = result
         self.cancelled = 0
+        self.asked = 0
 
     def get(self, timeout: float) -> object:
+        self.asked += 1
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
@@ -209,6 +298,37 @@ def test_chunk_that_is_out_passes_on_its_result_and_tells_its_end_once_it_has_on
     assert (waits.cancelled, done.cancelled) == (0, 1)
 
 
+def test_chunk_that_is_asked_whether_it_has_ended_keeps_its_result_for_the_round() -> (
+    None
+):
+    ended: list[str] = []
+    waits, done = Call(TimeoutError()), Call([1, 2])
+    out = ChunkOut(waits, lambda: ended.append("ended"))
+
+    still_out = out.has_ended()
+    out.call = done
+    has_ended = [out.has_ended(), out.has_ended()]
+    told_before_the_round = list(ended)
+
+    assert (still_out, has_ended) == (False, [True, True])
+    assert out.get(timeout=0) == [1, 2]
+    assert (waits.asked, done.asked) == (1, 1)
+    assert (told_before_the_round, ended) == ([], ["ended"])
+
+
+def test_chunk_that_failed_has_ended_and_gives_its_failure_to_the_round() -> None:
+    ended: list[str] = []
+    failure = RenderError("no scene")
+    failed = Call(failure)
+    out = ChunkOut(failed, lambda: ended.append("ended"))
+
+    assert out.has_ended()
+    with pytest.raises(RenderError) as raised:
+        out.get(timeout=0)
+    assert raised.value is failure
+    assert (failed.asked, ended) == (1, [])
+
+
 class CallOfAChunk:
     def __init__(self, worker: "WorkersInRegionsAndOut", start: int, on: str) -> None:
         self.worker = worker
@@ -221,10 +341,17 @@ class CallOfAChunk:
 
     @property
     def taken(self) -> bool:
+        return self.taken_for() >= 0
+
+    @property
+    def listed(self) -> bool:
+        return self.taken_for() >= self.worker.list_is_behind
+
+    def taken_for(self) -> float:
         waited = self.worker.clock.now - self.went
         if self.on == ANYWHERE:
-            return waited >= self.worker.taken_anywhere_after
-        return waited >= self.worker.taken_in_regions_after(self.start)
+            return waited - self.worker.taken_anywhere_after
+        return waited - self.worker.taken_in_regions_after(self.start)
 
     def get(self, timeout: float) -> object:
         self.worker.asked += 1
@@ -254,7 +381,11 @@ class Variant:
 
 
 class WorkersInRegionsAndOut:
-    """A worker function of which a call in regions is taken after some seconds, or never."""
+    """A worker function of which a call in regions is taken after some seconds, or never.
+
+    Modal's list names the container of a call `list_is_behind` seconds after
+    the container took it.
+    """
 
     object_id = ANYWHERE
 
@@ -266,8 +397,10 @@ class WorkersInRegionsAndOut:
         seconds_a_round: float = 1.0,
         listing: Exception | None = None,
         taken_anywhere_after: float = 0.0,
+        list_is_behind: float = 0.0,
     ) -> None:
         self.clock = clock
+        self.list_is_behind = list_is_behind
         self.taken_anywhere_after = taken_anywhere_after
         self.taken_in_regions_after = taken_in_regions_after
         self.rounds = rounds
@@ -298,7 +431,7 @@ class WorkersInRegionsAndOut:
         return {
             call.object_id: {f"ta-of-{call.object_id}"}
             for call in self.calls
-            if call.on == function_id and call.taken
+            if call.on == function_id and call.listed
         }
 
     def went(self, on: str) -> list[int]:
@@ -396,7 +529,8 @@ def test_chunk_no_worker_took_in_its_regions_is_called_again_with_no_region(
         (3, ANYWHERE),
     ]
     assert (first.cancelled, waited.cancelled, again.cancelled) == (False, True, False)
-    assert 30 <= again.went - waited.went < 30 + 2 * second_try.LOOK_SECONDS
+    confirmed_after = 30 + LIST_CATCHES_UP_SECONDS
+    assert 0 <= again.went - waited.went - confirmed_after < 2 * second_try.LOOK_SECONDS
     assert worker.asked_for == [{"gpu": None, "volumes": {}, "region": ["us", "eu"]}]
     assert sorted(stopped) == ["ta-of-fc-1", "ta-of-fc-3"]
     told = lines_of(capsys.readouterr().out)
@@ -471,6 +605,131 @@ def test_chunk_a_worker_took_is_not_called_again_however_long_it_renders(
     assert [call for call in worker.calls if call.cancelled] == []
 
 
+@pytest.mark.parametrize("taken_after", [22.0, 28.0, 30.0], ids=["22", "28", "30"])
+def test_chunk_a_worker_took_late_is_not_called_again_while_modals_list_is_behind(
+    storage: LocalFolderStorage,
+    capsys: pytest.CaptureFixture[str],
+    taken_after: float,
+) -> None:
+    worker = WorkersInRegionsAndOut(
+        Clock(),
+        lambda start: taken_after if start == 3 else 2.0,
+        rounds=60,
+        list_is_behind=6.0,
+    )
+
+    results, stopped = rendered(storage, worker)
+
+    assert results == [[1, 2], [3, 4]]
+    assert worker.went(IN_REGIONS) == [1, 3]
+    assert worker.went(ANYWHERE) == []
+    assert [call for call in worker.calls if call.cancelled] == []
+    assert sorted(stopped) == ["ta-of-fc-1", "ta-of-fc-2"]
+    assert "no worker took the chunk" not in capsys.readouterr().out
+
+
+def test_container_of_a_chunk_a_worker_took_late_is_stopped_only_when_the_chunk_is_done(
+    storage: LocalFolderStorage,
+) -> None:
+    worker = WorkersInRegionsAndOut(
+        Clock(),
+        lambda start: 28.0 if start == 3 else 2.0,
+        rounds=60,
+        list_is_behind=6.0,
+    )
+    done_at_the_stop: dict[str, list[str]] = {}
+
+    def stop(container: str) -> None:
+        done_at_the_stop[container] = [call.object_id for call in worker.done]
+
+    render_on_workers(
+        storage,
+        "job-a",
+        None,
+        SPEC,
+        SPEC.chunks(),
+        tasks={"5.2.5": worker},
+        clock=worker.clock,
+        containers_listed=worker.listed,
+        stop_worker=stop,
+    )
+
+    assert done_at_the_stop == {
+        "ta-of-fc-1": ["fc-1"],
+        "ta-of-fc-2": ["fc-1", "fc-2"],
+    }
+
+
+class CallWhoseResultComesAfterItWasAsked:
+    object_id = "fc-1"
+
+    def __init__(self, worker: "ListsNoContainer") -> None:
+        self.worker = worker
+        self.has_result = False
+        self.cancelled = False
+
+    def get(self, timeout: float) -> object:
+        asked_at = self.worker.clock.now
+        self.worker.clock.now += 1.0
+        assert asked_at < ROUNDS_AT_MOST, "The job does not end"
+        if self.has_result:
+            return [1, 2]
+        self.has_result = asked_at >= self.worker.result_after
+        raise TimeoutError
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+
+class ListsNoContainer:
+    """A worker function for whose one call Modal's list never names a container.
+
+    The call is asked for its result once a second. It has one right after it
+    was asked at `result_after` seconds, so the next round finds it there.
+    """
+
+    object_id = ANYWHERE
+
+    def __init__(self, clock: Clock, result_after: float) -> None:
+        self.clock = clock
+        self.result_after = result_after
+        self.listed_at: list[float] = []
+        self.calls: list[CallWhoseResultComesAfterItWasAsked] = []
+
+    def with_options(self, **options: Any) -> "ListsNoContainer":
+        return self
+
+    def spawn(self, *arguments: Any, **more: Any) -> object:
+        self.calls.append(CallWhoseResultComesAfterItWasAsked(self))
+        return self.calls[-1]
+
+    def listed(self, function_id: str, calls: int) -> dict[str, set[str]]:
+        self.listed_at.append(self.clock.now)
+        return {}
+
+
+@pytest.mark.parametrize(
+    "result_after",
+    [SECOND_TRY_SECONDS, SECOND_TRY_SECONDS + LIST_CATCHES_UP_SECONDS],
+    ids=["as the first listing names none", "as the second names none"],
+)
+def test_chunk_whose_result_is_there_is_not_called_again_whatever_modal_lists(
+    storage: LocalFolderStorage,
+    capsys: pytest.CaptureFixture[str],
+    result_after: float,
+) -> None:
+    one_chunk = replace(SPEC, frame_end=2)
+    worker = ListsNoContainer(Clock(), result_after)
+
+    results, _ = rendered(storage, worker, one_chunk)
+
+    (call,) = worker.calls
+    assert results == [[1, 2]]
+    assert not call.cancelled
+    assert result_after in worker.listed_at
+    assert "no worker took the chunk" not in capsys.readouterr().out
+
+
 def test_later_chunk_is_called_where_the_chunk_before_it_ended(
     storage: LocalFolderStorage,
 ) -> None:
@@ -530,7 +789,8 @@ def test_seconds_a_chunk_waits_for_a_worker_in_its_regions_can_be_set(
     rendered(storage, worker, second_try_seconds=5.0)
 
     waited, again = worker.calls[0], worker.calls[2]
-    assert 5 <= again.went - waited.went < 5 + 2 * second_try.LOOK_SECONDS
+    confirmed_after = 5 + LIST_CATCHES_UP_SECONDS
+    assert 0 <= again.went - waited.went - confirmed_after < 2 * second_try.LOOK_SECONDS
 
 
 def test_chunks_are_called_once_where_modal_lists_no_calls(
