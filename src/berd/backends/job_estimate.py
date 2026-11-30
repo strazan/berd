@@ -14,13 +14,17 @@ from berd.core.job import (
     Chunk,
     Estimate,
     JobSpec,
+    frame_key,
     frame_times_key,
     frame_times_prefix,
+    frames_prefix,
     video_seconds,
 )
 from berd.core.storage import ObjectNotFoundError, Storage
 
 TEST_FRAMES = 3
+SHARE_WITH_ALL_WORKERS = 0.25
+SECONDS_WITH_ALL_WORKERS = 60.0
 OF_A_CHUNK = re.compile(r"frames_(\d+)_(\d+)\.json")
 WRITTEN_AFTER = "written_after"
 STORED_WITHIN = "stored_within"
@@ -91,6 +95,14 @@ def first_frame_times(storage: Storage, job_id: str) -> list[float] | None:
     return None
 
 
+def has_a_frame(storage: Storage, job_id: str, chunks: Collection[Chunk]) -> bool:
+    """Whether storage holds a frame of one of these chunks."""
+    stored = {held.key for held in storage.list(frames_prefix(job_id))}
+    return any(
+        frame_key(job_id, frame) in stored for chunk in chunks for frame in chunk.frames
+    )
+
+
 def seconds_a_frame(stored_after: Sequence[float]) -> float:
     return (stored_after[-1] - stored_after[0]) / (len(stored_after) - 1)
 
@@ -126,17 +138,30 @@ def estimate_from(
     later_start: float = 0.0,
     write: float = 0.0,
     seconds_outside: float = LEFT_ALONE_SECONDS,
+    at_work: int | None = None,
 ) -> Estimate:
+    """The whole job, from the first frames of a chunk.
+
+    Every chunk that is at work is taken to have stored as many frames as that
+    one. `at_work` is how many are: as many as the job has workers, unless the
+    job went on with fewer until it had its estimate. The others then start
+    again, each as that chunk started, in a container of its own.
+    """
     per_frame = seconds_a_frame(stored_after)
     chunks = len(spec.chunks())
     at_once = min(workers, chunks)
-    frames_left = max(0, len(spec.frames) - at_once * len(stored_after))
+    at_work = at_once if at_work is None else min(at_work, at_once)
+    to_come = at_once - at_work
+    frames_left = max(0, len(spec.frames) - at_work * len(stored_after))
     rendering = (
-        frames_left * per_frame + (chunks - at_once) * later_start + chunks * write
+        frames_left * per_frame
+        + to_come * start_of_a_chunk(stored_after)
+        + (chunks - at_once) * later_start
+        + chunks * write
     )
     left = rendering / at_once + video_seconds(len(spec.frames))
     to_start = outside_chunks(
-        max(0, at_once - containers), worker_second, seconds_outside
+        max(0, at_once - min(containers, at_work)), worker_second, seconds_outside
     )
     cost = spent + to_start + rendering * worker_second + left * job_second
     return Estimate(

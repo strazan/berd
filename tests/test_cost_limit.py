@@ -177,6 +177,49 @@ def test_containers_that_are_left_alone_after_all_are_counted_at_30_seconds_once
         meter.count(0)
 
 
+def test_containers_whose_chunk_was_taken_from_them_are_counted_at_30_seconds(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(
+        1.0, JOB_SECOND, WORKER_SECOND, clock, seconds_outside=STOPPED_SECONDS
+    )
+    meter.add_containers(4)
+
+    meter.set_aside(3)
+
+    assert meter.spent == pytest.approx((15 + 3 * 30) * WORKER_SECOND)
+    assert meter.held_for(1) == pytest.approx(15 * WORKER_SECOND)
+
+
+def test_containers_that_are_counted_at_30_seconds_already_are_not_counted_more(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(1.0, JOB_SECOND, WORKER_SECOND, clock)
+    meter.add_containers(4)
+
+    meter.set_aside(3)
+
+    assert meter.spent == pytest.approx(4 * 30 * WORKER_SECOND)
+
+
+def test_meter_tells_when_a_share_of_its_limit_is_spent(clock: Clock) -> None:
+    meter = CostMeter(2.0, JOB_SECOND, WORKER_SECOND, clock)
+
+    meter.add(49)
+    assert not meter.has_spent(0.25)
+    meter.add(1)
+    assert meter.has_spent(0.25)
+    assert not meter.has_spent(0.26)
+
+
+def test_meter_without_a_limit_has_spent_no_share_of_it(clock: Clock) -> None:
+    meter = CostMeter(None, JOB_SECOND, WORKER_SECOND, clock)
+
+    meter.add(1_000_000)
+
+    assert not meter.has_spent(0.25)
+
+
 @pytest.mark.parametrize(("limit", "workers"), [(0.31, 1), (2.0, 4), (None, 10)])
 def test_limit_above_what_is_held_for_the_start_and_stay_of_its_workers_is_let_through(
     clock: Clock, limit: float | None, workers: int

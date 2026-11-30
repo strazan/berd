@@ -4106,6 +4106,41 @@ def test_job_on_modal_is_estimated_while_it_renders_and_stops_above_its_limit(
     assert job_status(storage, too_long).frames_done == stopped.frames_done
 
 
+@pytest.mark.modal(seconds=420)
+def test_job_on_modal_with_no_frame_at_a_quarter_of_its_limit_goes_on_with_one_worker(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    heavy_scene_file: Path,
+) -> None:
+    storage = modal_volume_storage
+    storage.put_file(scene_key(SNAPSHOT_ID), heavy_scene_file)
+    ends_by_itself = replace(
+        spec, frame_end=16, chunk_size=8, max_workers=2, max_cost=0.08
+    )
+    both = set(ends_by_itself.chunks())
+    job_id = open_job(storage, ends_by_itself)
+
+    def out() -> set[Chunk]:
+        keys = {stored.key for stored in storage.list(called_prefix(job_id))}
+        return {chunk for chunk in both if called_key(job_id, chunk) in keys}
+
+    call = job_process_of(deployed_app, storage).spawn(storage, job_id)
+    wait_for(lambda: out() == both, 60, "both chunks to be handed out")
+    wait_for(lambda: len(out()) == 1, 180, "the job to go on with one worker")
+
+    kept = out()
+    assert set(started_chunks(storage, job_id)) == kept
+    alone = job_status(storage, job_id)
+    assert (alone.state, alone.frames_done) == (JobState.RENDERING, 0)
+    call.get(timeout=150)
+    status = job_status(storage, job_id)
+    assert status.state is JobState.FAILED
+    assert status.last_error.startswith("The job reached its cost limit of $0.08")
+    assert (status.frames_done, status.estimated_cost) == (0, None)
+    assert out() == kept
+
+
 @pytest.mark.modal
 def test_job_whose_cut_off_worker_on_modal_cannot_start_fails_at_the_start_limit(
     modal_app_name: str, modal_volume_storage: ModalVolumeStorage, spec: JobSpec
