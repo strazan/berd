@@ -13,13 +13,15 @@ from berd.backends import (
     modal_containers,
     second_try,
 )
+from berd.backends.base import job_status
 from berd.backends.chunk_start import (
     container_of,
     forget_marks,
+    mark_called,
     mark_started,
     started_chunks,
 )
-from berd.backends.cost_limit import STOPPED_SECONDS
+from berd.backends.cost_limit import STOPPED_SECONDS, CostMeter
 from berd.backends.job_estimate import (
     first_frame_times,
     frames_to_tell,
@@ -30,7 +32,7 @@ from berd.backends.job_estimate import (
 from berd.backends.job_process import JobFailedError
 from berd.backends.modal_app import render_on_workers
 from berd.backends.modal_regions import LIST_CATCHES_UP_SECONDS, SECOND_TRY_SECONDS
-from berd.core.job import Chunk, Estimate, JobSpec, frame_key
+from berd.core.job import Chunk, Estimate, JobSpec, frame_key, spec_key
 from berd.core.local_storage import LocalFolderStorage
 
 GPU = "RTX-PRO-6000"
@@ -279,6 +281,52 @@ def test_worker_that_ends_its_chunk_takes_a_chunk_that_waits_for_a_container(
     assert sorted(modal.stored) == list(range(1, 33))
 
 
+def test_job_that_asks_for_fifty_workers_and_gets_ten_renders_on_ten_and_its_status_says_so(
+    storage: LocalFolderStorage,
+) -> None:
+    fifty = replace(TEN_WORKERS, chunk_size=2, max_workers=50)
+    modal = FewContainers(storage, Clock(), [0] * 10, seconds_a_frame=100.0)
+    storage.put(spec_key(JOB_ID), fifty.to_json().encode())
+    seen: list[tuple[int, int | None]] = []
+
+    def look() -> None:
+        status = job_status(storage, JOB_ID)
+        waiting = status.waiting_for_a_worker
+        if status.workers:
+            seen.append((status.workers.rendering, waiting and waiting.chunks))
+
+    render_on_workers(
+        storage,
+        JOB_ID,
+        fifty.gpu,
+        fifty,
+        fifty.chunks(),
+        tasks={fifty.blender_version: modal},
+        clock=modal.clock,
+        look_for_the_end=look,
+        started=partial(started_chunks, storage, JOB_ID),
+        start_minutes=10,
+        container=partial(container_of, storage, JOB_ID),
+        containers_listed=modal.listed,
+        stop_worker=modal.stop,
+        called=partial(mark_called, storage, JOB_ID),
+    )
+
+    assert sorted(modal.stored) == list(range(1, 125))
+    assert len(fifty.chunks()) == 62
+    assert max(rendering for rendering, _ in seen) == 10
+    assert (10, 40) in seen
+    assert job_status(storage, JOB_ID).workers is None
+    out_at_once = max(
+        sum(
+            call.called <= at and (call.ended is None or call.ended > at)
+            for call in modal.calls
+        )
+        for at in {call.called for call in modal.calls}
+    )
+    assert out_at_once == 50
+
+
 def test_job_that_gets_no_container_at_all_fails_at_the_start_limit(
     storage: LocalFolderStorage,
 ) -> None:
@@ -512,3 +560,92 @@ def test_chunk_that_waits_for_a_container_costs_nothing(
     ten_workers_all_that_time = 10 * 900 * modal_app.worker_second(GPU)
     assert ten_workers_all_that_time > 1.0 > estimates[-1].cost
     assert sorted(modal.stored) == list(range(1, 81))
+
+
+FIFTY_WORKERS = replace(
+    TEN_WORKERS, frame_end=400, chunk_size=8, max_workers=50, max_cost=50.0
+)
+
+
+class Counted(CostMeter):
+    """A cost meter that keeps how many workers it was told to count each round."""
+
+    workers_counted: list[int]
+
+    def count(self, workers: int, *more: Any) -> None:
+        self.workers_counted.append(workers)
+        super().count(workers, *more)
+
+
+@pytest.fixture
+def workers_counted(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    counted: list[int] = []
+    monkeypatch.setattr(Counted, "workers_counted", counted, raising=False)
+    monkeypatch.setattr(modal_app, "CostMeter", Counted)
+    return counted
+
+
+def test_job_on_fifty_workers_counts_fifty_and_costs_what_they_and_their_starts_cost(
+    storage: LocalFolderStorage, workers_counted: list[int]
+) -> None:
+    modal = FewContainers(storage, Clock(), [0] * 50, seconds_a_frame=10.0)
+
+    estimates = render(modal, FIFTY_WORKERS)
+
+    price = modal_app.worker_second(GPU)
+    a_chunk = BLENDER_STARTS + 8 * 10.0
+    fifty_chunks = 50 * (a_chunk * price + STOPPED_SECONDS * price)
+    assert len(FIFTY_WORKERS.chunks()) == 50
+    assert max(workers_counted) == 50
+    assert sorted(modal.stored) == list(range(1, 401))
+    assert estimates[-1].cost == pytest.approx(fifty_chunks, rel=0.1)
+    assert a_chunk < estimates[-1].seconds < a_chunk + 40
+
+
+def test_job_on_fifty_workers_is_stopped_when_they_have_cost_its_limit(
+    storage: LocalFolderStorage, workers_counted: list[int]
+) -> None:
+    modal = FewContainers(storage, Clock(), [0] * 50, seconds_a_frame=10_000.0)
+    price = modal_app.worker_second(GPU)
+    held = 50 * STOPPED_SECONDS * price
+    short_chunks = replace(FIFTY_WORKERS, chunk_size=2, max_cost=5.0)
+
+    with pytest.raises(JobFailedError, match=r"reached its cost limit of \$5\.00"):
+        render(modal, short_chunks)
+
+    seconds_of_fifty = (5.0 - held) / (50 * price + modal_app.JOB_SECOND)
+    assert modal.clock.now == pytest.approx(seconds_of_fifty, abs=3)
+    assert set(workers_counted) == {0, 50}
+    assert modal.stored == {}
+
+
+def test_job_on_fifty_workers_with_no_frame_after_a_minute_goes_on_with_one(
+    storage: LocalFolderStorage, workers_counted: list[int]
+) -> None:
+    modal = FewContainers(storage, Clock(), [0] * 50, seconds_a_frame=10_000.0)
+    price = modal_app.worker_second(GPU)
+    five_dollars = replace(FIFTY_WORKERS, max_cost=5.0)
+
+    with pytest.raises(JobFailedError, match=r"reached its cost limit of \$5\.00"):
+        render(modal, five_dollars)
+
+    after_a_minute_of_fifty = 50 * (STOPPED_SECONDS + 60) * price
+    one_worker_on = (5.0 - after_a_minute_of_fifty) / (price + modal_app.JOB_SECOND)
+    assert after_a_minute_of_fifty == pytest.approx(3.42, abs=0.01)
+    assert modal.clock.now == pytest.approx(60 + one_worker_on, rel=0.05)
+    assert (workers_counted[59], workers_counted[-1]) == (50, 1)
+
+
+def test_job_on_fifty_workers_whose_estimate_is_above_its_limit_is_stopped_there(
+    storage: LocalFolderStorage,
+) -> None:
+    modal = FewContainers(storage, Clock(), [0] * 50, seconds_a_frame=30.0)
+    three_minutes_of_fifty = 50 * 180 * modal_app.worker_second(GPU)
+    too_low = replace(FIFTY_WORKERS, max_cost=round(three_minutes_of_fifty, 2))
+
+    with pytest.raises(JobFailedError) as stopped:
+        render(modal, too_low)
+
+    assert str(stopped.value).startswith("The first 3 frames took 30 seconds each on ")
+    assert "which is above its cost limit" in str(stopped.value)
+    assert modal.clock.now < 180

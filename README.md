@@ -296,13 +296,15 @@ berd fetch <job id> <folder>
 | --- | --- | --- |
 | `berd snapshot` | Saves a packed copy of the open scene to storage, unsaved changes included. See [Snapshot](DEVELOPMENT.md#snapshot) | The manifest without its list of files: `snapshot_id`, `size`, `sha256`, frame range, `frame_rate`, `engine`, `resolution`, `findings` |
 | `berd submit <snapshot id>` | Starts a job that renders every frame of the snapshot and encodes the video. Returns at once; the job keeps running in the background | `job_id`, `snapshot_id`, `frame_start`, `frame_end`, `frame_rate`, the [limits of the job](DEVELOPMENT.md#limits-of-a-job), `max_workers` and `max_cost`, and `gpu`: the GPU of [a job on a GPU](#a-job-on-a-gpu), else `null` |
-| `berd status <job id>` | Shows how far the job is | `state` (`rendering`, `stitching`, `done`, `failed` or `cancelled`), `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left`, `rendered_on`, `estimated_seconds`, `estimated_cost`, `gpu`, `waiting_for_a_worker` |
+| `berd status <job id>` | Shows how far the job is | `state` (`rendering`, `stitching`, `done`, `failed` or `cancelled`), `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left`, `rendered_on`, `estimated_seconds`, `estimated_cost`, `gpu`, `waiting_for_a_worker`, `workers` |
 | `berd preview <job id>` | Writes one rendered frame as a JPEG, scaled down to at most 1024 pixels on its longer side | `frame`, `image` (the path of the JPEG), `width`, `height` |
 | `berd video <job id>` | Gives a link to the video of a job that is `done` | `link`, `size` in bytes, `duration` in seconds, `expires_at` |
 | `berd fetch <job id> <folder>` | Brings the frames and the video of a job into a folder on this machine. See [the frames and the video in a folder](#the-frames-and-the-video-in-a-folder) | Sentences, not JSON: what it fetches and how far it is on stderr, and one last line on stdout that names the folder |
 | `berd cancel <job id>` | Stops a job. A job that has ended stays as it is | The same as `status` |
 
 Every command but `fetch` prints one JSON object and exits 0. When a command cannot do its work it prints `berd <command>: <reason>` on stderr and exits 1. A command line it does not understand exits 2.
+
+A command that is stopped with Ctrl-C prints no traceback of Python. It ends by that signal, which a shell shows as the exit status 130, and a loop or a script the command ran in ends with it. `berd up` has [a line of its own](#workstation-on-modal) for it and exits 1.
 
 | Option | Command | Default | Sets |
 | --- | --- | --- | --- |
@@ -312,7 +314,7 @@ Every command but `fetch` prints one JSON object and exits 0. When a command can
 | `--force` | `snapshot` | off | Saves the snapshot although the pre-flight check found an error |
 | `--blender PATH` | `submit` | `BERD_BLENDER`, then the Blender that [`berd blender install`](#installing-blender) installed, then `blender` on `PATH` | Blender that renders a job on this machine. Not used for a job on Modal |
 | `--ffmpeg PATH` | `submit` | `BERD_FFMPEG`, then `ffmpeg` on `PATH` | ffmpeg that encodes the video of a job on this machine. Not used for a job on Modal |
-| `--max-workers N` | `submit` | `BERD_MAX_WORKERS`, then 4 | Most workers that render a job on Modal at once, 10 at most. The frames of the job are [split to fit them](DEVELOPMENT.md#the-chunks-of-a-job), so that the workers end together. See [limits of a job](DEVELOPMENT.md#limits-of-a-job), and [how many an EEVEE job on a GPU wants](#a-job-on-a-gpu) |
+| `--max-workers N` | `submit` | `BERD_MAX_WORKERS`, then 4 | Most workers that render a job on Modal at once, 50 at most. More than 10 need a cost limit that pays for their first minute: the submit says which. The frames of the job are [split to fit them](DEVELOPMENT.md#the-chunks-of-a-job), so that the workers end together. See [limits of a job](DEVELOPMENT.md#limits-of-a-job), and [how many an EEVEE job on a GPU wants](#a-job-on-a-gpu) |
 | `--max-cost DOLLARS` | `submit` | `BERD_MAX_COST`, then 1 | Most a job on Modal may cost, in US dollars, before it is stopped. Each worker holds $0.005 of it for the time its container is billed outside its chunks, $0.014 with a GPU. See [limits of a job](DEVELOPMENT.md#limits-of-a-job) |
 | `--gpu [CARD]` | `submit` | off | Renders a job on Modal on workers with a GPU, for a scene that renders with Cycles or EEVEE. `CARD` names the card, `RTX-PRO-6000`, `L40S` or `A10`; `--gpu` alone is the `RTX-PRO-6000`. See [a job on a GPU](#a-job-on-a-gpu) |
 | `--keep-days DAYS` | `submit` | `BERD_KEEP_DAYS`, then 30 | Days after which Modal [removes the old jobs](DEVELOPMENT.md#expiry-of-old-jobs) of this storage |
@@ -361,6 +363,22 @@ Both are worked out from the times storage keeps for the objects of the job, so 
 - It is `null` when no chunk waits, for a job that is not `rendering`, and for a job on this machine.
 - Nothing has to be done. The job goes on when Modal has a worker. A job that got only some of its workers renders on with those: a worker that ends its chunk takes one that waits, and a chunk may wait as long as another renders. The job fails, with a sentence that says so, only when a chunk waits and [for 10 minutes](DEVELOPMENT.md#a-chunk-that-no-worker-starts-on) no worker of the job has rendered. Do not submit again: a second job waits for the same workers.
 - On 28 November 2026 both chunks of a job with a GPU waited 164 seconds for their containers; four minutes later the wait was 15 and 23 seconds.
+
+`workers` says how many workers of a job on Modal render now, and how many the job asked for:
+
+```json
+"workers": {
+  "rendering": 10,
+  "asked": 50
+}
+```
+
+- `rendering` is how many workers have started on a chunk and have frames of it left.
+- `asked` is the `max_workers` of the job: `--max-workers`, 4 unless it is set, 50 at most.
+- **Fewer render than were asked for while Modal has no more to give.** The plan of a Modal workspace says how many GPUs it gets at once, and `berd` cannot read that number. A job that asks for more gets what there is and renders on with it; the chunks without a worker wait, cost nothing, and are counted in `waiting_for_a_worker`.
+- **Give a job of many workers a cost limit of what the whole job may cost,** with `--max-cost`. At the default of $1 a job that has no frame a minute after its first worker started goes on with one worker, having spent what the others cost in that minute: see [more than ten workers](DEVELOPMENT.md#more-than-ten-workers).
+- **Fewer render also when the job has fewer chunks than workers.** A chunk has 4 frames at the least, so a job of 124 frames that asks for 50 workers has 31 chunks of 4 frames, and 31 workers render it. A job gets a chunk for every one of 50 workers from 200 frames on. See [the chunks of a job](DEVELOPMENT.md#the-chunks-of-a-job).
+- It is `null` for a job that is not `rendering`, and for a job on this machine.
 
 `estimated_seconds` and `estimated_cost` are what a job on Modal works out for the whole job from the first three frames of one of its chunks: see [test render and estimate](DEVELOPMENT.md#test-render-and-estimate). They are `null` until then, and for a job on this machine. A job whose chunks have fewer than three frames works them out from the one or two frames of a chunk. In a job with more chunks than workers they can change once, a chunk later, when the job has measured how a later chunk starts: they rise, or fall where a chunk has one frame.
 
@@ -595,7 +613,7 @@ The storage decides it, and nothing else does.
   - **What an agent mostly needs it has:** the link of `fetch_video`.
   - **Every tool costs every client context.** The definitions are close to the 5,300 characters they may take, as Size says below, and a draft of this tool's took 440.
 - **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job`, `run_python`, `start_workstation` and `stop_workstation` as destructive: a start with a `scene` replaces what is open in the workstation, and a stop loses it.
-- **Size.** The definitions of all ten tools together stay under 5,300 characters, so they cost a client little context. A test fails when they grow past that. They are at 5,292. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800, 4,800 before `gpu` of `submit_render`, which takes 100, 4,900 before `gpu` of `start_workstation`, which takes 100, 5,000 before `waiting_for_a_worker` of `job_status`, which takes 73, and 5,100 before `scene` of `save_snapshot`, which takes 162. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
+- **Size.** The definitions of all ten tools together stay under 5,400 characters, so they cost a client little context. A test fails when they grow past that. They are at 5,320. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800, 4,800 before `gpu` of `submit_render`, which takes 100, 4,900 before `gpu` of `start_workstation`, which takes 100, 5,000 before `waiting_for_a_worker` of `job_status`, which takes 73, 5,100 before `scene` of `save_snapshot`, which takes 162, and 5,300 before `workers` of `job_status`, which takes 28. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
 - **Order.** [The render-flow skill](agent/README.md#render-flow) teaches an agent which tool to call when, from the open scene to the video. [`berd skills`](agent/README.md#installing-the-rule-and-the-skills) installs it for Cursor, Claude Code and Claude Desktop.
 
 ### `run_python`
@@ -744,7 +762,7 @@ berd down
 - **A start that ends before its answer leaves nothing running.** `berd up` either prints its answer, or stops the workstation it was starting and says so. That holds with a GPU and without, whatever ends the start:
   - **Ctrl-C,** at any moment up to the answer but the first half second: `berd up: The start of workstation ws-3f9a1c0b was stopped at Ctrl-C. Nothing runs and nothing costs.` It exits 1.
     - **The line comes when Modal has said that the workstation ended,** not at the keypress. On Modal that was at once in a start's first second, 2.3 s after a Ctrl-C 4 s in, and 7.7 s after one 8 s in. The workstation runs and costs for those seconds, and for none after.
-    - **In the first half second,** before `berd up` has looked whether the workstation runs, Ctrl-C leaves Python's traceback and the lines of Modal's client, 357 lines on Modal. Nothing was asked of Modal by then.
+    - **In the first half second,** before `berd up` has looked whether the workstation runs, Ctrl-C ends `berd up` as it ends every command, with no line of its own. Nothing was asked of Modal by then. On Modal it left Python's traceback and the lines of Modal's client, 357 lines together. The traceback is no longer printed; how many of the 357 were lines of Modal's client is not known.
   - **A limit or an error,** as when Modal does not answer in time or the scene of `--scene` cannot be opened: the line says what happened and ends with `The workstation was stopped, so nothing runs and nothing costs.` An error counts as much as Ctrl-C: a workstation that had just started is stopped when its scene cannot be opened.
   - **Each of those lines is written only when Modal was not asked for the workstation, when Modal has said that it ended, or when the request for it failed and Modal has said that nothing is under its name.**
   - **When that cannot be had,** because Modal does not answer the stop, does not have the workstation under its name yet, or cannot be asked what a request that failed has made, the line ends with ``The workstation may still start or run, and then it costs: stop it with `berd down --name ws-3f9a1c0b`.``
@@ -756,7 +774,7 @@ berd down
   - **On Modal on 28 November 2026, nothing was left after any of 17 starts that were ended:** 10 by Ctrl-C, 5 by `stop_workstation` and 2 in tests. Modal listed no sandbox and no container within a second of each end, nor in any look after: every 30 seconds for 7 minutes, and for the last start from 4 to 12 minutes after its end. Ctrl-C came 0.5 to 8 s into `berd up`, once while the files of `--scene` were sent, and three times with `--gpu`: 1.2 s in, after 180 s without a card, and 2.5 s after a card had come. A `berd up` of the same name right after an ended one answered in 8.2 s.
   - **A workstation with a GPU that has its machine is stopped too.** On Modal that evening, from 23:06 to 23:12 UTC, a card came after 5 min 53 s. Ctrl-C came 2.5 s later, with Xvnc up and Blender 0.6 s into its start. `berd up --gpu` wrote its one line 1.6 s after that and exited 1. Modal says that the sandbox ended, with exit status 137. Nothing was listed after it, and Modal's bill has no second of the card.
   - **Not shown on Modal:** `stop_workstation` during the start of a workstation with a GPU, and a start that a limit or an error of Modal's ends, outside two tests.
-  - **Known, and seen in that run:** a [`stop_workstation`](#a-workstation-from-the-tools) sent in a start's first second took 31 to 35 s to take hold, which is Modal's time, and Ctrl-C in the first half second leaves a traceback, as above. The start that was stopped said in that run that Blender did not open its window within 120 seconds, which was not the cause; it now says that it was stopped.
+  - **Known, and seen in that run:** a [`stop_workstation`](#a-workstation-from-the-tools) sent in a start's first second took 31 to 35 s to take hold, which is Modal's time, and Ctrl-C in the first half second left a traceback, as above. The start that was stopped said in that run that Blender did not open its window within 120 seconds, which was not the cause; it now says that it was stopped.
 - **It ends on its own.** A workstation ends when nothing has been connected to it for 10 minutes, 8 hours after its start at the latest (`ends_at`), when Blender quits, and with `berd down`. Connected means a browser tab that shows it, or a command that runs in it. A tab left open keeps it running until `ends_at`, unless the workstation has [a GPU](#a-workstation-with-a-gpu): that one also ends when nobody has used it for 10 minutes.
 - **It costs while it runs,** and nothing after it has ended. `stop` in what `berd up` prints is the command that ends it. The app `berd-workstations`, which holds the sandboxes, stays in the workspace and costs nothing.
   - **Two figures say what an hour costs: $0.38 at rest and $2.65 with every core busy.** `dollars_per_hour` is the price while the workstation rests. `dollars_per_hour_every_core_busy` is the price while Blender keeps every core busy, as a render on the CPU does. An hour of work costs something between the two.
