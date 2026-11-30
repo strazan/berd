@@ -888,12 +888,15 @@ def test_job_as_a_submit_makes_it_is_asked_to_pay_for_the_workers_its_frames_are
 ) -> None:
     snapshot_that_renders_with(storage, "CYCLES")
     fifty_cards = on_modal.backend(storage, max_workers=50, gpu="RTX-PRO-6000")
-    split_to_its_workers = replace(job(), frame_end=124, chunk_size=None)
+    split_to_its_workers = replace(job(), frame_end=62, chunk_size=None)
+    with_a_chunk_for_each = replace(split_to_its_workers, frame_end=124)
 
     with pytest.raises(CannotRunJobError, match="first minute of the job's 31 workers"):
         fifty_cards.check(split_to_its_workers)
     replace(fifty_cards, max_cost=2.13).check(split_to_its_workers)
     assert 2.12 < 31 * 75 * worker_second("RTX-PRO-6000") <= 2.13
+    with pytest.raises(CannotRunJobError, match="first minute of the job's 50 workers"):
+        replace(fifty_cards, max_cost=2.13).check(with_a_chunk_for_each)
 
 
 def test_gpu_whose_price_is_not_known_is_refused_because_its_cost_has_no_limit(

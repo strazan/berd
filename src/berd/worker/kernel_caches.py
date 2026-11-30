@@ -13,13 +13,14 @@ from typing import Protocol
 from berd.core.job import job_prefix
 from berd.core.storage import ObjectNotFoundError, Storage
 
-KERNELS_FOLDER = "kernels"
 LOCKS = frozenset({".gclock"})
 MB = 1000 * 1000
 TIME_OF_LAST_USE = "timestamp"
 
 HELD_ALREADY = "this container holds kernel caches already, none is fetched"
-NONE_IN_STORAGE = "storage has no kernel caches, the driver compiles its kernels"
+NONE_KEPT = (
+    "no worker of the job has kept kernel caches, the driver compiles its kernels"
+)
 NOT_CHANGED = "the kernel caches did not change, none is kept"
 NOT_FETCHED = "the kernel caches were not fetched, the driver compiles its kernels:"
 NOT_KEPT = "the kernel caches were not kept:"
@@ -33,12 +34,8 @@ class TakenFromBerd(Protocol):
     def unpack_into(self, folders: Folders) -> bool: ...
 
 
-def kernels_key(backend: str) -> str:
-    return f"{KERNELS_FOLDER}/{backend}.tar"
-
-
 def kept_key(job_id: str, backend: str) -> str:
-    return f"{job_prefix(job_id)}{KERNELS_FOLDER}-kept-{backend}.tar"
+    return f"{job_prefix(job_id)}kernels-kept-{backend}.tar"
 
 
 def files_of(folders: Folders) -> list[tuple[str, Path]]:
@@ -154,14 +151,15 @@ class KernelCaches:
         if fingerprint(self.folders) is not None:
             self.tell(HELD_ALREADY)
             return
-        if self._fetch_from_storage(kept_key(self.job_id, self.backend)):
+        if self._fetch_what_the_job_kept():
             return
-        if self.compiled_by_berd and self.compiled_by_berd.unpack_into(self.folders):
+        if self.compiled_by_berd is None:
+            self.tell(NONE_KEPT)
             return
-        if not self._fetch_from_storage(kernels_key(self.backend)):
-            self.tell(NONE_IN_STORAGE)
+        self.compiled_by_berd.unpack_into(self.folders)
 
-    def _fetch_from_storage(self, key: str) -> bool:
+    def _fetch_what_the_job_kept(self) -> bool:
+        key = kept_key(self.job_id, self.backend)
         began = self.clock()
         with tempfile.TemporaryDirectory() as scratch:
             archive = Path(scratch) / "kernels.tar"

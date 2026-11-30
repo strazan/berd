@@ -30,6 +30,7 @@ from berd.backends.job_estimate import (
     frames_to_tell,
     has_a_frame,
     keep_frame_times,
+    share_with_all_workers,
     start_of_a_later_chunk,
 )
 from berd.backends.job_process import JobFailedError
@@ -38,10 +39,13 @@ from berd.backends.modal_app import (
     GOES_ON_ALONE,
     JOB_SECOND,
     MARKS_NOT_REMOVED,
+    STARTS_NOT_READ,
+    TAKEN_MEANWHILE,
     render_on_workers,
     worker_second,
 )
 from berd.backends.modal_backend import DEFAULT_MAX_COST, DEFAULT_MAX_WORKERS
+from berd.backends.modal_regions import LIST_CATCHES_UP_SECONDS, SECOND_TRY_SECONDS
 from berd.core.job import (
     DEFAULT_CHUNK_SIZE,
     Chunk,
@@ -145,6 +149,7 @@ class Call:
     def cancel(self) -> None:
         if self.runs:
             self.stopped = self.workers.clock.now
+            self.calls_at_the_stop = len(self.workers.calls)
 
 
 class PacedWorkers:
@@ -159,8 +164,10 @@ class PacedWorkers:
         seconds_a_frame: float,
         before_the_first_frame: float = BLENDER_STARTS,
         container_starts: Mapping[int, float] = MappingProxyType({}),
+        list_is_behind: float = 0.0,
     ) -> None:
         self.container_starts = container_starts
+        self.list_is_behind = list_is_behind
         self.storage = storage
         self.clock = clock
         self.seconds_a_frame = seconds_a_frame
@@ -187,7 +194,7 @@ class PacedWorkers:
         return {
             call.object_id: {call.container}
             for call in self.calls
-            if self.clock.now >= call.started
+            if self.clock.now >= call.started + self.list_is_behind
         }
 
 
@@ -233,6 +240,7 @@ def render(
 ) -> list[Estimate]:
     estimates: list[Estimate] = []
     settings = {
+        "started": partial(started_chunks, storage, JOB_ID),
         "forget": partial(forget_marks, storage, JOB_ID),
         "with_a_frame": partial(has_a_frame, storage, JOB_ID),
         "stop_worker": lambda container: None,
@@ -250,7 +258,6 @@ def render(
             clock=workers.clock,
             frame_times=partial(first_frame_times, storage, JOB_ID),
             keep=estimates.append,
-            started=partial(started_chunks, storage, JOB_ID),
             container=partial(container_of, storage, JOB_ID),
             later_start=partial(start_of_a_later_chunk, storage, JOB_ID),
             **settings,
@@ -285,7 +292,7 @@ def test_heavy_job_at_the_defaults_goes_on_with_one_worker_and_is_stopped_at_its
     ] * 3
     assert workers.calls[0].stopped == pytest.approx(three_frames_after, abs=3)
     assert sorted(workers.stored) == [1, 2, 3]
-    assert f"frames 1 to 8: {GOES_ON_ALONE}" in capsys.readouterr().out
+    assert f"frames 1 to 8: a quarter {GOES_ON_ALONE}" in capsys.readouterr().out
 
 
 def test_worker_that_started_first_is_the_one_that_goes_on(
@@ -305,7 +312,7 @@ def test_worker_that_started_first_is_the_one_that_goes_on(
     ] * 3
     assert third.stopped > 600
     assert sorted(workers.stored) == [17, 18, 19]
-    assert f"frames 17 to 24: {GOES_ON_ALONE}" in capsys.readouterr().out
+    assert f"frames 17 to 24: a quarter {GOES_ON_ALONE}" in capsys.readouterr().out
 
 
 def test_estimate_of_a_job_that_went_on_with_one_worker_counts_what_the_others_still_render(
@@ -707,6 +714,219 @@ def test_chunks_that_go_out_again_are_called_where_the_calls_before_them_ended(
     assert sorted(workers.stored) == list(range(1, 33))
 
 
+A10 = "A10"
+FIFTY_CARDS = replace(
+    AT_THE_DEFAULTS, chunk_size=2, max_workers=50, max_cost=12.0, gpu=A10
+)
+KERNELS_AND_BLENDER = 110.0
+
+
+@pytest.fixture
+def fifty_workers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(modal_app, "MAX_WORKERS", 50)
+
+
+@pytest.mark.parametrize(
+    ("at_work", "share"),
+    [(1, 0.25), (2, 0.25), (4, 0.25), (5, 5 / 17), (10, 10 / 22), (50, 50 / 62)],
+)
+def test_share_of_the_limit_before_the_look_is_a_quarter_and_more_for_more_than_four_workers(
+    at_work: int, share: float
+) -> None:
+    assert share_with_all_workers(at_work) == pytest.approx(share)
+    each_has_had = share / at_work
+    assert (1 - share) / each_has_had >= 12 - 1e-9 or at_work < 4
+
+
+def test_job_on_fifty_workers_that_fits_its_limit_keeps_them_all_to_their_first_frames(
+    storage: LocalFolderStorage, clock: Clock, fifty_workers: None
+) -> None:
+    workers = PacedWorkers(
+        storage,
+        clock,
+        seconds_a_frame=102.0,
+        before_the_first_frame=KERNELS_AND_BLENDER,
+    )
+    price = worker_second(A10)
+    a_quarter_is_spent_after = 0.25 * 12.0 / (50 * price)
+    the_first_frames_come_after = CONTAINER_STARTS + KERNELS_AND_BLENDER + 102.0
+    assert a_quarter_is_spent_after > SECONDS_WITH_ALL_WORKERS
+    assert a_quarter_is_spent_after < the_first_frames_come_after
+
+    estimates = render(storage, workers, FIFTY_CARDS)
+
+    assert workers.stopped == []
+    assert sorted(workers.stored) == list(range(1, 125))
+    assert len(workers.calls) == 62
+    assert estimates[-1].cost < 12.0
+
+
+def rendered_on_cards(
+    folder: Path, spec: JobSpec, before_the_first_frame: float = KERNELS_AND_BLENDER
+) -> tuple[PacedWorkers, list[Estimate]]:
+    storage = LocalFolderStorage(folder)
+    workers = PacedWorkers(
+        storage,
+        Clock(),
+        seconds_a_frame=102.0,
+        before_the_first_frame=before_the_first_frame,
+    )
+    return workers, render(storage, workers, spec)
+
+
+def test_job_of_124_frames_on_fifty_workers_renders_on_all_fifty_and_ends_a_frame_sooner(
+    tmp_path: Path, fifty_workers: None
+) -> None:
+    on_fifty = replace(FIFTY_CARDS, chunk_size=None, max_cost=100.0)
+    on_31 = replace(on_fifty, max_workers=31)
+
+    fifty, estimates_of_fifty = rendered_on_cards(tmp_path / "fifty", on_fifty)
+    thirty_one, estimates_of_31 = rendered_on_cards(tmp_path / "31", on_31)
+
+    assert sorted(len(chunk.frames) for chunk in on_fifty.chunks()) == (
+        [2] * 26 + [3] * 24
+    )
+    assert (len(fifty.calls), len(thirty_one.calls)) == (50, 31)
+    assert sorted(fifty.stored) == sorted(thirty_one.stored) == list(range(1, 125))
+    a_start = CONTAINER_STARTS + KERNELS_AND_BLENDER
+    assert max(fifty.stored.values()) == pytest.approx(a_start + 3 * 102.0, abs=4)
+    assert max(thirty_one.stored.values()) == pytest.approx(a_start + 4 * 102.0, abs=4)
+    more_starts = 19 * a_start * worker_second(A10)
+    assert estimates_of_fifty[-1].cost - estimates_of_31[-1].cost == pytest.approx(
+        more_starts, rel=0.25
+    )
+
+
+AT_ITS_ESTIMATE = "At that rate the whole job costs about"
+AT_ITS_LIMIT = "The job reached its cost limit"
+
+
+@pytest.mark.parametrize(
+    ("frames", "workers", "at_work", "stopped"),
+    [
+        (124, 50, 50, AT_ITS_ESTIMATE),
+        (100, 50, 50, AT_ITS_LIMIT),
+        (24, 12, 12, AT_ITS_ESTIMATE),
+        (22, 10, 10, AT_ITS_ESTIMATE),
+        (17, 10, 5, AT_ITS_ESTIMATE),
+    ],
+)
+def test_job_split_to_its_workers_keeps_them_when_it_fits_its_limit_and_is_stopped_when_not(
+    tmp_path: Path,
+    fifty_workers: None,
+    frames: int,
+    workers: int,
+    at_work: int,
+    stopped: str,
+) -> None:
+    """Of a scene whose Blender starts in a tenth of the time of a frame.
+
+    A job of fifty chunks of two frames that costs a tenth more than its limit
+    has a frame at the look and no estimate before its chunks end, so it ends
+    at its limit.
+    """
+    split = replace(FIFTY_CARDS, frame_end=frames, chunk_size=None, max_workers=workers)
+
+    def rendered(limit: float, folder: str) -> tuple[PacedWorkers, list[Estimate]]:
+        return rendered_on_cards(
+            tmp_path / folder, replace(split, max_cost=limit), BLENDER_STARTS
+        )
+
+    _, at_any_limit = rendered(100.0, "any limit")
+    costs = at_any_limit[-1].cost
+
+    fits, _ = rendered(1.2 * costs, "a fifth above")
+    with pytest.raises(JobFailedError, match=stopped):
+        rendered(0.9 * costs, "a tenth below")
+
+    assert len(split.chunks()) == at_work
+    assert fits.stopped == []
+    assert len(fits.calls) == at_work
+    assert sorted(fits.stored) == list(range(1, frames + 1))
+
+
+def test_job_of_31_workers_with_a_limit_a_fifth_above_what_it_costs_keeps_them_all(
+    tmp_path: Path, fifty_workers: None
+) -> None:
+    in_whole_rounds = replace(FIFTY_CARDS, chunk_size=None, max_workers=31)
+
+    def rendered(limit: float, folder: str) -> tuple[PacedWorkers, list[Estimate]]:
+        return rendered_on_cards(
+            tmp_path / folder, replace(in_whole_rounds, max_cost=limit)
+        )
+
+    _, at_any_limit = rendered(100.0, "any limit")
+    costs = at_any_limit[-1].cost
+
+    workers, _ = rendered(1.2 * costs, "a fifth above")
+
+    assert len(in_whole_rounds.chunks()) == 31
+    assert costs == pytest.approx(6.23, abs=0.05)
+    assert workers.stopped == []
+    assert len(workers.calls) == 31
+    assert sorted(workers.stored) == list(range(1, 125))
+
+
+def test_job_on_fifty_workers_too_heavy_for_its_limit_goes_on_with_one_and_is_stopped(
+    storage: LocalFolderStorage,
+    clock: Clock,
+    fifty_workers: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    workers = PacedWorkers(
+        storage,
+        clock,
+        seconds_a_frame=102.0,
+        before_the_first_frame=KERNELS_AND_BLENDER,
+    )
+    three_dollars = replace(FIFTY_CARDS, max_cost=3.0)
+
+    with pytest.raises(JobFailedError) as failed:
+        render(storage, workers, three_dollars)
+
+    assert re.match(
+        r"The first 2 frames took 102 seconds each on workers with the GPU A10\. At "
+        r"that rate the whole job costs about \$\d\.\d\d, which is above its cost "
+        r"limit of \$3\.00, so the job was stopped\.",
+        str(failed.value),
+    )
+    kept, *others = workers.calls[:50]
+    price = worker_second(A10)
+    share = 50 / 62
+    held = 50 * STOPPED_SECONDS * price
+    spent_after = (share * 3.0 - held) / (50 * price + JOB_SECOND) + CONTAINER_STARTS
+    assert spent_after > SECONDS_WITH_ALL_WORKERS + 30
+    assert [call.stopped for call in others] == [pytest.approx(spent_after, abs=4)] * 49
+    assert (kept.stopped, kept.ended) == (None, True)
+    assert sorted(workers.stored) == [1, 2]
+    assert f"frames 1 to 2: 81% {GOES_ON_ALONE}" in capsys.readouterr().out
+
+
+def test_share_before_the_look_counts_the_workers_that_have_a_container(
+    storage: LocalFolderStorage,
+    clock: Clock,
+    fifty_workers: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    six_have_a_card = dict.fromkeys(range(6, 50), NEVER)
+    workers = PacedWorkers(
+        storage,
+        clock,
+        seconds_a_frame=102.0,
+        before_the_first_frame=KERNELS_AND_BLENDER,
+        container_starts=six_have_a_card,
+    )
+    half_a_dollar = replace(FIFTY_CARDS, max_cost=0.5)
+
+    with pytest.raises(JobFailedError, match="The first 2 frames took 102 seconds"):
+        render(storage, workers, half_a_dollar)
+
+    six_of_eighteen = f"{6 / 18:.0%}"
+    assert (
+        f"frames 1 to 2: {six_of_eighteen} {GOES_ON_ALONE}" in capsys.readouterr().out
+    )
+
+
 def test_job_without_a_cost_limit_keeps_all_its_workers(
     storage: LocalFolderStorage, clock: Clock
 ) -> None:
@@ -824,3 +1044,129 @@ def test_job_whose_marks_cannot_be_removed_goes_on_with_one_worker_and_says_so(
     assert sorted(workers.stored) == [1, 2, 3]
     written = capsys.readouterr().out
     assert f"{MARKS_NOT_REMOVED} OSError('the volume does not answer')" in written
+
+
+WITHOUT_A_GPU = replace(AT_THE_DEFAULTS, chunk_size=4, max_cost=None, gpu=None)
+LIST_IS_BEHIND = 4.0
+
+
+def cut_off(workers: PacedWorkers) -> list[Call]:
+    """The calls that were stopped after a worker had taken them."""
+    return [call for call in workers.stopped if call.started <= call.stopped]
+
+
+def test_no_chunk_is_called_again_while_the_fifty_workers_of_a_job_still_come(
+    storage: LocalFolderStorage, clock: Clock
+) -> None:
+    one_every = 1.5
+    workers = PacedWorkers(
+        storage,
+        clock,
+        seconds_a_frame=5.0,
+        container_starts={index: one_every * (index + 1) for index in range(50)},
+        list_is_behind=LIST_IS_BEHIND,
+    )
+    fifty = replace(WITHOUT_A_GPU, frame_end=200, max_workers=50)
+    assert one_every * 50 > SECOND_TRY_SECONDS + LIST_CATCHES_UP_SECONDS
+
+    render(storage, workers, fifty)
+
+    assert cut_off(workers) == []
+    assert [call.chunk for call in workers.calls] == fifty.chunks()
+    assert all(call.in_regions for call in workers.calls)
+    assert sorted(workers.stored) == list(range(1, 201))
+
+
+def test_chunks_no_worker_took_are_called_again_once_no_worker_has_come_for_30_seconds(
+    storage: LocalFolderStorage, clock: Clock
+) -> None:
+    last_came = 9.0
+    came = {index: 1.5 * (index + 1) for index in range(6)}
+    workers = PacedWorkers(
+        storage,
+        clock,
+        seconds_a_frame=5.0,
+        container_starts=came | dict.fromkeys(range(6, 10), NEVER),
+        list_is_behind=LIST_IS_BEHIND,
+    )
+    ten = replace(WITHOUT_A_GPU, frame_end=40, max_workers=10)
+
+    render(storage, workers, ten)
+
+    assert max(came.values()) == last_came
+    again = workers.calls[10:]
+    assert [call.chunk for call in again] == ten.chunks()[6:]
+    assert not any(call.in_regions for call in again)
+    after_two_listings = last_came + SECOND_TRY_SECONDS + LIST_CATCHES_UP_SECONDS
+    assert [call.called for call in again] == [
+        pytest.approx(after_two_listings + 2, abs=2)
+    ] * 4
+    assert [call.chunk for call in workers.stopped] == ten.chunks()[6:]
+    assert [call.calls_at_the_stop for call in workers.stopped] == [10] * 4
+    assert cut_off(workers) == []
+    assert sorted(workers.stored) == list(range(1, 41))
+
+
+def test_chunk_a_worker_has_just_started_on_is_not_called_again_though_modal_lists_none(
+    storage: LocalFolderStorage,
+    clock: Clock,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(chunk_start, "LOOK_SECONDS", 100_000)
+    took_it_at = 36.0
+    workers = PacedWorkers(
+        storage,
+        clock,
+        seconds_a_frame=5.0,
+        container_starts={0: 5.0, 1: took_it_at},
+        list_is_behind=10.0,
+    )
+    two = replace(WITHOUT_A_GPU, frame_end=8, max_workers=2)
+    assert took_it_at > SECOND_TRY_SECONDS
+    assert took_it_at < SECOND_TRY_SECONDS + LIST_CATCHES_UP_SECONDS
+
+    render(storage, workers, two)
+
+    assert cut_off(workers) == []
+    assert [call.chunk for call in workers.calls] == two.chunks()
+    assert (
+        "frames 5 to 8: a worker has started on the chunk by now, so it is not "
+        "called again with no region"
+    ) in capsys.readouterr().out
+    assert TAKEN_MEANWHILE == "a worker has started on the chunk by now"
+
+
+def test_job_that_cannot_read_which_chunks_started_calls_none_again_until_it_can(
+    storage: LocalFolderStorage,
+    clock: Clock,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(chunk_start, "LOOK_SECONDS", 100_000)
+    workers = PacedWorkers(
+        storage, clock, seconds_a_frame=5.0, container_starts={0: 5.0, 1: NEVER}
+    )
+    two = replace(WITHOUT_A_GPU, frame_end=8, max_workers=2)
+    reads: list[float] = []
+
+    def started_but_once_storage_is_down() -> dict[Chunk, float]:
+        reads.append(clock.now)
+        if len(reads) == 2:
+            raise OSError("The connection was lost")
+        return started_chunks(storage, JOB_ID)
+
+    render(storage, workers, two, started=started_but_once_storage_is_down)
+
+    first_try = SECOND_TRY_SECONDS + LIST_CATCHES_UP_SECONDS
+    assert reads[1:] == [
+        pytest.approx(first_try + 2, abs=2),
+        pytest.approx(2 * first_try + 3, abs=3),
+    ]
+    waited, again = workers.calls[1:]
+    assert (waited.chunk, again.chunk) == (Chunk(5, 8), Chunk(5, 8))
+    assert (again.in_regions, again.called) == (False, reads[2])
+    assert waited.stopped == reads[2]
+    told = capsys.readouterr().out
+    assert told.count(f"{STARTS_NOT_READ} OSError('The connection was lost')") == 1
+    assert told.count("so it is called again with no region") == 1
