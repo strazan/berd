@@ -3,6 +3,9 @@ name = "berd"
 version = "0.1.0"
 description = "Render Blender scenes into videos on Modal, driven from an AI client"
 readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "Sigge Labor" }]
 requires-python = "==3.13.*"
 dependencies = [
     "blender-asset-tracer==2.2.1",
