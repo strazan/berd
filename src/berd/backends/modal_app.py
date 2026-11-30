@@ -1556,18 +1556,12 @@ def render_on_workers(
             was_at_work = starts.longest_at_work([chunk]) if starts else None
             taken_back.append(was_at_work[1] if was_at_work else 0.0)
             held = out.pop(chunk)
-            has_it = [
-                call
-                for call in held.calls
-                if not starts or starts.has_started(chunk, call.id)
-            ]
-            freed = min(has_it or held.calls[-1:], key=attrgetter("way")).way
-            next_on.append(freed)
-            ended_on.add(freed)
+            next_on.append(held.calls[-1].way)
+            ended_on.add(held.calls[-1].way)
             for call in held.calls:
                 is_watched_no_longer(call)
                 cancelled_calls.append(call.id)
-                if call in has_it:
+                if not starts or starts.has_started(chunk, call.id):
                     had_a_worker.add(call.id)
             if starts:
                 starts.came_back(chunk)

@@ -157,6 +157,7 @@ class WorkersWithCards:
         self.told_gpu_backends: list[str | None] = []
         self.told_cards: list[tuple[int, str | None]] = []
         self.stopped: list[str] = []
+        self.stopped_at: list[float] = []
         self.rendering_at: dict[float, int] = {}
         self.fails_with: dict[str, Exception] = {}
 
@@ -207,6 +208,10 @@ class WorkersWithCards:
     def went(self, card: str) -> list[int]:
         return [call.start for call in self.calls if call.card == card]
 
+    def stops(self, container: str) -> None:
+        self.stopped.append(container)
+        self.stopped_at.append(self.clock.now)
+
 
 @pytest.fixture
 def storage(tmp_path: Path) -> LocalFolderStorage:
@@ -242,7 +247,7 @@ def rendered(
             "started": workers.started,
             "named": workers.named,
             "frame_keys": workers.frame_keys,
-            "stop_worker": workers.stopped.append,
+            "stop_worker": workers.stops,
             **settings,
         },
     )
@@ -399,7 +404,9 @@ def test_fast_card_that_comes_after_its_chunk_went_on_takes_the_chunk_from_the_s
     assert [call.card for call in workers.done if call.chunk == SECOND] == [FAST]
     assert never_without_a_call(workers, SECOND)
     assert workers.stopped[0] == f"ta-of-{slow.object_id}"
+    assert workers.stopped_at[0] <= slow.cancelled_at + LOOK_SECONDS
     told = lines_of(capsys.readouterr().out)
+    assert not any("took a call after it was cancelled" in line for line in told)
     assert (
         told.count(
             "frames 3 to 4: a worker with the GPU RTX-PRO-6000 has started on the "
@@ -756,6 +763,14 @@ def test_frames_are_read_every_two_seconds_and_only_while_a_call_waits_for_a_fas
     assert read[-1] <= stays.cancelled_at
     assert all(later - sooner >= 2 for sooner, later in pairwise(read))
     assert len(read) >= (stays.cancelled_at - beside.took_it_at) / 2 - 2
+
+    read.clear()
+    taken_over = WorkersWithCards(
+        Clock(), {FAST: {1: 10.0, 3: 201.0}, SLOW: 5.0}, rounds=300
+    )
+    rendered(storage, taken_over, frame_keys=lambda: frame_keys_of(taken_over))
+
+    assert max(read) < taken_over.calls[1].took_it_at
 
 
 def test_frames_that_cannot_be_read_leave_the_calls_of_a_chunk_as_they_are(

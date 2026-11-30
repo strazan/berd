@@ -815,10 +815,23 @@ def test_start_that_names_its_call_is_told_apart_from_one_that_names_none() -> N
     assert asked_and_not_looked is False
     assert watch.named_its_start(FIRST, "fc-1")
     assert watch.has_started(FIRST, "fc-1")
-    watch.is_out_no_longer(FIRST, "fc-1")
-    assert not watch.named_its_start(FIRST, "fc-1")
     watch.went(FIRST, "fc-3")
-    assert not watch.named_its_start(FIRST, "fc-2")
+    assert not watch.named_its_start(FIRST, "fc-1")
+    assert not watch.has_started(FIRST, "fc-1")
+
+
+def test_call_that_named_its_start_and_was_ended_has_named_none() -> None:
+    watch, started, marks, clock = out_with_two_calls()
+    started.started[FIRST] = 1.0
+    marks.names[FIRST] = "fc-1"
+    clock.now += LOOK_SECONDS
+    watch.look(out=1)
+    named = watch.named_its_start(FIRST, "fc-1")
+
+    watch.is_out_no_longer(FIRST, "fc-1")
+
+    assert named
+    assert not watch.named_its_start(FIRST, "fc-1")
 
 
 def test_start_written_for_a_call_that_was_ended_tells_nothing() -> None:
