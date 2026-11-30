@@ -466,7 +466,7 @@ def test_container_of_the_first_card_that_comes_takes_a_chunk_called_ahead_and_t
     assert (
         lines.count(
             "frames 9 to 12: a worker with the GPU RTX-PRO-6000 has started on the chunk, "
-            "which waited ahead of its turn, so 3 render, and the job may have 2"
+            "so 3 render, and the job may have 2"
         )
         == 1
     )
@@ -885,7 +885,7 @@ def test_slower_worker_that_started_last_is_ended_and_the_one_that_started_befor
     )
 
     lines = lines_of(capsys.readouterr().out)
-    (joined,) = [line for line in lines if "which waited ahead of its turn" in line]
+    (joined,) = [line for line in lines if "render, and the job may have" in line]
     assert joined.endswith("so 4 render, and the job may have 3")
     on_the_second_then = [
         call

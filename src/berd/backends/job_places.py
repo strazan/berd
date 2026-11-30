@@ -125,6 +125,17 @@ class PlacesOfAJob:
             return []
         return sorted(on_a_later, key=lambda has: (-has.way, has.seconds))[:over]
 
+    def with_room[Waits](
+        self, out: ChunksOut, wait_to_go_on: Sequence[Waits]
+    ) -> tuple[list[Waits], list[Waits]]:
+        """Of the chunks that are to take a place, those a place is free for, and the others.
+
+        They wait for the first card alone and are due to go on to the next:
+        each that goes on holds a place from then on. In their order.
+        """
+        free = self.free(out)
+        return list(wait_to_go_on[:free]), list(wait_to_go_on[free:])
+
     def is_taken(self, by: GoesOut) -> None:
         """A chunk has gone out as `next_chunks` said: the place it took was left no more."""
         if by.way in self.left:

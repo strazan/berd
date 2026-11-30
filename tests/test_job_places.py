@@ -235,3 +235,15 @@ def test_no_worker_on_the_first_way_is_ended() -> None:
 
     assert PlacesOfAJob(2).to_end(three_of_the_first) == []
     assert PlacesOfAJob(2).to_end(one_slower) == [one_slower[3]]
+
+
+def test_chunks_that_are_to_take_a_place_go_on_while_a_place_is_free_in_their_order() -> (
+    None
+):
+    one_free = ChunksOut(at_work_on_the_first=3, at_work_on_a_later=6)
+    full = ChunksOut(at_work_on_the_first=4, at_work_on_a_later=6)
+
+    assert PlacesOfAJob(W).with_room(one_free, ["a", "b", "c"]) == (["a"], ["b", "c"])
+    assert PlacesOfAJob(W).with_room(full, ["a", "b"]) == ([], ["a", "b"])
+    assert PlacesOfAJob(W).with_room(ChunksOut(), ["a", "b"]) == (["a", "b"], [])
+    assert PlacesOfAJob(W).with_room(one_free, []) == ([], [])
