@@ -1171,7 +1171,6 @@ def render_on_workers(
     kernels_for_later: Callable[[str, str], object] = lambda card, blender: None,
     set_cap: Callable[[modal.Function, int], object] | None = None,
     frame_keys: Callable[[], Iterable[str]] = lambda: (),
-    stops_settled: Callable[[], object] = lambda: None,
     count: CountOfAJob | None = None,
     own_call: Callable[[], str | None] = lambda: None,
     cancel_call: Callable[[str], object] = lambda call_id: None,
@@ -1351,6 +1350,7 @@ def render_on_workers(
     taken_back: list[float] = []
     taken_from_a_worker: list[Chunk] = []
     had_a_worker: set[str] = set()
+    ended_beside_another: set[str] = set()
 
     noting = threading.Lock()
 
@@ -1436,6 +1436,7 @@ def render_on_workers(
         """
         stop([call.call])
         is_watched_no_longer(call)
+        ended_beside_another.add(call.id)
         with noting:
             if not starts or starts.has_started(chunk, call.id):
                 cancelled_calls.append(call.id)
@@ -1894,10 +1895,8 @@ def render_on_workers(
         )
         if not estimates and not any(isinstance(got, Exception) for got in results):
             estimate_once_the_chunks_have_ended()
-        if free and next_card_beside:
-            stop_what_was_taken_from_its_worker()
-            free.stop_all()
-            stops_settled()
+        if free and ended_beside_another:
+            free.stop_those_ended(ended_beside_another)
         return results
     finally:
         keep_the_count(leaving=True)
@@ -1979,7 +1978,6 @@ def run_job_on_workers(
         calls_started=side_by_side.started if side_by_side else started_in_turn,
         set_cap=set_cap,
         frame_keys=partial(frame_keys_in, here, job_id),
-        stops_settled=stops.settle,
         count=count,
         own_call=own_call,
         cancel_call=cancel_call,
