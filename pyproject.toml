@@ -16,6 +16,17 @@ dependencies = [
     "pillow>=13.0.0",
     "zstandard>=0.25.0",
 ]
+keywords = ["blender", "render", "modal", "mcp", "gpu", "cycles", "eevee", "video"]
+classifiers = [
+    "Environment :: Console",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Graphics :: 3D Rendering",
+    "Topic :: Multimedia :: Video",
+]
 
 [project.optional-dependencies]
 azure = [
