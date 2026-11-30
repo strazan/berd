@@ -61,6 +61,7 @@ SCENE_SIZE = (96, 54)
 SLOW_SCENE_SIZE = (1920, 1080)
 SLOW_SCENE_THREADS = 1
 SLOW_SCENE_FRAMES = 40
+HEAVY_SCENE_SAMPLES = 1024
 STARTUP_SCENE_SIZE = (640, 360)
 SET_STARTUP_SCENE_SIZE = f"""
 import bpy
@@ -73,13 +74,16 @@ import sys
 
 import bpy
 
-path, width, height, threads = sys.argv[sys.argv.index("--") + 1 :]
+path, width, height, threads, samples = sys.argv[sys.argv.index("--") + 1 :]
 scene = bpy.context.scene
 scene.render.engine = "CYCLES"
 if int(threads):
     scene.render.threads_mode = "FIXED"
     scene.render.threads = int(threads)
 scene.cycles.samples = 4
+if int(samples):
+    scene.cycles.samples = int(samples)
+    scene.cycles.use_adaptive_sampling = False
 scene.cycles.use_denoising = False
 scene.render.resolution_x = int(width)
 scene.render.resolution_y = int(height)
@@ -340,7 +344,11 @@ def preview_size(startup_scene_size: tuple[int, int]) -> list[int]:
 
 
 def build_scene(
-    blender: Path, path: Path, size: tuple[int, int], threads: int = 0
+    blender: Path,
+    path: Path,
+    size: tuple[int, int],
+    threads: int = 0,
+    samples: int = 0,
 ) -> Path:
     subprocess.run(
         [
@@ -355,6 +363,7 @@ def build_scene(
             path,
             *map(str, size),
             str(threads),
+            str(samples),
         ],
         check=True,
         capture_output=True,
@@ -419,6 +428,22 @@ def slow_scene_frames() -> int:
     means to see the job stopped and not ended.
     """
     return SLOW_SCENE_FRAMES
+
+
+@pytest.fixture(scope="session")
+def heavy_scene_file(blender: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A scene of which no frame is done within minutes, on any machine.
+
+    The slow scene with 256 times its samples, each of them rendered: a frame
+    of the slow scene takes 2.7 seconds on a worker on Modal.
+    """
+    return build_scene(
+        blender,
+        tmp_path_factory.mktemp("heavy-scene") / "scene.blend",
+        SLOW_SCENE_SIZE,
+        SLOW_SCENE_THREADS,
+        HEAVY_SCENE_SAMPLES,
+    )
 
 
 @pytest.fixture(scope="session")
