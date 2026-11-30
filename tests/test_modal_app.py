@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import io
 import json
 import os
 import re
@@ -80,12 +81,14 @@ from berd.backends.modal_app import (
     CALLS_NOT_MARKED,
     CHUNK_CPU_LIMIT,
     CHUNK_TASKS,
+    COMPILE_TASKS,
     ENGINE_NOT_READ,
     EXPIRY,
     FRAME_TIMES_LOOK_SECONDS,
     JOB_PROCESS,
     JOB_SECOND,
     KERNEL_CACHE,
+    KERNEL_SETS_VOLUME,
     KERNELS_COPIED,
     KERNELS_NOT_COPIED,
     KERNELS_NOT_TAKEN_OVER,
@@ -100,16 +103,19 @@ from berd.backends.modal_app import (
     ChunkTimedOutError,
     ScheduleLimitError,
     chunk_task_name,
+    compile_task_name,
     copy_the_kernels_into_the_job,
     fetch_blender,
     frame_size_of,
     job_second,
+    kernel_sets_volume,
     no_checkout_for_git,
     render_and_stitch,
     render_on_workers,
     rendered_chunk,
     renders_with_kernels,
     run_job_on_workers,
+    the_kernels_berd_compiled,
     with_its_volume,
     with_the_folder_of_its_job,
     worker_of_a_job,
@@ -155,6 +161,7 @@ from berd.core.modal_storage import (
     ModalVolumeStorage,
     MountedVolumeStorage,
     MountOnlyStorage,
+    folder_to_mount,
     volume_named,
     volume_to_hand_on,
 )
@@ -167,6 +174,7 @@ from berd.worker.kernel_caches import (
     kernels_key,
     pack,
 )
+from berd.worker.kernel_sets import SETS_FOLDER
 from berd.worker.render_chunk import RenderError, render_chunk, scene_key
 
 from .test_stitch import png
@@ -271,6 +279,7 @@ class WorkerStandIn:
         self.calls: list[tuple[Any, ...]] = []
         self.asked_for_frame_times: list[bool] = []
         self.told_gpu_backends: list[str | None] = []
+        self.told_cards: list[tuple[str | None, str | None]] = []
 
     def with_options(self, **options: Any) -> "WorkerStandIn":
         self.asked_for.append(options)
@@ -284,10 +293,13 @@ class WorkerStandIn:
         *arguments: Any,
         frame_times: bool = False,
         gpu_backend: str | None = None,
+        card: str | None = None,
+        blender_version: str | None = None,
     ) -> "CallStandIn":
         self.calls.append(arguments)
         self.asked_for_frame_times.append(frame_times)
         self.told_gpu_backends.append(gpu_backend)
+        self.told_cards.append((card, blender_version))
         return CallStandIn(self.results[len(self.calls) - 1])
 
 
@@ -318,6 +330,8 @@ class RendersHere(WorkerStandIn):
         volume: None,
         frame_times: bool = False,
         gpu_backend: str | None = None,
+        card: str | None = None,
+        blender_version: str | None = None,
     ) -> CallStandIn:
         return CallStandIn(
             render_chunk(
@@ -748,6 +762,39 @@ def test_worker_mounts_the_folder_of_its_job_alone_and_is_handed_the_volume(
     assert worker.calls == []
     assert worker.with_those_options.calls == [(storage, "job-a", 1, 2, renders)]
     assert volume_is_looked_up == [renders]
+
+
+def test_worker_with_a_gpu_mounts_the_kernels_berd_compiled_to_read_and_one_without_does_not(
+    volume_is_looked_up: list[modal.Volume],
+    copied_inside_the_volume: list[tuple[str, str]],
+) -> None:
+    storage = ModalVolumeStorage("renders")
+    with_a_gpu, without = WorkerStandIn([[1, 2]]), WorkerStandIn([[1, 2]])
+
+    for gpu, worker in ((GPU, with_a_gpu), (None, without)):
+        render_on_workers(
+            storage, "job-a", gpu, WIDE_SPEC, [Chunk(1, 2)], tasks={"5.2.5": worker}
+        )
+
+    def mounted_by(worker: WorkerStandIn) -> dict[str, tuple[str, object]]:
+        (asked_for,) = worker.asked_for
+        return {
+            folder: (volume.name, synchronizer._translate_in(volume)._mount_options)
+            for folder, volume in asked_for["volumes"].items()
+        }
+
+    of_its_job = (
+        "renders",
+        _VolumeMountOptions(read_only=False, sub_path="/jobs/job-a"),
+    )
+    assert mounted_by(without) == {"/mnt/modal-volume-renders/jobs/job-a": of_its_job}
+    assert mounted_by(with_a_gpu) == {
+        "/mnt/modal-volume-renders/jobs/job-a": of_its_job,
+        SETS_FOLDER: (KERNEL_SETS_VOLUME, _VolumeMountOptions(read_only=True)),
+    }
+    assert with_a_gpu.with_those_options.told_cards == [
+        (GPU, WIDE_SPEC.blender_version)
+    ]
 
 
 def test_job_process_copies_the_snapshot_into_the_job_before_a_worker_is_asked_for(
@@ -1472,6 +1519,8 @@ class SlowWorker(WorkerStandIn):
         *arguments: Any,
         frame_times: bool = False,
         gpu_backend: str | None = None,
+        card: str | None = None,
+        blender_version: str | None = None,
     ) -> "SlowCall":
         self.calls.append(arguments)
         self.asked_for_frame_times.append(frame_times)
@@ -3696,11 +3745,12 @@ def declared_with(setting: str, folder: Path) -> dict[str, Any]:
     return json.loads(declared.stdout)
 
 
-def test_workers_are_declared_cut_off_from_modal_and_the_job_process_is_not(
+def test_workers_and_the_function_that_compiles_kernels_are_declared_cut_off_from_modal(
     tmp_path: Path,
 ) -> None:
     assert declared_with("restrict_modal_access", tmp_path) == {
         **{chunk_task_name(version): True for version in CHUNK_TASKS},
+        **{compile_task_name(version): True for version in COMPILE_TASKS},
         JOB_PROCESS: False,
         LINKS_FUNCTION: False,
         SWEEP: False,
@@ -3708,11 +3758,12 @@ def test_workers_are_declared_cut_off_from_modal_and_the_job_process_is_not(
     }
 
 
-def test_workers_are_declared_without_network_and_no_other_function_is(
+def test_workers_and_the_function_that_compiles_kernels_are_declared_without_network(
     tmp_path: Path,
 ) -> None:
     assert declared_with("block_network", tmp_path) == {
         **{chunk_task_name(version): True for version in CHUNK_TASKS},
+        **{compile_task_name(version): True for version in COMPILE_TASKS},
         JOB_PROCESS: False,
         LINKS_FUNCTION: False,
         SWEEP: False,
@@ -4840,3 +4891,75 @@ def test_worker_on_modal_reaches_the_folder_of_its_job_and_nothing_else_of_the_w
         for name in (other.volume, made):
             modal.Volume.objects.delete(name, allow_missing=True)
             modal.Dict.objects.delete(name, allow_missing=True)
+
+
+@pytest.mark.modal
+def test_worker_on_modal_reads_the_kernels_berd_compiled_and_can_write_none_of_them(
+    deployed_app: str, modal_volume_storage: ModalVolumeStorage, spec: JobSpec
+) -> None:
+    storage = modal_volume_storage
+    storage.put("jobs/a/job.json", b"{}")
+    of_this_test = f"OPTIX/{storage.volume}"
+    kept = f"{of_this_test}/A10/620.70.06.tar"
+    sets = kernel_sets_volume()
+    with sets.batch_upload(force=True) as upload:
+        upload.put_file(io.BytesIO(b"compiled by berd"), f"/{kept}")
+
+    class TriesToWrite:
+        """Stands where the storage of a job stands, so that `get` runs in the worker."""
+
+        def put(self, key: str, data: bytes) -> None:
+            pass
+
+        def get(self, key: str) -> bytes:
+            folder = Path(SETS_FOLDER)
+            attempts = {
+                "the set": lambda: (folder / kept).read_bytes().decode(),
+                "over the set": lambda: (
+                    (folder / kept).write_bytes(b"from the worker") and None
+                ),
+                "a set of another card": lambda: (
+                    (folder / of_this_test / "L40S.tar").write_bytes(b"from the worker")
+                    and None
+                ),
+                "a folder": lambda: (folder / of_this_test / "made").mkdir(),
+                "the set removed": lambda: (folder / kept).unlink(),
+                "the set renamed": lambda: (
+                    (folder / kept).rename(folder / of_this_test / "moved.tar") and None
+                ),
+            }
+            reached = {}
+            for what, attempt in attempts.items():
+                try:
+                    reached[what] = attempt()
+                except OSError as error:
+                    reached[what] = f"{type(error).__name__}: {error.strerror}"
+            raise JobError(json.dumps(reached))
+
+    worker = modal.Function.from_name(
+        deployed_app, chunk_task_name(spec.blender_version)
+    ).with_options(
+        volumes={
+            **folder_to_mount(storage, "jobs/a"),
+            **the_kernels_berd_compiled(),
+        }
+    )
+    try:
+        with pytest.raises(JobError) as told:
+            worker.remote(TriesToWrite(), "a", 1, 2)
+
+        refused = "OSError: Read-only file system"
+        assert json.loads(str(told.value)) == {
+            "the set": "compiled by berd",
+            "over the set": refused,
+            "a set of another card": refused,
+            "a folder": refused,
+            "the set removed": refused,
+            "the set renamed": refused,
+        }
+        assert [
+            listed.path for listed in sets.listdir(of_this_test, recursive=True)
+        ] == [f"{of_this_test}/A10", kept]
+        assert b"".join(sets.read_file(kept)) == b"compiled by berd"
+    finally:
+        sets.remove_file(of_this_test, recursive=True)
