@@ -33,14 +33,15 @@ from berd import (
     ai_clients,
     blender_addon,
     blender_executable,
+    mcp_server,
     modal_token,
     setup,
     workstation,
 )
 from berd.ai_clients import backed_up, claude_desktop_config
 from berd.blender_executable import executable_of, pinned_build
-from berd.cli import main
-from berd.core.blender_lock import PinnedBlender
+from berd.cli import command_line, main
+from berd.core.blender_lock import PinnedBlender, pinned_blenders
 from berd.core.live_blender import (
     PORT_VARIABLE,
     BlenderUnreachableError,
@@ -127,6 +128,23 @@ NO_DISPLAY_AND_NO_CLIENT = (
     'it takes, as step 5 of "An agent with only a Modal token". An AI client that is '
     "installed later does the same with the tool start_workstation; the render-flow "
     "skill says when and how."
+)
+SCENE_FILE = (
+    "A scene file that is rendered as it is needs no Blender on Modal: `berd "
+    "snapshot --scene FILE` saves its snapshot with a Blender of this machine, and "
+    "`berd submit` with the snapshot id starts its job. The tool save_snapshot "
+    "takes the file as scene."
+)
+BRINGS_BLENDER = (
+    " This machine has no Blender yet: `berd blender install` brings Blender "
+    "5.2.5, a download of {megabytes} MB, and asks nothing."
+)
+JOB_RENDERS_HERE = " Without a Modal token the job renders on this machine."
+PINNED_ARCHIVE_BYTES = 123 * 1024 * 1024 + 456
+LINUX = "linux-x86_64"
+NO_BUILD_FOR_THIS_MACHINE = (
+    "berd pins no Blender build for linux-aarch64. Install Blender 5.2.5 "
+    "yourself and set BERD_BLENDER to its executable."
 )
 README = Path(__file__).resolve().parent.parent / "README.md"
 ONLY_IN_THE_ENVIRONMENT = (
@@ -1228,6 +1246,7 @@ def test_machine_with_no_display_is_told_of_the_blender_on_modal_instead(
     assert "Open Blender" not in output
     assert output.endswith(
         f"\n\n{NO_DISPLAY_AND_NO_CLIENT.format(in_a_shell='In a shell,')}\n"
+        f"{SCENE_FILE}\n"
     )
 
 
@@ -1248,6 +1267,7 @@ def test_machine_with_no_display_and_no_token_is_told_what_the_token_is_for(
     assert output.endswith(
         f"\n\n{NOT_SET_UP.format(names='Modal')}\n"
         f"{NO_DISPLAY_AND_NO_CLIENT.format(in_a_shell=in_a_shell)}\n"
+        f"{SCENE_FILE}{JOB_RENDERS_HERE}\n"
     )
 
 
@@ -1267,6 +1287,7 @@ def test_machine_with_no_display_whose_token_is_there_is_not_told_to_get_one(
     assert capsys.readouterr().out.endswith(
         f"\n\n{NOT_SET_UP.format(names='Skills')}\n"
         f"{NO_DISPLAY_AND_NO_CLIENT.format(in_a_shell='In a shell,')}\n"
+        f"{SCENE_FILE}\n"
     )
 
 
@@ -1312,7 +1333,7 @@ def test_machine_with_no_display_is_told_of_the_commands_beside_the_tool(
     monkeypatch.delenv("DISPLAY")
     machine.tool("cursor", "#!/bin/sh\n")
     berd_setup()
-    last_line = capsys.readouterr().out.splitlines()[-1]
+    last_line = capsys.readouterr().out.splitlines()[-2]
     with pytest.raises(SystemExit):
         main(["--help"])
     commands = capsys.readouterr().out.split("positional arguments:")[1].split()
@@ -1513,8 +1534,11 @@ def test_machine_with_a_display_is_told_to_start_only_the_clients_that_were_foun
 
 @pytest.mark.parametrize(("found", "named"), CLIENTS_FOUND)
 @pytest.mark.parametrize(
-    ("token", "start"),
-    [(IN_THE_CONFIG, "Start"), (NO_TOKEN, "Once Modal has a token, start")],
+    ("token", "start", "renders"),
+    [
+        (IN_THE_CONFIG, "Start", ""),
+        (NO_TOKEN, "Once Modal has a token, start", JOB_RENDERS_HERE),
+    ],
 )
 def test_machine_with_no_display_is_told_to_start_only_the_clients_that_were_found(
     machine: Machine,
@@ -1524,6 +1548,7 @@ def test_machine_with_no_display_is_told_to_start_only_the_clients_that_were_fou
     named: str,
     token: Token,
     start: str,
+    renders: str,
 ) -> None:
     no_display(monkeypatch)
     machine.modal.token = token
@@ -1532,9 +1557,10 @@ def test_machine_with_no_display_is_told_to_start_only_the_clients_that_were_fou
 
     berd_setup()
 
-    assert capsys.readouterr().out.splitlines()[-1] == (
-        NO_DISPLAY.format(start=start, clients=named)
-    )
+    assert capsys.readouterr().out.splitlines()[-2:] == [
+        NO_DISPLAY.format(start=start, clients=named),
+        f"{SCENE_FILE}{renders}",
+    ]
 
 
 def test_machine_with_a_display_and_no_client_is_told_what_a_later_one_and_a_shell_do(
@@ -1554,10 +1580,10 @@ def test_machine_with_a_display_and_no_client_is_told_what_a_later_one_and_a_she
 
 
 @pytest.mark.parametrize(
-    ("token", "in_a_shell"),
+    ("token", "in_a_shell", "renders"),
     [
-        (IN_THE_CONFIG, "In a shell,"),
-        (NO_TOKEN, "Once Modal has a token, in a shell,"),
+        (IN_THE_CONFIG, "In a shell,", ""),
+        (NO_TOKEN, "Once Modal has a token, in a shell,", JOB_RENDERS_HERE),
     ],
 )
 def test_machine_with_no_display_and_no_client_is_told_the_way_through_a_shell(
@@ -1566,16 +1592,18 @@ def test_machine_with_no_display_and_no_client_is_told_the_way_through_a_shell(
     monkeypatch: pytest.MonkeyPatch,
     token: Token,
     in_a_shell: str,
+    renders: str,
 ) -> None:
     no_display(monkeypatch)
     machine.modal.token = token
 
     berd_setup()
 
-    last = capsys.readouterr().out.splitlines()[-1]
-    assert last == NO_DISPLAY_AND_NO_CLIENT.format(in_a_shell=in_a_shell)
-    assert "Cursor" not in last
-    assert "Claude" not in last
+    through_a_shell, from_a_file = capsys.readouterr().out.splitlines()[-2:]
+    assert through_a_shell == NO_DISPLAY_AND_NO_CLIENT.format(in_a_shell=in_a_shell)
+    assert from_a_file == f"{SCENE_FILE}{renders}"
+    assert "Cursor" not in through_a_shell + from_a_file
+    assert "Claude" not in through_a_shell + from_a_file
 
 
 def test_way_through_a_shell_is_the_one_of_step_5_of_the_readme(
@@ -1585,7 +1613,7 @@ def test_way_through_a_shell_is_the_one_of_step_5_of_the_readme(
 ) -> None:
     no_display(monkeypatch)
     berd_setup()
-    last = capsys.readouterr().out.splitlines()[-1]
+    last = capsys.readouterr().out.splitlines()[-2]
     with pytest.raises(SystemExit):
         main(["--help"])
     commands = capsys.readouterr().out.split("positional arguments:")[1].split()
@@ -1702,6 +1730,7 @@ def pinned_archive(
         version=VERSION,
         archive=archive.name,
         sha256=blender_executable.sha256_of(archive),
+        size=PINNED_ARCHIVE_BYTES,
         urls=(archive.as_uri(),),
     )
     monkeypatch.setattr(blender_executable, "pinned_blenders", lambda platform: [build])
@@ -1734,7 +1763,8 @@ def test_machine_with_another_blender_gets_the_pinned_one_beside_it(
 SKIPPED_BLENDER = (
     "skipped",
     "not installed: this machine has no display and renders on Modal. For a "
-    "render on this machine: berd blender install",
+    "snapshot of a scene file or a render on this machine: berd blender install, a "
+    "download of 123 MB",
 )
 
 
@@ -1821,7 +1851,130 @@ def test_machine_with_no_display_that_renders_on_modal_downloads_no_blender(
     assert servers_in(only_modal.cursor_config) == {"berd": SERVER}
     assert captured.out.endswith(
         f"\n\n{NO_DISPLAY_AND_NO_CLIENT.format(in_a_shell='In a shell,')}\n"
+        f"{SCENE_FILE}{BRINGS_BLENDER.format(megabytes=123)}\n"
     )
+
+
+def test_machine_that_got_no_blender_and_has_a_client_is_told_what_brings_one_too(
+    only_modal: Machine,
+    pinned_archive: PinnedBlender,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with_cursor(only_modal)
+
+    assert berd_setup() == 0
+
+    assert capsys.readouterr().out.splitlines()[-2:] == [
+        NO_DISPLAY.format(start="Start", clients="Cursor"),
+        f"{SCENE_FILE}{BRINGS_BLENDER.format(megabytes=123)}",
+    ]
+
+
+def test_machine_that_got_no_blender_and_has_no_pinned_build_is_not_sent_to_the_install(
+    only_modal: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    only_modal.blender.unlink()
+    monkeypatch.setattr(blender_executable, "pinned_blenders", lambda platform: [])
+    monkeypatch.setattr(blender_executable, "this_platform", lambda: "linux-aarch64")
+
+    assert berd_setup() == 0
+
+    output = capsys.readouterr().out
+    assert check_of(output)["Blender"] == (
+        "skipped",
+        "not installed: this machine has no display and renders on Modal. For a "
+        "snapshot of a scene file or a render on this machine: "
+        f"{NO_BUILD_FOR_THIS_MACHINE}",
+    )
+    assert output.splitlines()[-1] == (
+        f"{SCENE_FILE} This machine has no Blender yet: {NO_BUILD_FOR_THIS_MACHINE}"
+    )
+    assert "berd blender install" not in output
+
+
+def test_machine_with_no_display_whose_blender_did_not_install_is_sent_to_its_line(
+    machine: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    no_display(monkeypatch)
+    machine.modal.token = NO_TOKEN
+    machine.blender.unlink()
+    monkeypatch.setattr(blender_executable, "pinned_blenders", lambda platform: [])
+    monkeypatch.setattr(blender_executable, "this_platform", lambda: "linux-aarch64")
+
+    assert berd_setup() == 1
+
+    output = capsys.readouterr().out
+    assert check_of(output)["Blender"][0] == "missing"
+    assert output.splitlines()[-3:] == [
+        "Not set up yet: Modal, Blender. Their lines above say what to do.",
+        NO_DISPLAY_AND_NO_CLIENT.format(
+            in_a_shell="Once Modal has a token, in a shell,"
+        ),
+        f"{SCENE_FILE}{JOB_RENDERS_HERE} This machine has no Blender yet: the line "
+        "Blender above says what to do.",
+    ]
+
+
+def test_download_setup_names_is_the_size_of_the_archive_the_lock_pins(
+    only_modal: Machine,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    only_modal.blender.unlink()
+    (pinned,) = pinned_blenders(LINUX)
+    monkeypatch.setattr(blender_executable, "this_platform", lambda: LINUX)
+
+    assert berd_setup() == 0
+
+    output = capsys.readouterr().out
+    megabytes = pinned.size // (1024 * 1024)
+    readme = README.read_text()
+    assert check_of(output)["Blender"][1].endswith(
+        f"berd blender install, a download of {megabytes} MB"
+    )
+    assert output.splitlines()[-1] == (
+        f"{SCENE_FILE}{BRINGS_BLENDER.format(megabytes=megabytes)}"
+    )
+    assert f"\nskipped    Blender         {check_of(output)['Blender'][1]}\n" in readme
+    assert f"\n{output.splitlines()[-1]}\n" in readme
+    assert f"which for Linux is {megabytes} MB" in readme
+
+
+def test_line_on_a_scene_file_names_commands_and_a_tool_argument_that_berd_has(
+    only_modal: Machine,
+    pinned_archive: PinnedBlender,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    berd_setup()
+    last = capsys.readouterr().out.splitlines()[-1]
+    parser = command_line()
+    tools = {tool.name: tool for tool in asyncio.run(mcp_server.server.list_tools())}
+
+    named = re.findall(r"`berd ([^`]+)`", last)
+    assert named == ["snapshot --scene FILE", "submit", "blender install"]
+    snapshot, submit, install = (command.split() for command in named)
+    assert parser.parse_args(snapshot).scene == Path("FILE")
+    assert parser.parse_args([*submit, "3f9a1c0b77e2"]).snapshot == "3f9a1c0b77e2"
+    assert parser.parse_args(install).run is blender_executable.run_install
+    assert "The tool save_snapshot takes the file as scene." in last
+    assert "scene" in tools["save_snapshot"].inputSchema["properties"]
+
+
+def test_machine_with_a_display_is_told_nothing_of_a_scene_file(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with_cursor(machine)
+
+    assert berd_setup() == 0
+
+    output = capsys.readouterr().out
+    assert output.splitlines()[-1] == last_line(machine, RENDERS, "Cursor")
+    assert output.splitlines()[-2] == ""
+    assert "scene file" not in output
 
 
 @pytest.mark.parametrize("storage", [None, "modal://scenes"])
