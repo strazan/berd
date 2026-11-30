@@ -18,7 +18,7 @@ from berd.core.modal_storage import ModalVolumeStorage
 
 VOLUME = "renders"
 KEY = "jobs/a/frames/frame_0001.png"
-TWO_BLOCKS = bytes(range(256)) * (BLOCK_SIZE // 256) + b"the second block"
+THREE_BLOCKS = bytes(range(256)) * (2 * BLOCK_SIZE // 256) + b"the third block"
 PIECE = 64 * 1024
 JOB_ID = "5c07d2e9a1b4"
 SPEC = JobSpec(
@@ -137,7 +137,7 @@ def on_modal(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModalOnThisMachine]:
 
 @pytest.fixture
 def storage(on_modal: ModalOnThisMachine) -> ModalVolumeStorage:
-    on_modal.files[KEY] = TWO_BLOCKS
+    on_modal.files[KEY] = THREE_BLOCKS
     return ModalVolumeStorage(VOLUME)
 
 
@@ -148,9 +148,9 @@ def test_modal_client_reads_every_block_of_a_file_once_and_tells_its_bytes(
 
     storage.get_file(KEY, tmp_path / "frame", counts.append)
 
-    assert (tmp_path / "frame").read_bytes() == TWO_BLOCKS
-    assert sum(counts) == len(TWO_BLOCKS)
-    assert sorted(on_modal.blocks_asked_for) == [(KEY, 0), (KEY, 1)]
+    assert (tmp_path / "frame").read_bytes() == THREE_BLOCKS
+    assert sum(counts) == len(THREE_BLOCKS)
+    assert sorted(on_modal.blocks_asked_for) == [(KEY, 0), (KEY, 1), (KEY, 2)]
 
 
 def test_read_that_is_stopped_ends_at_once_and_asks_for_no_block_again(
@@ -168,7 +168,7 @@ def test_read_that_is_stopped_ends_at_once_and_asks_for_no_block_again(
 
     assert time.monotonic() - began < SOON_SECONDS
     assert failed.value is stopped
-    assert on_modal.asked_for_twice() == []
+    assert sorted(on_modal.blocks_asked_for) == [(KEY, 0), (KEY, 1), (KEY, 2)]
     assert list(tmp_path.iterdir()) == []
 
 
@@ -182,15 +182,15 @@ def test_read_after_one_that_was_stopped_brings_the_file_whole(
         storage.get_file(KEY, tmp_path / "frame", stop)
     storage.get_file(KEY, tmp_path / "frame")
 
-    assert (tmp_path / "frame").read_bytes() == TWO_BLOCKS
-    assert storage.get(KEY) == TWO_BLOCKS
+    assert (tmp_path / "frame").read_bytes() == THREE_BLOCKS
+    assert storage.get(KEY) == THREE_BLOCKS
 
 
 def store_job(on_modal: ModalOnThisMachine) -> None:
     on_modal.files = {
         spec_key(JOB_ID): SPEC.to_json().encode(),
         frame_key(JOB_ID, 1): FRAME,
-        frame_key(JOB_ID, 2): TWO_BLOCKS,
+        frame_key(JOB_ID, 2): THREE_BLOCKS,
         video_key(JOB_ID): b"the video",
     }
 
@@ -205,7 +205,7 @@ def test_fetch_brings_a_job_through_the_modal_client(
 
     assert last == f"{tmp_path} has all 2 frames and the video of job {JOB_ID}."
     assert (tmp_path / "frames" / "frame_0001.png").read_bytes() == FRAME
-    assert (tmp_path / "frames" / "frame_0002.png").read_bytes() == TWO_BLOCKS
+    assert (tmp_path / "frames" / "frame_0002.png").read_bytes() == THREE_BLOCKS
     assert (tmp_path / "render.mp4").read_bytes() == b"the video"
     assert on_modal.asked_for_twice() == []
 
