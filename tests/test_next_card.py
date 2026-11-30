@@ -21,7 +21,14 @@ from berd.backends.modal_app import (
     worker_second,
 )
 from berd.backends.modal_regions import LIST_CATCHES_UP_SECONDS
-from berd.core.job import Chunk, Estimate, JobSpec, frame_key, spec_key
+from berd.core.job import (
+    Chunk,
+    Estimate,
+    JobSpec,
+    frame_key,
+    spec_key,
+    video_seconds,
+)
 from berd.core.local_storage import LocalFolderStorage
 
 FAST, SLOW, TO_BE_HAD = "RTX-PRO-6000", "L40S", "A10"
@@ -62,6 +69,7 @@ class CallOnACard:
         self.rounds_left = workers.rounds
         self.cancelled = False
         self.cancelled_at: float | None = None
+        self.failed_at: float | None = None
 
     def taken_for(self) -> float:
         return self.workers.clock.now - self.went - self.workers.comes(self)
@@ -78,13 +86,23 @@ class CallOnACard:
             self.workers.rendering_at[self.workers.clock.now] = len(
                 [call for call in self.workers.running() if call.taken]
             )
+        ended_by_modal = self.workers.modal_fails.get((self.card, self.start))
+        if ended_by_modal and self.workers.clock.now >= ended_by_modal[0]:
+            self.fails()
+            raise ended_by_modal[1]
         if not self.taken or self.rounds_left:
             self.rounds_left -= 1 if self.taken else 0
             raise TimeoutError
-        if self.card in self.workers.fails_with:
-            raise self.workers.fails_with[self.card]
+        failure = self.workers.failure_of(self)
+        if failure:
+            self.fails()
+            raise failure
         self.workers.done.append(self)
         return [*self.chunk.frames]
+
+    def fails(self) -> None:
+        if self.failed_at is None:
+            self.failed_at = self.workers.clock.now
 
     def cancel(self) -> None:
         if not self.cancelled:
@@ -104,8 +122,11 @@ class CallOnACard:
         )
 
     def frames_stored(self) -> list[int]:
-        """The frames its worker has stored: one after the other, evenly over its rounds."""
-        if not self.wrote_its_start:
+        """The frames its worker has stored: one after the other, evenly over its rounds.
+
+        A worker whose call fails has stored none.
+        """
+        if not self.wrote_its_start or self.workers.failure_of(self):
             return []
         frames = [*self.chunk.frames]
         done = self.workers.rounds - self.rounds_left
@@ -137,6 +158,12 @@ class WorkersWithCards:
     the call was withdrawn takes it all the same, as containers on Modal were
     seen to: it writes that it started on the chunk, for that call, and is
     ended.
+
+    `fails_with` has the failure of the calls with a card, or of the call of
+    one chunk with a card, named by the card and the first frame of the chunk.
+    Such a call fails when its worker has rendered for its rounds.
+    `modal_fails` has, for the call of one chunk with a card, the second
+    from which Modal answers with a failure for it, taken by a container or not.
     """
 
     def __init__(
@@ -161,8 +188,13 @@ class WorkersWithCards:
         self.stopped: list[str] = []
         self.stopped_at: list[float] = []
         self.rendering_at: dict[float, int] = {}
-        self.fails_with: dict[str, Exception] = {}
+        self.fails_with: dict[str | tuple[str, int], Exception] = {}
+        self.modal_fails: dict[tuple[str, int], tuple[float, Exception]] = {}
         self.same_container: dict[str, str] = {}
+
+    def failure_of(self, call: CallOnACard) -> Exception | None:
+        of_its_chunk = self.fails_with.get((call.card, call.start))
+        return of_its_chunk or self.fails_with.get(call.card)
 
     def comes(self, call: CallOnACard) -> float:
         after = self.comes_after[call.card]
@@ -174,7 +206,9 @@ class WorkersWithCards:
 
     def running(self) -> list[CallOnACard]:
         return [
-            call for call in self.calls if call not in self.done and not call.cancelled
+            call
+            for call in self.calls
+            if call not in self.done and not call.cancelled and call.failed_at is None
         ]
 
     def container_of(self, call: CallOnACard) -> str:
@@ -1495,25 +1529,374 @@ def test_job_on_two_cards_in_which_no_chunk_went_on_asks_modal_for_no_list_and_n
     ]
 
 
-def test_chunk_whose_worker_fails_has_failed_and_its_call_for_the_other_card_is_cancelled(
-    storage: LocalFolderStorage,
-) -> None:
-    """As a chunk with one call: Modal has tried the call three times by then."""
-    workers = WorkersWithCards(
-        Clock(), {FAST: {1: 10.0, 3: NEVER}, SLOW: 5.0}, rounds=30
-    )
-    failure = RuntimeError("the card ran out of memory")
-    workers.fails_with[SLOW] = failure
+OUT_OF_MEMORY = RuntimeError("the card ran out of memory")
+NO_SCENE = RuntimeError("Blender exited with status 1")
 
-    results = rendered(storage, workers, frame_keys=lambda: ())
+
+def fails_on_the_slow_card(
+    fast_comes_after: float = 200.0, **settings: Any
+) -> WorkersWithCards:
+    """The second chunk goes on to the slow card after a minute, and its worker there fails.
+
+    The fast card renders the first chunk, and comes for the second after
+    `fast_comes_after` seconds.
+    """
+    workers = WorkersWithCards(
+        Clock(), {FAST: {1: 10.0, 3: fast_comes_after}, SLOW: 5.0}, **settings
+    )
+    workers.fails_with[SLOW] = OUT_OF_MEMORY
+    return workers
+
+
+def test_chunk_whose_call_fails_on_one_card_is_left_to_the_card_it_is_still_called_with(
+    storage: LocalFolderStorage, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workers = fails_on_the_slow_card(rounds=30)
+
+    results = rendered(storage, workers)
 
     _, stays, failed = workers.calls
-    assert results[1] is failure
-    assert failed.card == SLOW
-    assert stays.cancelled_at is not None
-    assert stays.cancelled_at >= failed.took_it_at + 30
-    assert not failed.cancelled
-    assert all(call.cancelled for call in workers.calls[:2] if call not in workers.done)
+    assert results == [[1, 2], [3, 4]]
+    assert [(call.start, call.card) for call in workers.calls] == [
+        (1, FAST),
+        (3, FAST),
+        (3, SLOW),
+    ]
+    assert failed.failed_at is not None
+    assert failed.failed_at < stays.took_it_at == 200.0
+    assert (stays.cancelled, failed.cancelled) == (False, False)
+    assert [call.card for call in workers.done if call.chunk == SECOND] == [FAST]
+    told = lines_of(capsys.readouterr().out)
+    assert (
+        told.count(
+            "frames 3 to 4: the call with the GPU L40S failed: the card ran out of "
+            "memory. The chunk stays called with the GPU RTX-PRO-6000 and is left to it"
+        )
+        == 1
+    )
+    assert not any("took a call after it was cancelled" in line for line in told)
+    assert not any("is ended" in line for line in told)
+
+
+def test_containers_of_a_call_that_failed_are_stopped_within_seconds_of_its_failure(
+    storage: LocalFolderStorage,
+) -> None:
+    workers = fails_on_the_slow_card(rounds=30)
+
+    rendered(storage, workers)
+
+    _, stays, failed = workers.calls
+    assert workers.stopped[0] == f"ta-of-{failed.object_id}"
+    assert failed.failed_at <= workers.stopped_at[0] <= failed.failed_at + LOOK_SECONDS
+    assert workers.stopped_at[0] < stays.took_it_at
+    assert workers.stopped.count(f"ta-of-{failed.object_id}") == 1
+
+
+def test_chunk_whose_call_failed_is_not_called_with_that_card_again(
+    storage: LocalFolderStorage,
+) -> None:
+    workers = fails_on_the_slow_card(fast_comes_after=900.0, rounds=30)
+
+    rendered(storage, workers)
+
+    assert workers.went(SLOW) == [3]
+    assert workers.went(FAST) == [1, 3]
+
+
+def test_chunk_that_failed_on_every_card_it_was_called_with_has_failed_and_names_each_card(
+    storage: LocalFolderStorage,
+) -> None:
+    workers = fails_on_the_slow_card(rounds=30)
+    workers.fails_with[FAST, 3] = NO_SCENE
+
+    results = rendered(storage, workers)
+
+    _, on_fast, on_slow = workers.calls
+    assert results[0] == [1, 2]
+    assert isinstance(results[1], modal_app.FailedOnItsCardsError)
+    assert str(results[1]) == (
+        "with the GPU L40S: the card ran out of memory; then with the GPU "
+        "RTX-PRO-6000: Blender exited with status 1"
+    )
+    assert results[1].__cause__ is NO_SCENE
+    assert on_slow.failed_at < on_fast.took_it_at < on_fast.failed_at
+    assert workers.went(SLOW) == [3]
+
+
+def test_status_of_a_job_whose_chunk_failed_on_each_card_names_each_card_and_why(
+    storage: LocalFolderStorage,
+) -> None:
+    workers = fails_on_the_slow_card(rounds=30)
+    workers.fails_with[FAST, 3] = NO_SCENE
+    storage.put(spec_key("job-a"), SPEC.to_json().encode())
+
+    with pytest.raises(JobFailedError) as failed:
+        modal_app.render_and_stitch(
+            storage, "job-a", lambda spec, chunks: rendered(storage, workers)
+        )
+
+    assert str(failed.value) == (
+        "Rendering frames 3 to 4 failed, attempt 3 of 3: with the GPU L40S: the card "
+        "ran out of memory; then with the GPU RTX-PRO-6000: Blender exited with "
+        "status 1"
+    )
+
+
+def test_chunk_out_with_one_call_that_fails_has_failed_and_is_not_called_with_the_next_card(
+    storage: LocalFolderStorage, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """As the same job on its first card alone: the first card came within the minute."""
+    workers = WorkersWithCards(Clock(), {FAST: 10.0, SLOW: 0.0}, rounds=30)
+    workers.fails_with[FAST, 3] = OUT_OF_MEMORY
+
+    results = rendered(storage, workers)
+
+    assert results[1] is OUT_OF_MEMORY
+    assert workers.went(SLOW) == []
+    assert workers.went(FAST) == [1, 3]
+    assert not any("failed" in line for line in lines_of(capsys.readouterr().out))
+
+
+def test_slow_worker_that_kept_its_chunk_with_one_frame_left_fails_the_job_when_it_fails(
+    storage: LocalFolderStorage,
+) -> None:
+    """The call for the fast card was ended then, so the chunk has one call."""
+    workers = fails_on_the_slow_card(fast_comes_after=400.0, rounds=300)
+
+    results = rendered(
+        storage,
+        workers,
+        frame_keys=lambda: [frame_key("job-a", 1), frame_key("job-a", 3)],
+    )
+
+    _, fast, slow = workers.calls
+    assert results[1] is OUT_OF_MEMORY
+    assert fast.cancelled_at < slow.failed_at < 400.0
+    assert len(workers.calls) == 3
+
+
+def test_chunk_that_failed_on_the_second_card_while_it_waits_for_the_first_is_not_called_with_the_third(
+    storage: LocalFolderStorage,
+) -> None:
+    workers = WorkersWithCards(
+        Clock(), {FAST: {1: 10.0, 3: 600.0}, SLOW: 5.0, TO_BE_HAD: 0.0}, rounds=30
+    )
+    workers.fails_with[SLOW] = OUT_OF_MEMORY
+
+    results = rendered(storage, workers, gpu=ALL_THREE)
+
+    assert results == [[1, 2], [3, 4]]
+    assert workers.went(TO_BE_HAD) == []
+    assert workers.went(SLOW) == [3]
+    assert [call.card for call in workers.done if call.chunk == SECOND] == [FAST]
+
+
+def test_calls_of_other_chunks_with_the_card_a_chunk_failed_on_stay_out(
+    storage: LocalFolderStorage,
+) -> None:
+    """Each chunk finds out for itself whether it renders on that card."""
+    three_workers = replace(THREE_CHUNKS, max_workers=3)
+    workers = WorkersWithCards(
+        Clock(),
+        {FAST: {1: 10.0, 3: 400.0, 5: 400.0}, SLOW: {3: 5.0, 5: 150.0}},
+        rounds=30,
+    )
+    workers.fails_with[SLOW, 3] = OUT_OF_MEMORY
+
+    results = rendered(storage, workers, spec=three_workers)
+
+    third_on_slow, fifth_on_slow = (call for call in workers.calls if call.card == SLOW)
+    assert results == [[1, 2], [3, 4], [5, 6]]
+    assert third_on_slow.failed_at < fifth_on_slow.took_it_at
+    assert fifth_on_slow in workers.done
+    assert workers.went(SLOW) == [3, 5]
+    assert [call.card for call in workers.done] == [FAST, SLOW, FAST]
+
+
+def test_call_that_modal_ends_with_a_failure_before_a_worker_took_it_leaves_its_chunk_to_the_other_call(
+    storage: LocalFolderStorage, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workers = WorkersWithCards(
+        Clock(), {FAST: {1: 10.0, 3: 200.0}, SLOW: NEVER}, rounds=30
+    )
+    workers.modal_fails[SLOW, 3] = (90.0, RuntimeError("Modal gave the call up"))
+
+    results = rendered(storage, workers)
+
+    _, stays, failed = workers.calls
+    assert results == [[1, 2], [3, 4]]
+    assert 90.0 <= failed.failed_at <= 91.0
+    assert stays.cancelled_at is None
+    assert (
+        "frames 3 to 4: the call with the GPU L40S failed: Modal gave the call up. The "
+        "chunk stays called with the GPU RTX-PRO-6000 and is left to it"
+    ) in lines_of(capsys.readouterr().out)
+
+
+def test_chunk_is_never_without_a_call_from_the_failure_of_one_to_the_result_of_another(
+    storage: LocalFolderStorage,
+) -> None:
+    workers = fails_on_the_slow_card(rounds=30)
+
+    rendered(storage, workers)
+
+    _, stays, failed = workers.calls
+    gave_the_result = [call for call in workers.done if call.chunk == SECOND]
+    assert gave_the_result == [stays]
+    assert stays.went < failed.went < failed.failed_at
+    assert stays.cancelled_at is None
+
+
+def test_no_more_workers_render_than_the_job_asked_for_while_a_chunk_is_left_to_its_other_card(
+    storage: LocalFolderStorage,
+) -> None:
+    workers = fails_on_the_slow_card(rounds=30)
+
+    rendered(storage, workers)
+
+    _, fast, slow = workers.calls
+    while_it_waits = [
+        rendering
+        for at, rendering in workers.rendering_at.items()
+        if slow.failed_at < at < fast.took_it_at
+    ]
+    assert max(workers.rendering_at.values()) <= SPEC.max_workers
+    assert len(while_it_waits) > 60
+    assert set(while_it_waits) == {0}
+
+
+def in_turn(counted: list[tuple[Any, ...]]) -> list[tuple[int, float]]:
+    """How many workers the meter was told are at work and at what price together, each change once."""
+    a_second = [(told[1], round(told[2], 8)) for told in counted if told[0] == "count"]
+    return [now for before, now in pairwise([None, *a_second]) if now != before]
+
+
+def test_worker_whose_call_failed_was_counted_at_the_price_of_its_card_until_it_failed_and_not_after(
+    storage: LocalFolderStorage, counted: list[tuple[Any, ...]]
+) -> None:
+    workers = fails_on_the_slow_card(rounds=30)
+
+    rendered(storage, workers)
+
+    fast, slow = round(worker_second(FAST), 8), round(worker_second(SLOW), 8)
+    assert in_turn(counted) == [
+        (0, 0),
+        (1, fast),
+        (0, 0),
+        (1, slow),
+        (0, 0),
+        (1, fast),
+    ]
+    assert [told[1:] for told in counted if told[0] == "containers"] == [
+        (1, worker_second(FAST)),
+        (1, worker_second(SLOW)),
+        (1, worker_second(FAST)),
+    ]
+    assert [told[1] for told in counted if told[0] == "add"] == [
+        worker_second(FAST),
+        worker_second(SLOW),
+        worker_second(FAST),
+    ]
+
+
+def test_job_whose_chunk_waits_for_its_other_card_after_a_failure_is_stopped_at_its_cost_limit(
+    storage: LocalFolderStorage,
+) -> None:
+    low = replace(SPEC, max_cost=0.25)
+    workers = fails_on_the_slow_card(fast_comes_after=NEVER, rounds=30)
+
+    with pytest.raises(JobFailedError, match=r"reached its cost limit of \$0\.25"):
+        rendered(storage, workers, spec=low)
+
+    _, stays, failed = workers.calls
+    assert failed.failed_at < 120
+    assert failed.failed_at + 1200 < workers.clock.now < 0.25 / JOB_SECOND
+    assert stays.cancelled
+
+
+def test_job_that_stands_still_while_a_chunk_waits_for_its_other_card_says_what_the_chunk_failed_with(
+    storage: LocalFolderStorage,
+) -> None:
+    workers = fails_on_the_slow_card(fast_comes_after=NEVER, rounds=30)
+
+    with pytest.raises(JobFailedError) as stopped:
+        rendered(storage, workers, start_minutes=10)
+
+    _, _, failed = workers.calls
+    assert str(stopped.value) == (
+        "The worker for frames 3 to 4 never started: no worker took the chunk, and "
+        "for 10 minutes no worker of the job rendered, so the job was stopped. "
+        f"{chunk_start.WAIT_LONGER} Before the wait, frames 3 to 4 had failed with "
+        "the GPU L40S: the card ran out of memory"
+    )
+    assert failed.failed_at + 600 <= workers.clock.now <= failed.failed_at + 600 + 4
+
+
+def test_job_that_stands_still_with_no_failed_call_says_what_it_said_before(
+    storage: LocalFolderStorage,
+) -> None:
+    workers = WorkersWithCards(Clock(), {FAST: {1: 10.0}, SLOW: NEVER}, rounds=30)
+
+    with pytest.raises(JobFailedError) as stopped:
+        rendered(storage, workers, start_minutes=10)
+
+    assert str(stopped.value) == str(chunk_start.never_started(SECOND, 10))
+    assert stopped.value.__cause__ is None
+
+
+def test_count_kept_for_a_second_start_has_no_call_that_failed(
+    storage: LocalFolderStorage,
+) -> None:
+    workers = fails_on_the_slow_card(rounds=30)
+    counts = KeepsEveryCount()
+
+    rendered(storage, workers, count=CountOfAJob(counts, "job-a", now=lambda: 0.0))
+
+    _, stays, failed = workers.calls
+    with_both = [kept for kept in counts.written if failed.object_id in kept.calls]
+    after = counts.written[counts.written.index(with_both[-1]) + 1]
+    assert len(with_both) > 3
+    assert after.calls == (stays.object_id,)
+    assert after.calls_a_second == pytest.approx(worker_second(FAST))
+
+
+def test_call_that_fails_right_when_it_is_found_without_a_worker_is_not_called_with_any_card_again(
+    storage: LocalFolderStorage,
+) -> None:
+    """The second try asks the chunk whether it has ended, and is the first to hear of the failure."""
+
+    def went_on(modal_fails_at: float | None) -> WorkersWithCards:
+        workers = WorkersWithCards(
+            Clock(),
+            {FAST: {1: 10.0, 3: 600.0}, SLOW: NEVER, TO_BE_HAD: NEVER},
+            rounds=400,
+        )
+        if modal_fails_at is not None:
+            workers.modal_fails[SLOW, 3] = (modal_fails_at, OUT_OF_MEMORY)
+
+        def asked(calls: list[Any]) -> list[chunk_calls.Answer]:
+            heard_by_the_second_try = (
+                modal_fails_at is not None and workers.clock.now <= modal_fails_at + 1
+            )
+            return [
+                chunk_calls.Answer()
+                if heard_by_the_second_try and index
+                else chunk_calls.answer_of(call)
+                for index, call in enumerate(calls)
+            ]
+
+        rendered(storage, workers, gpu=ALL_THREE, asked=asked)
+        return workers
+
+    found_at = next(call.went for call in went_on(None).calls if call.card == TO_BE_HAD)
+
+    workers = went_on(found_at)
+
+    on_slow = next(call for call in workers.calls if call.card == SLOW)
+    assert on_slow.failed_at == found_at
+    assert workers.went(SLOW) == [3]
+    assert workers.went(TO_BE_HAD) == []
+    assert [call.card for call in workers.done if call.chunk == SECOND] == [FAST]
 
 
 def test_chunk_out_on_two_cards_counts_once_for_the_containers_each_function_may_have(
@@ -1891,6 +2274,298 @@ def test_job_stopped_at_its_estimate_names_the_cards_its_workers_had(
     assert str(stopped.value).startswith(
         f"The first 3 frames took 2 seconds each on workers with {on_workers_with}. "
         "At that rate the whole job costs about $"
+    )
+
+
+FAST_TOLD, SLOW_TOLD = [12.0, 22.0, 32.0], [350.0, 650.0, 950.0]
+A_FAST_CHUNK, A_SLOW_CHUNK = 2.0 + 2 * 10.0, 50.0 + 2 * 300.0
+TELLS_AFTER = 50.0
+TOLD_ON = {FAST: FAST_TOLD, SLOW: SLOW_TOLD, TO_BE_HAD: SLOW_TOLD}
+
+
+class AsksToTell(WithACard):
+    def spawn(self, *arguments: Any, **more: Any) -> CallOnACard:
+        call = super().spawn(*arguments, **more)
+        self.workers.asked_to_tell.append(
+            (call.start, call.card, more.get("frame_times"))
+        )
+        return call
+
+
+class TellsByCard(WorkersWithCards):
+    """Workers of which each tells its chunk's first frames after fifty rounds, as its card renders.
+
+    What a chunk has told is what the worker that told last wrote, with its
+    call, as it is in storage. A worker with the fast card tells 10 seconds a
+    frame, one with the slow card 300.
+    """
+
+    def __init__(self, *given: Any, **named: Any) -> None:
+        super().__init__(*given, **named)
+        self.asked_to_tell: list[tuple[int, str, object]] = []
+        self.read_at: list[float] = []
+        self.read: list[set[Chunk]] = []
+        self.fails_to_read: Exception | None = None
+        self.names_its_call = True
+        self.tells_after = TELLS_AFTER
+
+    def with_options(self, **options: Any) -> WithACard:
+        self.asked_for.append(options)
+        return AsksToTell(self, options)
+
+    def told(self) -> dict[Chunk, tuple[list[float], str | None]]:
+        wrote = [
+            call
+            for call in self.calls
+            if call.wrote_its_start
+            and self.rounds - call.rounds_left >= self.tells_after
+        ]
+        wrote.sort(key=lambda call: call.took_it_at)
+        return {
+            call.chunk: (
+                TOLD_ON[call.card],
+                call.object_id if self.names_its_call else None,
+            )
+            for call in wrote
+        }
+
+    def frame_times(self) -> list[float] | None:
+        return next((times for times, _ in self.told().values()), None)
+
+    def frame_times_by_chunk(
+        self, chunks: Any
+    ) -> dict[Chunk, tuple[list[float], str | None]]:
+        self.read_at.append(self.clock.now)
+        self.read.append(set(chunks))
+        if self.fails_to_read:
+            raise self.fails_to_read
+        return {chunk: told for chunk, told in self.told().items() if chunk in chunks}
+
+
+def estimates_by_card(
+    storage: LocalFolderStorage,
+    monkeypatch: pytest.MonkeyPatch,
+    workers: TellsByCard,
+    gpu: str = BOTH,
+    spec: JobSpec = SPEC,
+    **settings: Any,
+) -> tuple[list[Estimate], list[dict[str | None, Any]]]:
+    """The estimates a job keeps, and what each card had told every time its seconds were made."""
+    cards: list[dict[str | None, Any]] = []
+    seconds_until_the_end = modal_app.seconds_until_the_end
+
+    def until_the_end(*given: Any) -> float | None:
+        cards.append(dict(given[7]))
+        return seconds_until_the_end(*given)
+
+    monkeypatch.setattr(modal_app, "seconds_until_the_end", until_the_end)
+    kept: list[Estimate] = []
+    rendered(
+        storage,
+        workers,
+        gpu=gpu,
+        spec=spec,
+        **{
+            "frame_times": workers.frame_times,
+            "frame_times_by_chunk": workers.frame_times_by_chunk,
+            "keep": kept.append,
+            **settings,
+        },
+    )
+    return kept, cards
+
+
+def test_seconds_of_the_estimate_are_made_again_with_the_time_of_the_second_card_when_a_chunk_on_it_tells(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workers = TellsByCard(Clock(), {FAST: {1: 0.0}, SLOW: 5.0}, rounds=300)
+
+    kept, cards = estimates_by_card(storage, monkeypatch, workers)
+
+    [slow_took_it] = [call.took_it_at for call in workers.calls if call.card == SLOW]
+    video = video_seconds(4)
+    from_the_fast_card, as_the_slow_one_starts, when_the_slow_one_told = kept
+    assert from_the_fast_card.seconds == pytest.approx(
+        TELLS_AFTER + (2 * 10.0) + video, abs=3
+    )
+    assert as_the_slow_one_starts.seconds == pytest.approx(
+        slow_took_it + A_FAST_CHUNK + video, abs=3
+    )
+    assert when_the_slow_one_told.seconds == pytest.approx(
+        slow_took_it + A_SLOW_CHUNK + video, abs=3
+    )
+    assert {estimate.cost for estimate in kept} == {from_the_fast_card.cost}
+    assert cards[0] == {}
+    assert cards[-1] == {FAST: FAST_TOLD, SLOW: SLOW_TOLD}
+
+
+def test_frame_times_of_chunks_are_read_only_while_a_card_that_has_not_told_renders(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workers = TellsByCard(Clock(), {FAST: {1: 0.0}, SLOW: 5.0}, rounds=300)
+
+    estimates_by_card(storage, monkeypatch, workers)
+
+    [slow_took_it] = [call.took_it_at for call in workers.calls if call.card == SLOW]
+    for_the_fast_card, *for_the_slow_card = workers.read_at
+    assert for_the_fast_card == pytest.approx(TELLS_AFTER, abs=3)
+    assert slow_took_it <= min(for_the_slow_card)
+    assert max(for_the_slow_card) == pytest.approx(slow_took_it + TELLS_AFTER, abs=3)
+    assert workers.read[0] == {FIRST}
+    assert all(chunks == {SECOND} for chunks in workers.read[1:])
+    assert workers.clock.now > slow_took_it + 2 * TELLS_AFTER
+
+
+def test_frame_times_of_chunks_are_read_every_two_seconds_and_no_more_often(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(modal_app, "FRAME_TIMES_LOOK_SECONDS", 2.0)
+    workers = TellsByCard(
+        Clock(), {FAST: {1: 0.0}, SLOW: 5.0}, rounds=600, seconds_a_round=0.5
+    )
+
+    estimates_by_card(storage, monkeypatch, workers)
+
+    assert len(workers.read_at) > 10
+    assert all(later - earlier >= 2.0 for earlier, later in pairwise(workers.read_at))
+
+
+def test_job_that_names_one_card_reads_no_frame_times_of_its_chunks(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workers = TellsByCard(Clock(), {FAST: 0.0}, rounds=300)
+
+    kept, cards = estimates_by_card(storage, monkeypatch, workers, gpu=FAST)
+
+    assert len(kept) == 1
+    assert workers.read_at == []
+    assert cards == [{}]
+
+
+def test_chunk_that_the_fast_card_took_over_tells_the_card_of_the_worker_that_wrote_its_frame_times(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one_chunk = replace(SPEC, frame_end=2, max_workers=1)
+    workers = TellsByCard(Clock(), {FAST: 60.0, SLOW: 5.0}, rounds=300)
+
+    _, cards = estimates_by_card(storage, monkeypatch, workers, spec=one_chunk)
+
+    fast, slow = workers.calls
+    assert slow.took_it_at < fast.took_it_at <= slow.cancelled_at
+    assert slow.cancelled_at < slow.took_it_at + TELLS_AFTER
+    assert cards[-1] == {FAST: FAST_TOLD}
+
+
+def test_frame_times_of_a_card_that_has_told_are_not_taken_again_while_another_card_renders_its_chunk(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one_chunk = replace(SPEC, frame_end=2, max_workers=1)
+    workers = TellsByCard(Clock(), {FAST: 100.0, SLOW: 5.0}, rounds=300)
+    workers.tells_after = 20.0
+
+    kept, cards = estimates_by_card(storage, monkeypatch, workers, spec=one_chunk)
+
+    fast, slow = workers.calls
+    assert slow.took_it_at + workers.tells_after < fast.took_it_at
+    from_the_slow_card, when_the_fast_one_told = kept
+    assert cards[-1] == {SLOW: SLOW_TOLD, FAST: FAST_TOLD}
+    assert when_the_fast_one_told.seconds < from_the_slow_card.seconds
+    assert len(workers.read_at) > len(kept)
+
+
+def test_frame_times_that_name_no_call_the_job_process_made_for_their_chunk_tell_no_card(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def cards_told(written_by: Any) -> dict[str | None, Any]:
+        workers = TellsByCard(Clock(), {FAST: {1: 0.0}, SLOW: 5.0}, rounds=300)
+        read = workers.frame_times_by_chunk
+
+        def frame_times_by_chunk(chunks: Any) -> dict[Chunk, Any]:
+            return {
+                chunk: (times, written_by(workers, chunk, call))
+                for chunk, (times, call) in read(chunks).items()
+            }
+
+        _, cards = estimates_by_card(
+            storage, monkeypatch, workers, frame_times_by_chunk=frame_times_by_chunk
+        )
+        return cards[-1]
+
+    def of_the_other_chunk(workers: TellsByCard, chunk: Chunk, call: str) -> str:
+        return next(made.object_id for made in workers.calls if made.chunk != chunk)
+
+    assert cards_told(lambda workers, chunk, call: call) == {
+        FAST: FAST_TOLD,
+        SLOW: SLOW_TOLD,
+    }
+    assert cards_told(lambda workers, chunk, call: None) == {}
+    assert cards_told(lambda workers, chunk, call: "fc-of-another-job") == {}
+    assert cards_told(of_the_other_chunk) == {}
+
+
+def test_call_for_a_card_none_of_whose_chunks_has_told_asks_for_frame_times_when_the_job_has_its_estimate(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    three_at_once = replace(THREE_CHUNKS, max_workers=3)
+    workers = TellsByCard(
+        Clock(), {FAST: {1: 0.0}, SLOW: {3: 0.0}, TO_BE_HAD: {5: 0.0}}, rounds=300
+    )
+
+    kept, _ = estimates_by_card(
+        storage, monkeypatch, workers, gpu=ALL_THREE, spec=three_at_once
+    )
+
+    assert kept[0].seconds - kept[0].left < NEXT_CARD_SECONDS
+    assert workers.asked_to_tell == [
+        (1, FAST, True),
+        (3, FAST, True),
+        (5, FAST, True),
+        (3, SLOW, True),
+        (5, SLOW, True),
+        (5, TO_BE_HAD, True),
+    ]
+
+
+def test_call_for_a_card_that_has_told_asks_for_no_frame_times_when_the_job_has_its_estimate(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workers = TellsByCard(Clock(), {FAST: 0.0, SLOW: NEVER}, rounds=300)
+
+    estimates_by_card(
+        storage,
+        monkeypatch,
+        workers,
+        spec=THREE_CHUNKS,
+        later_start=lambda later, first: 3.0,
+    )
+
+    assert workers.asked_to_tell == [
+        (1, FAST, True),
+        (3, FAST, True),
+        (5, FAST, False),
+    ]
+
+
+def test_frame_times_that_cannot_be_read_leave_the_seconds_as_they_were_and_the_job_ends(
+    storage: LocalFolderStorage,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    workers = TellsByCard(Clock(), {FAST: {1: 0.0}, SLOW: 5.0}, rounds=300)
+    workers.fails_to_read = OSError("the volume is away")
+
+    kept, cards = estimates_by_card(storage, monkeypatch, workers)
+
+    assert len(workers.done) == 2
+    assert len(kept) == 1
+    assert cards == [{}]
+    told = lines_of(capsys.readouterr().out)
+    assert (
+        told.count(
+            "the job process could not make the seconds of the estimate again: "
+            "OSError('the volume is away')"
+        )
+        == 1
     )
 
 

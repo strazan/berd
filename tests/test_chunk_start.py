@@ -870,6 +870,113 @@ def test_call_that_had_started_and_was_ended_has_started_no_longer() -> None:
     assert watch.is_of_its_call(FIRST)
 
 
+def whose_worker_failed() -> tuple[StartWatch, Looks, Marks, Clock]:
+    """A chunk out with two calls: a worker started on the second, and that call failed 30 seconds later."""
+    watch, started, marks, clock = out_with_two_calls()
+    started.started[FIRST] = 1.0
+    marks.names[FIRST] = "fc-2"
+    clock.now += LOOK_SECONDS
+    watch.look(out=1)
+    watch.newly_started()
+    clock.now += 30
+    watch.is_out_no_longer(FIRST, "fc-2")
+    watch.has_no_worker(FIRST)
+    return watch, started, marks, clock
+
+
+def test_chunk_whose_worker_failed_waits_for_a_worker_again() -> None:
+    watch, _, _, clock = whose_worker_failed()
+
+    clock.now += LOOK_SECONDS
+    watch.look(out=1)
+
+    assert watch.waiting == 1
+    assert watch.calls[FIRST] == ["fc-1"]
+    assert watch.longest_at_work([FIRST]) is None
+    assert not watch.is_of_its_call(FIRST)
+    assert watch.newly_started() == []
+
+
+def test_chunk_whose_worker_failed_stops_the_job_when_no_worker_takes_it_within_the_limit_from_then() -> (
+    None
+):
+    watch, _, _, clock = whose_worker_failed()
+
+    clock.now += 59
+    watch.look(out=1)
+    clock.now += LOOK_SECONDS
+    with pytest.raises(JobFailedError) as stopped:
+        watch.look(out=1)
+
+    assert str(stopped.value).startswith(
+        "The worker for frames 1 to 8 never started: no worker took the chunk, and "
+        "for 1 minutes no worker of the job rendered, so the job was stopped."
+    )
+
+
+def test_chunk_whose_worker_failed_is_no_worker_that_renders_while_another_chunk_waits() -> (
+    None
+):
+    """Two chunks are out and none renders, so the limit runs for both."""
+    watch, _, _, clock = whose_worker_failed()
+    watch.went(SECOND, "fc-3")
+
+    clock.now += 61
+    with pytest.raises(JobFailedError, match="never started"):
+        watch.look(out=2)
+
+    assert watch.waiting == 2
+
+
+def test_chunk_whose_worker_failed_starts_when_the_worker_of_its_other_call_writes_its_start() -> (
+    None
+):
+    watch, started, marks, clock = whose_worker_failed()
+
+    clock.now += 40
+    started.started[FIRST] = 3.0
+    marks.names[FIRST] = "fc-1"
+    watch.look(out=1)
+
+    assert watch.newly_started() == [
+        Started(FIRST, 3.0, in_a_new_container=True, call="fc-1")
+    ]
+    assert watch.waiting == 0
+    assert watch.longest_at_work([FIRST]) == (FIRST, 3.0)
+
+
+def test_chunk_that_no_worker_had_started_on_waits_from_its_call_when_one_of_its_calls_fails() -> (
+    None
+):
+    """A call that fails before a worker took it gives the chunk no more time."""
+    watch, _, _, clock = out_with_two_calls()
+    clock.now += 50
+
+    watch.is_out_no_longer(FIRST, "fc-2")
+    watch.has_no_worker(FIRST)
+
+    clock.now += 11
+    with pytest.raises(JobFailedError, match="within 1 minutes of its call"):
+        watch.look(out=1)
+
+
+def test_chunk_whose_failed_call_had_no_worker_keeps_the_worker_of_its_other_call() -> (
+    None
+):
+    watch, started, marks, clock = out_with_two_calls()
+    started.started[FIRST] = 1.0
+    marks.names[FIRST] = "fc-1"
+    clock.now += LOOK_SECONDS
+    watch.look(out=1)
+
+    watch.is_out_no_longer(FIRST, "fc-2")
+    watch.has_no_worker(FIRST)
+
+    assert watch.waiting == 0
+    assert watch.has_started(FIRST, "fc-1")
+    assert watch.longest_at_work([FIRST]) == (FIRST, 1.0)
+
+
 def test_call_in_the_place_of_two_leaves_the_chunk_waiting_for_its_worker() -> None:
     watch, started, marks, clock = out_with_two_calls()
     started.started[FIRST] = 1.0

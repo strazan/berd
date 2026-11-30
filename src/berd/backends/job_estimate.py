@@ -33,6 +33,7 @@ SECONDS_WITH_ALL_WORKERS = 60.0
 OF_A_CHUNK = re.compile(r"frames_(\d+)_(\d+)\.json")
 WRITTEN_AFTER = "written_after"
 STORED_WITHIN = "stored_within"
+CALL = "call"
 
 
 def keep_frame_times(
@@ -41,9 +42,12 @@ def keep_frame_times(
     chunk: Chunk,
     written_after: Sequence[float],
     stored_within: float = 0.0,
+    call: str | None = None,
 ) -> None:
     """Keeps when a chunk's first frames were written, and the longest one waited to be stored."""
-    storage.put_all(frame_times_to_keep(job_id, chunk, written_after, stored_within))
+    storage.put_all(
+        frame_times_to_keep(job_id, chunk, written_after, stored_within, call)
+    )
 
 
 def frame_times_to_keep(
@@ -51,31 +55,49 @@ def frame_times_to_keep(
     chunk: Chunk,
     written_after: Sequence[float],
     stored_within: float = 0.0,
+    call: str | None = None,
 ) -> dict[str, bytes]:
-    """What `keep_frame_times` stores, as the object it is, for a write that takes it along."""
-    told = {
+    """What `keep_frame_times` stores, as the object it is, for a write that takes it along.
+
+    `call` is the call of the worker that tells, where it knows it.
+    """
+    told: dict[str, object] = {
         WRITTEN_AFTER: [round(seconds, 3) for seconds in written_after],
         STORED_WITHIN: round(stored_within, 3),
     }
+    if call:
+        told[CALL] = call
     return {frame_times_key(job_id, chunk): json.dumps(told).encode()}
 
 
-def told_in(storage: Storage, key: str) -> tuple[list[float], float] | None:
-    """The frame times a chunk kept and its wait for storage, which is 0 where it kept none."""
+def told_by_its_call(
+    storage: Storage, key: str
+) -> tuple[list[float], float, str | None] | None:
+    """The frame times a chunk kept, its wait for storage, and the call its worker named.
+
+    The wait is 0 where it kept none, and the call None where it named none.
+    """
     try:
         told = json.loads(storage.get(key))
     except (ValueError, ObjectNotFoundError):
         return None
-    times, within = told, 0.0
+    times, within, call = told, 0.0, None
     if isinstance(told, dict):
         times, within = told.get(WRITTEN_AFTER), told.get(STORED_WITHIN, 0.0)
+        call = told.get(CALL)
     if (
         isinstance(times, list)
         and times
         and all(type(seconds) in (int, float) for seconds in [*times, within])
     ):
-        return times, max(0.0, within)
+        return times, max(0.0, within), call if isinstance(call, str) else None
     return None
+
+
+def told_in(storage: Storage, key: str) -> tuple[list[float], float] | None:
+    """The frame times a chunk kept and its wait for storage, which is 0 where it kept none."""
+    told = told_by_its_call(storage, key)
+    return told[:2] if told else None
 
 
 def frame_times_in(storage: Storage, key: str) -> list[float] | None:
@@ -90,6 +112,26 @@ def longest_write(storage: Storage, job_id: str) -> float:
         for stored in storage.list(frame_times_prefix(job_id))
     )
     return max((found[1] for found in told if found), default=0.0)
+
+
+def frame_times_of_chunks(
+    storage: Storage, job_id: str, chunks: Collection[Chunk]
+) -> dict[Chunk, tuple[list[float], str | None]]:
+    """What each of these chunks told of its first frames, with the call its worker named.
+
+    Only these chunks are read, and one that has told nothing is not there.
+    """
+    prefix = frame_times_prefix(job_id)
+    told: dict[Chunk, tuple[list[float], str | None]] = {}
+    for stored in storage.list(prefix):
+        frames = OF_A_CHUNK.fullmatch(stored.key.removeprefix(prefix))
+        chunk = Chunk(int(frames[1]), int(frames[2])) if frames else None
+        if chunk not in chunks:
+            continue
+        found = told_by_its_call(storage, stored.key)
+        if found:
+            told[chunk] = (found[0], found[2])
+    return told
 
 
 def first_frame_times(storage: Storage, job_id: str) -> list[float] | None:
@@ -214,6 +256,46 @@ class Renders:
     workers: Sequence[tuple[float, str | None]]
 
 
+def seconds_until_the_end(
+    frames: int,
+    stored_after: Sequence[float],
+    rendering: Sequence[Renders],
+    again: Sequence[Chunk] = (),
+    waiting: Sequence[Chunk] = (),
+    later_start: float = 0.0,
+    write: float = 0.0,
+    told_by_card: Mapping[str | None, Sequence[float]] = MappingProxyType({}),
+) -> float | None:
+    """How long a job of so many frames still takes on the workers it has, or None where none renders.
+
+    `rendering` is the chunks that render, `again` those that were taken from
+    their workers and start again now, each on a worker of its own in a new
+    container, and `waiting` those no worker has, in the order they go out.
+    `stored_after` is what the first chunk told of its frames and
+    `told_by_card` what a chunk told on each card: a worker with a card none
+    of whose chunks has told is taken to render as the first chunk did.
+    """
+
+    def renders(chunk: Chunk, since: float, card: str | None) -> AtWork:
+        told = told_by_card.get(card, stored_after)
+        a_frame = seconds_a_frame(told)
+        whole = start_of_a_chunk(told) + len(chunk.frames) * a_frame + write
+        return AtWork(max(0.0, whole - since), a_frame)
+
+    at_work = [
+        [renders(out.chunk, since, card) for since, card in out.workers]
+        for out in rendering
+        if out.workers
+    ]
+    if not at_work:
+        return None
+    at_work += [[renders(chunk, 0.0, None)] for chunk in again]
+    to_the_last_chunk = seconds_to_the_last_chunk(
+        at_work, [len(chunk.frames) for chunk in waiting], later_start, write
+    )
+    return to_the_last_chunk + video_seconds(frames)
+
+
 def estimate_from(
     spec: JobSpec,
     stored_after: Sequence[float],
@@ -281,29 +363,19 @@ def estimate_from(
     work_left = max(
         0.0, of_the_first_chunks + (chunks - at_once) * later_start + chunks * write
     )
-
-    def renders(frames: int, since: float, card: str | None) -> AtWork:
-        told = told_by_card.get(card, stored_after)
-        a_frame = seconds_a_frame(told)
-        whole = start_of_a_chunk(told) + frames * a_frame + write
-        return AtWork(max(0.0, whole - since), a_frame)
-
-    at_work_now = [
-        [renders(len(out.chunk.frames), since, card) for since, card in out.workers]
-        for out in rendering
-        if out.workers
-    ]
-    if at_work_now:
-        at_work_now += [[renders(len(chunk.frames), 0.0, None)] for chunk in again]
-    video = video_seconds(len(spec.frames))
-    with_all_asked_for = work_left / at_once + video
+    with_all_asked_for = work_left / at_once + video_seconds(len(spec.frames))
+    on_the_workers_it_has = seconds_until_the_end(
+        len(spec.frames),
+        stored_after,
+        rendering,
+        again,
+        waiting,
+        later_start,
+        write,
+        told_by_card,
+    )
     left = (
-        seconds_to_the_last_chunk(
-            at_work_now, [len(chunk.frames) for chunk in waiting], later_start, write
-        )
-        + video
-        if at_work_now
-        else with_all_asked_for
+        with_all_asked_for if on_the_workers_it_has is None else on_the_workers_it_has
     )
     to_start = outside_chunks(
         max(0, at_once - min(containers, there)), worker_second, seconds_outside

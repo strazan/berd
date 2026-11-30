@@ -714,27 +714,102 @@ def test_chunk_out_with_two_calls_that_have_no_result_is_still_out() -> None:
     assert [call.asked for call in calls] == [2, 2]
 
 
-def test_call_that_failed_is_the_failure_of_its_chunk_and_the_other_calls_are_cancelled() -> (
+def test_call_that_failed_leaves_its_chunk_to_the_other_calls_and_is_told_once() -> (
     None
 ):
     ended: list[CallOut] = []
-    failure = RenderError("no scene")
+    left: list[tuple[CallOut, Exception]] = []
+    failure = RenderError("the card ran out of memory")
     waits, failed, beside = Call(TimeoutError()), Call(failure), Call(TimeoutError())
-    out = ChunkOut(
-        [
-            CallOut(f"fc-{at}", at, call)
-            for at, call in enumerate((waits, failed, beside))
-        ],
-        ended.append,
+    first, second, third = (
+        CallOut(f"fc-{at}", at, call) for at, call in enumerate((waits, failed, beside))
     )
+    out = ChunkOut(
+        [first, second, third], ended.append, lambda *told: left.append(told)
+    )
+
+    for _ in range(3):
+        with pytest.raises(TimeoutError):
+            out.get(timeout=0)
+    still_out = out.has_ended()
+
+    assert not still_out
+    assert out.calls == [first, third]
+    assert left == [(second, failure)]
+    assert out.gone == [(second, failure)]
+    assert ended == []
+    assert (waits.cancelled, failed.cancelled, beside.cancelled) == (0, 0, 0)
+    assert (waits.asked, failed.asked, beside.asked) == (4, 1, 4)
+
+
+def test_chunk_whose_call_failed_ends_with_the_result_of_another_of_its_calls() -> None:
+    ended: list[CallOut] = []
+    failed, done = Call(RenderError("the card ran out of memory")), Call([1, 2])
+    first, beside = CallOut("fc-1", 0, failed), CallOut("fc-2", 1, done)
+    out = ChunkOut([first, beside], ended.append)
+
+    assert out.has_ended()
+    assert out.get(timeout=0) == [1, 2]
+    assert ended == [beside]
+    assert out.calls == [beside]
+
+
+def test_chunk_fails_when_the_last_of_its_calls_has_failed_and_not_before() -> None:
+    left: list[tuple[CallOut, Exception]] = []
+    of_the_first, of_the_last = RenderError("out of memory"), RenderError("no scene")
+    failed, later = Call(of_the_first), Call(TimeoutError())
+    first, beside = CallOut("fc-1", 1, failed), CallOut("fc-2", 0, later)
+    out = ChunkOut([first, beside], lambda call: None, lambda *told: left.append(told))
+
+    with pytest.raises(TimeoutError):
+        out.get(timeout=0)
+    later.result = of_the_last
+    with pytest.raises(RenderError) as raised:
+        out.get(timeout=0)
+
+    assert raised.value is of_the_last
+    assert left == [(first, of_the_first)]
+    assert out.gone == [(first, of_the_first), (beside, of_the_last)]
+    assert out.calls == [beside]
+
+
+def test_failure_of_a_chunk_whose_calls_all_failed_is_made_of_each_call_and_its_failure() -> (
+    None
+):
+    made_of: list[list[tuple[CallOut, Exception]]] = []
+    of_both = ValueError("both failed")
+    of_the_first, of_the_last = RenderError("out of memory"), RenderError("no scene")
+    first = CallOut("fc-1", 1, Call(of_the_first))
+    beside = CallOut("fc-2", 0, Call(of_the_last))
+
+    def failure_of(gone: list[tuple[CallOut, Exception]]) -> Exception:
+        made_of.append(list(gone))
+        return of_both
+
+    out = ChunkOut([first, beside], lambda call: None, failure_of=failure_of)
+
+    assert out.has_ended()
+    with pytest.raises(ValueError, match="both failed") as raised:
+        out.get(timeout=0)
+
+    assert raised.value is of_both
+    assert raised.value.__cause__ is of_the_last
+    assert made_of == [[(first, of_the_first), (beside, of_the_last)]]
+
+
+def test_chunk_with_one_call_that_failed_tells_of_no_call_it_is_left_to() -> None:
+    left: list[tuple[CallOut, Exception]] = []
+    failure = RenderError("no scene")
+    only = CallOut("fc-1", 0, Call(failure))
+    out = ChunkOut([only], lambda call: None, lambda *told: left.append(told))
 
     with pytest.raises(RenderError) as raised:
         out.get(timeout=0)
 
     assert raised.value is failure
-    assert ended == []
-    assert (waits.cancelled, failed.cancelled, beside.cancelled) == (1, 0, 1)
-    assert beside.asked == 0
+    assert raised.value.__cause__ is None
+    assert left == []
+    assert out.calls == [only]
 
 
 def test_cancel_of_a_chunk_cancels_every_call_it_is_out_with_though_one_cannot_be() -> (

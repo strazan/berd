@@ -13,12 +13,14 @@ from berd.backends.job_estimate import (
     above_the_limit,
     estimate_from,
     first_frame_times,
+    frame_times_of_chunks,
     frames_to_tell,
     has_a_frame,
     keep_frame_times,
     longest_write,
     seconds_a_frame,
     seconds_to_the_last_chunk,
+    seconds_until_the_end,
     share_with_all_workers,
     start_of_a_chunk,
     start_of_a_later_chunk,
@@ -477,6 +479,101 @@ def test_start_of_a_later_chunk_is_read_from_the_frame_times_of_one_of_them(
 
     assert start_of_a_later_chunk(storage, JOB_ID, [second, third]) == 3
     assert start_of_a_later_chunk(storage, JOB_ID, [first]) == 20
+
+
+def test_frame_times_of_chunks_are_read_with_the_call_each_worker_named(
+    storage: LocalFolderStorage,
+) -> None:
+    first, second, third = Chunk(11, 18), Chunk(19, 26), Chunk(27, 34)
+    keep_frame_times(storage, JOB_ID, first, [30.0, 40.0, 50.0], call="fc-1")
+    storage.put(frame_times_key(JOB_ID, second), b"not json")
+    storage.put(f"jobs/{JOB_ID}/frame-times/something-else", b"[1, 2, 3]")
+    keep_frame_times(storage, JOB_ID, third, [4.5, 6.0, 7.5])
+
+    assert frame_times_of_chunks(storage, JOB_ID, [first, second, third]) == {
+        first: ([30.0, 40.0, 50.0], "fc-1"),
+        third: ([4.5, 6.0, 7.5], None),
+    }
+    assert frame_times_of_chunks(storage, JOB_ID, [third]) == {
+        third: ([4.5, 6.0, 7.5], None)
+    }
+    assert frame_times_of_chunks(storage, JOB_ID, []) == {}
+    assert frame_times_of_chunks(storage, "another-job", [first]) == {}
+
+
+def test_frame_times_of_a_chunk_that_is_not_asked_for_are_not_read(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = Chunk(11, 18), Chunk(19, 26)
+    keep_frame_times(storage, JOB_ID, first, [30.0, 40.0, 50.0])
+    keep_frame_times(storage, JOB_ID, second, [4.5, 6.0, 7.5])
+    read: list[str] = []
+    get = storage.get
+
+    def reads(key: str) -> bytes:
+        read.append(key)
+        return get(key)
+
+    monkeypatch.setattr(storage, "get", reads)
+
+    frame_times_of_chunks(storage, JOB_ID, [second])
+
+    assert read == [frame_times_key(JOB_ID, second)]
+
+
+def test_frame_times_name_the_call_of_the_worker_that_tells_and_are_read_as_before(
+    storage: LocalFolderStorage,
+) -> None:
+    chunk = Chunk(11, 18)
+    keep_frame_times(storage, JOB_ID, chunk, [30.0, 40.0, 50.0], 0.5, call="fc-7")
+
+    assert json.loads(storage.get(frame_times_key(JOB_ID, chunk))) == {
+        "written_after": [30.0, 40.0, 50.0],
+        "stored_within": 0.5,
+        "call": "fc-7",
+    }
+    assert first_frame_times(storage, JOB_ID) == [30.0, 40.0, 50.0]
+    assert longest_write(storage, JOB_ID) == 0.5
+
+
+def test_call_that_is_no_text_is_no_call_of_the_frame_times(
+    storage: LocalFolderStorage,
+) -> None:
+    chunk = Chunk(11, 18)
+    told = {"written_after": [30.0, 40.0, 50.0], "call": ["fc-7"]}
+    storage.put(frame_times_key(JOB_ID, chunk), json.dumps(told).encode())
+
+    assert frame_times_of_chunks(storage, JOB_ID, [chunk]) == {
+        chunk: ([30.0, 40.0, 50.0], None)
+    }
+
+
+def test_seconds_until_the_end_are_none_where_no_chunk_is_known_to_render() -> None:
+    first, second = Chunk(1, 8), Chunk(9, 16)
+    told = [12.0, 22.0, 32.0]
+
+    assert seconds_until_the_end(16, told, rendering=[]) is None
+    assert seconds_until_the_end(16, told, [Renders(first, [])], again=[second]) is None
+    assert seconds_until_the_end(
+        16, told, [Renders(first, [(32.0, None)])], waiting=[second]
+    ) == pytest.approx((2.0 + 80.0 - 32.0) + 80.0 + video_seconds(16))
+
+
+def test_seconds_until_the_end_take_a_chunk_that_waits_at_the_card_of_the_worker_free_first() -> (
+    None
+):
+    first, second, third = Chunk(1, 8), Chunk(9, 16), Chunk(17, 24)
+    fast, slow = [12.0, 22.0, 32.0], [35.0, 65.0, 95.0]
+    rendering = [Renders(first, [(32.0, "L40S")]), Renders(second, [(32.0, "A10")])]
+
+    left = seconds_until_the_end(
+        24, fast, rendering, waiting=[third], told_by_card={"L40S": fast, "A10": slow}
+    )
+
+    fast_ends_in, slow_ends_in = 2.0 + 80.0 - 32.0, 5.0 + 240.0 - 32.0
+    the_fast_one_takes_the_third = fast_ends_in + 80.0
+    assert the_fast_one_takes_the_third < slow_ends_in
+    assert left == pytest.approx(slow_ends_in + video_seconds(24))
 
 
 @pytest.mark.parametrize("write", [0.0, 0.66, 3.0])

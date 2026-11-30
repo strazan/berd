@@ -68,6 +68,7 @@ from berd.backends.job_count import CountOfAJob, Kept, made_at
 from berd.backends.job_estimate import (
     estimate_from,
     first_frame_times,
+    frame_times_of_chunks,
     keep_frame_times,
     longest_write,
     start_of_a_later_chunk,
@@ -112,6 +113,7 @@ from berd.backends.modal_app import (
     chunk_task_name,
     compile_task_name,
     fetch_blender,
+    frame_keys_in,
     frame_size_of,
     job_second,
     kernel_set_missing_key,
@@ -1562,6 +1564,25 @@ def test_job_process_removes_what_was_kept_for_each_card_it_asked_its_workers_wi
     assert [
         stored.key for stored in storage.list(f"{job_prefix(job_id)}kernels-kept")
     ] == [kept_key(job_id, "OPTIX", "T4")]
+
+
+def test_job_process_reads_the_frame_times_of_chunks_from_the_folder_of_its_job(
+    storage: CountsListings, spec: JobSpec, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_id = open_job(storage, spec)
+    chunk = Chunk(1, 2)
+    keep_frame_times(storage, job_id, chunk, [12.0, 22.0], call="fc-of-a-worker")
+    read: list[object] = []
+
+    def reads_them(*job: Any, frame_times_by_chunk: Any, **settings: Any) -> list:
+        read.append(frame_times_by_chunk([chunk]))
+        return [[], []]
+
+    monkeypatch.setattr(modal_app, "render_on_workers", reads_them)
+
+    run_job_on_workers(storage, job_id, "A10,L40S")
+
+    assert read == [{chunk: ([12.0, 22.0], "fc-of-a-worker")}]
 
 
 def test_job_process_looks_for_no_kernel_caches_in_a_job_whose_workers_it_asked_with_no_card(
@@ -4085,6 +4106,33 @@ def test_frame_times_a_worker_writes_are_when_blender_wrote_the_frames(
     assert longest_write(storage, "job-a") == 6.0
 
 
+@pytest.mark.parametrize("own_call", ["fc-of-this-worker", None])
+def test_worker_names_its_call_with_the_frame_times_it_writes(
+    storage: CountsListings, own_call: str | None
+) -> None:
+    def stores_three_frames(
+        storage: Storage, job_id: str, chunk: Chunk, **settings: Any
+    ) -> list[int]:
+        for frame in (1, 2, 3):
+            settings["on_frame"](frame, 100.0 + frame)
+        storage.put_all(settings["beside_the_frames"]())
+        return [1, 2, 3]
+
+    rendered_chunk(
+        storage,
+        "job-a",
+        Chunk(1, 3),
+        stores_three_frames,
+        frame_times=True,
+        own_call=lambda: own_call,
+    )
+
+    [(_, call)] = frame_times_of_chunks(storage, "job-a", [Chunk(1, 3)]).values()
+    assert call == own_call
+    told = json.loads(storage.get(frame_times_key("job-a", Chunk(1, 3))))
+    assert ("call" in told) == (own_call is not None)
+
+
 def test_estimate_of_a_job_counts_the_longest_wait_for_storage_once_for_every_chunk(
     storage: CountsListings, looks_every_round: None
 ) -> None:
@@ -6514,6 +6562,122 @@ def test_job_on_modal_with_fewer_containers_than_workers_renders_on_past_the_sta
     )
     assert waited[1] < 30 < 40 < waited[2]
     assert len({container_of(storage, job_id, chunk) for chunk in chunks}) == 2
+
+
+class WithoutOptix:
+    """A worker function whose workers are not told to render with OptiX."""
+
+    def __init__(self, function: modal.Function) -> None:
+        self.function = function
+
+    @property
+    def object_id(self) -> str:
+        return self.function.object_id
+
+    def spawn(self, *arguments: Any, **more: Any) -> Any:
+        return self.function.spawn(*arguments, **{**more, "gpu_backend": None})
+
+
+class CardsInNameOnly:
+    """The worker function of the app, asked for with cards and given none.
+
+    Modal is asked for no GPU: the card is taken out of what the function is
+    asked for with. With the card that renders, Modal runs one container, and
+    its workers render as workers without a card do. With any other card a
+    worker is told to render with OptiX, as the job process tells every worker
+    of a job with cards: in a container without a GPU that fails, and after
+    Modal's tries so does its call.
+    """
+
+    def __init__(self, function: modal.Function, renders: str) -> None:
+        self.function = function
+        self.renders = renders
+        self.asked_with: dict[str, modal.Function] = {}
+
+    def with_options(self, **options: Any) -> Any:
+        card = options.pop("gpu")
+        if card == self.renders:
+            options["max_containers"] = 1
+        asked = self.function.with_options(**options)
+        self.asked_with[card] = asked
+        return WithoutOptix(asked) if card == self.renders else asked
+
+
+@pytest.mark.modal(seconds=480)
+def test_chunk_on_modal_whose_call_fails_with_one_card_is_left_to_the_card_it_is_still_called_with(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    slow_scene_file: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """No GPU is asked for. The cards are names, and the one container of the first is the test's doing.
+
+    The long chunk has that container. The short one waits for it, goes on to
+    the second card, fails there, and is rendered by that container when the
+    long chunk has ended.
+    """
+    storage = modal_volume_storage
+    storage.put_file(scene_key(SNAPSHOT_ID), slow_scene_file)
+    two_chunks = replace(spec, frame_end=64, chunk_size=60, max_workers=2)
+    long, short = two_chunks.chunks()
+    job_id = open_job(storage, two_chunks)
+    cards = CardsInNameOnly(
+        modal.Function.from_name(deployed_app, chunk_task_name(spec.blender_version)),
+        renders=GPU,
+    )
+
+    results = render_on_workers(
+        storage,
+        job_id,
+        f"{GPU},A10",
+        two_chunks,
+        [long, short],
+        tasks={spec.blender_version: cards},
+        started=partial(started_chunks, storage, job_id),
+        start_minutes=5,
+        container=partial(container_of, storage, job_id),
+        named=partial(call_named, storage, job_id),
+        called=partial(mark_called, storage, job_id),
+        containers_listed=containers_of_calls,
+        frame_keys=partial(frame_keys_in, storage, job_id),
+        next_card_seconds=30,
+    )
+
+    of_the_job = f" berd job {job_id}: "
+    told = [
+        line.partition(of_the_job)[2]
+        for line in capsys.readouterr().out.splitlines()
+        if of_the_job in line
+    ]
+    of_the_short = f"frames {short.start} to {short.end}: "
+    is_started = "the call of the chunk is started, "
+    with_the_first, with_the_second = (
+        line.removeprefix(of_the_short + is_started)
+        for line in told
+        if line.startswith(of_the_short + is_started)
+    )
+    failed = [line for line in told if "failed:" in line]
+    assert not any(isinstance(result, Exception) for result in results)
+    assert job_status(storage, job_id).frames_done == 64
+    assert len([line for line in told if is_started in line]) == 3
+    assert len(failed) == 1
+    assert failed[0].startswith(f"{of_the_short}the call with the GPU A10 failed: ")
+    assert "Blender finds no OPTIX device on this" in failed[0]
+    assert failed[0].endswith(
+        f"The chunk stays called with the GPU {GPU} and is left to it"
+    )
+    assert not any("is ended" in line for line in told)
+    with pytest.raises(RenderError, match="Blender finds no OPTIX device on this"):
+        modal.FunctionCall.from_id(with_the_second).get(timeout=PROGRAM_SECONDS)
+    held_the_failed_call = containers_of_calls(cards.asked_with["A10"].object_id, 20)[
+        with_the_second
+    ]
+    assert held_the_failed_call
+    for container in held_the_failed_call:
+        stopped = f"the worker container {container} has no chunk left and is stopped"
+        assert told.index(stopped) > told.index(failed[0])
+    assert call_named(storage, job_id, short) == with_the_first
 
 
 @pytest.mark.modal
