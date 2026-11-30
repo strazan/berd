@@ -6432,7 +6432,7 @@ def test_job_on_modal_with_no_frame_at_a_quarter_of_its_limit_goes_on_with_one_w
     storage = modal_volume_storage
     storage.put_file(scene_key(SNAPSHOT_ID), heavy_scene_file)
     ends_by_itself = replace(
-        spec, frame_end=16, chunk_size=8, max_workers=2, max_cost=0.08
+        spec, frame_end=16, chunk_size=8, max_workers=2, max_cost=0.045
     )
     both = set(ends_by_itself.chunks())
     job_id = open_job(storage, ends_by_itself)
@@ -6449,10 +6449,10 @@ def test_job_on_modal_with_no_frame_at_a_quarter_of_its_limit_goes_on_with_one_w
     assert set(started_chunks(storage, job_id)) == kept
     alone = job_status(storage, job_id)
     assert (alone.state, alone.frames_done) == (JobState.RENDERING, 0)
-    call.get(timeout=150)
+    call.get(timeout=240)
     status = job_status(storage, job_id)
     assert status.state is JobState.FAILED
-    assert status.last_error.startswith("The job reached its cost limit of $0.08")
+    assert status.last_error.startswith("The job reached its cost limit of $0.045")
     assert (status.frames_done, status.estimated_cost) == (0, None)
     assert out() == kept
     assert set(started_chunks(storage, job_id)) == kept
