@@ -260,10 +260,10 @@ export const brief: Block[] = [
     type: 'bullets',
     items: [
       {
-        text: 'With a shell on the machine the files are to be on, run it there. It finds the job as the other commands do: with the same storage setting, and for a job on Modal the Modal token. It first says what it fetches and how much. Tell the user that amount before a long wait: how long a fetch from Modal takes is not measured yet. Its last line names the folder and what is in it. Pass that line on.',
+        text: 'With a shell on the machine the files are to be on, run it there. It finds the job as the other commands do: with the same storage setting, and for a job on Modal the Modal token. It first says what it fetches and how much. Tell the user that amount before a long wait. One fetch was measured, on a cloud machine on 30 November 2026: 124 frames at 4096 by 3072 and the video, 7.07 GB, came from Modal in 38.9 seconds, about 180 MB a second. From a local machine it is not measured. Its last line names the folder and what is in it. Pass that line on.',
       },
       {
-        text: 'When it ended early, run the same command again: a file that is in the folder already is left out. Of a job that is not done it fetches the frames rendered so far, and no video.',
+        text: 'When it ended early, run the same command again: a file that is in the folder already is left out. In that check a run stopped with Ctrl-C left whole frames only, the same command fetched the rest, and a second run of the complete fetch fetched nothing, in 1.4 seconds. Of a job that is not done it fetches the frames rendered so far, and no video.',
       },
       {
         text: 'Without such a shell, give the user the command line, with the job id in it, to run on the machine the files are to be on. That machine needs berd and, for a job on Modal, the Modal token.',
