@@ -12,6 +12,7 @@ from operator import attrgetter
 from typing import Self
 
 DEFAULT_CHUNK_SIZE = 8
+FEWEST_FRAMES_IN_A_CHUNK = 4
 MAX_FRAME = 1_048_574
 JOB_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 DEVICE_RECORD_NAME = re.compile(r"frames_(\d+)_(\d+)\.([0-9a-f]{8})\.json")
@@ -44,14 +45,50 @@ class Chunk:
         return range(self.start, self.end + 1)
 
 
+def in_whole_rounds(frames: range, workers: int) -> list[Chunk]:
+    """The frames in chunks that the workers of a job take in whole rounds.
+
+    Every round has a chunk for each worker, so no worker is left without one
+    while others still render a chunk of the last round. The chunks are of one
+    size, give or take a frame, the longer ones first.
+
+    A chunk has `DEFAULT_CHUNK_SIZE` frames at the most, so a worker that comes
+    late or is slow holds few frames, and a chunk stays within the two hours it
+    may take. The job has the fewest rounds that allows.
+
+    A chunk has `FEWEST_FRAMES_IN_A_CHUNK` frames or more: a job with fewer for
+    each worker has fewer chunks than workers. The estimate of a job on Modal
+    takes three frames of one chunk, and with four a job whose workers have no
+    frame for a quarter of its cost limit costs more than the limit.
+    """
+    at_once = max(1, min(workers, len(frames) // FEWEST_FRAMES_IN_A_CHUNK))
+    rounds = -(-len(frames) // (at_once * DEFAULT_CHUNK_SIZE))
+    count = at_once * rounds
+    size, longer = divmod(len(frames), count)
+    chunks = []
+    start = frames.start
+    for index in range(count):
+        end = start + size - (0 if index < longer else 1)
+        chunks.append(Chunk(start, end))
+        start = end + 1
+    return chunks
+
+
 @dataclass(frozen=True)
 class JobSpec:
+    """What a job renders, and how.
+
+    `chunk_size` is how many frames a chunk has, but for the last. A job that
+    names none, with `None`, has its frames split to fit its workers: see
+    `in_whole_rounds`.
+    """
+
     snapshot_id: str
     blender_version: str
     frame_start: int
     frame_end: int
     frame_rate: float
-    chunk_size: int = DEFAULT_CHUNK_SIZE
+    chunk_size: int | None = DEFAULT_CHUNK_SIZE
     max_workers: int = 1
     max_cost: float | None = None
     gpu: str | None = None
@@ -61,10 +98,14 @@ class JobSpec:
             value = getattr(self, name)
             if not isinstance(value, str) or not value:
                 raise JobError(f"{name} must be a non-empty string, got {value!r}")
-        for name in ("frame_start", "frame_end", "chunk_size", "max_workers"):
+        for name in ("frame_start", "frame_end", "max_workers"):
             value = getattr(self, name)
             if type(value) is not int:
                 raise JobError(f"{name} must be an integer, got {value!r}")
+        if self.chunk_size is not None and type(self.chunk_size) is not int:
+            raise JobError(
+                f"chunk_size must be an integer or null, got {self.chunk_size!r}"
+            )
         if not 0 <= self.frame_start <= self.frame_end <= MAX_FRAME:
             raise JobError(
                 f"Frames must satisfy 0 <= frame_start <= frame_end <= {MAX_FRAME}, "
@@ -78,8 +119,9 @@ class JobSpec:
                 f"frame_rate must be a positive number, got {self.frame_rate!r}"
             )
         for name in ("chunk_size", "max_workers"):
-            if getattr(self, name) < 1:
-                raise JobError(f"{name} must be at least 1, got {getattr(self, name)}")
+            value = getattr(self, name)
+            if value is not None and value < 1:
+                raise JobError(f"{name} must be at least 1, got {value}")
         if self.max_cost is not None and (
             type(self.max_cost) not in (int, float) or not 0 < self.max_cost < math.inf
         ):
@@ -94,6 +136,8 @@ class JobSpec:
         return range(self.frame_start, self.frame_end + 1)
 
     def chunks(self) -> list[Chunk]:
+        if self.chunk_size is None:
+            return in_whole_rounds(self.frames, self.max_workers)
         return [
             Chunk(start, min(start + self.chunk_size - 1, self.frame_end))
             for start in range(self.frame_start, self.frame_end + 1, self.chunk_size)
