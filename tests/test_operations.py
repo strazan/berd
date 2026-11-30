@@ -420,6 +420,7 @@ def test_submit_starts_a_job_with_the_frames_and_the_frame_rate_of_the_snapshot(
         "frame_end": 10,
         "frame_rate": 24 / 1.001,
         "resolution": [16, 16],
+        "samples": None,
         "max_workers": 1,
         "max_cost": None,
         "gpu": None,
@@ -620,6 +621,100 @@ def test_submit_refuses_a_resolution_that_is_none_and_starts_nothing(
         operations.submit(storage, backend, MANIFEST.snapshot_id, None, resolution)
 
     assert str(refused.value) == refusal
+    assert storage.list("jobs/") == []
+
+
+@pytest.mark.parametrize("engine", ["CYCLES", "BLENDER_EEVEE"])
+@pytest.mark.parametrize("samples", [1, 250, 16_777_216])
+def test_submit_starts_a_job_with_the_samples_it_is_asked_for(
+    storage: Storage, engine: str, samples: int
+) -> None:
+    store_snapshot(storage, engine=engine)
+    backend = RecordingBackend()
+    with_samples = replace(SPEC, samples=samples)
+    storage.put(spec_key(JOB_ID), with_samples.to_json().encode())
+
+    submitted = operations.submit(
+        storage, backend, MANIFEST.snapshot_id, None, None, samples
+    )
+
+    assert backend.asked == [("check", with_samples), ("submit", with_samples)]
+    assert submitted["samples"] == samples
+
+
+@pytest.mark.parametrize("samples", [None, 0])
+@pytest.mark.parametrize("engine", ["CYCLES", "BLENDER_EEVEE", "BLENDER_WORKBENCH"])
+def test_submit_that_asks_for_no_samples_renders_with_those_of_the_scene(
+    storage: Storage, engine: str, samples: int | None
+) -> None:
+    store_snapshot(storage, engine=engine)
+    backend = RecordingBackend()
+    storage.put(spec_key(JOB_ID), SPEC.to_json().encode())
+
+    submitted = operations.submit(
+        storage, backend, MANIFEST.snapshot_id, None, None, samples
+    )
+
+    assert backend.asked == [("check", SPEC), ("submit", SPEC)]
+    assert SPEC.samples is None
+    assert submitted["samples"] is None
+
+
+def test_submit_takes_frames_a_resolution_and_samples_together(
+    storage: Storage, backend: LocalBackend
+) -> None:
+    store_snapshot(storage, resolution=(1920, 1080))
+
+    submitted = operations.submit(
+        storage, backend, MANIFEST.snapshot_id, "4-5", "50%", 64
+    )
+
+    spec = JobSpec.from_json(storage.get(spec_key(submitted["job_id"])))
+    assert spec == replace(
+        SPEC, frame_start=4, frame_end=5, width=960, height=540, samples=64
+    )
+    assert submitted["samples"] == 64
+
+
+@pytest.mark.parametrize(
+    ("engine", "named", "why"),
+    [
+        ("BLENDER_WORKBENCH", "Workbench", "Workbench has no such number"),
+        ("LUXCORE", "LUXCORE", "berd knows the samples of no other engine"),
+    ],
+)
+def test_submit_refuses_samples_for_a_snapshot_whose_engine_takes_none_and_asks_no_backend(
+    storage: Storage, engine: str, named: str, why: str
+) -> None:
+    store_snapshot(storage, engine=engine)
+    backend = RecordingBackend()
+
+    with pytest.raises(OperationError) as refused:
+        operations.submit(storage, backend, MANIFEST.snapshot_id, None, None, 250)
+
+    assert str(refused.value) == (
+        f"Snapshot {MANIFEST.snapshot_id} renders with {named}, and a job is given "
+        f"a number of samples for Cycles and EEVEE only: {why}. Submit the snapshot "
+        "without samples."
+    )
+    assert backend.asked == []
+    assert storage.list("jobs/") == []
+
+
+@pytest.mark.parametrize("samples", [-1, 16_777_217, 2.5, "250", [250], True])
+def test_submit_refuses_samples_that_are_no_number_of_samples_and_asks_no_backend(
+    storage: Storage, samples: object
+) -> None:
+    store_snapshot(storage)
+    backend = RecordingBackend()
+
+    with pytest.raises(OperationError) as refused:
+        operations.submit(storage, backend, MANIFEST.snapshot_id, None, None, samples)
+
+    assert str(refused.value) == (
+        f"A job renders with 1 to 16777216 samples, not with {samples!r}."
+    )
+    assert backend.asked == []
     assert storage.list("jobs/") == []
 
 

@@ -18,7 +18,7 @@ The tools are on the MCP server `berd`. Each one is also a `berd` command that p
 | Look at the scene | `look` | `mode` | `berd look --mode <mode>` | An image |
 | Change the scene | `run_python` | `code` | `berd python -c <code>` | `result` |
 | Save a snapshot | `save_snapshot` | `scene` (optional), `project` (optional), `force` (optional) | `berd snapshot` | `snapshot_id`, `frame_start`, `frame_end`, `frame_step`, `frame_rate`, `resolution`, `engine`, `findings` |
-| Submit the render | `submit_render` | `snapshot_id`, `frames` (optional), `resolution` (optional), `gpu` (optional) | `berd submit <snapshot id>` | `job_id`, `resolution`, `gpu` |
+| Submit the render | `submit_render` | `snapshot_id`, `frames` (optional), `resolution` (optional), `samples` (optional), `gpu` (optional) | `berd submit <snapshot id>` | `job_id`, `resolution`, `samples`, `gpu` |
 | Follow the job | `job_status` | `job_id`, `wait_seconds` (optional) | `berd status <job id>` | `state`, `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left`, `estimated_seconds`, `estimated_cost`, `rendered_on`, `gpu`, `waiting_for_a_worker`, `workers` |
 | Look at a frame | `fetch_preview_frame` | `job_id`, `frame` (optional), `size` (optional) | `berd preview <job id>` | `frame`, `width`, `height` and the image |
 | Fetch the video | `fetch_video` | `job_id`, `expires_in_minutes` (optional) | `berd video <job id>` | `link`, `size`, `duration`, `expires_at` |
@@ -29,7 +29,7 @@ The tools are on the MCP server `berd`. Each one is also a `berd` command that p
 The last column names the fields the steps below use. A result holds more.
 
 - **Use the tools when the server is connected.** They run on the machine Blender runs on, also when that is another machine than yours.
-- **Use the commands only in a shell on the machine Blender runs on.** An optional argument is an option there: `berd snapshot --scene <file> --project <folder> --force`, `berd submit <snapshot id> --resolution <resolution> --gpu`, `berd status <job id> --wait <seconds>`, `berd preview <job id> --frame <frame> --size <pixels>`, `berd video <job id> --expires-in <minutes>`, `berd up --scene <file> --project <folder> --gpu`. Each command explains its options with --help.
+- **Use the commands only in a shell on the machine Blender runs on.** An optional argument is an option there: `berd snapshot --scene <file> --project <folder> --force`, `berd submit <snapshot id> --resolution <resolution> --samples <samples> --gpu`, `berd status <job id> --wait <seconds>`, `berd preview <job id> --frame <frame> --size <pixels>`, `berd video <job id> --expires-in <minutes>`, `berd up --scene <file> --project <folder> --gpu`. Each command explains its options with --help.
 - **One command has no tool:** `berd fetch <job id> <folder>` brings the frames and the video of a job into a folder as files. It prints sentences, not JSON. Step 6 says when to use it.
 - **Tools and commands share one storage** when they run on one machine and `BERD_STORAGE` is the same for both. A job that was submitted one way can then be followed the other way.
 - **Where the job renders is a setting of that machine.** With a Modal token and no storage setting it renders on Modal, also when the machine has a Blender. Otherwise it renders on the machine itself. The steps are the same.

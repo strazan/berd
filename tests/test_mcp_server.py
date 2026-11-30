@@ -373,7 +373,7 @@ def test_submit_render_passes_on_the_frames_it_is_asked_for(
     arguments = {"snapshot_id": "launch", **asked}
     asyncio.run(mcp_server.server.call_tool("submit_render", arguments))
 
-    assert passed_on == [("launch", frames, "")]
+    assert passed_on == [("launch", frames, "", 0)]
 
 
 def test_submit_render_takes_the_resolution_of_a_job_and_renders_at_the_scene_s_unless_given_one(
@@ -390,6 +390,7 @@ def test_submit_render_takes_the_resolution_of_a_job_and_renders_at_the_scene_s_
         "snapshot_id",
         "frames",
         "resolution",
+        "samples",
         "gpu",
     ]
     assert (
@@ -425,7 +426,66 @@ def test_submit_render_passes_on_the_resolution_it_is_asked_for(
     arguments = {"snapshot_id": "launch", **asked}
     asyncio.run(mcp_server.server.call_tool("submit_render", arguments))
 
-    assert passed_on == [("launch", frames, resolution)]
+    assert passed_on == [("launch", frames, resolution, 0)]
+
+
+def test_submit_render_takes_the_samples_of_a_job_and_renders_with_the_scene_s_unless_given_some(
+    unused_port: int,
+) -> None:
+    listing = in_session(unused_port, lambda session: session.list_tools())
+
+    submit_render = {tool.name: tool for tool in listing.tools}["submit_render"]
+    assert submit_render.inputSchema["properties"]["samples"] == {
+        "default": 0,
+        "type": "integer",
+    }
+    assert (
+        "samples: of a frame, with Cycles or EEVEE. Default: the scene's."
+        in submit_render.description
+    )
+
+
+@pytest.mark.parametrize(
+    ("asked", "frames", "resolution", "samples"),
+    [
+        ({"samples": 250}, "", "", 250),
+        ({"samples": 16, "gpu": True}, "", "", 16),
+        ({"frames": "1-24", "resolution": "50%", "samples": 64}, "1-24", "50%", 64),
+    ],
+)
+def test_submit_render_passes_on_the_samples_it_is_asked_for(
+    monkeypatch: pytest.MonkeyPatch,
+    asked: dict[str, Any],
+    frames: str,
+    resolution: str,
+    samples: int,
+) -> None:
+    passed_on: list[tuple[Any, ...]] = []
+
+    def submit(storage: object, backend: object, *of_the_job: Any) -> dict[str, Any]:
+        passed_on.append(of_the_job)
+        return {}
+
+    monkeypatch.setattr(mcp_server, "chosen_storage", lambda: None)
+    monkeypatch.setattr(mcp_server, "backend_for", lambda storage, gpu: None)
+    monkeypatch.setattr(mcp_server.operations, "submit", submit)
+
+    arguments = {"snapshot_id": "launch", **asked}
+    asyncio.run(mcp_server.server.call_tool("submit_render", arguments))
+
+    assert passed_on == [("launch", frames, resolution, samples)]
+
+
+@pytest.mark.parametrize("samples", [2.5, "many", [250], {"samples": 250}])
+def test_submit_render_refuses_samples_that_are_no_whole_number(
+    samples: object,
+) -> None:
+    with pytest.raises(ToolError, match="samples"):
+        asyncio.run(
+            mcp_server.server.call_tool(
+                "submit_render", {"snapshot_id": "launch", "samples": samples}
+            )
+        )
 
 
 @pytest.mark.parametrize("resolution", [50, 0.5, [1280, 720], {"width": 1280}])
