@@ -21,7 +21,14 @@ from berd.backends.modal_app import (
     worker_second,
 )
 from berd.backends.modal_regions import LIST_CATCHES_UP_SECONDS
-from berd.core.job import Chunk, Estimate, JobSpec, frame_key, spec_key
+from berd.core.job import (
+    Chunk,
+    Estimate,
+    JobSpec,
+    frame_key,
+    spec_key,
+    video_seconds,
+)
 from berd.core.local_storage import LocalFolderStorage
 
 FAST, SLOW, TO_BE_HAD = "RTX-PRO-6000", "L40S", "A10"
@@ -1417,6 +1424,298 @@ def test_job_stopped_at_its_estimate_names_the_cards_its_workers_had(
     assert str(stopped.value).startswith(
         f"The first 3 frames took 2 seconds each on workers with {on_workers_with}. "
         "At that rate the whole job costs about $"
+    )
+
+
+FAST_TOLD, SLOW_TOLD = [12.0, 22.0, 32.0], [350.0, 650.0, 950.0]
+A_FAST_CHUNK, A_SLOW_CHUNK = 2.0 + 2 * 10.0, 50.0 + 2 * 300.0
+TELLS_AFTER = 50.0
+TOLD_ON = {FAST: FAST_TOLD, SLOW: SLOW_TOLD, TO_BE_HAD: SLOW_TOLD}
+
+
+class AsksToTell(WithACard):
+    def spawn(self, *arguments: Any, **more: Any) -> CallOnACard:
+        call = super().spawn(*arguments, **more)
+        self.workers.asked_to_tell.append(
+            (call.start, call.card, more.get("frame_times"))
+        )
+        return call
+
+
+class TellsByCard(WorkersWithCards):
+    """Workers of which each tells its chunk's first frames after fifty rounds, as its card renders.
+
+    What a chunk has told is what the worker that told last wrote, with its
+    call, as it is in storage. A worker with the fast card tells 10 seconds a
+    frame, one with the slow card 300.
+    """
+
+    def __init__(self, *given: Any, **named: Any) -> None:
+        super().__init__(*given, **named)
+        self.asked_to_tell: list[tuple[int, str, object]] = []
+        self.read_at: list[float] = []
+        self.read: list[set[Chunk]] = []
+        self.fails_to_read: Exception | None = None
+        self.names_its_call = True
+        self.tells_after = TELLS_AFTER
+
+    def with_options(self, **options: Any) -> WithACard:
+        self.asked_for.append(options)
+        return AsksToTell(self, options)
+
+    def told(self) -> dict[Chunk, tuple[list[float], str | None]]:
+        wrote = [
+            call
+            for call in self.calls
+            if call.wrote_its_start
+            and self.rounds - call.rounds_left >= self.tells_after
+        ]
+        wrote.sort(key=lambda call: call.took_it_at)
+        return {
+            call.chunk: (
+                TOLD_ON[call.card],
+                call.object_id if self.names_its_call else None,
+            )
+            for call in wrote
+        }
+
+    def frame_times(self) -> list[float] | None:
+        return next((times for times, _ in self.told().values()), None)
+
+    def frame_times_by_chunk(
+        self, chunks: Any
+    ) -> dict[Chunk, tuple[list[float], str | None]]:
+        self.read_at.append(self.clock.now)
+        self.read.append(set(chunks))
+        if self.fails_to_read:
+            raise self.fails_to_read
+        return {chunk: told for chunk, told in self.told().items() if chunk in chunks}
+
+
+def estimates_by_card(
+    storage: LocalFolderStorage,
+    monkeypatch: pytest.MonkeyPatch,
+    workers: TellsByCard,
+    gpu: str = BOTH,
+    spec: JobSpec = SPEC,
+    **settings: Any,
+) -> tuple[list[Estimate], list[dict[str | None, Any]]]:
+    """The estimates a job keeps, and what each card had told every time its seconds were made."""
+    cards: list[dict[str | None, Any]] = []
+    seconds_until_the_end = modal_app.seconds_until_the_end
+
+    def until_the_end(*given: Any) -> float | None:
+        cards.append(dict(given[7]))
+        return seconds_until_the_end(*given)
+
+    monkeypatch.setattr(modal_app, "seconds_until_the_end", until_the_end)
+    kept: list[Estimate] = []
+    rendered(
+        storage,
+        workers,
+        gpu=gpu,
+        spec=spec,
+        **{
+            "frame_times": workers.frame_times,
+            "frame_times_by_chunk": workers.frame_times_by_chunk,
+            "keep": kept.append,
+            **settings,
+        },
+    )
+    return kept, cards
+
+
+def test_seconds_of_the_estimate_are_made_again_with_the_time_of_the_second_card_when_a_chunk_on_it_tells(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workers = TellsByCard(Clock(), {FAST: {1: 0.0}, SLOW: 5.0}, rounds=300)
+
+    kept, cards = estimates_by_card(storage, monkeypatch, workers)
+
+    [slow_took_it] = [call.took_it_at for call in workers.calls if call.card == SLOW]
+    video = video_seconds(4)
+    from_the_fast_card, as_the_slow_one_starts, when_the_slow_one_told = kept
+    assert from_the_fast_card.seconds == pytest.approx(
+        TELLS_AFTER + (2 * 10.0) + video, abs=3
+    )
+    assert as_the_slow_one_starts.seconds == pytest.approx(
+        slow_took_it + A_FAST_CHUNK + video, abs=3
+    )
+    assert when_the_slow_one_told.seconds == pytest.approx(
+        slow_took_it + A_SLOW_CHUNK + video, abs=3
+    )
+    assert {estimate.cost for estimate in kept} == {from_the_fast_card.cost}
+    assert cards[0] == {}
+    assert cards[-1] == {FAST: FAST_TOLD, SLOW: SLOW_TOLD}
+
+
+def test_frame_times_of_chunks_are_read_only_while_a_card_that_has_not_told_renders(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workers = TellsByCard(Clock(), {FAST: {1: 0.0}, SLOW: 5.0}, rounds=300)
+
+    estimates_by_card(storage, monkeypatch, workers)
+
+    [slow_took_it] = [call.took_it_at for call in workers.calls if call.card == SLOW]
+    for_the_fast_card, *for_the_slow_card = workers.read_at
+    assert for_the_fast_card == pytest.approx(TELLS_AFTER, abs=3)
+    assert slow_took_it <= min(for_the_slow_card)
+    assert max(for_the_slow_card) == pytest.approx(slow_took_it + TELLS_AFTER, abs=3)
+    assert workers.read[0] == {FIRST}
+    assert all(chunks == {SECOND} for chunks in workers.read[1:])
+    assert workers.clock.now > slow_took_it + 2 * TELLS_AFTER
+
+
+def test_frame_times_of_chunks_are_read_every_two_seconds_and_no_more_often(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(modal_app, "FRAME_TIMES_LOOK_SECONDS", 2.0)
+    workers = TellsByCard(
+        Clock(), {FAST: {1: 0.0}, SLOW: 5.0}, rounds=600, seconds_a_round=0.5
+    )
+
+    estimates_by_card(storage, monkeypatch, workers)
+
+    assert len(workers.read_at) > 10
+    assert all(later - earlier >= 2.0 for earlier, later in pairwise(workers.read_at))
+
+
+def test_job_that_names_one_card_reads_no_frame_times_of_its_chunks(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workers = TellsByCard(Clock(), {FAST: 0.0}, rounds=300)
+
+    kept, cards = estimates_by_card(storage, monkeypatch, workers, gpu=FAST)
+
+    assert len(kept) == 1
+    assert workers.read_at == []
+    assert cards == [{}]
+
+
+def test_chunk_that_the_fast_card_took_over_tells_the_card_of_the_worker_that_wrote_its_frame_times(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one_chunk = replace(SPEC, frame_end=2, max_workers=1)
+    workers = TellsByCard(Clock(), {FAST: 100.0, SLOW: 5.0}, rounds=300)
+
+    _, cards = estimates_by_card(storage, monkeypatch, workers, spec=one_chunk)
+
+    fast, slow = workers.calls
+    assert slow.took_it_at < fast.took_it_at <= slow.cancelled_at
+    assert slow.cancelled_at < slow.took_it_at + TELLS_AFTER
+    assert cards[-1] == {FAST: FAST_TOLD}
+
+
+def test_frame_times_of_a_card_that_has_told_are_not_taken_again_while_another_card_renders_its_chunk(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one_chunk = replace(SPEC, frame_end=2, max_workers=1)
+    workers = TellsByCard(Clock(), {FAST: 100.0, SLOW: 5.0}, rounds=300)
+    workers.tells_after = 20.0
+
+    kept, cards = estimates_by_card(storage, monkeypatch, workers, spec=one_chunk)
+
+    fast, slow = workers.calls
+    assert slow.took_it_at + workers.tells_after < fast.took_it_at
+    from_the_slow_card, when_the_fast_one_told = kept
+    assert cards[-1] == {SLOW: SLOW_TOLD, FAST: FAST_TOLD}
+    assert when_the_fast_one_told.seconds < from_the_slow_card.seconds
+    assert len(workers.read_at) > len(kept)
+
+
+def test_frame_times_that_name_no_call_the_job_process_made_for_their_chunk_tell_no_card(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def cards_told(written_by: Any) -> dict[str | None, Any]:
+        workers = TellsByCard(Clock(), {FAST: {1: 0.0}, SLOW: 5.0}, rounds=300)
+        read = workers.frame_times_by_chunk
+
+        def frame_times_by_chunk(chunks: Any) -> dict[Chunk, Any]:
+            return {
+                chunk: (times, written_by(workers, chunk, call))
+                for chunk, (times, call) in read(chunks).items()
+            }
+
+        _, cards = estimates_by_card(
+            storage, monkeypatch, workers, frame_times_by_chunk=frame_times_by_chunk
+        )
+        return cards[-1]
+
+    def of_the_other_chunk(workers: TellsByCard, chunk: Chunk, call: str) -> str:
+        return next(made.object_id for made in workers.calls if made.chunk != chunk)
+
+    assert cards_told(lambda workers, chunk, call: call) == {
+        FAST: FAST_TOLD,
+        SLOW: SLOW_TOLD,
+    }
+    assert cards_told(lambda workers, chunk, call: None) == {}
+    assert cards_told(lambda workers, chunk, call: "fc-of-another-job") == {}
+    assert cards_told(of_the_other_chunk) == {}
+
+
+def test_call_for_a_card_none_of_whose_chunks_has_told_asks_for_frame_times_when_the_job_has_its_estimate(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    three_at_once = replace(THREE_CHUNKS, max_workers=3)
+    workers = TellsByCard(
+        Clock(), {FAST: {1: 0.0}, SLOW: {3: 0.0}, TO_BE_HAD: {5: 0.0}}, rounds=300
+    )
+
+    kept, _ = estimates_by_card(
+        storage, monkeypatch, workers, gpu=ALL_THREE, spec=three_at_once
+    )
+
+    assert kept[0].seconds - kept[0].left < NEXT_CARD_SECONDS
+    assert workers.asked_to_tell == [
+        (1, FAST, True),
+        (3, FAST, True),
+        (5, FAST, True),
+        (3, SLOW, True),
+        (5, SLOW, True),
+        (5, TO_BE_HAD, True),
+    ]
+
+
+def test_call_for_a_card_that_has_told_asks_for_no_frame_times_when_the_job_has_its_estimate(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workers = TellsByCard(Clock(), {FAST: 0.0, SLOW: NEVER}, rounds=300)
+
+    estimates_by_card(
+        storage,
+        monkeypatch,
+        workers,
+        spec=THREE_CHUNKS,
+        later_start=lambda later, first: 3.0,
+    )
+
+    assert workers.asked_to_tell == [
+        (1, FAST, True),
+        (3, FAST, True),
+        (5, FAST, False),
+    ]
+
+
+def test_frame_times_that_cannot_be_read_leave_the_seconds_as_they_were_and_the_job_ends(
+    storage: LocalFolderStorage,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    workers = TellsByCard(Clock(), {FAST: {1: 0.0}, SLOW: 5.0}, rounds=300)
+    workers.fails_to_read = OSError("the volume is away")
+
+    kept, cards = estimates_by_card(storage, monkeypatch, workers)
+
+    assert len(workers.done) == 2
+    assert len(kept) == 1
+    assert cards == [{}]
+    told = lines_of(capsys.readouterr().out)
+    assert (
+        told.count(
+            "the job process could not make the seconds of the estimate again: "
+            "OSError('the volume is away')"
+        )
+        == 1
     )
 
 
