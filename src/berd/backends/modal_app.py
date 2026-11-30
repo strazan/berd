@@ -33,6 +33,7 @@ from berd.backends.chunk_calls import (
 from berd.backends.chunk_start import (
     DEFAULT_START_MINUTES,
     StartWatch,
+    call_named,
     container_of,
     forget_marks,
     mark_called,
@@ -68,6 +69,7 @@ from berd.backends.job_process import (
     stitch_failed,
     stitch_staged,
 )
+from berd.backends.modal_build import JOB_VARIABLE, other_build
 from berd.backends.modal_call import (
     WATCH_SECONDS,
     EndWatch,
@@ -427,6 +429,7 @@ def rendered_chunk(
     card: str | None = None,
     blender_version: str | None = None,
     kernel_sets: Path | None = None,
+    own_call: Callable[[], str | None] = modal.current_function_call_id,
 ) -> list[int]:
     def tell(what: str) -> None:
         say(job_id, of_chunk(chunk, what))
@@ -444,7 +447,10 @@ def rendered_chunk(
             [SNAPSHOTS_FOLDER],
         )
         tell(VOLUME_MOUNTED if here is not storage else NO_VOLUME_MOUNTED)
-        mark_started(here, job_id, chunk)
+        refusal = other_build("this worker", here, job_id, source_fingerprint())
+        if refusal:
+            raise refusal
+        mark_started(here, job_id, chunk, call=own_call())
         tell(START_WRITTEN)
         looks: list[float] = []
 
@@ -804,13 +810,22 @@ def with_its_volume(
     gpu: str | None = None,
     region: str | None = None,
     memory_mib: int = JOB_MEMORY_MIB,
+    job_id: str | None = None,
 ) -> modal.Function:
     """The function with the Volume of the storage mounted, in the region named.
 
     `memory_mib` is asked for when it is more than the job process has by itself.
+
+    With a `job_id` the function is asked for with the job in a variable of
+    its environment, so with options no call before it had. Modal makes the
+    function for such options from the app as it is deployed then. For options
+    it has seen before it can start a container of the build deployed before,
+    in the seconds after a deploy.
     """
     volumes = volumes_to_mount(storage)
     options: dict[str, Any] = {"gpu": gpu, "volumes": volumes, "region": region}
+    if job_id:
+        options["env"] = {JOB_VARIABLE: job_id}
     if memory_mib > JOB_MEMORY_MIB:
         options["memory"] = memory_mib
     if gpu or volumes or region or "memory" in options:
@@ -1009,6 +1024,7 @@ def render_on_workers(
     started: Callable[[], Mapping[Chunk, float]] | None = None,
     start_minutes: float | None = None,
     container: Callable[[Chunk], str | None] = lambda chunk: None,
+    named: Callable[[Chunk], str | None] = lambda chunk: None,
     later_start: Callable[
         [Collection[Chunk], Sequence[float]], float | None
     ] = lambda later, first: None,
@@ -1088,7 +1104,9 @@ def render_on_workers(
     first: list[Callable[..., Estimate]] = []
     told: list[Sequence[float]] = []
     looked: list[float] = []
-    starts = StartWatch(start_minutes, started, clock, container) if started else None
+    starts = (
+        StartWatch(start_minutes, started, clock, container, named) if started else None
+    )
     later_chunks = starts is not None and len(chunks) > workers
 
     def settled() -> bool:
@@ -1157,7 +1175,7 @@ def render_on_workers(
         say(job_id, of_chunk(chunk, f"{CALL_STARTED} {id_of(call)}"))
         with noting:
             if starts:
-                starts.went(chunk)
+                starts.went(chunk, id_of(call))
             return id_of(call), free.watched(id_of(call), call) if free else call
 
     def mark_as_called(handed_out: Sequence[Chunk]) -> None:
@@ -1201,7 +1219,11 @@ def render_on_workers(
         if not started:
             return ()
         try:
-            return set(started())
+            return {
+                chunk
+                for chunk in started()
+                if not starts or starts.is_of_its_call(chunk)
+            }
         except Exception as error:
             say(job_id, f"{STARTS_NOT_READ} {error!r}")
             return None
@@ -1497,6 +1519,7 @@ def run_job_on_workers(
         started=partial(started_chunks, here, job_id),
         start_minutes=start_minutes,
         container=partial(container_of, here, job_id),
+        named=partial(call_named, here, job_id),
         later_start=partial(start_of_a_later_chunk, here, job_id),
         write_seconds=partial(longest_write, here, job_id),
         containers_listed=containers_listed,
@@ -1529,6 +1552,9 @@ def run_job_on_workers(
                 say(job_id, CALL_ID_WRITTEN)
             if has_ended(here, job_id):
                 raise JobCancelledError
+            refusal = other_build("the job process", here, job_id, source_fingerprint())
+            if refusal:
+                raise refusal
             return render_and_stitch(here, job_id, render_chunks, ffmpeg, storage)
         except InputCancellation as stopped:
             if is_cancelled(here, job_id):
