@@ -5,10 +5,11 @@ import secrets
 import subprocess
 import tarfile
 import tempfile
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import suppress
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from functools import partial
 from importlib.resources import files
 from importlib.util import find_spec
 from operator import attrgetter, itemgetter
@@ -23,6 +24,7 @@ from berd.core.storage import Storage
 from berd.core.time_limit import within
 
 Severity = Literal["error", "warning"]
+CopiesTheScene = Callable[[Path], dict[str, Any]]
 
 SCENE_NAME = "scene.blend"
 FILES_NAME = "files.tar.zst"
@@ -167,27 +169,41 @@ def save_snapshot(
     project: Path | None = None,
     force: bool = False,
 ) -> Manifest:
+    blender = blender or LiveBlender.from_environment()
+    copy_the_scene = partial(copy_of_the_open_scene, blender)
+    return snapshot_of(storage, copy_the_scene, project, force)
+
+
+def snapshot_of(
+    storage: TakesFiles,
+    copy_the_scene: CopiesTheScene,
+    project: Path | None,
+    force: bool,
+) -> Manifest:
     written = Written(storage)
     try:
-        return write_snapshot(written, blender, project, force)
+        return write_snapshot(written, copy_the_scene, project, force)
     except Exception:
         remove_what_is_there(storage, written.keys)
         raise
 
 
+def copy_of_the_open_scene(blender: LiveBlender, scene_file: Path) -> dict[str, Any]:
+    return blender.run(
+        f"{SAVE_COPY.read_text()}\n\nresult = save_copy({str(scene_file)!r})\n"
+    )
+
+
 def write_snapshot(
     storage: Written,
-    blender: LiveBlender | None,
+    copy_the_scene: CopiesTheScene,
     project: Path | None,
     force: bool,
 ) -> Manifest:
-    blender = blender or LiveBlender.from_environment()
     snapshot_id = new_snapshot_id()
     with tempfile.TemporaryDirectory(prefix="berd-snapshot-") as directory:
         scene_file = Path(directory) / SCENE_NAME
-        scene = blender.run(
-            f"{SAVE_COPY.read_text()}\n\nresult = save_copy({str(scene_file)!r})\n"
-        )
+        scene = copy_the_scene(scene_file)
         report = pack_scene(scene["blender"], scene_file, Path(directory) / "report")
         findings = preflight(scene["engine"], report, project and project.absolute())
         if not force and any(finding.severity == "error" for finding in findings):
@@ -267,13 +283,9 @@ def content_hash(packed: Iterable[PackedFile]) -> str:
 
 def pack_scene(blender: str, scene_file: Path, report_file: Path) -> dict[str, Any]:
     tracer = Path(find_spec("blender_asset_tracer").origin).parents[1]
-    completed = subprocess.run(
+    run_in_the_background(
+        blender,
         [
-            blender,
-            "--background",
-            "--factory-startup",
-            "--python-exit-code",
-            "1",
             "--python-expr",
             f"import site; site.addsitedir({str(tracer)!r})",
             "--python",
@@ -281,6 +293,23 @@ def pack_scene(blender: str, scene_file: Path, report_file: Path) -> dict[str, A
             "--",
             str(scene_file),
             str(report_file),
+        ],
+        "packing the scene",
+    )
+    return json.loads(report_file.read_text())
+
+
+def run_in_the_background(
+    blender: Path | str, arguments: Sequence[str], doing: str
+) -> None:
+    completed = subprocess.run(
+        [
+            str(blender),
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            *arguments,
         ],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -292,9 +321,8 @@ def pack_scene(blender: str, scene_file: Path, report_file: Path) -> dict[str, A
         log = completed.stdout.strip().splitlines()[-LOG_TAIL_LINES:]
         raise SnapshotError(
             f"Blender exited with status {completed.returncode} "
-            "while packing the scene:\n" + "\n".join(log)
+            f"while {doing}:\n" + "\n".join(log)
         )
-    return json.loads(report_file.read_text())
 
 
 def preflight(
