@@ -144,6 +144,7 @@ from berd.backends.modal_regions import JOB_REGION, regions_of_workers
 from berd.backends.modal_registers import APP_TAG, counts_of
 from berd.backends.modal_sweep import STOPPED_ON_MODAL
 from berd.backends.modal_sweep import sweep as sweep_jobs
+from berd.backends.worker_cores import Cores, cores_of
 from berd.backends.worker_leaves import LeavesAfterItsJob, end_this_process
 from berd.cli import main
 from berd.core import modal_storage, storage_setting
@@ -6513,6 +6514,50 @@ def test_job_on_modal_with_fewer_containers_than_workers_renders_on_past_the_sta
     )
     assert waited[1] < 30 < 40 < waited[2]
     assert len({container_of(storage, job_id, chunk) for chunk in chunks}) == 2
+
+
+@pytest.mark.modal
+def test_cores_modal_measures_for_the_workers_of_one_job_are_not_those_of_another_job_on_its_volume(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    scene_file: Path,
+) -> None:
+    """Two jobs on one Volume, asked for with the same regions, memory and number of workers."""
+    storage = modal_volume_storage
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    began = time.time()
+    function = modal.Function.from_name(
+        deployed_app, chunk_task_name(spec.blender_version)
+    )
+    jobs = [open_job(storage, spec), open_job(storage, spec)]
+    renders, waits = (
+        worker_of_a_job(
+            function,
+            storage,
+            None,
+            job_id,
+            spec.snapshot_id,
+            2,
+            regions_of_workers(None),
+        )
+        for job_id in jobs
+    )
+    waits.hydrate()
+
+    renders.remote(storage, jobs[0], 1, 2, volume_to_hand_on(storage))
+    wait_until(
+        lambda: cores_of(renders.object_id, began, time.time()).asked_for > 0,
+        at_most=120,
+    )
+
+    assert renders.object_id != waits.object_id
+    assert renders.object_id != function.object_id
+    measured = cores_of(renders.object_id, began, time.time())
+    print("the cores of the job that rendered:", measured)
+    assert measured.used > 0
+    assert cores_of(waits.object_id, began, time.time()) == Cores()
+    assert cores_of(function.object_id, began, time.time()) == Cores()
 
 
 @pytest.mark.modal(seconds=420)
