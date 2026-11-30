@@ -920,7 +920,9 @@ The job process works in rounds. In a round it hands out the chunks there is roo
   - **What a worker of the job kept is one archive for each of its cards,** `kernels-kept-OPTIX-<card>.tar`. A new container takes only that of its own card, and otherwise the set of its card. So a container of a second card does not start with what a worker of the first compiled and kept. Until the archive named its card it did, and did not take its own set: one slow start for each such container, in a job whose first card had no set.
 - **It relies on starts that name their call:** a chunk is out with several calls, and the start says which of them a worker has. And on [containers that take an ended call late](#the-worker-containers-of-a-job) being stopped and counted: a call that is ended while it waits can still be taken.
 - **Before, the next card took the place of the first:** the call for the first card was withdrawn, and a card that came later found nothing. A job of one round on a card that came slowly waited for it, then started on the slower card, and was slower than on the slower card alone.
-- **Not shown on Modal:** all of it. No job has gone on to a next card there, and none has had a chunk out on two cards. Not measured either: whether the places a plan gives hold a faster card back while slower ones render. See what the PRs that added it list for a run on a GPU.
+- **Shown on Modal on 30 November 2026,** by two jobs that named `L40S,A10`. In one, of one chunk, the chunk went on to the A10 after a minute, and the A10 kept it when it had one frame left. In the other, the 124 frames of a heavy scene on fifty workers, nine chunks were taken over by an L40S that came later, 39 were kept by an A10 with one frame left, and every frame was there.
+  - **Its count was ahead of Modal's bill:** $5.84 against about $5.11. A free L40S worker of the job took calls that had been ended, one after the other, and each was counted as a container that came late.
+  - **Not shown:** a job on three cards, and a job whose last chunk is taken over right before its end.
 
 #### The worker containers of a job
 
