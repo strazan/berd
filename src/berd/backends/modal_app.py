@@ -22,6 +22,7 @@ from berd.backends.chunk_start import (
     DEFAULT_START_MINUTES,
     StartWatch,
     container_of,
+    forget_marks,
     mark_called,
     mark_started,
     started_chunks,
@@ -33,11 +34,14 @@ from berd.backends.cost_limit import (
 )
 from berd.backends.frame_prefetch import frames_fetched_as_they_come
 from berd.backends.job_estimate import (
+    SECONDS_WITH_ALL_WORKERS,
+    SHARE_WITH_ALL_WORKERS,
     TEST_FRAMES,
     above_the_limit,
     estimate_from,
     first_frame_times,
     frame_times_to_keep,
+    has_a_frame,
     longest_write,
     start_of_a_later_chunk,
 )
@@ -222,6 +226,13 @@ ENGINE_NOT_READ = (
 )
 CALL_STARTS = "the job process starts the call of the chunk"
 CALL_STARTED = "the call of the chunk is started,"
+GOES_ON_ALONE = (
+    "a quarter of the cost limit is spent and no worker has stored a frame, so "
+    "this chunk renders on and the other workers are stopped until the job has "
+    "its estimate"
+)
+FRAMES_NOT_LOOKED_FOR = "the job process could not look for the first frame:"
+MARKS_NOT_REMOVED = "the marks of the chunks that wait again were not removed:"
 CALLS_NOT_MARKED = (
     "the chunks that were handed out were not marked for the status of the job:"
 )
@@ -622,6 +633,8 @@ def render_on_workers(
     kernels_of_use: Callable[[], bool] = lambda: True,
     called: Callable[[Collection[Chunk]], object] = lambda chunks: None,
     second_try_seconds: float = SECOND_TRY_SECONDS,
+    forget: Callable[[Collection[Chunk]], object] = lambda chunks: None,
+    with_a_frame: Callable[[Collection[Chunk]], bool] = lambda chunks: False,
 ) -> list[object]:
     if spec.blender_version not in tasks:
         raise no_worker_for(spec.blender_version, list(tasks))
@@ -697,6 +710,9 @@ def render_on_workers(
     )
 
     to_tell_as_called: list[Chunk] = []
+    calls: dict[Chunk, tuple[str, bool]] = {}
+    looked_for_a_frame: list[float] = []
+    alone: list[Chunk] = []
 
     def call_of(chunk: Chunk, in_regions: bool) -> tuple[str, ChunkCall]:
         on = task if in_regions else anywhere()
@@ -724,6 +740,7 @@ def render_on_workers(
     def start(chunk: Chunk) -> ChunkCall:
         in_regions = next_in_regions.pop(0) if next_in_regions else True
         call_id, call = call_of(chunk, in_regions)
+        calls[chunk] = (call_id, in_regions)
         to_tell_as_called.append(chunk)
         if not second:
             return call
@@ -755,7 +772,64 @@ def render_on_workers(
         if free:
             free.withdrawn(call_id)
         again_id, held.call = call_of(chunk, in_regions=False)
+        calls[chunk] = (again_id, False)
         held.ended = lambda: ended(again_id, in_regions=False)
+
+    def may_be_out() -> int:
+        return 1 if alone and not estimates else workers
+
+    def longest_at_work(rendering: Sequence[Chunk]) -> tuple[Chunk, float] | None:
+        if starts:
+            return starts.longest_at_work(rendering)
+        return rendering[0], clock() - began
+
+    def has_stored_a_frame(rendering: Sequence[Chunk]) -> bool:
+        try:
+            return with_a_frame(rendering)
+        except Exception as error:
+            say(job_id, f"{FRAMES_NOT_LOOKED_FOR} {error!r}")
+            return False
+
+    def to_wait_for_the_estimate(rendering: Sequence[Chunk]) -> Sequence[Chunk]:
+        """The chunks to take from their workers when the job is too heavy for all of them.
+
+        The job process looks once: when a quarter of the limit is spent and the
+        worker that started first has been at work for a minute. A job that has
+        a frame by then has its three within the limit. One that has none goes
+        on with that worker alone, so that what is left of the limit goes to
+        the three frames of one chunk.
+        """
+        if (
+            looked_for_a_frame
+            or estimates
+            or len(rendering) < 2
+            or spec.chunk_size < TEST_FRAMES
+            or not meter.has_spent(SHARE_WITH_ALL_WORKERS)
+        ):
+            return ()
+        first = longest_at_work(rendering)
+        if first is None or first[1] < SECONDS_WITH_ALL_WORKERS:
+            return ()
+        looked_for_a_frame.append(clock())
+        if has_stored_a_frame(rendering):
+            return ()
+        kept = first[0]
+        others = [chunk for chunk in rendering if chunk != kept]
+        alone.append(kept)
+        say(job_id, of_chunk(kept, GOES_ON_ALONE))
+        for chunk in others:
+            call_id, in_regions = calls.pop(chunk)
+            ended(call_id, in_regions)
+            if free:
+                free.withdrawn(call_id)
+            if starts:
+                starts.came_back(chunk)
+        meter.set_aside(len(others))
+        try:
+            forget(others)
+        except Exception as error:
+            say(job_id, f"{MARKS_NOT_REMOVED} {error!r}")
+        return others
 
     def with_what_is_left(estimate: Estimate) -> Estimate:
         left = max(0.0, estimate.seconds - (clock() - began))
@@ -788,6 +862,7 @@ def render_on_workers(
                     meter.spent,
                     meter.containers,
                     seconds_outside=meter.seconds_outside,
+                    at_work=1 if alone else None,
                 )
             )
             estimates.append(with_what_is_left(first[0](write=write_seconds())))
@@ -817,7 +892,13 @@ def render_on_workers(
                 call_again_with_no_region(call_id)
 
     try:
-        return results_of(start, chunks, workers, each_round=each_round)
+        return results_of(
+            start,
+            chunks,
+            may_be_out,
+            each_round=each_round,
+            back=to_wait_for_the_estimate,
+        )
     finally:
         if free:
             free.stop_all()
@@ -860,6 +941,8 @@ def run_job_on_workers(
             renders_with_kernels, here, job_id, partial(say, job_id)
         ),
         called=partial(mark_called, here, job_id),
+        forget=partial(forget_marks, here, job_id),
+        with_a_frame=partial(has_a_frame, here, job_id),
         second_try_seconds=second_try_seconds,
     )
 

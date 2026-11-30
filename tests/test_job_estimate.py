@@ -11,6 +11,7 @@ from berd.backends.job_estimate import (
     above_the_limit,
     estimate_from,
     first_frame_times,
+    has_a_frame,
     keep_frame_times,
     longest_write,
     seconds_a_frame,
@@ -26,6 +27,7 @@ from berd.core.job import (
     JobSpec,
     JobState,
     estimate_key,
+    frame_key,
     frame_times_key,
     video_seconds,
 )
@@ -91,6 +93,66 @@ def test_job_whose_first_chunks_hold_all_its_frames_has_nothing_left_but_them() 
 
     assert video_seconds(3) == 5.09
     assert (estimate.seconds, estimate.cost) == (15, 0.0205)
+
+
+def test_job_that_went_on_with_one_worker_is_estimated_with_the_others_still_to_start() -> (
+    None
+):
+    estimate = estimate_from(
+        SPEC,
+        stored_after=[30.0, 40.0, 50.0],
+        elapsed=65.0,
+        workers=4,
+        worker_second=0.001,
+        job_second=0.0001,
+        spent=0.07,
+        containers=4,
+        at_work=1,
+    )
+
+    frames_left = 240 - 3
+    three_start_as_the_first_did = 3 * (30.0 - 10.0)
+    rendering = frames_left * 10.0 + three_start_as_the_first_did
+    left = rendering / 4 + 5 + 240 * 0.03
+    start_and_stay_of_three_workers = 3 * 30 * 0.001
+    cost = 0.07 + start_and_stay_of_three_workers + rendering * 0.001 + left * 0.0001
+    assert estimate == Estimate(
+        seconds=round(65 + left), cost=round(cost, 4), frames=3, seconds_per_frame=10.0
+    )
+    assert (estimate.seconds, estimate.cost) == (685, 2.652)
+
+
+def test_job_with_fewer_chunks_than_workers_has_no_more_at_work_than_it_has_chunks() -> (
+    None
+):
+    two_chunks = replace(SPEC, frame_end=26)
+    told = ([5.0, 6.0, 7.0], 10.0, 10, 0.001, 0.0)
+
+    all_at_work = estimate_from(two_chunks, *told, containers=2)
+    as_many_as_chunks = estimate_from(two_chunks, *told, containers=2, at_work=5)
+    one = estimate_from(two_chunks, *told, containers=2, at_work=1)
+
+    assert as_many_as_chunks == all_at_work
+    a_start_and_three_frames = 4.0 + 3 * 1.0
+    assert one.cost == pytest.approx(
+        all_at_work.cost + (a_start_and_three_frames + 30) * 0.001, abs=0.0001
+    )
+
+
+def test_storage_tells_whether_it_holds_a_frame_of_one_of_some_chunks(
+    storage: LocalFolderStorage,
+) -> None:
+    first, second, third = Chunk(11, 18), Chunk(19, 26), Chunk(27, 34)
+    assert not has_a_frame(storage, JOB_ID, [first, second, third])
+
+    storage.put(frame_key(JOB_ID, 20), b"a frame")
+    keep_frame_times(storage, JOB_ID, third, [5.0, 6.0, 7.0])
+    storage.put(frame_key("another-job", 11), b"a frame")
+
+    assert has_a_frame(storage, JOB_ID, [first, second])
+    assert has_a_frame(storage, JOB_ID, [second])
+    assert not has_a_frame(storage, JOB_ID, [first, third])
+    assert not has_a_frame(storage, JOB_ID, [])
 
 
 @pytest.mark.parametrize(
