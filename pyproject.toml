@@ -3,6 +3,9 @@ name = "berd"
 version = "0.1.0"
 description = "Render Blender scenes into videos on Modal, driven from an AI client"
 readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "Sigge Labor" }]
 requires-python = "==3.13.*"
 dependencies = [
     "blender-asset-tracer==2.2.1",
@@ -12,6 +15,17 @@ dependencies = [
     "packaging>=24.0",
     "pillow>=13.0.0",
     "zstandard>=0.25.0",
+]
+keywords = ["blender", "render", "modal", "mcp", "gpu", "cycles", "eevee", "video"]
+classifiers = [
+    "Environment :: Console",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Graphics :: 3D Rendering",
+    "Topic :: Multimedia :: Video",
 ]
 
 [project.optional-dependencies]

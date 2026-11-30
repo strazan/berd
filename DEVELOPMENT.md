@@ -124,6 +124,21 @@ The tests in `tests/test_storage.py` carry the marker for the [Modal Volume stor
 - Apart from the tests of links they start no container, so they cost time and no money. The tests that start render workers are in `tests/test_modal_app.py` and `tests/test_modal_backend.py`; see [the Modal app](#the-modal-app) and [the Modal backend](#the-modal-backend).
 - The tests that fetch a link take the fixture `links_are_served`. It deploys the app once in a run, under a name of its own, points `link` at that app and stops it after the last test. Each fetch starts or uses a small container of the function `links`, without Blender and without a GPU: a fraction of a cent for a run.
 
+### A release
+
+A release is a tag `v` and the version in `pyproject.toml`, such as `v0.1.0`, on a commit of `main`. `.github/workflows/release.yml` starts on such a tag and on nothing else, and has two jobs:
+
+| Job | May | Does |
+| --- | --- | --- |
+| `build` | Read the repository | Refuses a tag that is not `v` and the version of the package, and a tag whose commit is not on `main`. Builds the wheel and the source archive with `uv build`. Installs each of the two alone, outside the checkout, with Python 3.13, and asks its `berd` for `--version`, which must say `berd <version>`, and its `berd-worker` for `--help`. Hands the two files to the next job |
+| `publish` | Ask PyPI for a token (`id-token: write`), in the environment `pypi` | Takes the two files and uploads them with `uv publish`. It checks out nothing and builds nothing |
+
+- **No secret is stored.** PyPI trusts this workflow as a publisher of the project `berd`: owner `strazan`, repository `berd`, workflow `release.yml`, environment `pypi`. The name of the file and the name of the environment are part of that, so neither is renamed without the same change on PyPI. `tests/test_release_workflow.py` holds both names, the rights of each job and the trigger.
+- **Who can release.** PyPI takes an upload from this file on any branch or tag of the repository. What keeps a release to the owner is set in the repository's settings, not here: the environment `pypi` tied to tags `v*`, and a rule that only the owner makes such a tag, or a required reviewer on the environment. A change to `release.yml` merges only on the owner's word.
+- **The workflow does not run the tests.** They ran on the commit before it reached `main`, and the tag must be on `main`.
+- **Every action is pinned by its commit**, and uv by version and SHA256, as in `ci.yml`.
+- **Not run on GitHub yet.** The steps of `build` were run by hand on a development machine, with the two refusals. The upload was not run: nothing is published before the owner says so.
+
 ## Snapshot
 
 A snapshot is a copy of the scene that is open in Blender, packed with every file the scene uses. Renders run from snapshots, so the scene can be edited while it renders.
