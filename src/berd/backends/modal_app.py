@@ -778,6 +778,7 @@ def render_on_workers(
     cancelled_calls: list[str] = []
     looked_for_a_frame: list[float] = []
     alone: list[Chunk] = []
+    taken_back: list[float] = []
 
     def call_of(chunk: Chunk, in_regions: bool) -> tuple[str, ChunkCall]:
         on = task if in_regions else anywhere()
@@ -886,6 +887,8 @@ def render_on_workers(
             call_id, in_regions = calls.pop(chunk)
             ended(call_id, in_regions)
             cancelled_calls.append(call_id)
+            was_at_work = starts.longest_at_work([chunk]) if starts else None
+            taken_back.append(was_at_work[1] if was_at_work else 0.0)
             if starts:
                 starts.came_back(chunk)
         try:
@@ -925,7 +928,8 @@ def render_on_workers(
                     meter.spent,
                     meter.containers,
                     seconds_outside=meter.seconds_outside,
-                    at_work=1 if alone else None,
+                    at_work=meter.worker_seconds - sum(taken_back) if starts else None,
+                    to_start_again=len(taken_back),
                 )
             )
             estimates.append(with_what_is_left(first[0](write=write_seconds())))
