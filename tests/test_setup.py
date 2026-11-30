@@ -124,10 +124,10 @@ NO_DISPLAY_AND_NO_CLIENT = (
     "video on Modal, in this order: `berd up`, `berd look`, `berd python`, "
     "`berd snapshot`, `berd submit`, `berd status`, `berd down`, `berd "
     "preview` and `berd video`. `berd up` starts a Blender on Modal, which costs "
-    "money while it runs; `berd down` stops it. The README has each step with what "
-    'it takes, as step 5 of "An agent with only a Modal token". An AI client that is '
-    "installed later does the same with the tool start_workstation; the render-flow "
-    "skill says when and how."
+    "money while it runs; `berd down` stops it. The guide of berd, GUIDE.md in its "
+    'source archive, has each step with what it takes, as step 5 of "An agent with '
+    'only a Modal token". An AI client that is installed later does the same with '
+    "the tool start_workstation; the render-flow skill says when and how."
 )
 SCENE_FILE = (
     "A scene file that is rendered as it is needs no Blender on Modal: `berd "
@@ -146,7 +146,7 @@ NO_BUILD_FOR_THIS_MACHINE = (
     "berd pins no Blender build for linux-aarch64. Install Blender 5.2.5 "
     "yourself and set BERD_BLENDER to its executable."
 )
-README = Path(__file__).resolve().parent.parent / "README.md"
+GUIDE = Path(__file__).resolve().parent.parent / "GUIDE.md"
 ONLY_IN_THE_ENVIRONMENT = (
     f"{ACCEPTED} It is only in the environment: an AI client that does not pass "
     "its environment on to its MCP servers has no token then. "
@@ -1606,7 +1606,7 @@ def test_machine_with_no_display_and_no_client_is_told_the_way_through_a_shell(
     assert "Claude" not in through_a_shell + from_a_file
 
 
-def test_way_through_a_shell_is_the_one_of_step_5_of_the_readme(
+def test_way_through_a_shell_is_the_one_of_step_5_of_the_guide(
     machine: Machine,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -1617,18 +1617,18 @@ def test_way_through_a_shell_is_the_one_of_step_5_of_the_readme(
     with pytest.raises(SystemExit):
         main(["--help"])
     commands = capsys.readouterr().out.split("positional arguments:")[1].split()
-    readme = README.read_text()
+    guide = GUIDE.read_text()
     heading = "## An agent with only a Modal token\n"
-    step_5 = readme.split(heading)[1].split("\n5. ")[1].split("\n6. ")[0]
+    step_5 = guide.split(heading)[1].split("\n5. ")[1].split("\n6. ")[0]
     rows = [line for line in step_5.splitlines() if line.lstrip().startswith("| ")]
-    in_the_readme = [
+    in_the_guide = [
         command
         for row in rows[2:]
         for command in re.findall(r"`berd (\w+)", row.split(" | ")[-1])
     ]
 
     named = re.findall(r"`berd (\w+)`", last.split(". `berd up` starts")[0])
-    assert named == list(dict.fromkeys(in_the_readme))
+    assert named == list(dict.fromkeys(in_the_guide))
     assert set(named) <= set(commands)
     assert f"{heading.strip('# \n')}" in last
 
@@ -1932,16 +1932,16 @@ def test_download_setup_names_is_the_size_of_the_archive_the_lock_pins(
 
     output = capsys.readouterr().out
     megabytes = pinned.size // (1024 * 1024)
-    readme = README.read_text()
+    guide = GUIDE.read_text()
     assert check_of(output)["Blender"][1].endswith(
         f"berd blender install, a download of {megabytes} MB"
     )
     assert output.splitlines()[-1] == (
         f"{SCENE_FILE}{BRINGS_BLENDER.format(megabytes=megabytes)}"
     )
-    assert f"\nskipped    Blender         {check_of(output)['Blender'][1]}\n" in readme
-    assert f"\n{output.splitlines()[-1]}\n" in readme
-    assert f"which for Linux is {megabytes} MB" in readme
+    assert f"\nskipped    Blender         {check_of(output)['Blender'][1]}\n" in guide
+    assert f"\n{output.splitlines()[-1]}\n" in guide
+    assert f"which for Linux is {megabytes} MB" in guide
 
 
 def test_line_on_a_scene_file_names_commands_and_a_tool_argument_that_berd_has(
