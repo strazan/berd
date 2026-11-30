@@ -13,7 +13,7 @@
   --bar: 3rem;
   --strip: 2.75rem;
   --u: 1vw;
-  --split: 66.667;
+  --split: 50;
   --least: 22rem;
   --human: clamp(var(--least), calc(var(--split) * 1%), calc(100% - var(--least)));
 }
@@ -810,50 +810,56 @@ html.js .pair__side {
 }
 
 @media (min-width: 64rem) {
-  .pair__side {
-    container: side / inline-size;
-  }
-
-  .pair__content {
-    --u: calc(100cqi / 44);
-    --salute: calc((100cqi - 1.5rem) / 4.95);
-  }
-
-  .figs dd {
-    max-width: 70ch;
-  }
-
-  html.js .divide {
-    position: absolute;
-    z-index: 6;
-    top: 0;
-    bottom: 0;
-    left: var(--human);
-    display: block;
-    width: 1.5rem;
-    margin-left: -0.75rem;
-    cursor: col-resize;
-    touch-action: pan-y;
-  }
-
-  @container side (max-width: 26rem) {
-    .sheet {
-      --gutter: 2.1rem;
-      margin-left: -0.7rem;
+  @supports (width: 1cqi) {
+    :root {
+      --split: 66.667;
     }
 
-    .row::before {
-      padding-right: 0.6rem;
-      font-size: 0.58rem;
+    .pair__side {
+      container: side / inline-size;
     }
 
-    .row--figure .row__text {
-      grid-template-columns: minmax(0, 1fr);
-      row-gap: 0.4rem;
+    .pair__content {
+      --u: calc(100cqi / 44);
+      --salute: calc((100cqi - 1.5rem) / 4.95);
     }
 
-    .figs div {
-      grid-template-columns: minmax(0, 6.2rem) minmax(0, 1fr);
+    .figs dd {
+      max-width: 70ch;
+    }
+
+    html.js .divide {
+      position: absolute;
+      z-index: 6;
+      top: 0;
+      bottom: 0;
+      left: var(--human);
+      display: block;
+      width: 1.5rem;
+      margin-left: -0.75rem;
+      cursor: col-resize;
+      touch-action: pan-y;
+    }
+
+    @container side (max-width: 26rem) {
+      .sheet {
+        --gutter: 2.1rem;
+        margin-left: -0.7rem;
+      }
+
+      .row::before {
+        padding-right: 0.6rem;
+        font-size: 0.58rem;
+      }
+
+      .row--figure .row__text {
+        grid-template-columns: minmax(0, 1fr);
+        row-gap: 0.4rem;
+      }
+
+      .figs div {
+        grid-template-columns: minmax(0, 6.2rem) minmax(0, 1fr);
+      }
     }
   }
 }
