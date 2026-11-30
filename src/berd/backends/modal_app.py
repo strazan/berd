@@ -83,6 +83,7 @@ from berd.backends.job_gpus import (
     cards_of,
 )
 from berd.backends.job_gpus import in_words as gpus_in_words
+from berd.backends.job_places import PlacesOfAJob
 from berd.backends.job_process import (
     JobCancelledError,
     JobFailedError,
@@ -1306,7 +1307,7 @@ def render_on_workers(
     ways = [Way(asks[0].words, asks[0].second, lambda: asked_first, [asked_first])]
     for ask in asks[1:]:
         ways.append(Way(ask.words, ask.second, partial(asked_with, ask)))
-    next_on: list[int] = []
+    places = PlacesOfAJob(workers)
     had_a_worker_on: set[int] = set()
     ended_on: set[int] = set()
     out: dict[Chunk, ChunkOut] = {}
@@ -1456,7 +1457,7 @@ def render_on_workers(
 
     def start(chunk: Chunk) -> ChunkCall:
         with noting:
-            way = next_on.pop(0) if next_on else 0
+            way = places.way_of_the_next_chunk()
         held = goes_out(chunk, way)
         with noting:
             to_tell_as_called.append(chunk)
@@ -1549,7 +1550,7 @@ def render_on_workers(
 
         The other calls the chunk was out with are ended.
         """
-        next_on.append(call.way)
+        places.is_left(call.way)
         ended_on.add(call.way)
         held = out.pop(chunk, None)
         is_watched_no_longer(call)
@@ -1777,7 +1778,9 @@ def render_on_workers(
         return bool(estimates) and (estimates[-1].frames > 1 or len(estimates) > 1)
 
     def may_be_out() -> int:
-        return 1 if alone and not tells_what_later_chunks_take() else workers
+        return places.for_chunks(
+            one_alone=bool(alone) and not tells_what_later_chunks_take()
+        )
 
     def at_work(rendering: Sequence[Chunk]) -> int:
         if starts:
@@ -1830,7 +1833,7 @@ def render_on_workers(
             if was_at_work:
                 taken_from_a_worker.append(chunk)
             held = out.pop(chunk)
-            next_on.append(held.calls[-1].way)
+            places.is_left(held.calls[-1].way)
             ended_on.add(held.calls[-1].way)
             for call in held.calls:
                 is_watched_no_longer(call)
