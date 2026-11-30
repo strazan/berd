@@ -157,18 +157,22 @@ def test_read_that_is_stopped_ends_at_once_and_asks_for_no_block_again(
     storage: ModalVolumeStorage, on_modal: ModalOnThisMachine, tmp_path: Path
 ) -> None:
     stopped = Stopped()
+    stopped_at: list[float] = []
+    every_block = [(KEY, 0), (KEY, 1), (KEY, 2)]
     on_modal.slow = {KEY}
 
-    def stop(count: int) -> None:
-        raise stopped
+    def stop_once_every_block_is_asked_for(count: int) -> None:
+        if stopped_at or sorted(on_modal.blocks_asked_for) == every_block:
+            stopped_at.append(time.monotonic())
+            raise stopped
 
-    began = time.monotonic()
     with pytest.raises(Stopped) as failed:
-        storage.get_file(KEY, tmp_path / "frame", stop)
+        storage.get_file(KEY, tmp_path / "frame", stop_once_every_block_is_asked_for)
+    ended_at = time.monotonic()
 
-    assert time.monotonic() - began < SOON_SECONDS
+    assert ended_at - stopped_at[0] < SOON_SECONDS
     assert failed.value is stopped
-    assert sorted(on_modal.blocks_asked_for) == [(KEY, 0), (KEY, 1), (KEY, 2)]
+    assert sorted(on_modal.blocks_asked_for) == every_block
     assert list(tmp_path.iterdir()) == []
 
 
