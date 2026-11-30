@@ -290,7 +290,7 @@ export const brief: Block[] = [
       },
       {
         lead: '$3.43',
-        text: 'the least cost limit for 50 workers with an RTX PRO 6000, for frames up to 1920 by 1080. More than 10 workers need a limit that pays for their first minute: the submit refuses a job whose limit does not, and names the limit to give. Ask the user for a limit of what the whole job may cost. Fewer render than were asked for while Modal has no more to give, and `workers` in the status says how many.',
+        text: 'the least cost limit for 50 workers with an RTX PRO 6000, for frames up to 1920 by 1080. More than 10 workers need a limit that pays for their first minute: the submit refuses a job whose limit does not, and names the limit to give. For ten workers or more, ask the user for a limit a fifth above what the whole job may cost: with the chunks `berd submit` makes, the job then keeps its workers until their first frames, where a first frame takes up to three times as long as a later one. That is worked out, not measured on Modal. Fewer render than were asked for while Modal has no more to give, and `workers` in the status says how many.',
       },
       {
         lead: 'No GPU',

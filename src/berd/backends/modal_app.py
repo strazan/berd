@@ -140,11 +140,9 @@ from berd.core.snapshot import SNAPSHOTS_FOLDER, read_manifest, snapshot_prefix
 from berd.core.storage import Storage
 from berd.core.storage_setting import on_its_mount, on_its_mount_alone
 from berd.worker.kernel_caches import (
-    KERNELS_FOLDER,
     Folders,
     KernelCaches,
     kept_key,
-    kernels_key,
     megabytes,
 )
 from berd.worker.kernel_sets import (
@@ -245,11 +243,7 @@ VOLUME_MOUNTED = "the Volume is mounted"
 NO_VOLUME_MOUNTED = "no Volume is mounted, storage goes through requests"
 START_WRITTEN = "the start of the chunk is written to storage"
 SNAPSHOT_COPIED = "the snapshot is copied into the folder of the job"
-KERNELS_COPIED = "the kernel caches are copied into the folder of the job"
-NO_KERNELS_TO_COPY = "storage has no kernel caches to copy into the folder of the job"
-KERNELS_NOT_COPIED = "the kernel caches were not copied into the folder of the job:"
-KERNELS_TAKEN_OVER = "the kernel caches a worker kept are in storage for the next job"
-KERNELS_NOT_TAKEN_OVER = "the kernel caches of the job were not taken over:"
+KERNELS_NOT_REMOVED = "the kernel caches the workers of the job kept were not removed:"
 KERNELS_ARE_COMPILED = "berd compiles the kernels of the"
 KERNELS_NOT_ASKED_FOR = "berd was not asked to compile the kernels of the"
 SET_IS_THERE = "the kernels are compiled already for"
@@ -447,7 +441,7 @@ def rendered_chunk(
             storage,
             volume,
             folder_of(job_prefix(job_id)),
-            [SNAPSHOTS_FOLDER, KERNELS_FOLDER],
+            [SNAPSHOTS_FOLDER],
         )
         tell(VOLUME_MOUNTED if here is not storage else NO_VOLUME_MOUNTED)
         mark_started(here, job_id, chunk)
@@ -867,33 +861,19 @@ def copy_the_snapshot_into_the_job(
     say(job_id, SNAPSHOT_COPIED)
 
 
-def copy_the_kernels_into_the_job(storage: Storage, job_id: str, backend: str) -> None:
-    if not isinstance(storage, ModalVolumeStorage):
-        return
-    key = kernels_key(backend)
-    try:
-        if key not in [stored.key for stored in storage.list(key)]:
-            say(job_id, NO_KERNELS_TO_COPY)
-            return
-        storage.copy(key, job_prefix(job_id) + key)
-    except Exception as error:
-        say(job_id, f"{KERNELS_NOT_COPIED} {error!r}")
-        return
-    say(job_id, KERNELS_COPIED)
+def remove_the_kernels_of_the_job(storage: Storage, job_id: str, backend: str) -> None:
+    """Removes what the workers of a closed job kept of their kernels.
 
-
-def take_over_the_kernels_of_the_job(
-    storage: Storage, job_id: str, backend: str
-) -> None:
+    It served the workers of that job alone. No later job reads it: a render
+    worker wrote it, and a render worker opens a scene a user gave. The job
+    stays closed when this fails, and its expiry removes what is left.
+    """
     kept = kept_key(job_id, backend)
     try:
-        if kept not in [stored.key for stored in storage.list(kept)]:
-            return
-        storage.rename(kept, kernels_key(backend))
+        if kept in [stored.key for stored in storage.list(kept)]:
+            storage.delete(kept)
     except Exception as error:
-        say(job_id, f"{KERNELS_NOT_TAKEN_OVER} {error!r}")
-        return
-    say(job_id, KERNELS_TAKEN_OVER)
+        say(job_id, f"{KERNELS_NOT_REMOVED} {error!r}")
 
 
 def renders_with_kernels(
@@ -934,13 +914,10 @@ def worker_of_a_job(
     job_id: str,
     snapshot_id: str,
     workers: int | None = None,
-    kernels: bool = True,
     regions: Sequence[str] = (),
     memory_mib: int = CHUNK_MEMORY_MIB,
 ) -> modal.Function:
     copy_the_snapshot_into_the_job(storage, job_id, snapshot_id)
-    if gpu and kernels:
-        copy_the_kernels_into_the_job(storage, job_id, GPU_BACKEND)
     return with_the_folder_of_its_job(
         function, storage, gpu, job_id, workers, regions, memory_mib
     )
@@ -1083,7 +1060,6 @@ def render_on_workers(
         job_id,
         spec.snapshot_id,
         workers,
-        kernels=with_kernels,
         regions=asks[0].regions,
         memory_mib=worker_memory,
     )
@@ -1568,7 +1544,7 @@ def run_job_on_workers(
     if kernels_for_later:
         kernels_for_later.at_the_end(here)
     remove_what_workers_left_aside(storage, job_id)
-    take_over_the_kernels_of_the_job(here, job_id, GPU_BACKEND)
+    remove_the_kernels_of_the_job(here, job_id, GPU_BACKEND)
 
 
 @app.function(
