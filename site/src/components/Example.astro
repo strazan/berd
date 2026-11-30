@@ -17,15 +17,13 @@ const poster = loop
   ? await getImage({ src: picture, width: POSTER_WIDTH, format: 'webp', quality: 74 })
   : null;
 const kept = licence.shareAlike ? `scene and ${loop ? 'loop' : 'picture'} ` : '';
-const how = [
+const facts = [
   job.frames,
   `${job.workers} on Modal`,
   `${job.time} from the submit`,
   job.beside,
   job.date,
-]
-  .filter(Boolean)
-  .join(' · ');
+].filter((fact): fact is string => Boolean(fact));
 ---
 
 <figure class="plate">
@@ -62,7 +60,14 @@ const how = [
       {` by ${author} · rendered by berd at 16:9 · ${kept}`}
       {licence.deed ? <a href={licence.deed}>{licence.name}</a> : licence.name}
     </span>
-    <span>{how}</span>
+    <span>
+      {facts.map((fact, index) => (
+        <>
+          {index > 0 && ' '}
+          <span>{index > 0 ? `· ${fact}` : fact}</span>
+        </>
+      ))}
+    </span>
   </figcaption>
 </figure>
 

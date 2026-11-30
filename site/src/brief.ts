@@ -32,7 +32,7 @@ const source: Block[] = release.released
       {
         type: 'text',
         tone: 'sign',
-        text: `Every step in detail: the README of [the repository](${release.repoUrl}).`,
+        text: 'Every step in detail: `GUIDE.md`, in the source archive of berd, the `.tar.gz` file under "Download files" on PyPI.',
       },
     ]
   : [];
@@ -137,7 +137,7 @@ export const brief: Block[] = [
   { type: 'heading', text: 'The ten tools', id: 'tools' },
   {
     type: 'text',
-    text: '`berd mcp` serves ten tools, and each has a command that does the same from a shell. Their definitions together are under 5,400 characters. One more command has no tool: `berd fetch`, which brings the frames and the video into a folder.',
+    text: '`berd mcp` serves ten tools, and each has a command that does the same from a shell. Their definitions together are under 5,700 characters. One more command has no tool: `berd fetch`, which brings the frames and the video into a folder.',
   },
   {
     type: 'steps',

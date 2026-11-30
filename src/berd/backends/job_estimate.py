@@ -208,19 +208,23 @@ def start_of_a_later_chunk(
 
 @dataclass(frozen=True)
 class AtWork:
-    """A worker that renders a chunk: how long until it has rendered it, and what a frame takes it."""
+    """A worker that renders a chunk: how long until it has rendered it, and what a frame takes it.
+
+    `a_second` is what a second of the worker costs, where that is asked for.
+    """
 
     ends_in: float
     seconds_a_frame: float
+    a_second: float = 0.0
 
 
-def seconds_to_the_last_chunk(
+def free_for_good(
     at_work: Sequence[Sequence[AtWork]],
     waiting: Sequence[int],
     start: float = 0.0,
     write: float = 0.0,
-) -> float:
-    """How long until the last chunk of a job ends, on the workers that are at work.
+) -> list[tuple[float, float]]:
+    """In how many seconds each worker at work has rendered its last chunk, and what its second costs.
 
     `at_work` has, for each chunk that renders, the workers that render it. A
     chunk ends when the first of them has rendered it, and all of them are
@@ -233,19 +237,32 @@ def seconds_to_the_last_chunk(
     last. A worker the job asked for and has no container for renders nothing
     here.
     """
-    free_in: list[tuple[float, int, float]] = []
+    free_in: list[tuple[float, int, float, float]] = []
     for workers in at_work:
         ends_in = min(worker.ends_in for worker in workers)
         for worker in workers:
-            free_in.append((ends_in, len(free_in), worker.seconds_a_frame))
+            free_in.append(
+                (ends_in, len(free_in), worker.seconds_a_frame, worker.a_second)
+            )
     if not free_in:
-        return 0.0
+        return []
     heapq.heapify(free_in)
     for frames in waiting:
-        at, worker, a_frame = heapq.heappop(free_in)
+        at, worker, a_frame, a_second = heapq.heappop(free_in)
         ends = at + start + frames * a_frame + write
-        heapq.heappush(free_in, (ends, worker, a_frame))
-    return max(at for at, _, _ in free_in)
+        heapq.heappush(free_in, (ends, worker, a_frame, a_second))
+    return [(at, a_second) for at, _, _, a_second in free_in]
+
+
+def seconds_to_the_last_chunk(
+    at_work: Sequence[Sequence[AtWork]],
+    waiting: Sequence[int],
+    start: float = 0.0,
+    write: float = 0.0,
+) -> float:
+    """How long until the last chunk of a job ends, on the workers that are at work."""
+    free = free_for_good(at_work, waiting, start, write)
+    return max((at for at, _ in free), default=0.0)
 
 
 @dataclass(frozen=True)
@@ -275,12 +292,36 @@ def seconds_until_the_end(
     `told_by_card` what a chunk told on each card: a worker with a card none
     of whose chunks has told is taken to render as the first chunk did.
     """
+    at_work = workers_at_work(stored_after, rendering, again, write, told_by_card)
+    if not at_work:
+        return None
+    to_the_last_chunk = seconds_to_the_last_chunk(
+        at_work, [len(chunk.frames) for chunk in waiting], later_start, write
+    )
+    return to_the_last_chunk + video_seconds(frames)
+
+
+def workers_at_work(
+    stored_after: Sequence[float],
+    rendering: Sequence[Renders],
+    again: Sequence[Chunk] = (),
+    write: float = 0.0,
+    told_by_card: Mapping[str | None, Sequence[float]] = MappingProxyType({}),
+    a_second_by_card: Mapping[str | None, float] = MappingProxyType({}),
+    a_second: float = 0.0,
+) -> list[list[AtWork]]:
+    """The workers of each chunk that renders or starts again now. None of them where no chunk renders.
+
+    A worker costs what its card costs a second by `a_second_by_card`, and
+    `a_second` where its card is not there, as for a chunk that starts again.
+    """
 
     def renders(chunk: Chunk, since: float, card: str | None) -> AtWork:
         told = told_by_card.get(card, stored_after)
         a_frame = seconds_a_frame(told)
         whole = start_of_a_chunk(told) + len(chunk.frames) * a_frame + write
-        return AtWork(max(0.0, whole - since), a_frame)
+        costs = a_second_by_card.get(card, a_second)
+        return AtWork(max(0.0, whole - since), a_frame, costs)
 
     at_work = [
         [renders(out.chunk, since, card) for since, card in out.workers]
@@ -288,12 +329,64 @@ def seconds_until_the_end(
         if out.workers
     ]
     if not at_work:
-        return None
-    at_work += [[renders(chunk, 0.0, None)] for chunk in again]
-    to_the_last_chunk = seconds_to_the_last_chunk(
-        at_work, [len(chunk.frames) for chunk in waiting], later_start, write
+        return []
+    return at_work + [[renders(chunk, 0.0, None)] for chunk in again]
+
+
+def cost_by_card(
+    spec: JobSpec,
+    stored_after: Sequence[float],
+    rendering: Sequence[Renders],
+    told_by_card: Mapping[str | None, Sequence[float]],
+    a_second_by_card: Mapping[str | None, float],
+    worker_second: float,
+    job_second: float,
+    workers: int,
+    spent: float = 0.0,
+    containers: int = 0,
+    again: Sequence[Chunk] = (),
+    waiting: Sequence[Chunk] = (),
+    later_start: float = 0.0,
+    write: float = 0.0,
+    seconds_outside: float = LEFT_ALONE_SECONDS,
+) -> float | None:
+    """What the whole job costs, with each worker at the time and the price of its card. None where no chunk renders.
+
+    The work that is left is what `seconds_until_the_end` lays out: each chunk
+    that renders on the worker it has, each chunk that waits on the worker
+    that is free first, at that worker's time of a frame and its price. To it
+    come what the job has cost so far, what is held for the start and the stay
+    of each worker asked for whose container the count has not seen, and the
+    job process.
+
+    The job process is counted for the time the job lasts with all the workers
+    it asked for, as in `estimate_from`: those it has not got are taken to be
+    free now and to render as the first chunk did.
+    """
+    at_work = workers_at_work(
+        stored_after,
+        rendering,
+        again,
+        write,
+        told_by_card,
+        a_second_by_card,
+        worker_second,
     )
-    return to_the_last_chunk + video_seconds(frames)
+    if not at_work:
+        return None
+    frames = [len(chunk.frames) for chunk in waiting]
+    free = free_for_good(at_work, frames, later_start, write)
+    of_the_workers = sum(at * a_second for at, a_second in free)
+    asked_for = min(workers, len(spec.chunks()))
+    not_there = max(0, asked_for - len(free))
+    as_the_first = AtWork(0.0, seconds_a_frame(stored_after))
+    with_all_asked_for = seconds_to_the_last_chunk(
+        [*at_work, *[[as_the_first]] * not_there], frames, later_start, write
+    ) + video_seconds(len(spec.frames))
+    to_start = outside_chunks(
+        max(0, asked_for - containers), worker_second, seconds_outside
+    )
+    return spent + to_start + of_the_workers + with_all_asked_for * job_second
 
 
 def estimate_from(
@@ -413,5 +506,22 @@ def above_the_limit(
     return JobFailedError(
         f"{took}{on_a_gpu}. At that rate the whole job costs about "
         f"{about(estimate.cost)}, which is above its cost limit of "
+        f"{dollars(limit)}, so the job was stopped. {RAISE_THE_LIMIT}"
+    )
+
+
+def above_the_limit_by_card(
+    cost: float, limit: float, told_by_card: Mapping[str | None, Sequence[float]]
+) -> JobFailedError:
+    """The failure of a job whose cost, worked out from the frames of each card, is above its limit."""
+    each = [
+        f"{told(seconds_a_frame(times))} seconds on workers with the GPU {card}"
+        for card, times in told_by_card.items()
+    ]
+    *others, last = each
+    took = f"{', '.join(others)} and {last}" if others else last
+    return JobFailedError(
+        f"A frame took {took}. At that rate the whole job costs about "
+        f"{about(cost)}, which is above its cost limit of "
         f"{dollars(limit)}, so the job was stopped. {RAISE_THE_LIMIT}"
     )
