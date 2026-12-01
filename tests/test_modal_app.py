@@ -147,6 +147,7 @@ from berd.backends.modal_jobs import NotEnded
 from berd.backends.modal_prices import NOT_PREEMPTIBLE_TIMES
 from berd.backends.modal_regions import JOB_REGION, regions_of_workers
 from berd.backends.modal_registers import APP_TAG, counts_of
+from berd.backends.modal_starts import starts_of_calls
 from berd.backends.modal_sweep import STOPPED_ON_MODAL
 from berd.backends.modal_sweep import sweep as sweep_jobs
 from berd.backends.worker_cores import Cores, cores_of
@@ -3858,6 +3859,7 @@ def test_job_process_on_modal_starts_and_asks_its_calls_together_and_caps_its_co
             {
                 "start_minutes": 3.0,
                 "containers_listed": containers_of_calls,
+                "starts_listed": starts_of_calls,
                 "second_try_seconds": 12.0,
                 "together": True,
                 "set_cap": container_cap.set_on_modal,
@@ -6706,6 +6708,82 @@ def test_job_on_modal_with_fewer_containers_than_workers_renders_on_past_the_sta
     )
     assert waited[1] < 30 < 40 < waited[2]
     assert len({container_of(storage, job_id, chunk) for chunk in chunks}) == 2
+
+
+@pytest.mark.modal(seconds=420)
+def test_job_on_modal_whose_marks_the_job_process_never_finds_is_stopped_at_its_limit_by_modals_list(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    slow_scene_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two workers of the app render, and the job process is given a reader of marks that finds none.
+
+    That is a job whose workers keep their marks away, seen from the job
+    process. The workers are the app's own and do write their marks, so the
+    test can say afterwards what the marks would have counted. The calls and
+    the list of their starts are Modal's.
+
+    The limit is what is held for two containers and a minute of two workers.
+    Counted from Modal's list the job reaches it about a minute after its
+    workers started. Counted from marks it never finds, the job process alone
+    would need eight minutes for it, and the job renders to its end before.
+    """
+    storage = modal_volume_storage
+    storage.put_file(scene_key(SNAPSHOT_ID), slow_scene_file)
+    held = outside_chunks(2, worker_second(None), STOPPED_SECONDS)
+    a_minute_of_two_workers = 60 * (2 * worker_second(None) + JOB_SECOND)
+    two_workers = replace(
+        spec,
+        frame_end=140,
+        chunk_size=70,
+        max_workers=2,
+        max_cost=round(held + a_minute_of_two_workers, 4),
+    )
+    job_id = open_job(storage, two_workers)
+    worker = modal.Function.from_name(
+        deployed_app, chunk_task_name(spec.blender_version)
+    )
+    meters: list[CostMeter] = []
+
+    class IsKept(CostMeter):
+        def __init__(self, *given: Any, **named: Any) -> None:
+            super().__init__(*given, **named)
+            meters.append(self)
+
+    monkeypatch.setattr(modal_app, "CostMeter", IsKept)
+    began = time.monotonic()
+
+    with pytest.raises(JobFailedError, match="The job reached its cost limit"):
+        render_on_workers(
+            storage,
+            job_id,
+            None,
+            two_workers,
+            two_workers.chunks(),
+            tasks={spec.blender_version: worker},
+            started=dict,
+            called=partial(mark_called, storage, job_id),
+            containers_listed=containers_of_calls,
+            starts_listed=starts_of_calls,
+            second_try_seconds=float("inf"),
+        )
+
+    lasted = time.monotonic() - began
+    by_their_marks = started_chunks(storage, job_id)
+    [meter] = meters
+    print(
+        f"the job lasted {lasted:.1f} s; counted from Modal's list: "
+        f"{meter.worker_seconds:.1f} worker seconds in {meter.containers} "
+        f"containers, ${meter.spent:.4f}; the workers' own marks say "
+        f"{sorted(round(ago, 1) for ago in by_their_marks.values())} s ago"
+    )
+    assert set(by_their_marks) == set(two_workers.chunks())
+    assert meter.containers == 2
+    assert meter.worker_seconds == pytest.approx(sum(by_their_marks.values()), abs=20)
+    assert 50 <= meter.worker_seconds / 2 <= 70
+    assert job_status(storage, job_id).frames_done < 140
 
 
 class WithoutOptix:
