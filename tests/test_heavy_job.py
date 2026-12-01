@@ -122,6 +122,7 @@ class Call:
             mark_started(
                 workers.storage, JOB_ID, self.chunk, self.container, self.object_id
             )
+            workers.marked_at[self.chunk] = now
             self.marked = True
         rendering = now - self.started - workers.before_the_first_frame
         due = min(len(self.to_render), int(rendering // workers.seconds_a_frame))
@@ -179,6 +180,7 @@ class PacedWorkers:
         self.calls: list[Call] = []
         self.stored: dict[int, float] = {}
         self.most_at_once_since: dict[float, int] = {}
+        self.marked_at: dict[Chunk, float] = {}
 
     @property
     def running(self) -> list[Call]:
@@ -199,6 +201,18 @@ class PacedWorkers:
             call.object_id: {call.container}
             for call in self.calls
             if self.clock.now >= call.started + self.list_is_behind
+        }
+
+    def started(self) -> dict[Chunk, float]:
+        """The chunks with a start mark, and how long ago each was marked by this clock.
+
+        Which chunks have a mark is read from the storage as the job process
+        reads it. The seconds are this clock's: those the product tells are by
+        the time of day, of which a job on a pretended clock has none.
+        """
+        return {
+            chunk: self.clock.now - self.marked_at[chunk]
+            for chunk in started_chunks(self.storage, JOB_ID)
         }
 
 
@@ -244,7 +258,7 @@ def render(
 ) -> list[Estimate]:
     estimates: list[Estimate] = []
     settings = {
-        "started": partial(started_chunks, storage, JOB_ID),
+        "started": workers.started,
         "forget": partial(forget_marks, storage, JOB_ID),
         "with_a_frame": partial(has_a_frame, storage, JOB_ID),
         "stop_worker": lambda container: None,
@@ -1280,6 +1294,7 @@ def test_chunk_with_the_start_mark_of_an_earlier_call_is_called_again_when_no_wo
     two = replace(WITHOUT_A_GPU, frame_end=8, max_workers=2)
     waits = two.chunks()[1]
     mark_started(storage, JOB_ID, waits, "a container that came late", "fc-earlier")
+    workers.marked_at[waits] = clock.now
 
     render(storage, workers, two)
 
@@ -1346,7 +1361,7 @@ def test_job_that_cannot_read_which_chunks_started_calls_none_again_until_it_can
         reads.append(clock.now)
         if len(reads) == 2:
             raise OSError("The connection was lost")
-        return started_chunks(storage, JOB_ID)
+        return workers.started()
 
     render(storage, workers, two, started=started_but_once_storage_is_down)
 
