@@ -86,6 +86,7 @@ from berd.backends.job_process import (
     cancel_job,
     claim,
     closed_key,
+    new_staged_video_key,
     open_job,
     run_job,
 )
@@ -200,7 +201,13 @@ from berd.core.snapshot import (
     PackedFile,
     manifest_key,
 )
-from berd.core.storage import LinkInTheWayError, Storage, StoredObject
+from berd.core.storage import (
+    LinkInTheWayError,
+    ObjectNotFoundError,
+    Storage,
+    StoredObject,
+)
+from berd.core.storage_setting import on_its_mount
 from berd.worker.kernel_caches import (
     NONE_KEPT,
     NOT_CHANGED,
@@ -7953,6 +7960,159 @@ def test_worker_on_modal_reaches_the_folder_of_its_job_and_nothing_else_of_the_w
         for name in (other.volume, made):
             modal.Volume.objects.delete(name, allow_missing=True)
             modal.Dict.objects.delete(name, allow_missing=True)
+
+
+@pytest.mark.modal
+def test_job_process_on_modal_writes_and_removes_nothing_through_the_links_in_the_folder_of_its_job(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    leave_links: Callable[[str, ModalVolumeStorage, str, dict[str, str]], None],
+    links_in: Callable[[ModalVolumeStorage, str], list[str]],
+) -> None:
+    """Job `a` has links where its marks, its staged video, its video and its frames go.
+
+    They lead into job `b` and into a snapshot. What the job process does to
+    the folder of a job, it does here to the folder of `a`, in its own
+    container and through the storage of its mount.
+    """
+    storage = modal_volume_storage
+    volume = storage.volume
+    beside_the_job = {
+        "jobs/b/job.json": b"the job file of b",
+        called_key("b", Chunk(1, 4)): b"",
+        started_key("b", Chunk(1, 4)): b"a container of job b",
+        frame_key("b", 1): b"a frame of job b",
+        video_key("b"): b"the video of job b",
+        "snapshots/s/scene.blend": b"a scene",
+    }
+    of_the_job = {"jobs/a/job.json": b"{}", "jobs/a/staged.mp4": b"the video of job a"}
+    for key, data in {**beside_the_job, **of_the_job}.items():
+        storage.put(key, data)
+    links = {
+        "called": "../b/called",
+        "started": f"/mnt/modal-volume-{volume}/jobs/b/started",
+        "incoming": "../../snapshots/s",
+        "video": "../b/video",
+        "frames": "../b/frames",
+        "estimate.json": "../b/job.json",
+        "error.txt": "../../snapshots/s/scene.blend",
+        "closed": "../b/job.json",
+    }
+    leave_links(deployed_app, storage, "a", links)
+    assert links_in(storage, "jobs/a") == sorted(f"jobs/a/{name}" for name in links)
+
+    class WritesAsTheJobProcess:
+        """Stands where the storage of a job stands, so that its first `get` runs in the job process."""
+
+        def __init__(self) -> None:
+            self.asked = False
+
+        def get(self, key: str) -> bytes:
+            if not self.asked:
+                self.asked = True
+                self.write_as_the_job_process()
+            raise ObjectNotFoundError(f"No object at {key!r}")
+
+        def write_as_the_job_process(self) -> None:
+            here = on_its_mount(ModalVolumeStorage(volume))
+            video = Path("/tmp/render.mp4")
+            video.write_bytes(b"the video of job a")
+            staged = "jobs/a/staged.mp4"
+            attempts = {
+                "its storage": lambda: (
+                    f"{type(here).__name__} on {type(here.files).__name__}"
+                ),
+                "marks its calls": lambda: mark_called(here, "a", [Chunk(5, 8)]),
+                "forgets its marks": lambda: forget_marks(here, "a", [Chunk(1, 4)]),
+                "stages its video": lambda: here.put_file(
+                    new_staged_video_key("a"), video
+                ),
+                "moves its video": lambda: here.rename(staged, video_key("a")),
+                "reads a frame": lambda: here.get(frame_key("a", 1)).decode(),
+                "reads its estimate": lambda: here.get(estimate_key("a")).decode(),
+                "lists its folder": lambda: [
+                    stored.key for stored in here.list(job_prefix("a"))
+                ],
+                "lists its frames": lambda: [
+                    stored.key for stored in here.list(frames_prefix("a"))
+                ],
+                "ends the job": lambda: job_process.run_job(here, "a", lambda: staged),
+            }
+            told = {}
+            for what, attempt in attempts.items():
+                try:
+                    told[what] = attempt()
+                except Exception as error:
+                    told[what] = f"{type(error).__name__}: {error}"
+            here.put("jobs/a/told.json", json.dumps(told).encode())
+
+        def put(self, key: str, data: bytes) -> None:
+            pass
+
+        def create(self, key: str, data: bytes) -> None:
+            pass
+
+        def list(self, prefix: str = "") -> list[StoredObject]:
+            return []
+
+    job_process_of(deployed_app, storage).remote(WritesAsTheJobProcess(), "a")
+
+    refused = "LinkInTheWayError: 'jobs/a/{}' is a link, and this storage follows none"
+    assert json.loads(storage.get("jobs/a/told.json")) == {
+        "its storage": "MountWithoutLinks on FolderWithoutLinks",
+        "marks its calls": refused.format("called"),
+        "forgets its marks": refused.format("started"),
+        "stages its video": refused.format("incoming"),
+        "moves its video": refused.format("video"),
+        "reads a frame": "ObjectNotFoundError: No object at 'jobs/a/frames/frame_0001.png'",
+        "reads its estimate": "ObjectNotFoundError: No object at 'jobs/a/estimate.json'",
+        "lists its folder": sorted(of_the_job),
+        "lists its frames": [],
+        "ends the job": None,
+    }
+    assert {
+        stored.key: storage.get(stored.key)
+        for prefix in ("jobs/b/", "snapshots/")
+        for stored in storage.list(prefix)
+    } == beside_the_job
+    assert storage.get("jobs/a/error.txt").decode() == LINK_FOUND
+    assert storage.get(closed_key("a")) == b""
+    assert storage.get("jobs/a/claim") == RESULT
+    assert links_in(storage, "jobs/a") == sorted(
+        f"jobs/a/{name}" for name in links if name not in ("error.txt", "closed")
+    )
+
+
+@pytest.mark.modal
+def test_job_on_modal_with_a_link_where_its_marks_go_ends_with_one_sentence_and_touches_no_other_job(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    scene_file: Path,
+    leave_links: Callable[[str, ModalVolumeStorage, str, dict[str, str]], None],
+    links_in: Callable[[ModalVolumeStorage, str], list[str]],
+) -> None:
+    storage = modal_volume_storage
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    job_id, other = open_job(storage, spec), open_job(storage, spec)
+    storage.put(called_key(other, Chunk(1, 2)), b"")
+    of_the_other = {
+        stored.key: storage.get(stored.key)
+        for stored in storage.list(job_prefix(other))
+    }
+    leave_links(deployed_app, storage, job_id, {"called": f"../{other}/called"})
+
+    job_process_of(deployed_app, storage).remote(storage, job_id)
+
+    status = job_status(storage, job_id)
+    assert (status.state, status.frames_done) == (JobState.FAILED, 0)
+    assert status.last_error == LINK_FOUND
+    assert storage.get(closed_key(job_id)) == b""
+    assert links_in(storage, f"jobs/{job_id}") == [f"jobs/{job_id}/called"]
+    assert {
+        stored.key: storage.get(stored.key)
+        for stored in storage.list(job_prefix(other))
+    } == of_the_other
 
 
 @pytest.mark.modal
