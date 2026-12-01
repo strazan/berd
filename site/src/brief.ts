@@ -160,6 +160,10 @@ export const brief: Block[] = [
         text: 'saves a packed copy of the open scene, unsaved changes included. With `scene`, in a shell `--scene FILE`, it saves one of a `.blend` file on your machine, with no Blender open. Its answer has `snapshot_id` and `engine`.',
       },
       {
+        lead: '`stop_workstation`, `berd down`',
+        text: 'stops the workstation. What was not saved outside it is lost.',
+      },
+      {
         lead: '`submit_render`, `berd submit`',
         text: 'starts a job that renders the snapshot and encodes the video, and returns the `job_id` at once. It renders every frame, unless `frames` names one frame or a range, as "37" or "1-24"; at the size of the scene, unless `resolution` names a share of it or a width and a height, as "50%" or "1280x720"; and with the samples of the scene, unless `samples` names a whole number, which a submit takes for Cycles and EEVEE and refuses for Workbench. In a shell they are `--frames`, `--resolution` and `--samples`.',
       },
@@ -178,10 +182,6 @@ export const brief: Block[] = [
       {
         lead: '`cancel_job`, `berd cancel`',
         text: 'stops a job. A cancelled job gets no video.',
-      },
-      {
-        lead: '`stop_workstation`, `berd down`',
-        text: 'stops the workstation. What was not saved outside it is lost.',
       },
     ],
   },
@@ -230,7 +230,7 @@ export const brief: Block[] = [
   },
   {
     type: 'text',
-    text: 'A workstation is for seeing a scene or changing it. On a machine with no Blender to open, call `start_workstation` first, with `scene` for a scene file. Use `look` and `run_python`, then call `save_snapshot` without `scene`. Call `stop_workstation` once the job has its estimate or has ended: a job renders from its snapshot, and so does a short job after it.',
+    text: 'A workstation is for seeing a scene or changing it. On a machine with no Blender to open, call `start_workstation` first, with `scene` for a scene file. Use `look` and `run_python`, then call `save_snapshot` without `scene`. When the scene is finished, call `stop_workstation` once the snapshot is saved, before the submit: a job renders from its snapshot. While the scene is still worked on, keep the workstation and tell the user what it costs an hour: what you changed with `run_python`, or built there with no file, is in the snapshot only, and nothing opens a snapshot in a workstation. When you do not know, ask. `start_workstation` with `scene` brings one back, with the file as it is on the machine.',
   },
   { type: 'text', text: 'The same five steps from a shell:' },
   {
@@ -349,7 +349,7 @@ export const brief: Block[] = [
         text: 'The `job_id`. Nothing lists jobs, so one that is lost cannot be found again.',
       },
       {
-        text: 'Whether a workstation still runs. If you started one, say what an hour of it costs, and stop it when your work in Blender is done.',
+        text: 'Whether a workstation still runs. If you kept one, say what an hour of it costs, and stop it when the scene is finished.',
       },
     ],
   },
