@@ -56,6 +56,47 @@ GUIDE = AGENT_DIR.parent.parent.parent / "GUIDE.md"
 THE_SHORT_JOB = "berd submit <snapshot id> --frames 1-24 --resolution 50%"
 WHAT_THE_TOOL_OF_THE_SHORT_JOB_TAKES = '`frames` "1-24" and `resolution` "50%"'
 SUBMIT_WITH_FRAMES = re.compile(r"`(berd submit [^`]*--frames[^`]*)`")
+STEP_5_OF_THE_GUIDE = re.compile(
+    r"\n5\. \*\*From nothing to a video\.\*\*.*?\n6\. ", re.S
+)
+FIRST_TOOL_OF_A_ROW = re.compile(r"^ *\| [^|]+ \| `(\w+)`", re.M)
+TOOLS_FROM_NOTHING_TO_A_VIDEO = [
+    "start_workstation",
+    "look",
+    "save_snapshot",
+    "stop_workstation",
+    "submit_render",
+    "job_status",
+    "submit_render",
+    "fetch_preview_frame",
+    "fetch_video",
+]
+WHEN_THE_SKILL_STOPS_A_WORKSTATION = [
+    "**Stop it once the snapshot is saved, when the scene is finished.**",
+    "and nothing more is to change in the scene, call `stop_workstation`, then submit",
+    "**Keep it while the scene is still worked on.** What you changed with "
+    "`run_python`, or built there with no file, is in the snapshot only, and "
+    "nothing opens a snapshot in a workstation",
+    "and the scene is finished, call `stop_workstation` now, before you submit",
+    "`berd down` once the snapshot is saved and the scene is finished",
+    "a look at the scene while the job renders",
+    "call `start_workstation` again, with the scene file as `scene`. It opens the "
+    "file as it is on the machine",
+    "make those changes again",
+]
+WHEN_THE_GUIDE_STOPS_A_WORKSTATION = [
+    "**The workstation is stopped once the snapshot is saved, when the scene is "
+    "finished.**",
+    "before the submit",
+    "**While the scene is still worked on, the workstation stays.** What was "
+    "changed in it with `run_python`, or built there with no file, is in the "
+    "snapshot only, and nothing opens a snapshot in a workstation",
+    "`berd down` once the snapshot is saved and the scene is finished",
+    "a look at the scene while the job renders",
+    "**`berd up --scene FILE`, or `start_workstation` with `scene`, brings a "
+    "workstation back,** with the scene file as it is on this machine",
+    "it is changed again",
+]
 WHAT_THE_SHORT_JOB_RESTS_ON = [
     "stopped at its estimate",
     "24 frames at half the size",
@@ -494,6 +535,37 @@ def test_guide_gives_the_short_job_as_the_skill_does() -> None:
     for figure in WHAT_THE_SHORT_JOB_RESTS_ON:
         assert figure in said, figure
         assert figure in read, figure
+
+
+def test_workstation_is_stopped_once_the_snapshot_is_saved_and_before_the_submit() -> (
+    None
+):
+    body, guide = skill()[1], GUIDE.read_text()
+    said, read = " ".join(body.split()), " ".join(guide.split())
+    [step_5] = STEP_5_OF_THE_GUIDE.findall(guide)
+
+    assert FIRST_TOOL_OF_A_ROW.findall(step_5) == TOOLS_FROM_NOTHING_TO_A_VIDEO
+    for words in WHEN_THE_SKILL_STOPS_A_WORKSTATION:
+        assert words in said, words
+    for words in WHEN_THE_GUIDE_STOPS_A_WORKSTATION:
+        assert words in read, words
+    for text in (said, read):
+        assert "once the job has its estimate" not in text
+        assert text.index("once the snapshot is saved, when the scene is") < text.index(
+            "hile the scene is still worked on"
+        )
+
+
+def test_guide_quotes_the_refusal_of_frames_that_are_not_of_the_scene() -> None:
+    snapshot = replace(
+        MANIFEST, snapshot_id="4f9c2a7d1e3b", frame_start=1, frame_end=124
+    )
+
+    with pytest.raises(OperationError) as refused:
+        operations.frames_of_the_job(snapshot, "120-130")
+
+    assert f"nothing starts: `{refused.value}`" in GUIDE.read_text()
+    assert "new snapshot" not in str(refused.value)
 
 
 def test_skill_deploys_before_the_first_job_in_the_step_that_submits() -> None:
