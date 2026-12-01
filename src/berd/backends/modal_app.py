@@ -164,6 +164,7 @@ from berd.backends.modal_starts import (
     ByModal,
     ListedStart,
     StartsByModal,
+    calls_to_ask_for,
     starts_of_calls,
 )
 from berd.backends.modal_sweep import (
@@ -1440,12 +1441,20 @@ def render_on_workers(
     def listed(on: modal.Function) -> Containers:
         return containers_listed(id_of(on), calls_to_list(workers))
 
-    def starts_modal_lists() -> dict[str, ListedStart]:
-        """What Modal lists of the calls of every way the job has asked for a worker."""
+    def starts_modal_lists(asked_about: Collection[str]) -> dict[str, ListedStart]:
+        """What Modal lists of the calls of every way the job has asked for a worker.
+
+        Each way's list goes back to the oldest of its calls that is asked about.
+        """
         found: dict[str, ListedStart] = {}
-        for way in ways:
+        for place, way in enumerate(ways):
             if way.made:
-                found.update(starts_listed(id_of(way.function), calls_to_list(workers)))
+                with noting:
+                    on_this_way = list(calls_made_on.get(place, ()))
+                back = calls_to_ask_for(
+                    on_this_way, asked_about, calls_to_list(workers)
+                )
+                found.update(starts_listed(id_of(way.function), back))
         return found
 
     by_modal = (
@@ -1454,6 +1463,7 @@ def render_on_workers(
         else None
     )
     way_of_a_call: dict[str, int] = {}
+    calls_made_on: dict[int, list[str]] = {}
     counted_from: dict[str, float] = {}
     at_work_by_modal: set[str] = set()
     containers_by_modal: set[str] = set()
@@ -1538,6 +1548,7 @@ def render_on_workers(
                 starts.went(chunk, id_of(call), beside=beside_the_others)
             way_of_a_call[id_of(call)] = way
             if by_modal:
+                calls_made_on.setdefault(way, []).append(id_of(call))
                 by_modal.called(id_of(call), called_at)
             watched = free.watched(id_of(call), call, way) if free else call
             return CallOut(id_of(call), way, watched)

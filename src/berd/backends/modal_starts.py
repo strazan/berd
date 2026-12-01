@@ -1,6 +1,6 @@
 import threading
 import time
-from collections.abc import Callable, Mapping, Set
+from collections.abc import Callable, Collection, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 
 from modal._utils.async_utils import synchronizer
@@ -13,6 +13,7 @@ LOOK_SECONDS = 4.0
 LATER_LOOK_SECONDS = 15.0
 NOTHING_NEW_SECONDS = 60.0
 ASKED_AFTER_ITS_END_SECONDS = 30.0
+CALLS_LISTED_AT_MOST = 1000
 NOT_LISTED = "Modal did not list the starts of the calls, so the count takes them from the workers' marks:"
 
 
@@ -66,6 +67,21 @@ async def starts_of_calls(function_id: str, calls: int) -> dict[str, ListedStart
     return listed_starts(answer.function_call_inputs)
 
 
+def calls_to_ask_for(
+    made: Sequence[str], asked_about: Collection[str], at_least: int
+) -> int:
+    """How many of a function's last calls to ask Modal for, so that the oldest one asked about is among them.
+
+    `made` is the calls of the function in the order they were made. Modal
+    lists the last calls of a function, and a call can wait while many are
+    made after it: the list is asked for back to that call, and for no more
+    than `CALLS_LISTED_AT_MOST`.
+    """
+    waiting = [place for place, call in enumerate(made) if call in asked_about]
+    back_to_the_oldest = len(made) - waiting[0] if waiting else 0
+    return min(CALLS_LISTED_AT_MOST, max(at_least, back_to_the_oldest))
+
+
 @dataclass(frozen=True)
 class ByModal:
     """A call Modal lists a container for: when it started, on the asker's clock, and in which containers.
@@ -108,7 +124,7 @@ class StartsByModal:
     what the marks tell, as before.
     """
 
-    listed: Callable[[], Mapping[str, ListedStart]]
+    listed: Callable[[Set[str]], Mapping[str, ListedStart]]
     clock: Callable[[], float] = time.monotonic
     beside: Callable[[Callable[[], object]], object] = at_once
     tell: Callable[[str], object] = lambda line: None
@@ -151,7 +167,7 @@ class StartsByModal:
 
     def ask(self, asked: Mapping[str, float]) -> None:
         try:
-            listed = self.listed()
+            listed = self.listed(asked.keys())
         except Exception as error:
             if self.not_listed != str(error):
                 self.not_listed = str(error)

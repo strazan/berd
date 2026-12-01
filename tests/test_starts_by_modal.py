@@ -7,18 +7,20 @@ from typing import Any
 
 import pytest
 
-from berd.backends import chunk_calls, modal_app
+from berd.backends import chunk_calls, modal_app, modal_starts
 from berd.backends.cost_limit import CostMeter
 from berd.backends.job_process import JobFailedError
 from berd.backends.modal_app import JOB_SECOND, render_on_workers, worker_second
 from berd.backends.modal_starts import (
     ASKED_AFTER_ITS_END_SECONDS,
+    CALLS_LISTED_AT_MOST,
     LATER_LOOK_SECONDS,
     LOOK_SECONDS,
     NOTHING_NEW_SECONDS,
     ByModal,
     ListedStart,
     StartsByModal,
+    calls_to_ask_for,
     listed_starts,
 )
 from berd.core.job import Chunk, JobSpec
@@ -118,6 +120,7 @@ class Workers:
         self.list_lags = list_lags
         self.calls: list[Call] = []
         self.asked_at: list[float] = []
+        self.asked_for: list[int] = []
         self.does_not_answer: Exception | None = None
         self.all_name_the_first_container = False
 
@@ -171,6 +174,7 @@ class Workers:
     def starts(self, function_id: str, calls: int) -> dict[str, ListedStart]:
         assert function_id == self.object_id
         self.asked_at.append(self.clock.now)
+        self.asked_for.append(calls)
         if self.does_not_answer:
             raise self.does_not_answer
         return {
@@ -446,6 +450,23 @@ def test_call_that_ends_before_modal_lists_its_start_is_counted_for_the_seconds_
     assert meter.containers == 1
 
 
+def test_modals_list_is_asked_for_back_to_the_oldest_call_that_is_asked_about(
+    storage: LocalFolderStorage,
+    meters: list[CostMeter],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(modal_starts, "ASKED_AFTER_ITS_END_SECONDS", 120.0)
+    short_chunks = replace(many_short_chunks(), frame_end=120, max_cost=None)
+    never_lists = Workers(Clock(), containers=1, takes=1.0, mark=NO_MARK)
+    never_lists.list_lags = float("inf")
+
+    meter = at_its_end(storage, meters, never_lists, short_chunks)
+
+    assert meter.worker_seconds == 0
+    assert min(never_lists.asked_for) == 20
+    assert 50 < max(never_lists.asked_for) <= 62
+
+
 def test_container_modal_lists_is_counted_though_its_mark_names_one_that_was_counted(
     storage: LocalFolderStorage, tmp_path: Path, meters: list[CostMeter]
 ) -> None:
@@ -558,8 +579,9 @@ class Lists:
         self.asked = 0
         self.fails: Exception | None = None
 
-    def __call__(self) -> dict[str, ListedStart]:
+    def __call__(self, asked_about: Any) -> dict[str, ListedStart]:
         self.asked += 1
+        self.asked_about = set(asked_about)
         if self.fails:
             raise self.fails
         return dict(self.starts)
@@ -569,6 +591,29 @@ def watch() -> tuple[StartsByModal, Lists, Clock, list[str]]:
     lists, clock, said = Lists(), Clock(), []
     clock.now = 1000.0
     return StartsByModal(lists, clock, tell=said.append), lists, clock, said
+
+
+def test_modal_is_asked_for_a_functions_calls_back_to_the_oldest_that_is_asked_about() -> (
+    None
+):
+    made = [f"fc-{number}" for number in range(1, 101)]
+
+    assert calls_to_ask_for(made, set(), at_least=20) == 20
+    assert calls_to_ask_for(made, {"fc-100", "fc-95"}, at_least=20) == 20
+    assert calls_to_ask_for(made, {"fc-100", "fc-41"}, at_least=20) == 60
+    assert calls_to_ask_for(made, {"fc-1"}, at_least=20) == 100
+    assert calls_to_ask_for(made, {"fc-of-another-way"}, at_least=20) == 20
+    assert calls_to_ask_for(made * 20, {"fc-1"}, at_least=20) == CALLS_LISTED_AT_MOST
+
+
+def test_asker_tells_which_calls_it_asks_about() -> None:
+    starts, lists, _, _ = watch()
+    starts.called("fc-1", at=1000.0)
+    starts.called("fc-2", at=1000.0)
+
+    starts.look(out={"fc-1", "fc-2"})
+
+    assert lists.asked_about == {"fc-1", "fc-2"}
 
 
 def test_start_is_the_call_on_the_askers_clock_and_the_seconds_modal_puts_after_it() -> (
