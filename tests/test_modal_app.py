@@ -16,6 +16,7 @@ from dataclasses import replace
 from functools import partial
 from importlib.metadata import packages_distributions, version
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.request import urlopen
 
@@ -6855,6 +6856,7 @@ class FirstCardComesLate:
         self.has_a_worker = has_a_worker
         self.asked_with: dict[str, modal.Function] = {}
         self.called_with_the_first: list[Chunk] = []
+        self.made_with_the_first: list[Any] = []
 
     def with_options(self, **options: Any) -> Any:
         card = options.pop("gpu")
@@ -6902,7 +6904,8 @@ class TheFirstCard(WithoutOptix):
         if len(called) == 1:
             wait_until(lambda: self.cards.has_a_worker(called[0]), at_most=240)
         called.append(Chunk(first_frame, last_frame))
-        return super().spawn(*arguments, **more)
+        self.cards.made_with_the_first.append(super().spawn(*arguments, **more))
+        return self.cards.made_with_the_first[-1]
 
 
 class ComesWhenEveryPlaceIsHeld:
@@ -7283,32 +7286,54 @@ def test_container_of_the_first_card_that_comes_late_on_modal_takes_a_chunk_call
 class StopsTheLateContainer(ComesWhenEveryPlaceIsHeld):
     """Lets the late container come as `ComesWhenEveryPlaceIsHeld` does, and ends it while it renders.
 
-    It is stopped at the look after the one that first found its start on a
+    It is stopped at a look after the one that first found its start on a
     chunk called with the first card: the job process read that start a look
-    before, and has ended a slower worker for it by then. Modal answers the
-    stop as it answers a preemption: it runs the call again by itself.
+    before, and has ended a slower worker for it by then. `container_of` says
+    which container has a call, once that is known. Modal answers the stop
+    as it answers a preemption: it runs the call again by itself.
 
-    `stopped` is the chunk that container had, and the container.
+    `stopped` is the chunk that container had, its call, and the container.
     """
 
-    def __init__(self, *look: Any, stop: Callable[[str], object]) -> None:
+    def __init__(
+        self,
+        *look: Any,
+        container_of: Callable[[str], str | None],
+        stop: Callable[[str], object],
+    ) -> None:
         super().__init__(*look)
+        self.container_of = container_of
         self.stop = stop
         self.seen_on: list[Chunk] = []
-        self.stopped: list[tuple[Chunk, str]] = []
+        self.stopped: list[tuple[Chunk, str, str]] = []
 
     def __call__(self) -> dict[Chunk, float]:
         started = super().__call__()
+        called = self.cards.called_with_the_first
         if self.held and not self.stopped:
             if self.seen_on:
                 [chunk] = self.seen_on
-                container = container_of(self.storage, self.job_id, chunk)
-                self.stop(container)
-                self.stopped.append((chunk, container))
+                call = self.cards.made_with_the_first[called.index(chunk)].object_id
+                container = self.container_of(call)
+                if container:
+                    self.stop(container)
+                    self.stopped.append((chunk, call, container))
             else:
-                called_since = self.cards.called_with_the_first[len(self.held) :]
-                self.seen_on = [chunk for chunk in called_since if chunk in started][:1]
+                since = called[len(self.held) :]
+                self.seen_on = [chunk for chunk in since if chunk in started][:1]
         return started
+
+
+def container_modal_lists(
+    function: Callable[[], modal.Function],
+) -> Callable[[str], str | None]:
+    """Says which container Modal lists for a call of a function, or None while it lists none."""
+
+    def of_the_call(call: str) -> str | None:
+        listed = containers_of_calls(function().object_id, 100).get(call, ())
+        return next(iter(listed), None)
+
+    return of_the_call
 
 
 def test_late_container_of_the_test_on_modal_is_stopped_a_look_after_its_start_was_found(
@@ -7320,27 +7345,39 @@ def test_late_container_of_the_test_on_modal_is_stopped_a_look_after_its_start_w
     job_id = open_job(storage, three_workers)
     cards = MayHaveTwo()
     cards.called_with_the_first.extend(CALLED_WITH_THE_FIRST)
+    cards.made_with_the_first.extend(
+        SimpleNamespace(object_id=f"fc-{place}")
+        for place in range(len(CALLED_WITH_THE_FIRST))
+    )
     for chunk, frames in rendered.items():
-        storage.put(started_key(job_id, chunk), b"ta-of-a-worker")
+        storage.put(started_key(job_id, chunk), b"a start")
         for frame in chunk.frames[:frames]:
             storage.put(frame_key(job_id, frame), b"a frame")
+    listed: dict[str, str] = {}
     late = StopsTheLateContainer(
-        storage, (job_id, three_workers), cards, 12, stop=stopped.append
+        storage,
+        (job_id, three_workers),
+        cards,
+        12,
+        container_of=listed.get,
+        stop=stopped.append,
     )
 
     late()
     late()
     before_it_started = (list(cards.let_come), list(stopped))
-    storage.put(started_key(job_id, LASTS_AHEAD), b"ta-that-came-late")
+    storage.put(started_key(job_id, LASTS_AHEAD), b"a start")
     late()
-    at_the_look_that_found_it = list(stopped)
+    late()
+    while_modal_lists_no_container = list(stopped)
+    listed["fc-4"] = "ta-that-came-late"
     late()
     late()
 
     assert before_it_started == ([CALLED_WITH_THE_FIRST], [])
-    assert at_the_look_that_found_it == []
+    assert while_modal_lists_no_container == []
     assert stopped == ["ta-that-came-late"]
-    assert late.stopped == [(LASTS_AHEAD, "ta-that-came-late")]
+    assert late.stopped == [(LASTS_AHEAD, "fc-4", "ta-that-came-late")]
 
 
 @pytest.mark.modal(seconds=900)
@@ -7381,7 +7418,12 @@ def test_no_worker_is_ended_on_modal_for_the_container_that_comes_in_the_place_o
         has_a_worker=lambda chunk: chunk in started_chunks(storage, job_id),
     )
     late = StopsTheLateContainer(
-        storage, (job_id, three_workers), cards, 12, stop=stop_container
+        storage,
+        (job_id, three_workers),
+        cards,
+        12,
+        container_of=container_modal_lists(lambda: cards.asked_with[GPU]),
+        stop=stop_container,
     )
 
     results = render_on_workers(
@@ -7415,7 +7457,7 @@ def test_no_worker_is_ended_on_modal_for_the_container_that_comes_in_the_place_o
     assert not any(isinstance(result, Exception) for result in results)
     assert job_status(storage, job_id).frames_done == frames
     assert len(late.held) == 3, "No look found a worker on each place with frames left"
-    [(its_chunk, its_container)] = late.stopped
+    [(its_chunk, its_call, its_container)] = late.stopped
     of_the_one_stopped = f"frames {its_chunk.start} to {its_chunk.end}"
     assert joined == [
         f"{of_the_one_stopped}: a worker with the GPU {GPU} has started on the chunk, "
@@ -7430,10 +7472,6 @@ def test_no_worker_is_ended_on_modal_for_the_container_that_comes_in_the_place_o
     ]
     assert told.index(not_counted[0]) > told.index(ended[0])
     assert not_asked == []
-    is_started = f"{of_the_one_stopped}: the call of the chunk is started, "
-    [its_call] = [
-        line.partition(is_started)[2] for line in told if line.startswith(is_started)
-    ]
     ran_it_in_the_end = containers_of_calls(cards.asked_with[GPU].object_id, 100)[
         its_call
     ]
