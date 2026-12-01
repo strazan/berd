@@ -328,7 +328,7 @@ export const brief: Block[] = [
   },
   {
     type: 'text',
-    text: 'Not measured: an EEVEE scene with more in it than the one Blender starts with.',
+    text: 'An EEVEE scene with more in it than the one Blender starts with takes far longer: a frame of one took 11 to 14 seconds at 1920 by 1080 on an A10, on 30 November 2026. On an RTX PRO 6000 and on a CPU worker such a scene is not measured.',
   },
 
   { type: 'heading', text: 'What to report to the user', id: 'report' },
