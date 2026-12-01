@@ -1,0 +1,104 @@
+---
+import { site } from '../config';
+import Page from '../layouts/Page.astro';
+
+const front = import.meta.env.BASE_URL;
+const twin = `${import.meta.env.BASE_URL}${site.twin}`;
+---
+
+<Page title="berd: no page at this address" missing>
+  <main class="lost">
+    <div class="lost__human">
+      <a class="wordmark" href={front}>
+        berd
+      </a>
+      <p class="kicker">
+        <b>404</b> No page at this address
+      </p>
+      <h1 class="display lost__title">
+        Nothing <em>here.</em>
+      </h1>
+      <p class="lede">berd renders Blender scenes into videos on Modal.</p>
+      <a class="copy lost__back" href={front}>
+        <span>To the front page</span>
+        <svg class="copy__icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+          <path d="M5 12h14M13 6l6 6-6 6"></path>
+        </svg>
+      </a>
+    </div>
+    <div class="lost__agent">
+      <p class="lost__salute">For agents.</p>
+      <p class="lost__brief">
+        The brief is at <a href={twin}>/{site.twin}</a>.
+      </p>
+    </div>
+  </main>
+</Page>
+
+<style>
+  .lost {
+    display: grid;
+    min-height: 100vh;
+    min-height: 100svh;
+  }
+
+  .lost__human,
+  .lost__agent {
+    padding: clamp(1.4rem, 2.4vw, 2.2rem) var(--pad) clamp(2.4rem, 5vw, 4rem);
+  }
+
+  .lost__human .wordmark {
+    display: inline-block;
+    margin-bottom: clamp(1.6rem, 4vw, 3rem);
+    text-decoration: none;
+  }
+
+  .lost__title {
+    font-size: clamp(3.5rem, 11vw, 9rem);
+    line-height: 0.86;
+  }
+
+  .lost__title em {
+    display: block;
+  }
+
+  .lost__back {
+    max-width: 22rem;
+    margin-top: clamp(1.6rem, 3vw, 2.6rem);
+    text-decoration: none;
+  }
+
+  .lost__agent {
+    background: var(--blue);
+    color: var(--white);
+  }
+
+  .lost__salute {
+    margin-left: -0.05em;
+    font: italic 330 clamp(2.4rem, 6vw, 5rem) / 0.9 var(--serif);
+    letter-spacing: -0.055em;
+  }
+
+  .lost__brief {
+    margin-top: 1.1rem;
+    font: 400 clamp(1.1rem, 1.5vw, 1.35rem) / 1.3 var(--serif);
+  }
+
+  .lost__brief a {
+    font: 500 0.84em var(--mono);
+  }
+
+  @media (min-width: 64rem) {
+    .lost {
+      grid-template-columns: var(--human) minmax(0, 1fr);
+    }
+
+    .lost__title {
+      font-size: clamp(3.5rem, 8.4vw, 10rem);
+    }
+
+    .lost__agent {
+      padding-top: clamp(6rem, 12vw, 11rem);
+    }
+  }
+</style>
