@@ -7,9 +7,11 @@ from pathlib import Path
 
 import modal
 import pytest
+from modal.exception import ConflictError
 
 from berd.backends import expiry
 from berd.backends.expiry import expire
+from berd.backends.job_process import CANCEL
 from berd.backends.modal_app import EXPIRY, SWEEP
 from berd.backends.modal_expiry import (
     EXPIRY_STARTED,
@@ -18,6 +20,7 @@ from berd.backends.modal_expiry import (
     storages_named,
 )
 from berd.backends.modal_schedule import sweep_then_expiry
+from berd.backends.modal_sweep import register_named
 from berd.core.local_storage import LocalFolderStorage
 from berd.core.modal_storage import ModalVolumeStorage
 from berd.core.storage import ObjectNotFoundError, StoredObject
@@ -97,7 +100,7 @@ def test_job_that_nothing_was_written_for_in_the_days_it_is_kept_is_removed_whol
     ]
 
 
-def test_what_workers_left_aside_is_removed_from_a_job_before_its_objects_are(
+def test_folder_of_a_job_is_removed_whole_once_the_job_is_unknown_and_before_its_other_objects(
     storage: RecordsDeletes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_job(storage, "old", days_ago=31)
@@ -105,31 +108,98 @@ def test_what_workers_left_aside_is_removed_from_a_job_before_its_objects_are(
     removed = []
     monkeypatch.setattr(
         expiry,
-        "remove_staged",
+        "remove_folder",
         lambda storage, folder: removed.append((folder, list(storage.deleted))),
     )
 
     assert expire(storage, KEEP) == ["old"]
 
-    assert removed == [("jobs/old", [])]
+    assert removed == [("jobs/old", ["jobs/old/job.json"])]
     assert len(storage.deleted) == len(JOB)
 
 
-def test_job_whose_leftovers_cannot_be_removed_keeps_its_objects_for_the_next_expiry(
+def refuses_the_folder_of(
+    *jobs: str,
+) -> Callable[[LocalFolderStorage, str], None]:
+    def remove_folder(storage: LocalFolderStorage, folder: str) -> None:
+        if folder in [f"jobs/{job_id}" for job_id in jobs]:
+            raise ConflictError(f"Modal refused to remove {folder}")
+
+    return remove_folder
+
+
+def test_job_whose_folder_cannot_be_removed_keeps_its_other_objects_for_the_next_expiry(
     storage: RecordsDeletes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_job(storage, "old", days_ago=31)
+    monkeypatch.setattr(expiry, "remove_folder", refuses_the_folder_of("old"))
 
-    def refuses(storage: RecordsDeletes, folder: str) -> None:
-        raise OSError("Modal did not answer")
+    assert expire(storage, KEEP) == []
 
-    monkeypatch.setattr(expiry, "remove_staged", refuses)
+    assert storage.deleted == ["jobs/old/job.json"]
+    assert keys(storage) == sorted(f"jobs/old/{name}" for name in JOB[1:])
+    monkeypatch.setattr(expiry, "remove_folder", refuses_the_folder_of())
+    assert expire(storage, KEEP) == ["old"]
+    assert keys(storage) == []
 
-    with pytest.raises(OSError, match="Modal did not answer"):
-        expire(storage, KEEP)
 
-    assert storage.deleted == []
-    assert keys(storage) == sorted(f"jobs/old/{name}" for name in JOB)
+def test_job_whose_folder_cannot_be_removed_does_not_keep_the_jobs_beside_it_from_expiring(
+    storage: RecordsDeletes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for job_id in ("before", "refused", "then"):
+        write_job(storage, job_id, days_ago=31)
+    monkeypatch.setattr(expiry, "remove_folder", refuses_the_folder_of("refused"))
+    told = []
+
+    expired = expire(
+        storage, KEEP, tell=lambda job_id, what: told.append((job_id, what))
+    )
+
+    assert expired == ["before", "then"]
+    assert keys(storage) == sorted(f"jobs/refused/{name}" for name in JOB[1:])
+    assert told == [
+        (
+            "refused",
+            "The job is past the days it is kept and could not be removed. The next "
+            "expiry tries again: ConflictError('Modal refused to remove jobs/refused')",
+        )
+    ]
+
+
+def test_job_with_an_object_that_cannot_be_deleted_does_not_keep_the_jobs_beside_it_from_expiring(
+    storage: RecordsDeletes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for job_id in ("before", "refused", "then"):
+        write_job(storage, job_id, days_ago=31)
+    delete = storage.delete
+
+    def refuses_a_frame(key: str) -> None:
+        if key == "jobs/refused/frames/frame_0001.png":
+            raise OSError("Modal did not answer")
+        delete(key)
+
+    monkeypatch.setattr(storage, "delete", refuses_a_frame)
+
+    assert expire(storage, KEEP) == ["before", "then"]
+
+    assert {key.split("/")[1] for key in keys(storage)} == {"refused"}
+    assert "jobs/refused/job.json" not in keys(storage)
+
+
+def test_job_that_could_not_be_removed_is_said_in_the_log_of_the_expiry_on_modal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    storage = RecordsDeletes(tmp_path / "storage")
+    write_job(storage, "old", days_ago=31)
+    monkeypatch.setattr(expiry, "remove_folder", refuses_the_folder_of("old"))
+
+    assert expire_storages({storage: 30}) == {str(storage): []}
+
+    (line,) = capsys.readouterr().out.splitlines()
+    assert line.endswith(
+        " berd job old: The job is past the days it is kept and could not be removed. "
+        "The next expiry tries again: ConflictError('Modal refused to remove jobs/old')"
+    )
 
 
 def test_job_goes_unknown_first_so_that_it_never_reads_as_one_that_renders(
@@ -168,11 +238,11 @@ def test_object_that_another_expiry_removed_first_does_not_stop_this_one(
     storage: RecordsDeletes,
 ) -> None:
     write_job(storage, "old", days_ago=31)
-    storage.gone_already = {"jobs/old/open", "jobs/old/claim"}
+    storage.gone_already = {"jobs/old/job.json", "jobs/old/open", "jobs/old/claim"}
 
     assert expire(storage, KEEP) == ["old"]
 
-    assert keys(storage) == ["jobs/old/claim", "jobs/old/open"]
+    assert keys(storage) == ["jobs/old/claim", "jobs/old/job.json", "jobs/old/open"]
 
 
 def test_age_is_counted_from_the_time_given(storage: RecordsDeletes) -> None:
@@ -333,6 +403,65 @@ def test_sweep_on_modal_starts_the_expiry_once_and_not_again_at_the_next_sweep(
             modal.Dict.objects.delete(register, allow_missing=True)
     assert abs(datetime.now(UTC) - first) < timedelta(minutes=5)
     assert [stored.key for stored in storage.list()] == ["jobs/older/job.json"]
+
+
+@pytest.mark.modal
+def test_job_on_modal_with_links_in_its_folder_expires_whole_and_keeps_neither_the_sweep_nor_the_expiry_from_the_job_beside_it(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    leave_links: Callable[[str, ModalVolumeStorage, str, dict[str, str]], None],
+    links_in: Callable[[ModalVolumeStorage, str], list[str]],
+) -> None:
+    storage = modal_volume_storage
+    for job_id in ("a", "b"):
+        for name in ("job.json", "open", "frames/frame_0001.png"):
+            storage.put(f"jobs/{job_id}/{name}", b"data")
+        storage.create(f"jobs/{job_id}/claim", CANCEL)
+    snapshot = {
+        "snapshots/launch/manifest.json": b"{}",
+        "snapshots/launch/scene.blend": b"a scene",
+    }
+    for key, data in snapshot.items():
+        storage.put(key, data)
+    leave_links(
+        deployed_app,
+        storage,
+        "a",
+        {
+            ".staging": "../../snapshots/launch",
+            "cancelled": "../../snapshots/launch/manifest.json",
+            "frames/frame_0002.png": "../../../snapshots/launch/scene.blend",
+            "frames/of-another-job": f"/mnt/modal-volume-{storage.volume}/jobs/b",
+        },
+    )
+    assert links_in(storage, "jobs") == [
+        "jobs/a/.staging",
+        "jobs/a/cancelled",
+        "jobs/a/frames/frame_0002.png",
+        "jobs/a/frames/of-another-job",
+    ]
+    jobs, of_the_sweep, storages = (
+        f"{deployed_app}-{register}" for register in ("jobs", "storages", "expired")
+    )
+    try:
+        for job_id in ("a", "b"):
+            register_named(jobs)[job_id] = storage
+        storages_named(storages)[storage] = 0
+
+        swept = modal.Function.from_name(deployed_app, SWEEP).remote(jobs, of_the_sweep)
+        expired = modal.Function.from_name(deployed_app, EXPIRY).remote(storages)
+    finally:
+        for register in (jobs, of_the_sweep, storages):
+            modal.Dict.objects.delete(register, allow_missing=True)
+
+    assert swept == {"left": ["a"], "forgotten": [], "stopped": ["b"], "ended": []}
+    assert expired == {str(storage): ["a", "b"]}
+    assert list(modal.Volume.from_name(storage.volume).listdir("/jobs")) == []
+    assert {stored.key: storage.get(stored.key) for stored in storage.list()} == (
+        snapshot
+    )
+    for job_id in ("a", "b"):
+        storage.create(f"jobs/{job_id}/claim", CANCEL)
 
 
 @pytest.mark.modal
