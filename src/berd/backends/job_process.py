@@ -172,17 +172,24 @@ def open_job(storage: Storage, job: JobSpec) -> str:
 
 
 def claimed_by_a_cancel(storage: Storage, job_id: str, keys: Collection[str]) -> bool:
-    if video_key(job_id) in keys or claim_key(job_id) in keys:
+    if claim_key(job_id) in keys:
         return is_cancelled(storage, job_id)
     return claim(storage, job_id, CANCEL) or is_cancelled(storage, job_id)
 
 
 def cancel_job(storage: Storage, job_id: str) -> Cancel:
+    """Cancels a job, unless it has its result.
+
+    The claim alone decides: a job is cancelled when the cancel gets its
+    claim or has it already, and left alone when the claim is another's.
+    Nothing else of the job is asked. Whoever finishes a job claims it before
+    its video is there, so a video without a claim finishes nothing, and a
+    job that was written and never started is cancelled too and cannot start
+    later.
+    """
     keys = {stored.key for stored in storage.list(job_prefix(job_id))}
     if spec_key(job_id) not in keys:
         raise ObjectNotFoundError(f"No object at {spec_key(job_id)!r}")
-    if open_key(job_id) not in keys:
-        return Cancel.LEFT_ALONE
     if not claimed_by_a_cancel(storage, job_id, keys):
         return Cancel.LEFT_ALONE
     if cancel_key(job_id) not in keys:

@@ -81,6 +81,7 @@ from berd.backends.job_process import (
     CANCEL,
     LINK_FOUND,
     RESULT,
+    Cancel,
     JobCancelledError,
     JobFailedError,
     cancel_job,
@@ -4007,6 +4008,62 @@ def test_job_goes_on_when_the_chunks_it_called_cannot_be_marked_and_says_so(
     assert CALLS_NOT_MARKED == (
         "the chunks that were handed out were not marked for the status of the job:"
     )
+
+
+def test_job_process_on_modal_has_the_claim_of_its_job_by_the_time_its_video_is_there(
+    claim_at_each_video: LocalFolderStorage, spec: JobSpec, ffmpeg: Path
+) -> None:
+    storage = claim_at_each_video
+    job_id = open_job(storage, spec)
+    for frame in spec.frames:
+        storage.put(frame_key(job_id, frame), a_frame())
+
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={spec.blender_version: WorkerStandIn([[], []])},
+        ffmpeg=ffmpeg,
+    )
+
+    assert storage.claims == [RESULT]
+    assert job_status(storage, job_id).state is JobState.DONE
+
+
+def test_job_cancelled_when_its_video_is_stitched_ends_as_cancelled_with_no_video_and_no_call_out(
+    claim_at_each_video: LocalFolderStorage,
+    spec: JobSpec,
+    ffmpeg: Path,
+    no_pause: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The last moment a cancel can get the claim: after it, the job process has it and the job is done."""
+    storage = claim_at_each_video
+    job_id = open_job(storage, spec)
+    for frame in spec.frames:
+        storage.put(frame_key(job_id, frame), a_frame())
+    worker = SlowWorker(rounds=1)
+    stitch = modal_app.stitch_staged
+    told = []
+
+    def stitched_then_a_cancel_comes(*arguments: Any) -> None:
+        stitch(*arguments)
+        told.append(cancel_job(storage, job_id))
+
+    monkeypatch.setattr(modal_app, "stitch_staged", stitched_then_a_cancel_comes)
+
+    run_job_on_workers(
+        storage, job_id, tasks={spec.blender_version: worker}, ffmpeg=ffmpeg
+    )
+
+    assert told == [Cancel.CANCELLED]
+    assert storage.claims == []
+    assert job_status(storage, job_id) == JobStatus(JobState.CANCELLED, 4, 4)
+    keys = [stored.key for stored in storage.list(job_prefix(job_id))]
+    assert closed_key(job_id) in keys
+    assert video_key(job_id) not in keys
+    assert len(worker.calls) == 2
+    assert worker.running == []
+    assert worker.stopped == []
 
 
 def a_link_is_in_the_way(chunks: Collection[Chunk]) -> None:

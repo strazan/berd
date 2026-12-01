@@ -19,7 +19,7 @@ from mcp.types import CallToolResult, ImageContent, TextContent
 from PIL import Image
 
 from berd import operations
-from berd.backends.job_process import closed_key, open_key
+from berd.backends.job_process import RESULT, claim, closed_key, open_key
 from berd.backends.local import (
     BLENDER_VARIABLE,
     FFMPEG_VARIABLE,
@@ -686,6 +686,7 @@ def test_cancel_of_a_done_job_returns_it_as_done_and_marks_nothing(
     storage: Storage, settings: Settings, unused_port: int
 ) -> None:
     store_job(storage, frames=tuple(SPEC.frames))
+    assert claim(storage, JOB_ID, RESULT)
     for key in (open_key(JOB_ID), video_key(JOB_ID), closed_key(JOB_ID)):
         storage.put(key, b"")
     before = keys(storage)
