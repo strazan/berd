@@ -57,3 +57,9 @@ def test_keywords_name_blender_modal_and_mcp(metadata: Message) -> None:
     keywords = metadata["Keywords"].split(",")
 
     assert {"blender", "modal", "mcp"} <= set(keywords)
+
+
+def test_homepage_is_the_only_address_the_package_names(metadata: Message) -> None:
+    assert metadata.get_all("Project-URL") == ["Homepage, https://berd.cloud"]
+    assert metadata["Home-page"] is None
+    assert metadata["Download-URL"] is None
