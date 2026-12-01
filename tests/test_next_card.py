@@ -2518,11 +2518,21 @@ def test_cost_by_card_stops_no_job_whose_estimate_cannot_say_what_later_chunks_t
     three_in_two_rounds = replace(THREE_CHUNKS, max_cost=0.25)
     workers = TellsByCard(Clock(), {FAST: {1: 0.0}, SLOW: 5.0}, rounds=300)
 
+    kept: list[Estimate] = []
+
     with pytest.raises(JobFailedError) as stopped:
-        estimates_by_card(storage, monkeypatch, workers, spec=three_in_two_rounds)
+        estimates_by_card(
+            storage,
+            monkeypatch,
+            workers,
+            spec=three_in_two_rounds,
+            keep=kept.append,
+        )
 
     when_the_slow_one_told, at_the_limit = made
     assert when_the_slow_one_told[1] > 0.25 < at_the_limit[1]
+    assert kept[-1].cost == round(at_the_limit[1], 4)
+    assert kept[-1].first_frame is None
     [slow, *_] = [call for call in workers.calls if call.card == SLOW]
     assert workers.clock.now > slow.took_it_at + TELLS_AFTER + 30
     assert str(stopped.value) == (
