@@ -104,6 +104,7 @@ class Call:
         self.container, self.taken = container, modal.clock.now
         self.to_render = [f for f in self.chunk.frames if f not in modal.stored]
         mark_started(modal.storage, JOB_ID, self.chunk, container, self.object_id)
+        modal.marked_at[self.chunk] = modal.clock.now
 
     def work(self) -> None:
         modal, now = self.modal, self.modal.clock.now
@@ -147,6 +148,7 @@ class Call:
         modal = self.modal
         self.container = CAME_LATE
         mark_started(modal.storage, JOB_ID, self.chunk, CAME_LATE, self.object_id)
+        modal.marked_at[self.chunk] = modal.clock.now
         self.taken_late_at = None
 
 
@@ -185,6 +187,7 @@ class FewContainers:
         self.calls: list[Call] = []
         self.stored: dict[int, float] = {}
         self.gone: set[str] = set()
+        self.marked_at: dict[Chunk, float] = {}
 
     @property
     def out(self) -> list[Call]:
@@ -203,6 +206,18 @@ class FewContainers:
 
     def took(self, container: str) -> list[Call]:
         return [call for call in self.calls if call.container == container]
+
+    def started(self) -> dict[Chunk, float]:
+        """The chunks with a start mark, and how long ago each was marked by this clock.
+
+        Which chunks have a mark is read from the storage as the job process
+        reads it. The seconds are this clock's: those the product tells are by
+        the time of day, of which a job on a pretended clock has none.
+        """
+        return {
+            chunk: self.clock.now - self.marked_at[chunk]
+            for chunk in started_chunks(self.storage, JOB_ID)
+        }
 
     def free(self) -> list[str]:
         there = [
@@ -275,7 +290,7 @@ def render(
         tasks={spec.blender_version: modal},
         clock=modal.clock,
         frame_times=partial(first_frame_times, storage, JOB_ID),
-        started=partial(started_chunks, storage, JOB_ID),
+        started=modal.started,
         start_minutes=start_minutes,
         container=partial(container_of, storage, JOB_ID),
         named=partial(call_named, storage, JOB_ID),
@@ -377,7 +392,7 @@ def test_job_that_asks_for_fifty_workers_and_gets_ten_renders_on_ten_and_its_sta
         tasks={fifty.blender_version: modal},
         clock=modal.clock,
         look_for_the_end=look,
-        started=partial(started_chunks, storage, JOB_ID),
+        started=modal.started,
         start_minutes=10,
         container=partial(container_of, storage, JOB_ID),
         containers_listed=modal.listed,

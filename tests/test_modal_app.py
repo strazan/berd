@@ -3093,6 +3093,18 @@ class RendersInContainers(SlowWorker):
 SIX_CHUNKS = replace(WIDE_SPEC, frame_end=48, chunk_size=8, max_workers=2)
 
 
+def started_on_a_clock_that_stands_still(
+    storage: Storage, job_id: str
+) -> Callable[[], dict[Chunk, float]]:
+    """The chunks of a job with a start mark, each marked no seconds ago.
+
+    Which chunks have a mark is read from the storage as the job process reads
+    it. The seconds the product tells are by the time of day; the clock of
+    these jobs stands still, so by it no time has passed since any mark.
+    """
+    return lambda: dict.fromkeys(started_chunks(storage, job_id), 0.0)
+
+
 def estimates_of(
     storage: Storage,
     worker: "RendersInContainers",
@@ -3109,7 +3121,7 @@ def estimates_of(
         clock=SetClock(),
         frame_times=partial(first_frame_times, storage, "job-a"),
         keep=worker.estimates.append,
-        started=partial(started_chunks, storage, "job-a"),
+        started=started_on_a_clock_that_stands_still(storage, "job-a"),
         container=partial(container_of, storage, "job-a"),
         later_start=partial(start_of_a_later_chunk, storage, "job-a"),
         frame_size=lambda: frame_size,
@@ -4300,7 +4312,7 @@ def test_estimate_of_a_job_counts_the_longest_wait_for_storage_once_for_every_ch
         clock=SetClock(),
         frame_times=partial(first_frame_times, storage, "job-a"),
         keep=worker.estimates.append,
-        started=partial(started_chunks, storage, "job-a"),
+        started=started_on_a_clock_that_stands_still(storage, "job-a"),
         container=partial(container_of, storage, "job-a"),
         later_start=partial(start_of_a_later_chunk, storage, "job-a"),
         write_seconds=lambda: next(writes),
