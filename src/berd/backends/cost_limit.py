@@ -7,6 +7,7 @@ from berd.backends.job_process import JobFailedError
 STOPPED_SECONDS = 15.0
 LEFT_ALONE_SECONDS = 30.0
 TAKEN_LATE_SECONDS = LEFT_ALONE_SECONDS + 10.0
+JOB_PROCESS_SECONDS = 20.0
 RAISE_THE_LIMIT = (
     "To render the whole job, submit the snapshot again with a higher limit: "
     "`berd submit --max-cost`, or BERD_MAX_COST."
@@ -33,12 +34,23 @@ def outside_chunks(
     return containers * seconds * worker_second
 
 
+def of_its_own_container(job_second: float) -> float:
+    """What the container of the job process is counted at for the time it counts nothing.
+
+    Modal bills that container before the job process begins to count and
+    after its last count, until the container is gone: `JOB_PROCESS_SECONDS`
+    at the price of the job process, counted from the start.
+    """
+    return JOB_PROCESS_SECONDS * job_second
+
+
 def too_low_for(limit: float, workers: int, held: float) -> JobFailedError:
     return JobFailedError(
         f"The cost limit of {dollars(limit)} is not above what is held of it for "
         f"the start and the stay of the job's {workers} "
-        f"{'worker' if workers == 1 else 'workers'}, {dollars(held)}, so no worker "
-        "was started. Submit the snapshot again with a higher limit or fewer "
+        f"{'worker' if workers == 1 else 'workers'} and of its job process, "
+        f"{dollars(held)}, so no worker was started. "
+        "Submit the snapshot again with a higher limit or fewer "
         "workers: `berd submit --max-cost` and `--max-workers`, or "
         "BERD_MAX_COST and BERD_MAX_WORKERS."
     )
@@ -69,6 +81,10 @@ KEPT_OF_THE_MEASURE = {
     "for_workers": 0.0,
     "taken_off": 0.0,
     "share": 1.0,
+}
+KEPT_OF_THE_CALLS_THAT_WAIT = {
+    "waiting": 0,
+    "waiting_a_second": 0.0,
 }
 
 
@@ -107,6 +123,12 @@ class CostMeter:
     price they are counted at, `taken_off` what the measure took off it, which
     is below nothing where the measure found more than was counted, and
     `share` the share of the price it last told.
+
+    A call that is out and that no container has yet is not counted. It holds
+    of the limit what a container is counted at for its start and its stay:
+    `waiting` is how many such calls there are, `waiting_a_second` what their
+    workers cost together for a second, and `held` what they hold. The job
+    stops when what is spent and what is held reach the limit together.
     """
 
     limit: float | None
@@ -122,6 +144,8 @@ class CostMeter:
     for_workers: float = field(default=0.0, init=False)
     taken_off: float = field(default=0.0, init=False)
     share: float = field(default=1.0, init=False)
+    waiting: int = field(default=0, init=False)
+    waiting_a_second: float = field(default=0.0, init=False)
     the_whole_costs: Callable[[], str] = field(
         default=lambda: "", init=False, repr=False, compare=False
     )
@@ -129,9 +153,37 @@ class CostMeter:
     def price(self, worker_second: float | None) -> float:
         return self.worker_second if worker_second is None else worker_second
 
+    @property
+    def held(self) -> float:
+        """What the calls that wait hold of the limit."""
+        return self.waiting_a_second * self.seconds_outside
+
+    def holds_for(self, calls: int, a_second: float | None = None) -> None:
+        """Takes the calls that are out and have no container, in place of those held for before.
+
+        `a_second` is what their workers cost together for a second, where
+        they do not all cost `worker_second`.
+        """
+        self.waiting = calls
+        self.waiting_a_second = (
+            calls * self.worker_second if a_second is None else a_second
+        )
+
+    def counts_those_that_wait(self) -> None:
+        """Counts a container for each call that waits, and holds for none.
+
+        For calls that are ended while they wait: Modal can still start a
+        container for such a call, and nobody is left to see it.
+        """
+        self.containers += self.waiting
+        self.containers_a_second += self.waiting_a_second
+        self.counts_for_workers(self.held)
+        self.holds_for(0)
+
     def kept(self) -> dict[str, float]:
-        """What is counted so far, as numbers that can be kept outside this process."""
-        return {name: getattr(self, name) for name in (*KEPT, *KEPT_OF_THE_MEASURE)}
+        """What is counted and held so far, as numbers that can be kept outside this process."""
+        names = (*KEPT, *KEPT_OF_THE_MEASURE, *KEPT_OF_THE_CALLS_THAT_WAIT)
+        return {name: getattr(self, name) for name in names}
 
     def go_on_from(
         self,
@@ -147,11 +199,17 @@ class CostMeter:
 
         A count that was kept without what a measure took off has had nothing
         taken off, and a later measure takes nothing off what it holds.
+
+        The calls that waited then are ended by whoever goes on, so each is
+        counted as a container.
         """
         for name in KEPT:
             setattr(self, name, type(getattr(self, name))(kept[name]))
         for name, without in KEPT_OF_THE_MEASURE.items():
             setattr(self, name, float(kept.get(name, without)))
+        for name, without in KEPT_OF_THE_CALLS_THAT_WAIT.items():
+            setattr(self, name, type(without)(kept.get(name, without)))
+        self.counts_those_that_wait()
         self.spent += more
         self.for_workers += of_it_for_workers
         self.stop_at_the_limit()
@@ -160,7 +218,7 @@ class CostMeter:
         """Counts a job of which no count is left as dearly as it can have been.
 
         Its process and all its workers at work for these seconds, each worker
-        in a container of its own.
+        in a container of its own, and the container of its process.
         """
         self.worker_seconds = seconds * workers
         self.containers = workers
@@ -168,7 +226,11 @@ class CostMeter:
         self.for_workers = seconds * workers * self.worker_second + self.held_for(
             workers
         )
-        self.spent = seconds * self.job_second + self.for_workers
+        self.spent = (
+            seconds * self.job_second
+            + of_its_own_container(self.job_second)
+            + self.for_workers
+        )
         self.taken_off = 0.0
         self.stop_at_the_limit()
 
@@ -240,7 +302,15 @@ class CostMeter:
         return self.limit is not None and self.spent >= share * self.limit
 
     def must_hold(self, workers: int, worker_second: float | None = None) -> None:
-        held = self.held_for(workers, worker_second)
+        """Refuses a limit that the job holds whole before it has rendered anything.
+
+        That is the start and the stay of a container for each of its workers
+        and of the container of its job process: what its first count finds
+        held and counted, when every worker's call is out and waits.
+        """
+        held = self.held_for(workers, worker_second) + of_its_own_container(
+            self.job_second
+        )
         if self.limit is not None and self.limit <= held:
             raise too_low_for(self.limit, workers, held)
 
@@ -262,8 +332,11 @@ class CostMeter:
         self.stop_at_the_limit()
 
     def stop_at_the_limit(self) -> None:
-        """Fails the job at its limit, with what the whole job costs where `the_whole_costs` can say it."""
-        if self.limit is None or self.spent < self.limit:
+        """Fails the job at its limit, with what the whole job costs where `the_whole_costs` can say it.
+
+        The limit is reached by what is spent and what the calls that wait hold.
+        """
+        if self.limit is None or self.spent + self.held < self.limit:
             return
         try:
             the_whole_costs = self.the_whole_costs()

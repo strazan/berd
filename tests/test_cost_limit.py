@@ -1,6 +1,7 @@
 import pytest
 
 from berd.backends.cost_limit import (
+    JOB_PROCESS_SECONDS,
     LEFT_ALONE_SECONDS,
     STOPPED_SECONDS,
     TAKEN_LATE_SECONDS,
@@ -8,6 +9,7 @@ from berd.backends.cost_limit import (
     about,
     count_lost,
     dollars,
+    of_its_own_container,
     outside_chunks,
     reached,
 )
@@ -220,7 +222,7 @@ def test_meter_of_a_job_whose_containers_are_stopped_counts_15_seconds_for_each(
     assert meter.spent == pytest.approx(2 * 15 * WORKER_SECOND)
     assert meter.held_for(4) == pytest.approx(4 * 15 * WORKER_SECOND)
     meter.must_hold(6)
-    with pytest.raises(JobFailedError, match=r"the job's 7 workers, \$1\.05, so"):
+    with pytest.raises(JobFailedError, match=r"the job's 7 workers and .* \$1\.07, so"):
         meter.must_hold(7)
 
 
@@ -335,7 +337,7 @@ def test_limit_must_be_above_what_its_workers_hold_at_the_price_named_for_them(
     meter = CostMeter(0.5, JOB_SECOND, WORKER_SECOND, clock)
 
     meter.must_hold(1)
-    with pytest.raises(JobFailedError, match=r"the job's 1 worker, \$0\.90"):
+    with pytest.raises(JobFailedError, match=r"the job's 1 worker and .* \$0\.92"):
         meter.must_hold(1, DEARER_WORKER_SECOND)
 
 
@@ -357,7 +359,7 @@ def test_meter_without_a_limit_has_spent_no_share_of_it(clock: Clock) -> None:
     assert not meter.has_spent(0.25)
 
 
-@pytest.mark.parametrize(("limit", "workers"), [(0.31, 1), (2.0, 4), (None, 10)])
+@pytest.mark.parametrize(("limit", "workers"), [(0.33, 1), (2.0, 4), (None, 10)])
 def test_limit_above_what_is_held_for_the_start_and_stay_of_its_workers_is_let_through(
     clock: Clock, limit: float | None, workers: int
 ) -> None:
@@ -373,16 +375,54 @@ def test_limit_that_the_start_and_stay_of_the_workers_use_up_is_refused_with_the
 ) -> None:
     with pytest.raises(JobFailedError) as refused:
         CostMeter(0.5, JOB_SECOND, WORKER_SECOND, clock).must_hold(2)
-    with pytest.raises(JobFailedError, match=r"the job's 1 worker, \$0\.30, so"):
+    with pytest.raises(JobFailedError, match=r"the job's 1 worker and .* \$0\.32, so"):
         CostMeter(0.3, JOB_SECOND, WORKER_SECOND, clock).must_hold(1)
 
     assert str(refused.value) == (
         "The cost limit of $0.50 is not above what is held of it for the start and "
-        "the stay of the job's 2 workers, $0.60, so no worker was started. Submit "
-        "the snapshot again with a higher limit or fewer workers: `berd submit "
-        "--max-cost` and `--max-workers`, or BERD_MAX_COST and "
-        "BERD_MAX_WORKERS."
+        "the stay of the job's 2 workers and of its job process, $0.62, so no "
+        "worker was started. Submit the snapshot again with a higher limit or fewer "
+        "workers: `berd submit --max-cost` and `--max-workers`, or BERD_MAX_COST "
+        "and BERD_MAX_WORKERS."
     )
+
+
+def test_limit_must_be_above_what_the_workers_and_the_job_process_hold_together(
+    clock: Clock,
+) -> None:
+    of_two_workers, of_the_job_process = 2 * 30 * WORKER_SECOND, 20 * JOB_SECOND
+    together = of_two_workers + of_the_job_process
+
+    for at_or_below in (of_two_workers, of_two_workers + 0.01, together):
+        with pytest.raises(JobFailedError, match="so no worker was started"):
+            CostMeter(at_or_below, JOB_SECOND, WORKER_SECOND, clock).must_hold(2)
+    CostMeter(together + 0.0001, JOB_SECOND, WORKER_SECOND, clock).must_hold(2)
+
+
+@pytest.mark.parametrize("workers", [1, 4, 50])
+def test_smallest_limit_that_is_let_through_is_not_reached_by_the_first_count_alone(
+    clock: Clock, workers: int
+) -> None:
+    its_own = of_its_own_container(JOB_SECOND)
+    refused = its_own + workers * 15 * WORKER_SECOND
+    just_above = refused + 1e-9
+
+    def meter(limit: float) -> CostMeter:
+        return CostMeter(
+            limit, JOB_SECOND, WORKER_SECOND, clock, spent=its_own, seconds_outside=15
+        )
+
+    with pytest.raises(JobFailedError, match="so no worker was started"):
+        meter(refused).must_hold(workers)
+    let_through = meter(just_above)
+    let_through.must_hold(workers)
+    let_through.holds_for(workers)
+    let_through.count(0)
+
+    assert let_through.spent + let_through.held == pytest.approx(refused)
+    clock.after(1)
+    with pytest.raises(JobFailedError, match="reached its cost limit"):
+        let_through.count(0)
 
 
 def test_meter_without_a_limit_only_counts(clock: Clock) -> None:
@@ -482,6 +522,8 @@ def test_meter_goes_on_from_what_an_earlier_one_kept_and_what_came_since(
         "for_workers": pytest.approx(2 * 15 * 0.01 + 7 * 0.01 + 10 * 2 * 0.01),
         "taken_off": 0.0,
         "share": 1.0,
+        "waiting": 0,
+        "waiting_a_second": 0.0,
     }
     assert after.spent == pytest.approx(before.spent + 0.05)
     assert (after.containers, after.seconds_outside) == (2, 15.0)
@@ -551,7 +593,9 @@ def test_job_of_which_no_count_is_left_counts_as_dearly_as_it_can_have_been(
     meter.at_the_most(seconds=100.0, workers=4)
 
     assert meter.spent == pytest.approx(
-        100 * (JOB_SECOND + 4 * WORKER_SECOND) + 4 * 15 * WORKER_SECOND
+        100 * (JOB_SECOND + 4 * WORKER_SECOND)
+        + 4 * 15 * WORKER_SECOND
+        + JOB_PROCESS_SECONDS * JOB_SECOND
     )
     assert meter.worker_seconds == 400.0
     assert (meter.containers, meter.containers_a_second) == (4, 4 * WORKER_SECOND)
@@ -791,5 +835,185 @@ def test_job_counted_at_the_most_has_nothing_taken_off_until_it_is_measured_agai
     meter.at_the_most(100.0, 3)
 
     for_workers = 100 * 3 * 0.01 + 3 * 30 * 0.01
-    assert meter.spent == pytest.approx(100 * 0.001 + for_workers)
+    assert meter.spent == pytest.approx((100 + 20) * 0.001 + for_workers)
     assert (meter.for_workers, meter.taken_off) == (pytest.approx(for_workers), 0.0)
+
+
+def test_calls_that_wait_hold_the_start_and_stay_of_a_container_each_and_count_nothing(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(1.0, JOB_SECOND, WORKER_SECOND, clock, seconds_outside=15.0)
+    meter.count(0)
+
+    meter.holds_for(3)
+
+    assert meter.held == pytest.approx(3 * 15 * WORKER_SECOND)
+    assert (meter.waiting, meter.waiting_a_second) == (3, pytest.approx(0.03))
+    assert (meter.spent, meter.containers, meter.for_workers) == (0.0, 0, 0.0)
+    meter.count(0)
+
+
+def test_calls_that_wait_for_workers_of_other_prices_hold_at_what_those_cost(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(1.0, JOB_SECOND, WORKER_SECOND, clock, seconds_outside=15.0)
+
+    meter.holds_for(2, a_second=0.01 + 0.04)
+
+    assert meter.held == pytest.approx(15 * 0.05)
+    assert meter.waiting == 2
+
+
+def test_what_is_held_is_for_the_calls_that_wait_now_and_not_for_those_before(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(1.0, JOB_SECOND, WORKER_SECOND, clock, seconds_outside=15.0)
+    meter.holds_for(4)
+
+    meter.holds_for(1)
+    assert meter.held == pytest.approx(15 * WORKER_SECOND)
+
+    meter.holds_for(0)
+    assert (meter.held, meter.waiting, meter.waiting_a_second) == (0.0, 0, 0.0)
+
+
+def test_job_is_stopped_when_what_is_spent_and_what_is_held_reach_its_limit_together(
+    clock: Clock,
+) -> None:
+    held = 2 * 15 * WORKER_SECOND
+    meter = CostMeter(held + 0.1, JOB_SECOND, WORKER_SECOND, clock, seconds_outside=15)
+    meter.count(1)
+    meter.holds_for(2)
+    clock.after(9)
+    meter.count(1)
+    assert meter.spent == pytest.approx(9 * (JOB_SECOND + WORKER_SECOND))
+    assert meter.spent + meter.held < 0.4
+
+    clock.after(1)
+    with pytest.raises(JobFailedError, match=r"reached its cost limit of \$0\.40"):
+        meter.count(1)
+
+    assert meter.spent < 0.4 <= meter.spent + meter.held
+
+
+def test_job_with_the_same_spent_and_nothing_held_goes_on_below_its_limit(
+    clock: Clock,
+) -> None:
+    held = 2 * 15 * WORKER_SECOND
+    meter = CostMeter(held + 0.1, JOB_SECOND, WORKER_SECOND, clock, seconds_outside=15)
+    meter.count(1)
+    meter.holds_for(2)
+    clock.after(9)
+    meter.count(1)
+    meter.holds_for(0)
+
+    clock.after(1)
+    meter.count(1)
+
+    assert meter.spent == pytest.approx(10 * (JOB_SECOND + WORKER_SECOND))
+
+
+def test_meter_without_a_limit_holds_and_stops_no_job(clock: Clock) -> None:
+    meter = CostMeter(None, JOB_SECOND, WORKER_SECOND, clock)
+
+    meter.holds_for(1000)
+    meter.count(0)
+
+    assert meter.held == pytest.approx(1000 * 30 * WORKER_SECOND)
+
+
+def test_calls_that_wait_hold_30_seconds_each_once_containers_are_left_alone(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(None, JOB_SECOND, WORKER_SECOND, clock, seconds_outside=15.0)
+    meter.holds_for(2)
+
+    meter.left_alone()
+
+    assert meter.held == pytest.approx(2 * 30 * WORKER_SECOND)
+
+
+def test_calls_that_wait_are_counted_as_a_container_each_and_hold_nothing_more(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(None, JOB_SECOND, WORKER_SECOND, clock, seconds_outside=15.0)
+    meter.add_containers(1)
+    meter.holds_for(3, a_second=0.01 + 0.01 + 0.04)
+    counted_and_held = meter.spent + meter.held
+
+    meter.counts_those_that_wait()
+
+    assert meter.spent + meter.held == pytest.approx(counted_and_held)
+    assert meter.spent == pytest.approx(15 * 0.01 + 15 * 0.06)
+    assert meter.for_workers == pytest.approx(meter.spent)
+    assert (meter.containers, type(meter.containers)) == (4, int)
+    assert meter.containers_a_second == pytest.approx(0.01 + 0.06)
+    assert (meter.held, meter.waiting, meter.waiting_a_second) == (0.0, 0, 0.0)
+    meter.counts_those_that_wait()
+    assert meter.containers == 4
+
+
+def test_what_is_kept_of_a_meter_says_how_many_calls_wait_and_what_their_workers_cost(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(1.0, JOB_SECOND, WORKER_SECOND, clock, seconds_outside=15.0)
+    meter.holds_for(2, a_second=0.05)
+
+    kept = meter.kept()
+
+    assert (kept["waiting"], kept["waiting_a_second"]) == (2, 0.05)
+    assert kept["spent"] == 0.0
+
+
+def test_meter_that_goes_on_counts_a_container_for_each_call_that_waited_then(
+    clock: Clock,
+) -> None:
+    before = CostMeter(1.0, JOB_SECOND, WORKER_SECOND, clock, seconds_outside=15.0)
+    before.add_containers(1)
+    before.holds_for(2, a_second=0.05)
+    after = CostMeter(None, JOB_SECOND, WORKER_SECOND, Clock())
+    as_it_is_read = {name: float(of) for name, of in before.kept().items()}
+
+    after.go_on_from(as_it_is_read, more=0.1)
+
+    assert after.spent == pytest.approx(15 * 0.01 + 15 * 0.05 + 0.1)
+    assert (after.containers, type(after.containers)) == (3, int)
+    assert after.containers_a_second == pytest.approx(0.06)
+    assert (after.held, after.waiting) == (0.0, 0)
+    assert type(after.waiting) is int
+
+
+def test_meter_that_goes_on_stops_the_job_where_the_calls_that_waited_take_it_to_its_limit(
+    clock: Clock,
+) -> None:
+    before = CostMeter(1.0, JOB_SECOND, WORKER_SECOND, clock, seconds_outside=15.0)
+    before.holds_for(2)
+    kept = before.kept()
+    assert kept["spent"] == 0.0
+
+    with pytest.raises(JobFailedError, match=r"reached its cost limit of \$0\.30"):
+        CostMeter(0.3, JOB_SECOND, WORKER_SECOND, Clock()).go_on_from(kept)
+
+
+def test_meter_that_goes_on_from_a_count_kept_without_calls_that_wait_holds_for_none(
+    clock: Clock,
+) -> None:
+    meter = CostMeter(1.0, JOB_SECOND, WORKER_SECOND, clock)
+
+    meter.go_on_from(
+        {
+            "spent": 0.4,
+            "seconds_outside": 15.0,
+            "containers": 1,
+            "containers_a_second": 0.01,
+            "worker_seconds": 3.0,
+        }
+    )
+
+    assert (meter.spent, meter.containers) == (0.4, 1)
+    assert (meter.held, meter.waiting, meter.waiting_a_second) == (0.0, 0, 0.0)
+
+
+def test_container_of_the_job_process_is_counted_20_seconds_at_its_price() -> None:
+    assert JOB_PROCESS_SECONDS == 20
+    assert of_its_own_container(0.001) == pytest.approx(0.02)

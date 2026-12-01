@@ -58,6 +58,7 @@ from berd.backends.cost_limit import (
     CostMeter,
     count_lost,
     dollars,
+    of_its_own_container,
 )
 from berd.backends.frame_prefetch import frames_fetched_as_they_come
 from berd.backends.job_count import KEEP_SECONDS, CountOfAJob, Kept, made_at
@@ -1314,6 +1315,7 @@ def render_on_workers(
         of_the_job_process,
         of_a_worker,
         clock,
+        spent=of_its_own_container(of_the_job_process),
         seconds_outside=STOPPED_SECONDS if containers_listed else LEFT_ALONE_SECONDS,
     )
     meter.must_hold(min(workers, len(chunks)))
@@ -1799,6 +1801,29 @@ def render_on_workers(
         counted_by_its_mark = 1 if new_by_its_mark.get(told.call) else 0
         if len(new) > counted_by_its_mark:
             meter.add_containers(len(new) - counted_by_its_mark, price)
+
+    def holds_for_the_calls_that_wait() -> None:
+        """Holds a container's start and stay of the limit for each call that is out and has none.
+
+        A call has a container once Modal's list names one for it, or once the
+        mark of its worker has put a new container into the count: its hold is
+        that counted container then. A mark that names a container counted
+        already counts nothing, so the hold of its call stays. What is counted
+        and held together so never falls by what a worker wrote.
+
+        Where Modal does not answer, the calls it has not named go on holding.
+        """
+        if not by_modal:
+            return
+        with noting:
+            waiting = [
+                call.way
+                for held in out.values()
+                for call in held.calls
+                if call.id not in container_by_modal
+                and not new_by_its_mark.get(call.id)
+            ]
+        meter.holds_for(len(waiting), together([ways[way].second for way in waiting]))
 
     def ways_counted() -> list[int]:
         """The way of each call that is out and at work, by its worker's mark or by Modal's list."""
@@ -2778,6 +2803,7 @@ def render_on_workers(
             by_modal.look(out_now)
             for told in by_modal.newly_told():
                 counts_the_start_modal_lists(told)
+        holds_for_the_calls_that_wait()
         at_work = [ways[way].second for way in ways_counted()]
         meter.count(len(at_work), together(at_work))
         if cores:
@@ -2818,6 +2844,8 @@ def render_on_workers(
             free.stop_those_ended(ended_beside_another)
         return results
     finally:
+        holds_for_the_calls_that_wait()
+        meter.counts_those_that_wait()
         keep_the_count(leaving=True)
         if cap:
             cap.look(0, [], made_so_far())
