@@ -326,6 +326,21 @@ html.js .pair__side {
   font: 400 0.72rem/1.55 var(--mono);
 }
 
+.onward {
+  margin-top: 0.3rem;
+  color: var(--navy);
+  font: 600 0.72rem/1.55 var(--mono);
+}
+
+.onward a {
+  display: inline-block;
+  padding-block: 0.6rem;
+}
+
+.onward + .fine {
+  margin-top: 0.5rem;
+}
+
 .fine b,
 .caption b,
 .plate b {

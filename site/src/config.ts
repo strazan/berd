@@ -2,12 +2,14 @@ export interface Release {
   released: boolean;
   installMac: string;
   installAgent: string;
+  packagePage: string;
 }
 
 export const release: Release = {
   released: true,
   installMac: 'brew install strazan/tap/berd',
   installAgent: 'uv tool install --python 3.13 berd',
+  packagePage: 'https://pypi.org/project/berd/',
 };
 
 export const site = {
