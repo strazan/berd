@@ -189,8 +189,9 @@ def frames_of_the_job(manifest: Manifest, asked: str | None) -> tuple[int, int]:
         named = f"frame {first} is" if first == last else f"{first} to {last} are"
         raise OperationError(
             f"Snapshot {manifest.snapshot_id} has the frames {of_the_scene[0]} to "
-            f"{of_the_scene[1]}, and {named} not among them. Ask for frames of "
-            "the scene, or set the frame range of the scene and save a new snapshot."
+            f"{of_the_scene[1]}, and {named} not among them. Ask for frames from "
+            f"{of_the_scene[0]} to {of_the_scene[1]}, or name none, which renders "
+            "them all."
         )
     return first, last
 

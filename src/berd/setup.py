@@ -93,9 +93,9 @@ SHELL_STEPS = (
     "look",
     "python",
     "snapshot",
+    "down",
     "submit",
     "status",
-    "down",
     "preview",
     "video",
 )

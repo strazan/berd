@@ -65,6 +65,11 @@ KEPT = (
     "containers_a_second",
     "worker_seconds",
 )
+KEPT_OF_THE_MEASURE = {
+    "for_workers": 0.0,
+    "taken_off": 0.0,
+    "share": 1.0,
+}
 
 
 def count_lost(limit: float) -> JobFailedError:
@@ -89,6 +94,13 @@ class CostMeter:
 
     A worker counts at `worker_second`. Where the workers of a job do not all
     cost the same, a call names the price of the worker it is about.
+
+    That price can be the most a worker may cost, where what it costs depends
+    on what it uses. `measured` is then told what a measure that is not the
+    worker's own found. `for_workers` is what was counted for workers at the
+    price they are counted at, `taken_off` what the measure took off it, which
+    is below nothing where the measure found more than was counted, and
+    `share` the share of the price it last told.
     """
 
     limit: float | None
@@ -101,23 +113,38 @@ class CostMeter:
     containers: int = field(default=0, init=False)
     containers_a_second: float = field(default=0.0, init=False)
     worker_seconds: float = field(default=0.0, init=False)
+    for_workers: float = field(default=0.0, init=False)
+    taken_off: float = field(default=0.0, init=False)
+    share: float = field(default=1.0, init=False)
 
     def price(self, worker_second: float | None) -> float:
         return self.worker_second if worker_second is None else worker_second
 
     def kept(self) -> dict[str, float]:
         """What is counted so far, as numbers that can be kept outside this process."""
-        return {name: getattr(self, name) for name in KEPT}
+        return {name: getattr(self, name) for name in (*KEPT, *KEPT_OF_THE_MEASURE)}
 
-    def go_on_from(self, kept: Mapping[str, float], more: float = 0.0) -> None:
+    def go_on_from(
+        self,
+        kept: Mapping[str, float],
+        more: float = 0.0,
+        of_it_for_workers: float = 0.0,
+    ) -> None:
         """Goes on from what an earlier process of the job had counted, and `more` dollars.
 
         That process is gone, and so is its clock: the time between its last
-        count and now is not counted here. Whoever knows it gives it as `more`.
+        count and now is not counted here. Whoever knows it gives it as `more`,
+        and how much of that is for workers.
+
+        A count that was kept without what a measure took off has had nothing
+        taken off, and a later measure takes nothing off what it holds.
         """
         for name in KEPT:
             setattr(self, name, type(getattr(self, name))(kept[name]))
+        for name, without in KEPT_OF_THE_MEASURE.items():
+            setattr(self, name, float(kept.get(name, without)))
         self.spent += more
+        self.for_workers += of_it_for_workers
         self.stop_at_the_limit()
 
     def at_the_most(self, seconds: float, workers: int) -> None:
@@ -129,14 +156,42 @@ class CostMeter:
         self.worker_seconds = seconds * workers
         self.containers = workers
         self.containers_a_second = workers * self.worker_second
-        self.spent = seconds * (
-            self.job_second + workers * self.worker_second
-        ) + self.held_for(workers)
+        self.for_workers = seconds * workers * self.worker_second + self.held_for(
+            workers
+        )
+        self.spent = seconds * self.job_second + self.for_workers
+        self.taken_off = 0.0
         self.stop_at_the_limit()
+
+    def counts_for_workers(self, amount: float) -> None:
+        self.spent += amount
+        self.for_workers += amount
+
+    def measured(self, share: float, told: float) -> None:
+        """Counts the workers at what was measured, for as much as the measure tells of.
+
+        `told` is how much the measure tells of: the seconds of worker
+        containers it has seen, at the price a worker is counted at. `share`
+        is the share of that price it found for them, over the whole job.
+
+        So much counts at the share. What was counted for workers beyond it
+        stays as it was counted: the measure is behind, and has not told of
+        those seconds yet. Where the measure tells of more than was counted,
+        the more counts, at the share: the measure has seen seconds of a
+        container that the count did not.
+
+        The whole is worked out anew each time, from everything the measure
+        has told since the job began, so what was taken off can be put back.
+        """
+        share = min(1.0, share)
+        off = self.for_workers - (share * told + max(0.0, self.for_workers - told))
+        self.spent += self.taken_off - off
+        self.taken_off = off
+        self.share = share
 
     def add(self, worker_seconds: float, worker_second: float | None = None) -> None:
         self.worker_seconds += worker_seconds
-        self.spent += worker_seconds * self.price(worker_second)
+        self.counts_for_workers(worker_seconds * self.price(worker_second))
 
     def held_for(self, containers: int, worker_second: float | None = None) -> float:
         return outside_chunks(
@@ -146,20 +201,20 @@ class CostMeter:
     def add_containers(self, new: int, worker_second: float | None = None) -> None:
         self.containers += new
         self.containers_a_second += new * self.price(worker_second)
-        self.spent += self.held_for(new, worker_second)
+        self.counts_for_workers(self.held_for(new, worker_second))
 
     def left_alone(self) -> None:
         """Counts every container, also those counted so far, as one that nobody stops."""
         more = LEFT_ALONE_SECONDS - self.seconds_outside
         if more > 0:
-            self.spent += self.containers_a_second * more
+            self.counts_for_workers(self.containers_a_second * more)
             self.seconds_outside = LEFT_ALONE_SECONDS
 
     def set_aside(self, containers: int, worker_second: float | None = None) -> None:
         """Counts containers whose chunk was taken from them as ones that nobody stops."""
         more = LEFT_ALONE_SECONDS - self.seconds_outside
         if more > 0:
-            self.spent += containers * more * self.price(worker_second)
+            self.counts_for_workers(containers * more * self.price(worker_second))
 
     def took_a_cancelled_call(self, containers: int) -> None:
         """Counts containers that took a call after it was cancelled.
@@ -169,7 +224,7 @@ class CostMeter:
         stops, and 10 seconds at work before Modal ends its call, at
         `worker_second`.
         """
-        self.spent += containers * TAKEN_LATE_SECONDS * self.worker_second
+        self.counts_for_workers(containers * TAKEN_LATE_SECONDS * self.worker_second)
 
     def has_spent(self, share: float) -> bool:
         """Whether this share of the limit is spent. Of no limit, none ever is."""
@@ -192,7 +247,8 @@ class CostMeter:
             self.worker_seconds += seconds * workers
             if workers_a_second is None:
                 workers_a_second = workers * self.worker_second
-            self.spent += seconds * (self.job_second + workers_a_second)
+            self.spent += seconds * self.job_second
+            self.counts_for_workers(seconds * workers_a_second)
         self.counted_until = now
         self.stop_at_the_limit()
 
