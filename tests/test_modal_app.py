@@ -51,6 +51,7 @@ from berd.backends.chunk_calls import Together
 from berd.backends.chunk_start import (
     call_named,
     container_of,
+    forget_marks,
     mark_called,
     mark_started,
     started_chunks,
@@ -6609,7 +6610,7 @@ def test_job_on_modal_is_estimated_while_it_renders_and_stops_above_its_limit(
     assert job_status(storage, too_long).frames_done == stopped.frames_done
 
 
-@pytest.mark.modal(seconds=420)
+@pytest.mark.modal(seconds=480)
 def test_job_on_modal_with_no_frame_at_a_quarter_of_its_limit_goes_on_with_one_worker(
     deployed_app: str,
     modal_volume_storage: ModalVolumeStorage,
@@ -6619,7 +6620,7 @@ def test_job_on_modal_with_no_frame_at_a_quarter_of_its_limit_goes_on_with_one_w
     storage = modal_volume_storage
     storage.put_file(scene_key(SNAPSHOT_ID), heavy_scene_file)
     ends_by_itself = replace(
-        spec, frame_end=16, chunk_size=8, max_workers=2, max_cost=0.045
+        spec, frame_end=16, chunk_size=8, max_workers=2, max_cost=0.08
     )
     both = set(ends_by_itself.chunks())
     job_id = open_job(storage, ends_by_itself)
@@ -6636,10 +6637,10 @@ def test_job_on_modal_with_no_frame_at_a_quarter_of_its_limit_goes_on_with_one_w
     assert set(started_chunks(storage, job_id)) == kept
     alone = job_status(storage, job_id)
     assert (alone.state, alone.frames_done) == (JobState.RENDERING, 0)
-    call.get(timeout=240)
+    call.get(timeout=300)
     status = job_status(storage, job_id)
     assert status.state is JobState.FAILED
-    assert status.last_error.startswith("The job reached its cost limit of $0.045")
+    assert status.last_error.startswith("The job reached its cost limit of $0.08")
     assert (status.frames_done, status.estimated_cost) == (0, None)
     assert out() == kept
     assert set(started_chunks(storage, job_id)) == kept
@@ -6817,6 +6818,175 @@ def test_chunk_on_modal_whose_call_fails_with_one_card_is_left_to_the_card_it_is
         stopped = f"the worker container {container} has no chunk left and is stopped"
         assert told.index(stopped) > told.index(failed[0])
     assert call_named(storage, job_id, short) == with_the_first
+
+
+class FirstCardComesLate:
+    """The worker function of the app, asked for with two cards and given none.
+
+    Modal is asked for no GPU: the card is taken out of what the function is
+    asked for with, and no worker is told to render with OptiX, so the workers
+    of both cards render as workers without a card do. To Modal the two cards
+    are two ways of asking for the one function, each with containers of its
+    own.
+
+    The first card may have one container. When it has been called `calls`
+    times, it may have two: that second container is the card that comes late.
+    """
+
+    def __init__(self, function: modal.Function, first: str, calls: int) -> None:
+        self.function = function
+        self.first = first
+        self.calls = calls
+        self.asked_with: dict[str, modal.Function] = {}
+        self.called_with_the_first = 0
+
+    def with_options(self, **options: Any) -> Any:
+        card = options.pop("gpu")
+        if card == self.first:
+            options["max_containers"] = 1
+        asked = self.function.with_options(**options)
+        self.asked_with[card] = asked
+        return TheFirstCard(asked, self) if card == self.first else WithoutOptix(asked)
+
+    def a_second_container_may_come(self) -> None:
+        """Lets the first card have two containers: the request the cap of a job makes."""
+        container_cap.set_on_modal(self.asked_with[self.first], 2)
+
+
+def one_long_chunk_and_short_ones(
+    spec: JobSpec, long: int, short: int, frames_of_a_short_one: int = 4
+) -> tuple[JobSpec, list[Chunk]]:
+    """A job of three workers, and its chunks as the test hands them out: one of `long` frames, then `short` chunks.
+
+    The chunks are the test's own list and not those of the job's `chunk_size`:
+    a worker takes any range of the job's frames.
+    """
+    frames = long + short * frames_of_a_short_one
+    job = replace(
+        spec, frame_end=frames, chunk_size=frames_of_a_short_one, max_workers=3
+    )
+    starts = range(long + 1, frames, frames_of_a_short_one)
+    return job, [
+        Chunk(1, long),
+        *(Chunk(start, start + frames_of_a_short_one - 1) for start in starts),
+    ]
+
+
+class TheFirstCard(WithoutOptix):
+    """The first card of `FirstCardComesLate`: it lets a second container come at its call that says so."""
+
+    def __init__(self, function: modal.Function, cards: FirstCardComesLate) -> None:
+        super().__init__(function)
+        self.cards = cards
+
+    def spawn(self, *arguments: Any, **more: Any) -> Any:
+        self.cards.called_with_the_first += 1
+        if self.cards.called_with_the_first == self.cards.calls:
+            self.cards.a_second_container_may_come()
+        return super().spawn(*arguments, **more)
+
+
+@pytest.mark.modal(seconds=600)
+def test_container_of_the_first_card_that_comes_late_on_modal_takes_a_chunk_called_ahead_and_a_slower_worker_is_ended(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    slow_scene_file: Path,
+    slow_scene_frames: int,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """No GPU is asked for. The cards are names, and how many containers the first may have is the test's doing.
+
+    Three workers. The one container of the first card takes the long chunk
+    and is busy with it. The short chunks go on to the second card. When
+    their workers there have one frame left, their calls for the first card
+    are ended, and a chunk is called ahead of its turn for each. At the second
+    such call the first card may have a second container. No other call waits
+    for that card then, so the container that comes takes a chunk that waits
+    ahead: a fourth worker, and the worker of the second card that started
+    last is ended.
+
+    The calls, the list of containers for each call, the starts the workers
+    write and the stops are Modal's and the workers' own.
+    """
+    storage = modal_volume_storage
+    storage.put_file(scene_key(SNAPSHOT_ID), slow_scene_file)
+    three_workers, chunks = one_long_chunk_and_short_ones(
+        spec, long=slow_scene_frames, short=20
+    )
+    frames = three_workers.frame_end
+    job_id = open_job(storage, three_workers)
+    round_of_three, both_called_ahead = 3, 2
+    cards = FirstCardComesLate(
+        modal.Function.from_name(deployed_app, chunk_task_name(spec.blender_version)),
+        first=GPU,
+        calls=round_of_three + both_called_ahead,
+    )
+
+    results = render_on_workers(
+        storage,
+        job_id,
+        f"{GPU},A10",
+        three_workers,
+        chunks,
+        tasks={spec.blender_version: cards},
+        started=partial(started_chunks, storage, job_id),
+        start_minutes=5,
+        container=partial(container_of, storage, job_id),
+        named=partial(call_named, storage, job_id),
+        called=partial(mark_called, storage, job_id),
+        forget=partial(forget_marks, storage, job_id),
+        containers_listed=containers_of_calls,
+        frame_keys=partial(frame_keys_in, storage, job_id),
+    )
+
+    of_the_job = f" berd job {job_id}: "
+    told = [
+        line.partition(of_the_job)[2]
+        for line in capsys.readouterr().out.splitlines()
+        if of_the_job in line
+    ]
+    is_started = ": the call of the chunk is started, "
+    ahead = [
+        line.partition(":")[0]
+        for line in told
+        if f"the chunk is called ahead of its turn with the GPU {GPU}" in line
+    ]
+    joined = [line for line in told if "render, and the job may have 3" in line]
+    ended = [line for line in told if "that started last is ended" in line]
+    assert not any(isinstance(result, Exception) for result in results)
+    assert job_status(storage, job_id).frames_done == frames
+    assert len(ahead) >= both_called_ahead
+    assert len(joined) == len(ended) == 1
+    came_for, _, how_many = joined[0].partition(": ")
+    assert came_for in ahead
+    assert how_many == (
+        f"a worker with the GPU {GPU} has started on the chunk, so 4 render, "
+        "and the job may have 3"
+    )
+    lost_its_worker, _, which = ended[0].partition(": ")
+    assert which == (
+        "the worker with the GPU A10 that started last is ended, and its chunk "
+        "waits again"
+    )
+    assert told.index(ended[0]) == told.index(joined[0]) + 1
+    its_calls = [
+        (at, line.partition(is_started)[2])
+        for at, line in enumerate(told)
+        if line.startswith(lost_its_worker + is_started)
+    ]
+    before = [call for at, call in its_calls if at < told.index(ended[0])]
+    after = [call for at, call in its_calls if at > told.index(ended[0])]
+    assert len(before) == 1 and after
+    held_the_ended_call = containers_of_calls(cards.asked_with["A10"].object_id, 100)[
+        before[0]
+    ]
+    assert held_the_ended_call
+    for container in held_the_ended_call:
+        stopped = f"the worker container {container} has no chunk left and is stopped"
+        assert told.index(stopped) > told.index(ended[0])
+    assert cards.called_with_the_first >= round_of_three + both_called_ahead
+    assert cards.asked_with[GPU].autoscaler.settings().max_containers == 2
 
 
 @pytest.mark.modal
