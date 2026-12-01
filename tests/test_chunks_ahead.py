@@ -65,6 +65,7 @@ class Call:
     taken_at: float | None = None
     taken_by: str | None = None
     done: bool = False
+    again: bool = False
 
     def get(self, timeout: float) -> object:
         if self.modal.clock.now > self.modal.test_ends_after:
@@ -114,6 +115,15 @@ class ContainersWithCards:
     it has ended a chunk, as one that Modal takes away. With
     `one_more_at_its_call`, one more container of the first card comes
     `comes_after_that` seconds after the first card was called so many times.
+
+    With `takes_the_late_one_away_after`, Modal ends that one more container
+    so many seconds after it took its first call, as when it preempts one.
+    It runs the call again by itself: the call waits behind the others that
+    wait for its card, and one more container of that card comes
+    `comes_after_that` seconds later. The start the worker wrote stays, and
+    Modal's list goes on naming the container that is gone for the call.
+    Where no container of the card is left when the call is to run again,
+    one comes for it.
     """
 
     clock: Clock
@@ -125,6 +135,11 @@ class ContainersWithCards:
     test_ends_after: float = math.inf
     one_more_at_its_call: int | None = None
     comes_after_that: float = 10.0
+    takes_the_late_one_away_after: float | None = None
+    taken_away: list[Call] = field(default_factory=list)
+    taken_away_at: list[float] = field(default_factory=list)
+    taken_first: dict[Chunk, float] = field(default_factory=dict)
+    asked_what_runs: list[tuple[str, int, frozenset[str]]] = field(default_factory=list)
     calls: list[Call] = field(default_factory=list)
     containers: list[Container] = field(default_factory=list)
     gone: list[Container] = field(default_factory=list)
@@ -167,13 +182,24 @@ class ContainersWithCards:
         return [container for container in self.containers if container.call]
 
     def waits_longest(self, card: str) -> Call | None:
-        return next(
-            (call for call in self.calls if call.card == card and call.waits), None
-        )
+        waits = [call for call in self.calls if call.card == card and call.waits]
+        return next(iter(sorted(waits, key=lambda call: call.again)), None)
+
+    def takes_away(self, container: Container) -> None:
+        """Modal ends a container while it renders, and runs its call again when a container is free."""
+        call = container.call
+        self.lost += max(0.0, self.clock.now - container.frame_began)
+        call.taken_at, call.again = None, True
+        self.taken_away.append(call)
+        self.taken_away_at.append(self.clock.now)
+        self.containers.remove(container)
+        self.gone.append(container)
+        self.first_card_comes.append(self.clock.now + self.comes_after_that)
 
     def takes(self, container: Container, call: Call) -> None:
         now = self.clock.now
         call.taken_at, call.taken_by = now, container.id
+        self.taken_first.setdefault(call.chunk, now)
         container.call = call
         container.frame_began = now + BEFORE_THE_FIRST_FRAME[container.card]
         container.next_frame = (
@@ -230,6 +256,11 @@ class ContainersWithCards:
                 else:
                     container.frame_began = container.next_frame
                     container.next_frame += self.frame_seconds[container.card]
+        late = [c for c in self.at_work() if c.card == cards[0]][1:]
+        after = self.takes_the_late_one_away_after
+        due = after is not None and not self.taken_away and bool(late)
+        if due and now - late[0].call.taken_at >= after:
+            self.takes_away(late[0])
         for container in list(self.containers):
             if container.call or now - container.free_since < HAND_OVER:
                 continue
@@ -239,6 +270,10 @@ class ContainersWithCards:
             else:
                 self.containers.remove(container)
                 self.gone.append(container)
+        runs_again = any(call.again and call.waits for call in self.calls)
+        of_the_first = [c for c in self.containers if c.card == cards[0]]
+        if runs_again and not of_the_first and not self.first_card_comes:
+            self.first_card_comes.append(now + self.comes_after_that)
         while (
             self.first_card_comes
             and self.first_card_comes[0] <= now
@@ -272,9 +307,23 @@ class ContainersWithCards:
             if f"fu-{call.card}" == function_id and call.taken_by
         }
 
+    def no_container_runs(self, function_id: str, listed: int, calls: Any) -> set[str]:
+        """Of these calls, those whose container is gone: what Modal's list and its records of containers say."""
+        self.asked_what_runs.append((function_id, listed, frozenset(calls)))
+        there = {container.id for container in self.containers}
+        return {
+            call.object_id
+            for call in self.calls
+            if call.object_id in calls
+            and f"fu-{call.card}" == function_id
+            and not call.done
+            and call.taken_by not in there
+        }
+
     def started(self) -> dict[Chunk, float]:
         return {
-            chunk: self.clock.now - call.taken_at for chunk, call in self.marks.items()
+            chunk: self.clock.now - (call.taken_at or self.taken_first[chunk])
+            for chunk, call in self.marks.items()
         }
 
     def named(self, chunk: Chunk) -> str | None:
@@ -313,9 +362,15 @@ def rendered(
     modal = ContainersWithCards(
         Clock(), dict(scene), sorted(first_card_comes), spec.max_workers
     )
-    knobs = ("leaves_after_its_chunk", "one_more_at_its_call")
+    knobs = (
+        "leaves_after_its_chunk",
+        "one_more_at_its_call",
+        "takes_the_late_one_away_after",
+    )
     for knob in [name for name in settings if name in knobs]:
         setattr(modal, knob, settings.pop(knob))
+    if settings.pop("modal_says_what_runs", False):
+        settings["no_container_runs"] = modal.no_container_runs
     chunks = chunks or spec.chunks()
     results = render_on_workers(
         LocalFolderStorage(tmp_path / "storage"),
@@ -970,3 +1025,129 @@ def test_job_that_the_test_on_modal_plays_has_a_container_of_the_first_card_join
     assert came_late.taken_at < 5.0 + 10 + 40 * 2.75
     assert modal.came(FAST) == 2
     assert modal.longest_over <= 2 * modal.step
+
+
+ONE_THREAD = {FAST: 2.75, SLOW: 2.75}
+ENDED_FOR_A_CARD = "that started last is ended, and its chunk waits again"
+
+
+def job_whose_late_container_is_taken_away(
+    tmp_path: Any, **settings: Any
+) -> ContainersWithCards:
+    """The job of the test on Modal, and Modal ends the first card's late container 5 seconds into its chunk.
+
+    That container has taken a chunk called ahead, and a worker of the second
+    card was ended for it. Ten seconds after it is gone another container of
+    the first card comes and takes the next chunk called ahead. The chunk of
+    the one that is gone is run again when a container of its card is free.
+    """
+    spec = replace(TEN_WORKERS, frame_end=120, chunk_size=4, max_workers=3)
+    long, short = Chunk(1, 40), [Chunk(start, start + 3) for start in range(41, 120, 4)]
+    return rendered(
+        tmp_path,
+        ONE_THREAD,
+        [5.0],
+        spec=spec,
+        chunks=[long, *short],
+        one_more_at_its_call=5,
+        takes_the_late_one_away_after=5.0,
+        **settings,
+    )
+
+
+def test_no_worker_is_ended_for_a_container_that_takes_the_place_of_one_modal_took_away(
+    tmp_path: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Modal says no container runs the call of the one it took away, so three render and not four."""
+    modal = job_whose_late_container_is_taken_away(tmp_path, modal_says_what_runs=True)
+
+    lines = lines_of(capsys.readouterr().out)
+    [taken_away], [at] = modal.taken_away, modal.taken_away_at
+    in_its_place = min(
+        (
+            call
+            for call in modal.calls
+            if call.card == FAST
+            and call is not taken_away
+            and (call.taken_at or 0.0) > at
+        ),
+        key=lambda call: call.taken_at,
+    )
+    assert in_its_place.taken_at == at + modal.comes_after_that
+    assert taken_away.taken_at > in_its_place.taken_at
+    assert len([line for line in lines if ENDED_FOR_A_CARD in line]) == 1
+    assert len([line for line in lines if "so 4 render" in line]) == 1
+    frames = f"frames {taken_away.chunk.start} to {taken_away.chunk.end}"
+    assert [line for line in lines if "no container runs" in line] == [
+        f"{frames}: Modal says no container runs the call of the chunk now, so the "
+        "chunk is not counted among the workers the job has, and no worker is ended "
+        "for it"
+    ]
+    assert taken_away.done and taken_away.again
+    assert modal.most_at_work == 4
+    assert modal.longest_over <= 2 * modal.step
+    assert {function for function, _, _ in modal.asked_what_runs} == {f"fu-{FAST}"}
+    of_the_first_card = {call.object_id for call in modal.calls if call.card == FAST}
+    assert all(calls <= of_the_first_card for _, _, calls in modal.asked_what_runs)
+
+
+def modal_does_not_answer(function_id: str, listed: int, calls: Any) -> set[str]:
+    raise ConnectionError("Modal did not answer")
+
+
+def a_client_without_the_request(function_id: str, listed: int, calls: Any) -> set[str]:
+    raise AttributeError("'ModalClientStub' object has no attribute 'TaskGetInfo'")
+
+
+def an_answer_that_is_no_list_of_calls(
+    function_id: str, listed: int, calls: Any
+) -> Any:
+    return 7
+
+
+@pytest.mark.parametrize(
+    ("no_container_runs", "said"),
+    [
+        (None, []),
+        (
+            modal_does_not_answer,
+            ["ConnectionError('Modal did not answer')"],
+        ),
+        (
+            a_client_without_the_request,
+            [
+                "AttributeError(\"'ModalClientStub' object has no attribute "
+                "'TaskGetInfo'\")"
+            ],
+        ),
+        (
+            an_answer_that_is_no_list_of_calls,
+            ["TypeError(\"'int' object is not iterable\")"],
+        ),
+    ],
+    ids=[
+        "Modal is not asked",
+        "Modal does not answer",
+        "a client of Modal without the request",
+        "an answer that is no list of calls",
+    ],
+)
+def test_job_counts_its_workers_by_their_starts_as_before_and_goes_on_when_modal_does_not_say_what_runs(
+    tmp_path: Any,
+    capsys: pytest.CaptureFixture[str],
+    no_container_runs: Any,
+    said: list[str],
+) -> None:
+    """A second worker is ended, as it was before Modal was asked, and the job renders every frame."""
+    modal = job_whose_late_container_is_taken_away(
+        tmp_path, no_container_runs=no_container_runs
+    )
+
+    lines = lines_of(capsys.readouterr().out)
+    assert len([line for line in lines if ENDED_FOR_A_CARD in line]) == 2
+    assert len([line for line in lines if "so 4 render" in line]) == 2
+    assert [
+        line.partition("alone: ")[2] for line in lines if "could not ask" in line
+    ] == said
+    assert [line for line in lines if "no container runs" in line] == []
+    assert modal.taken_away[0].done

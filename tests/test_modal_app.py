@@ -139,6 +139,7 @@ from berd.backends.modal_app import (
 from berd.backends.modal_build import build_key, keep_build
 from berd.backends.modal_call import WATCH_SECONDS, EndWatch, call_key
 from berd.backends.modal_containers import (
+    calls_no_container_runs,
     calls_to_list,
     containers_of_calls,
     stop_container,
@@ -3858,6 +3859,7 @@ def test_job_process_on_modal_starts_and_asks_its_calls_together_and_caps_its_co
             {
                 "start_minutes": 3.0,
                 "containers_listed": containers_of_calls,
+                "no_container_runs": calls_no_container_runs,
                 "second_try_seconds": 12.0,
                 "together": True,
                 "set_cap": container_cap.set_on_modal,

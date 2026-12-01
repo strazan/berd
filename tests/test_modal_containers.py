@@ -16,6 +16,7 @@ from berd.backends.modal_containers import (
     Beside,
     TakenLate,
     WorkersOfAJob,
+    calls_no_container_runs,
     calls_to_list,
     containers_of_calls,
     stop_container,
@@ -443,9 +444,22 @@ class ModalStandIn:
     def __init__(self) -> None:
         self.asked: list[object] = []
         self.calls: list[api_pb2.FunctionCallInputInfo] = []
+        self.finished: dict[str, float] = {}
 
     async def ContainerStop(self, request: api_pb2.ContainerStopRequest) -> None:
         self.asked.append(request)
+
+    async def TaskGetInfo(
+        self, request: api_pb2.TaskGetInfoRequest
+    ) -> api_pb2.TaskGetInfoResponse:
+        self.asked.append(request)
+        return api_pb2.TaskGetInfoResponse(
+            info=api_pb2.TaskInfo(
+                id=request.task_id,
+                started_at=1_796_093_935.9,
+                finished_at=self.finished.get(request.task_id, 0.0),
+            )
+        )
 
     async def FunctionCallFetch(
         self, request: api_pb2.FunctionCallFetchRequest
@@ -528,6 +542,108 @@ def test_look_asks_nothing_of_modal_on_the_thread_that_renders() -> None:
     later.does_it()
     assert asked_of_modal == ["the list", "the list"]
     assert job.stopped == ["ta-1"]
+
+
+def listed_as(
+    call: str, status: str, container: str = ""
+) -> api_pb2.FunctionCallInputInfo:
+    return api_pb2.FunctionCallInputInfo(
+        function_call_id=call,
+        container_id=container,
+        status=f"FUNCTION_CALL_INPUT_STATUS_{status}",
+    )
+
+
+THE_LIST_OF_THE_PROBE = [
+    listed_as("fc-a", "FAILURE", "ta-gone"),
+    listed_as("fc-b", "RUNNING", "ta-b"),
+    listed_as("fc-c", "RUNNING", "ta-new"),
+]
+
+
+def test_no_container_runs_a_call_modal_lists_as_failed_after_its_container_was_ended(
+    modal_itself: ModalStandIn,
+) -> None:
+    """What Modal listed 14 seconds after the container of the first of three calls was stopped, on 1 December 2026."""
+    modal_itself.calls = THE_LIST_OF_THE_PROBE
+
+    none_runs = calls_no_container_runs("fu-of-the-job", 20, {"fc-a", "fc-b", "fc-c"})
+
+    assert none_runs == {"fc-a"}
+    assert modal_itself.asked == [
+        api_pb2.FunctionCallFetchRequest(
+            function_id="fu-of-the-job",
+            tail=api_pb2.FunctionCallFetchRequest.Tail(count=20),
+        ),
+        api_pb2.TaskGetInfoRequest(task_id="ta-b"),
+        api_pb2.TaskGetInfoRequest(task_id="ta-new"),
+    ]
+
+
+def test_no_container_runs_a_call_whose_container_has_finished_while_modal_still_lists_it_as_running(
+    modal_itself: ModalStandIn,
+) -> None:
+    """The list is some 14 seconds behind; the record of the container has its finish after 2."""
+    modal_itself.calls = [
+        listed_as("fc-a", "RUNNING", "ta-gone"),
+        listed_as("fc-b", "RUNNING", "ta-b"),
+    ]
+    modal_itself.finished = {"ta-gone": 1_796_093_950.4}
+
+    assert calls_no_container_runs("fu-of-the-job", 20, {"fc-a", "fc-b"}) == {"fc-a"}
+
+
+@pytest.mark.parametrize(
+    ("status", "container", "none_runs"),
+    [
+        ("RUNNING", "ta-1", False),
+        ("PENDING", "", False),
+        ("PENDING", "ta-1", False),
+        ("PENDING", "ta-gone", True),
+        ("SUCCESS", "ta-1", True),
+        ("FAILURE", "ta-1", True),
+        ("TERMINATED", "ta-1", True),
+        ("TIMEOUT", "ta-1", True),
+        ("INIT_FAILURE", "", True),
+        ("INTERNAL_FAILURE", "ta-1", True),
+        ("UNSPECIFIED", "ta-1", True),
+    ],
+)
+def test_container_runs_a_call_modal_lists_as_running_or_pending_and_no_other(
+    modal_itself: ModalStandIn, status: str, container: str, none_runs: bool
+) -> None:
+    modal_itself.calls = [listed_as("fc-1", status, container)]
+    modal_itself.finished = {"ta-gone": 1_796_093_950.4}
+
+    assert calls_no_container_runs("fu-of-the-job", 20, {"fc-1"}) == (
+        {"fc-1"} if none_runs else set()
+    )
+
+
+def test_only_the_calls_asked_for_are_told_and_only_their_containers_are_asked_about(
+    modal_itself: ModalStandIn,
+) -> None:
+    modal_itself.calls = [
+        listed_as("fc-of-another-job", "FAILURE", "ta-9"),
+        listed_as("fc-also-another", "RUNNING", "ta-8"),
+        listed_as("fc-1", "RUNNING", "ta-1"),
+    ]
+
+    none_runs = calls_no_container_runs("fu-of-the-job", 40, {"fc-1", "fc-not-listed"})
+
+    assert none_runs == set()
+    assert modal_itself.asked[1:] == [api_pb2.TaskGetInfoRequest(task_id="ta-1")]
+
+
+def test_asking_what_no_container_runs_fails_where_modal_has_no_record_of_a_container(
+    modal_itself: ModalStandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A client of Modal without the request: whoever asks is told so, and decides nothing from it."""
+    monkeypatch.delattr(ModalStandIn, "TaskGetInfo")
+    modal_itself.calls = [listed_as("fc-1", "RUNNING", "ta-1")]
+
+    with pytest.raises(AttributeError, match="TaskGetInfo"):
+        calls_no_container_runs("fu-of-the-job", 20, {"fc-1"})
 
 
 def test_containers_of_calls_that_were_ended_are_stopped_when_the_wait_for_them_is_over() -> (
