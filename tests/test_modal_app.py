@@ -7223,6 +7223,7 @@ def test_container_of_the_first_card_that_comes_late_on_modal_takes_a_chunk_call
         called=partial(mark_called, storage, job_id),
         forget=partial(forget_marks, storage, job_id),
         containers_listed=containers_of_calls,
+        no_container_runs=calls_no_container_runs,
         frame_keys=partial(frame_keys_in, storage, job_id),
     )
 
