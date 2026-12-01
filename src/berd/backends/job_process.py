@@ -16,6 +16,7 @@ from berd.core.job import (
     video_key,
 )
 from berd.core.storage import (
+    LinkInTheWayError,
     ObjectExistsError,
     ObjectNotFoundError,
     Storage,
@@ -24,6 +25,12 @@ from berd.worker.stitch import FetchedFrames, stitch, tell_nobody
 
 CANCEL = b"cancel"
 RESULT = b"result"
+LINK_FOUND = (
+    "The job was stopped: its folder in the storage holds a link that berd did not "
+    "make. berd writes nothing through a link, and nothing outside the folder of "
+    "the job was changed. A scene that only renders makes no link there, so look "
+    "at what this scene runs before you submit it again."
+)
 
 
 class JobCancelledError(Exception):
@@ -52,6 +59,18 @@ def failed(action: str, attempts: int, reason: str) -> JobFailedError:
     return JobFailedError(
         f"{action} failed, attempt {attempts} of {attempts}: {reason}"
     )
+
+
+def found_a_link() -> JobFailedError:
+    """The failure of a job whose storage refused a write, a move or a removal below a link."""
+    return JobFailedError(LINK_FOUND)
+
+
+def told_of(error: Exception) -> str:
+    """What the user is told of the error a job ended with."""
+    if isinstance(error, LinkInTheWayError):
+        return LINK_FOUND
+    return str(error) if isinstance(error, JobFailedError) else repr(error)
 
 
 def open_key(job_id: str) -> str:
@@ -179,11 +198,13 @@ def run_job(
     except JobCancelledError:
         pass
     except Exception as error:
-        message = str(error) if isinstance(error, JobFailedError) else repr(error)
         if claim(storage, job_id, RESULT):
-            storage.put(error_key(job_id), message.encode())
+            storage.put(error_key(job_id), told_of(error).encode())
     else:
         if claim(storage, job_id, RESULT):
-            storage.rename(staged_video_key, video_key(job_id))
+            try:
+                storage.rename(staged_video_key, video_key(job_id))
+            except LinkInTheWayError:
+                storage.put(error_key(job_id), LINK_FOUND.encode())
     mark_if_cancelled(storage, job_id)
     storage.put(closed_key(job_id), b"")

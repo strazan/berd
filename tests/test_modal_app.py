@@ -11,11 +11,12 @@ import tarfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from functools import partial
 from importlib.metadata import packages_distributions, version
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.request import urlopen
 
@@ -78,12 +79,14 @@ from berd.backends.job_estimate import (
 )
 from berd.backends.job_process import (
     CANCEL,
+    LINK_FOUND,
     RESULT,
     JobCancelledError,
     JobFailedError,
     cancel_job,
     claim,
     closed_key,
+    new_staged_video_key,
     open_job,
     run_job,
 )
@@ -139,6 +142,7 @@ from berd.backends.modal_app import (
 from berd.backends.modal_build import build_key, keep_build
 from berd.backends.modal_call import WATCH_SECONDS, EndWatch, call_key
 from berd.backends.modal_containers import (
+    calls_no_container_runs,
     calls_to_list,
     containers_of_calls,
     stop_container,
@@ -147,6 +151,7 @@ from berd.backends.modal_jobs import NotEnded
 from berd.backends.modal_prices import NOT_PREEMPTIBLE_TIMES
 from berd.backends.modal_regions import JOB_REGION, regions_of_workers
 from berd.backends.modal_registers import APP_TAG, counts_of
+from berd.backends.modal_starts import starts_of_calls
 from berd.backends.modal_sweep import STOPPED_ON_MODAL
 from berd.backends.modal_sweep import sweep as sweep_jobs
 from berd.backends.worker_cores import Cores, cores_of
@@ -172,6 +177,7 @@ from berd.core.job import (
     frame_times_prefix,
     frames_prefix,
     job_prefix,
+    rendered_frames,
     spec_key,
     started_key,
     video_key,
@@ -183,19 +189,25 @@ from berd.core.modal_storage import (
     LINKS_FUNCTION,
     ModalStorageError,
     ModalVolumeStorage,
-    MountedVolumeStorage,
     MountOnlyStorage,
     folder_to_mount,
     volume_named,
     volume_to_hand_on,
 )
+from berd.core.mount_without_links import FolderWithoutLinks, MountWithoutLinks
 from berd.core.snapshot import (
     SNAPSHOTS_FOLDER,
     Manifest,
     PackedFile,
     manifest_key,
 )
-from berd.core.storage import Storage, StoredObject
+from berd.core.storage import (
+    LinkInTheWayError,
+    ObjectNotFoundError,
+    Storage,
+    StoredObject,
+)
+from berd.core.storage_setting import on_its_mount
 from berd.worker.kernel_caches import (
     NONE_KEPT,
     NOT_CHANGED,
@@ -949,7 +961,9 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
     snapshots = tmp_path / "renders" / "snapshots"
     assert snapshots.readlink() == tmp_path / "renders" / "jobs" / "job-a" / "snapshots"
     for storage in (in_job_process[0], given[-1]):
-        assert storage == MountedVolumeStorage(renders, storage.files)
+        assert storage == MountWithoutLinks(renders, storage.files)
+        assert type(storage.files) is FolderWithoutLinks
+    assert type(in_worker[0].files) is LocalFolderStorage
     assert given[-2] is renders
     for storage in (in_job_process[0], in_worker[0], given[-1]):
         assert storage.files.root == tmp_path / "renders"
@@ -1608,6 +1622,23 @@ def test_job_process_reads_the_first_frames_of_chunks_from_the_folder_of_its_job
     run_job_on_workers(storage, job_id, "A10,L40S")
 
     assert read == [{chunk: (101.7, "fc-of-a-worker")}]
+
+
+def test_job_process_hands_the_reader_of_modals_starts_on_to_its_rounds(
+    storage: CountsListings, spec: JobSpec, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: list[object] = []
+
+    def takes_it(*job: Any, starts_listed: Any, **settings: Any) -> list:
+        given.append(starts_listed)
+        return [[], []]
+
+    monkeypatch.setattr(modal_app, "render_on_workers", takes_it)
+
+    run_job_on_workers(storage, open_job(storage, spec))
+    run_job_on_workers(storage, open_job(storage, spec), starts_listed=starts_of_calls)
+
+    assert given == [None, starts_of_calls]
 
 
 def test_job_process_looks_for_no_kernel_caches_in_a_job_whose_workers_it_asked_with_no_card(
@@ -3072,6 +3103,18 @@ class RendersInContainers(SlowWorker):
 SIX_CHUNKS = replace(WIDE_SPEC, frame_end=48, chunk_size=8, max_workers=2)
 
 
+def started_on_a_clock_that_stands_still(
+    storage: Storage, job_id: str
+) -> Callable[[], dict[Chunk, float]]:
+    """The chunks of a job with a start mark, each marked no seconds ago.
+
+    Which chunks have a mark is read from the storage as the job process reads
+    it. The seconds the product tells are by the time of day; the clock of
+    these jobs stands still, so by it no time has passed since any mark.
+    """
+    return lambda: dict.fromkeys(started_chunks(storage, job_id), 0.0)
+
+
 def estimates_of(
     storage: Storage,
     worker: "RendersInContainers",
@@ -3088,7 +3131,7 @@ def estimates_of(
         clock=SetClock(),
         frame_times=partial(first_frame_times, storage, "job-a"),
         keep=worker.estimates.append,
-        started=partial(started_chunks, storage, "job-a"),
+        started=started_on_a_clock_that_stands_still(storage, "job-a"),
         container=partial(container_of, storage, "job-a"),
         later_start=partial(start_of_a_later_chunk, storage, "job-a"),
         frame_size=lambda: frame_size,
@@ -3857,6 +3900,8 @@ def test_job_process_on_modal_starts_and_asks_its_calls_together_and_caps_its_co
             {
                 "start_minutes": 3.0,
                 "containers_listed": containers_of_calls,
+                "starts_listed": starts_of_calls,
+                "no_container_runs": calls_no_container_runs,
                 "second_try_seconds": 12.0,
                 "together": True,
                 "set_cap": container_cap.set_on_modal,
@@ -3962,6 +4007,87 @@ def test_job_goes_on_when_the_chunks_it_called_cannot_be_marked_and_says_so(
     assert CALLS_NOT_MARKED == (
         "the chunks that were handed out were not marked for the status of the job:"
     )
+
+
+def a_link_is_in_the_way(chunks: Collection[Chunk]) -> None:
+    raise LinkInTheWayError("'jobs/job-a/called' is a link")
+
+
+def test_job_whose_marks_are_refused_below_a_link_ends_with_one_sentence_and_its_calls_stopped(
+    storage: CountsListings, no_pause: None
+) -> None:
+    spec = replace(WIDE_SPEC, frame_end=32, chunk_size=8, max_workers=2)
+    worker = SlowWorker(rounds=1_000)
+
+    with pytest.raises(JobFailedError) as failed:
+        render_on_workers(
+            storage,
+            "job-a",
+            None,
+            spec,
+            spec.chunks(),
+            tasks={"5.2.5": worker},
+            called=a_link_is_in_the_way,
+        )
+
+    assert str(failed.value) == LINK_FOUND
+    assert len(worker.calls) == 2
+    assert worker.stopped == worker.calls
+
+
+def test_job_with_a_link_where_its_marks_go_fails_with_that_sentence_and_touches_no_other_job(
+    tmp_path: Path, spec: JobSpec, no_pause: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The whole job process on the storage of its mount, and the count as at any failure.
+
+    The count is kept before the write that is refused, falls at no write
+    after it, names the calls that were stopped at the last, and is forgotten
+    once the job is closed.
+    """
+    storage = FolderWithoutLinks(tmp_path / "storage")
+    monkeypatch.setattr(modal_app, "on_its_mount", lambda storage: storage)
+    job_id = open_job(storage, replace(spec, max_workers=2))
+    other = open_job(storage, spec)
+    storage.put(called_key(other, Chunk(1, 2)), b"of the other job")
+    (storage.root / "jobs" / job_id / "called").symlink_to(f"../{other}/called")
+    others = sorted(stored.key for stored in storage.list(job_prefix(other)))
+    counts = KeepsEveryWrite()
+    worker = NamesItsCalls(rounds=1_000)
+
+    run_job_on_workers(
+        storage, job_id, tasks={spec.blender_version: worker}, counts=counts
+    )
+
+    assert job_status(storage, job_id) == JobStatus(JobState.FAILED, 0, 4, LINK_FOUND)
+    assert storage.get(closed_key(job_id)) == b""
+    assert len(worker.calls) == 2
+    assert len(worker.stopped) == 2
+    assert sorted(stored.key for stored in storage.list(job_prefix(other))) == others
+    assert storage.get(called_key(other, Chunk(1, 2))) == b"of the other job"
+    spent = [kept.meter["spent"] for kept in counts.written]
+    assert len(spent) >= 2
+    assert spent == sorted(spent)
+    assert counts.written[-1].calls == ("fc-1", "fc-2")
+    assert list(counts) == []
+
+
+def test_stitch_that_is_refused_below_a_link_is_not_tried_again_and_ends_with_the_sentence(
+    storage: CountsListings, spec: JobSpec, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_id = open_job(storage, spec)
+    tried = []
+
+    def refused(*arguments: object) -> None:
+        tried.append(arguments[1])
+        raise LinkInTheWayError(f"'jobs/{job_id}/incoming' is a link")
+
+    monkeypatch.setattr(modal_app, "stitch_staged", refused)
+
+    with pytest.raises(JobFailedError) as failed:
+        render_and_stitch(storage, job_id, lambda spec, chunks: [[] for _ in chunks])
+
+    assert str(failed.value) == LINK_FOUND
+    assert tried == [job_id]
 
 
 def test_job_process_marks_the_chunks_it_called_in_storage_without_bytes(
@@ -4277,7 +4403,7 @@ def test_estimate_of_a_job_counts_the_longest_wait_for_storage_once_for_every_ch
         clock=SetClock(),
         frame_times=partial(first_frame_times, storage, "job-a"),
         keep=worker.estimates.append,
-        started=partial(started_chunks, storage, "job-a"),
+        started=started_on_a_clock_that_stands_still(storage, "job-a"),
         container=partial(container_of, storage, "job-a"),
         later_start=partial(start_of_a_later_chunk, storage, "job-a"),
         write_seconds=lambda: next(writes),
@@ -6707,6 +6833,82 @@ def test_job_on_modal_with_fewer_containers_than_workers_renders_on_past_the_sta
     assert len({container_of(storage, job_id, chunk) for chunk in chunks}) == 2
 
 
+@pytest.mark.modal(seconds=420)
+def test_job_on_modal_whose_marks_the_job_process_never_finds_is_stopped_at_its_limit_by_modals_list(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    slow_scene_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two workers of the app render, and the job process is given a reader of marks that finds none.
+
+    That is a job whose workers keep their marks away, seen from the job
+    process. The workers are the app's own and do write their marks, so the
+    test can say afterwards what the marks would have counted. The calls and
+    the list of their starts are Modal's.
+
+    The limit is what is held for two containers and a minute of two workers.
+    Counted from Modal's list the job reaches it about a minute after its
+    workers started. Counted from marks it never finds, the job process alone
+    would need eight minutes for it, and the job renders to its end before.
+    """
+    storage = modal_volume_storage
+    storage.put_file(scene_key(SNAPSHOT_ID), slow_scene_file)
+    held = outside_chunks(2, worker_second(None), STOPPED_SECONDS)
+    a_minute_of_two_workers = 60 * (2 * worker_second(None) + JOB_SECOND)
+    two_workers = replace(
+        spec,
+        frame_end=140,
+        chunk_size=70,
+        max_workers=2,
+        max_cost=round(held + a_minute_of_two_workers, 4),
+    )
+    job_id = open_job(storage, two_workers)
+    worker = modal.Function.from_name(
+        deployed_app, chunk_task_name(spec.blender_version)
+    )
+    meters: list[CostMeter] = []
+
+    class IsKept(CostMeter):
+        def __init__(self, *given: Any, **named: Any) -> None:
+            super().__init__(*given, **named)
+            meters.append(self)
+
+    monkeypatch.setattr(modal_app, "CostMeter", IsKept)
+    began = time.monotonic()
+
+    with pytest.raises(JobFailedError, match="The job reached its cost limit"):
+        render_on_workers(
+            storage,
+            job_id,
+            None,
+            two_workers,
+            two_workers.chunks(),
+            tasks={spec.blender_version: worker},
+            started=dict,
+            called=partial(mark_called, storage, job_id),
+            containers_listed=containers_of_calls,
+            starts_listed=starts_of_calls,
+            second_try_seconds=float("inf"),
+        )
+
+    lasted = time.monotonic() - began
+    by_their_marks = started_chunks(storage, job_id)
+    [meter] = meters
+    print(
+        f"the job lasted {lasted:.1f} s; counted from Modal's list: "
+        f"{meter.worker_seconds:.1f} worker seconds in {meter.containers} "
+        f"containers, ${meter.spent:.4f}; the workers' own marks say "
+        f"{sorted(round(ago, 1) for ago in by_their_marks.values())} s ago"
+    )
+    assert set(by_their_marks) == set(two_workers.chunks())
+    assert meter.containers == 2
+    assert meter.worker_seconds == pytest.approx(sum(by_their_marks.values()), abs=20)
+    assert 50 <= meter.worker_seconds / 2 <= 70
+    assert job_status(storage, job_id).frames_done < 140
+
+
 class WithoutOptix:
     """A worker function whose workers are not told to render with OptiX."""
 
@@ -6832,16 +7034,27 @@ class FirstCardComesLate:
     are two ways of asking for the one function, each with containers of its
     own.
 
-    The first card may have one container. When it has been called `calls`
-    times, it may have two: that second container is the card that comes late.
+    The first card may have one container, until `a_second_container_may_come`
+    lets it have two: that second container is the card that comes late.
+
+    That one container gets the first chunk called with the card: the second
+    call with it is made only once `has_a_worker` says so of the first chunk.
+    Modal may bring the container after half a minute and more, and gives it
+    any call that waits, not the one made first.
     """
 
-    def __init__(self, function: modal.Function, first: str, calls: int) -> None:
+    def __init__(
+        self,
+        function: modal.Function,
+        first: str,
+        has_a_worker: Callable[[Chunk], bool] = lambda chunk: True,
+    ) -> None:
         self.function = function
         self.first = first
-        self.calls = calls
+        self.has_a_worker = has_a_worker
         self.asked_with: dict[str, modal.Function] = {}
-        self.called_with_the_first = 0
+        self.called_with_the_first: list[Chunk] = []
+        self.made_with_the_first: list[Any] = []
 
     def with_options(self, **options: Any) -> Any:
         card = options.pop("gpu")
@@ -6856,74 +7069,342 @@ class FirstCardComesLate:
         container_cap.set_on_modal(self.asked_with[self.first], 2)
 
 
-def one_long_chunk_and_short_ones(
-    spec: JobSpec, long: int, short: int, frames_of_a_short_one: int = 4
+def one_long_chunk_three_short_ones_and_four_that_last(
+    spec: JobSpec, long: int, lasting: int, short: int = 4
 ) -> tuple[JobSpec, list[Chunk]]:
-    """A job of three workers, and its chunks as the test hands them out: one of `long` frames, then `short` chunks.
+    """A job of three workers, and its chunks as the test hands them out.
 
-    The chunks are the test's own list and not those of the job's `chunk_size`:
-    a worker takes any range of the job's frames.
+    One of `long` frames, three of `short` frames, and four of `lasting`
+    frames. The chunks are the test's own list and not those of the job's
+    `chunk_size`: a worker takes any range of the job's frames.
     """
-    frames = long + short * frames_of_a_short_one
-    job = replace(
-        spec, frame_end=frames, chunk_size=frames_of_a_short_one, max_workers=3
-    )
-    starts = range(long + 1, frames, frames_of_a_short_one)
+    frames = [long, *[short] * 3, *[lasting] * 4]
+    job = replace(spec, frame_end=sum(frames), chunk_size=short, max_workers=3)
     return job, [
-        Chunk(1, long),
-        *(Chunk(start, start + frames_of_a_short_one - 1) for start in starts),
+        Chunk(sum(frames[:place]) + 1, sum(frames[: place + 1]))
+        for place in range(len(frames))
     ]
 
 
 class TheFirstCard(WithoutOptix):
-    """The first card of `FirstCardComesLate`: it lets a second container come at its call that says so."""
+    """The first card of `FirstCardComesLate`: it keeps the chunk of each call made with it.
+
+    Its second call waits until the one container of the card has the first chunk.
+    """
 
     def __init__(self, function: modal.Function, cards: FirstCardComesLate) -> None:
         super().__init__(function)
         self.cards = cards
 
     def spawn(self, *arguments: Any, **more: Any) -> Any:
-        self.cards.called_with_the_first += 1
-        if self.cards.called_with_the_first == self.cards.calls:
-            self.cards.a_second_container_may_come()
-        return super().spawn(*arguments, **more)
+        _, _, first_frame, last_frame = arguments[:4]
+        called = self.cards.called_with_the_first
+        if len(called) == 1:
+            wait_until(lambda: self.cards.has_a_worker(called[0]), at_most=240)
+        called.append(Chunk(first_frame, last_frame))
+        self.cards.made_with_the_first.append(super().spawn(*arguments, **more))
+        return self.cards.made_with_the_first[-1]
 
 
-@pytest.mark.modal(seconds=600)
+class ComesWhenEveryPlaceIsHeld:
+    """Reads the starts the workers wrote, for the job process, and lets the late container come once.
+
+    It may come at a look that finds all of this:
+
+    - A worker on each place of the job with `frames_left` frames or more of
+      its chunk still to render: so many chunks have a start and frames
+      missing in storage, and none of them fewer than that.
+    - Of those chunks, only the first one of the job was ever called with the
+      first card: its one container has it.
+    - A chunk called with the first card that no worker started on.
+
+    A worker that is late or slow only puts that look off: where one worker
+    is far into its chunk when another starts, the look that finds all of it
+    is the one after the first has started on its next chunk. Until those
+    frames are rendered no place can come free, so the container that comes
+    finds every place held, and the only calls that wait for it are for
+    chunks ahead.
+
+    `held` is what each of those workers had left at that look.
+    """
+
+    def __init__(
+        self,
+        storage: Storage,
+        job: tuple[str, JobSpec],
+        cards: FirstCardComesLate,
+        frames_left: int,
+    ) -> None:
+        self.storage = storage
+        self.job_id, self.spec = job
+        self.cards = cards
+        self.frames_left = frames_left
+        self.held: dict[Chunk, int] = {}
+
+    def __call__(self) -> dict[Chunk, float]:
+        started = started_chunks(self.storage, self.job_id)
+        called = self.cards.called_with_the_first
+        if not self.held and set(called) - set(started):
+            stored = rendered_frames(
+                self.job_id, self.spec, frame_keys_in(self.storage, self.job_id)
+            )
+            left = {chunk: len(set(chunk.frames) - stored) for chunk in started}
+            at_work = {chunk: frames for chunk, frames in left.items() if frames}
+            if (
+                len(at_work) == self.spec.max_workers
+                and min(at_work.values()) >= self.frames_left
+                and set(at_work) & set(called) == {called[0]}
+            ):
+                self.held = at_work
+                self.cards.a_second_container_may_come()
+        return started
+
+
+class MayHaveTwo(FirstCardComesLate):
+    """The cards of the test on Modal without Modal: it keeps each time the first card may have a second container."""
+
+    def __init__(
+        self,
+        function: Any = None,
+        has_a_worker: Callable[[Chunk], bool] = lambda chunk: True,
+    ) -> None:
+        super().__init__(function or WorkerStandIn(), GPU, has_a_worker)
+        self.let_come: list[list[Chunk]] = []
+
+    def a_second_container_may_come(self) -> None:
+        self.let_come.append(list(self.called_with_the_first))
+
+
+LONG, SHORT_ONE, SHORT_OTHER = Chunk(1, 80), Chunk(81, 84), Chunk(85, 88)
+AHEAD, LASTS, LASTS_TOO = Chunk(89, 92), Chunk(93, 122), Chunk(123, 152)
+LASTS_AHEAD, LASTS_LATER = Chunk(153, 182), Chunk(183, 212)
+CALLED_WITH_THE_FIRST = [LONG, SHORT_ONE, SHORT_OTHER, AHEAD, LASTS_AHEAD]
+SHORT_ONES_DONE = {SHORT_ONE: 4, SHORT_OTHER: 4}
+
+
+def looked_at(
+    storage: Storage,
+    spec: JobSpec,
+    called_with_the_first: Sequence[Chunk],
+    rendered: Mapping[Chunk, int],
+) -> tuple[ComesWhenEveryPlaceIsHeld, MayHaveTwo]:
+    """One look of the test on Modal at a job: these chunks have a start and so many frames in storage."""
+    three_workers = replace(spec, frame_end=212, chunk_size=4, max_workers=3)
+    job_id = open_job(storage, three_workers)
+    cards = MayHaveTwo()
+    cards.called_with_the_first.extend(called_with_the_first)
+    for chunk, frames in rendered.items():
+        storage.put(started_key(job_id, chunk), b"ta-of-a-worker")
+        for frame in chunk.frames[:frames]:
+            storage.put(frame_key(job_id, frame), b"a frame")
+    late = ComesWhenEveryPlaceIsHeld(storage, (job_id, three_workers), cards, 12)
+    assert set(late()) == set(rendered)
+    return late, cards
+
+
+@pytest.mark.parametrize(
+    ("rendered", "held"),
+    [
+        (
+            {LONG: 20, **SHORT_ONES_DONE, LASTS: 2, LASTS_TOO: 0},
+            {LONG: 60, LASTS: 28, LASTS_TOO: 30},
+        ),
+        (
+            {LONG: 40, **SHORT_ONES_DONE, LASTS: 18, LASTS_TOO: 0},
+            {LONG: 40, LASTS: 12, LASTS_TOO: 30},
+        ),
+        (
+            {LONG: 68, **SHORT_ONES_DONE, LASTS: 30, LASTS_TOO: 18, LASTS_LATER: 0},
+            {LONG: 12, LASTS_TOO: 12, LASTS_LATER: 30},
+        ),
+    ],
+    ids=[
+        "the workers of the second card in step",
+        "one of them 18 frames later than the other",
+        "one of them later still, when the other has started on its next chunk",
+    ],
+)
+def test_late_container_of_the_test_on_modal_comes_when_each_of_three_workers_has_frames_left(
+    storage: CountsListings,
+    spec: JobSpec,
+    rendered: dict[Chunk, int],
+    held: dict[Chunk, int],
+) -> None:
+    late, cards = looked_at(storage, spec, CALLED_WITH_THE_FIRST, rendered)
+
+    assert late.held == held
+    assert cards.let_come == [CALLED_WITH_THE_FIRST]
+
+
+@pytest.mark.parametrize(
+    ("called", "rendered"),
+    [
+        (
+            CALLED_WITH_THE_FIRST,
+            {LONG: 30, SHORT_ONE: 4, SHORT_OTHER: 3, LASTS: 5},
+        ),
+        (
+            CALLED_WITH_THE_FIRST,
+            {LONG: 30, **SHORT_ONES_DONE, LASTS: 5},
+        ),
+        (
+            CALLED_WITH_THE_FIRST,
+            {LONG: 30, **SHORT_ONES_DONE, LASTS: 19, LASTS_TOO: 0},
+        ),
+        (
+            CALLED_WITH_THE_FIRST,
+            {LONG: 69, **SHORT_ONES_DONE, LASTS: 5, LASTS_TOO: 0},
+        ),
+        (
+            [LONG, SHORT_ONE, SHORT_OTHER],
+            {LONG: 30, **SHORT_ONES_DONE, LASTS: 5, LASTS_TOO: 0},
+        ),
+        (
+            [LONG, SHORT_ONE, SHORT_OTHER, LASTS, LASTS_AHEAD],
+            {LONG: 30, **SHORT_ONES_DONE, LASTS: 5, LASTS_TOO: 0},
+        ),
+        (
+            CALLED_WITH_THE_FIRST,
+            {LONG: 80, LASTS_AHEAD: 0, LASTS: 5, LASTS_TOO: 0},
+        ),
+    ],
+    ids=[
+        "a short chunk has a frame left",
+        "a place is free",
+        "a worker of the second card has 11 frames left",
+        "the worker of the first card has 11 frames left",
+        "no chunk waits for the first card",
+        "a worker of the second card has a chunk that is called with the first card too",
+        "the long chunk has ended and another container of the first card renders",
+    ],
+)
+def test_late_container_of_the_test_on_modal_does_not_come_while_a_place_could_come_free_or_another_call_waits(
+    storage: CountsListings,
+    spec: JobSpec,
+    called: list[Chunk],
+    rendered: dict[Chunk, int],
+) -> None:
+    late, cards = looked_at(storage, spec, called, rendered)
+
+    assert (late.held, cards.let_come) == ({}, [])
+
+
+def test_late_container_of_the_test_on_modal_is_let_come_once(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    rendered = {LONG: 30, **SHORT_ONES_DONE, LASTS: 15, LASTS_TOO: 0}
+    late, cards = looked_at(storage, spec, CALLED_WITH_THE_FIRST, rendered)
+
+    cards.called_with_the_first.append(LASTS_LATER)
+    late()
+
+    assert late.held == {LONG: 50, LASTS: 15, LASTS_TOO: 30}
+    assert len(cards.let_come) == 1
+
+
+class KeepsItsCalls:
+    """A worker function that keeps the frames of each call, and what was known of the first chunk then."""
+
+    def __init__(self, asked: list[bool]) -> None:
+        self.asked = asked
+        self.calls: list[tuple[int, int, int]] = []
+
+    def with_options(self, **options: Any) -> "KeepsItsCalls":
+        return self
+
+    def spawn(
+        self, storage: Storage, job_id: str, start: int, end: int, **more: Any
+    ) -> None:
+        self.calls.append((start, end, len(self.asked)))
+
+
+def test_second_call_with_the_first_card_of_the_test_on_modal_waits_until_its_container_has_the_first_chunk(
+    storage: CountsListings,
+) -> None:
+    """The container takes the first chunk at the third look: the other calls are made after that, with no wait between them."""
+    asked: list[bool] = []
+
+    def has_a_worker(chunk: Chunk) -> bool:
+        asked.append(chunk == LONG and len(asked) >= 2)
+        return asked[-1]
+
+    function = KeepsItsCalls(asked)
+    first_card = MayHaveTwo(function, has_a_worker).with_options(gpu=GPU)
+
+    for chunk in (LONG, SHORT_ONE, SHORT_OTHER):
+        first_card.spawn(storage, "job-a", chunk.start, chunk.end)
+
+    assert asked == [False, False, True]
+    assert function.calls == [(1, 80, 0), (81, 84, 3), (85, 88, 3)]
+
+
+def test_chunks_of_the_test_on_modal_are_one_long_three_short_and_four_that_last(
+    spec: JobSpec,
+) -> None:
+    job, chunks = one_long_chunk_three_short_ones_and_four_that_last(spec, 80, 30)
+
+    assert chunks == [
+        LONG,
+        SHORT_ONE,
+        SHORT_OTHER,
+        AHEAD,
+        LASTS,
+        LASTS_TOO,
+        LASTS_AHEAD,
+        LASTS_LATER,
+    ]
+    assert (job.frame_end, job.max_workers) == (212, 3)
+    assert [frame for chunk in chunks for frame in chunk.frames] == list(job.frames)
+
+
+@pytest.mark.modal(seconds=900)
 def test_container_of_the_first_card_that_comes_late_on_modal_takes_a_chunk_called_ahead_and_a_slower_worker_is_ended(
     deployed_app: str,
     modal_volume_storage: ModalVolumeStorage,
     spec: JobSpec,
     slow_scene_file: Path,
-    slow_scene_frames: int,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """No GPU is asked for. The cards are names, and how many containers the first may have is the test's doing.
 
     Three workers. The one container of the first card takes the long chunk
-    and is busy with it. The short chunks go on to the second card. When
+    and is busy with it: the test lets the job make its next call only when
+    that container has started on it. The two short chunks go on to the
+    second card. When
     their workers there have one frame left, their calls for the first card
-    are ended, and a chunk is called ahead of its turn for each. At the second
-    such call the first card may have a second container. No other call waits
-    for that card then, so the container that comes takes a chunk that waits
-    ahead: a fourth worker, and the worker of the second card that started
-    last is ended.
+    are ended, and a chunk is called ahead of its turn for each. The places
+    those workers leave get chunks of 30 frames, with the second card alone.
+
+    The first card may have a second container only when each of the three
+    workers has a chunk with 12 frames or more left, and a chunk waits ahead:
+    however late or slow a worker of the second card is, no place is free
+    when that container comes, and no other call waits for its card. So it
+    takes a chunk that waits ahead: a fourth worker, and the worker of the
+    second card that started last is ended.
+
+    One worker is ended for that container, and no other, unless Modal ends a
+    container of the first card while it renders and brings another: that
+    one comes late too. So at most as many workers are ended as containers of
+    the first card came after its first, by Modal's list.
 
     The calls, the list of containers for each call, the starts the workers
     write and the stops are Modal's and the workers' own.
     """
     storage = modal_volume_storage
     storage.put_file(scene_key(SNAPSHOT_ID), slow_scene_file)
-    three_workers, chunks = one_long_chunk_and_short_ones(
-        spec, long=slow_scene_frames, short=20
+    three_workers, chunks = one_long_chunk_three_short_ones_and_four_that_last(
+        spec, long=80, lasting=30
     )
     frames = three_workers.frame_end
     job_id = open_job(storage, three_workers)
-    round_of_three, both_called_ahead = 3, 2
+    round_of_three, both_called_ahead, frames_left = 3, 2, 12
     cards = FirstCardComesLate(
         modal.Function.from_name(deployed_app, chunk_task_name(spec.blender_version)),
         first=GPU,
-        calls=round_of_three + both_called_ahead,
+        has_a_worker=lambda chunk: chunk in started_chunks(storage, job_id),
+    )
+    late = ComesWhenEveryPlaceIsHeld(
+        storage, (job_id, three_workers), cards, frames_left
     )
 
     results = render_on_workers(
@@ -6933,13 +7414,14 @@ def test_container_of_the_first_card_that_comes_late_on_modal_takes_a_chunk_call
         three_workers,
         chunks,
         tasks={spec.blender_version: cards},
-        started=partial(started_chunks, storage, job_id),
+        started=late,
         start_minutes=5,
         container=partial(container_of, storage, job_id),
         named=partial(call_named, storage, job_id),
         called=partial(mark_called, storage, job_id),
         forget=partial(forget_marks, storage, job_id),
         containers_listed=containers_of_calls,
+        no_container_runs=calls_no_container_runs,
         frame_keys=partial(frame_keys_in, storage, job_id),
     )
 
@@ -6960,9 +7442,16 @@ def test_container_of_the_first_card_that_comes_late_on_modal_takes_a_chunk_call
     assert not any(isinstance(result, Exception) for result in results)
     assert job_status(storage, job_id).frames_done == frames
     assert len(ahead) >= both_called_ahead
-    assert len(joined) == len(ended) == 1
+    assert len(late.held) == 3, "No look found a worker on each place with frames left"
+    assert min(late.held.values()) >= frames_left
+    assert chunks[0] in late.held
+    of_the_first_card = containers_of_calls(cards.asked_with[GPU].object_id, 100)
+    came_after_the_first = len(set().union(*of_the_first_card.values())) - 1
+    assert 1 <= len(joined) == len(ended) <= came_after_the_first
     came_for, _, how_many = joined[0].partition(": ")
     assert came_for in ahead
+    held = [f"frames {chunk.start} to {chunk.end}" for chunk in late.held]
+    assert came_for not in held
     assert how_many == (
         f"a worker with the GPU {GPU} has started on the chunk, so 4 render, "
         "and the job may have 3"
@@ -6972,6 +7461,7 @@ def test_container_of_the_first_card_that_comes_late_on_modal_takes_a_chunk_call
         "the worker with the GPU A10 that started last is ended, and its chunk "
         "waits again"
     )
+    assert lost_its_worker in held
     assert told.index(ended[0]) == told.index(joined[0]) + 1
     its_calls = [
         (at, line.partition(is_started)[2])
@@ -6988,8 +7478,208 @@ def test_container_of_the_first_card_that_comes_late_on_modal_takes_a_chunk_call
     for container in held_the_ended_call:
         stopped = f"the worker container {container} has no chunk left and is stopped"
         assert told.index(stopped) > told.index(ended[0])
-    assert cards.called_with_the_first >= round_of_three + both_called_ahead
+    assert len(cards.called_with_the_first) >= round_of_three + both_called_ahead
     assert cards.asked_with[GPU].autoscaler.settings().max_containers == 2
+
+
+class StopsTheLateContainer(ComesWhenEveryPlaceIsHeld):
+    """Lets the late container come as `ComesWhenEveryPlaceIsHeld` does, and ends it while it renders.
+
+    It is stopped at a look after the one that first found its start on a
+    chunk called with the first card: the job process read that start a look
+    before, and has ended a slower worker for it by then. `container_of` says
+    which container has a call, once that is known. Modal answers the stop
+    as it answers a preemption: it runs the call again by itself.
+
+    `stopped` is the chunk that container had, its call, and the container.
+    """
+
+    def __init__(
+        self,
+        *look: Any,
+        container_of: Callable[[str], str | None],
+        stop: Callable[[str], object],
+    ) -> None:
+        super().__init__(*look)
+        self.container_of = container_of
+        self.stop = stop
+        self.seen_on: list[Chunk] = []
+        self.stopped: list[tuple[Chunk, str, str]] = []
+
+    def __call__(self) -> dict[Chunk, float]:
+        started = super().__call__()
+        called = self.cards.called_with_the_first
+        if self.held and not self.stopped:
+            if self.seen_on:
+                [chunk] = self.seen_on
+                call = self.cards.made_with_the_first[called.index(chunk)].object_id
+                container = self.container_of(call)
+                if container:
+                    self.stop(container)
+                    self.stopped.append((chunk, call, container))
+            else:
+                since = called[len(self.held) :]
+                self.seen_on = [chunk for chunk in since if chunk in started][:1]
+        return started
+
+
+def container_modal_lists(
+    function: Callable[[], modal.Function],
+) -> Callable[[str], str | None]:
+    """Says which container Modal lists for a call of a function, or None while it lists none."""
+
+    def of_the_call(call: str) -> str | None:
+        listed = containers_of_calls(function().object_id, 100).get(call, ())
+        return next(iter(listed), None)
+
+    return of_the_call
+
+
+def test_late_container_of_the_test_on_modal_is_stopped_a_look_after_its_start_was_found(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    rendered = {LONG: 30, **SHORT_ONES_DONE, LASTS: 2, LASTS_TOO: 0}
+    stopped: list[str] = []
+    three_workers = replace(spec, frame_end=212, chunk_size=4, max_workers=3)
+    job_id = open_job(storage, three_workers)
+    cards = MayHaveTwo()
+    cards.called_with_the_first.extend(CALLED_WITH_THE_FIRST)
+    cards.made_with_the_first.extend(
+        SimpleNamespace(object_id=f"fc-{place}")
+        for place in range(len(CALLED_WITH_THE_FIRST))
+    )
+    for chunk, frames in rendered.items():
+        storage.put(started_key(job_id, chunk), b"a start")
+        for frame in chunk.frames[:frames]:
+            storage.put(frame_key(job_id, frame), b"a frame")
+    listed: dict[str, str] = {}
+    late = StopsTheLateContainer(
+        storage,
+        (job_id, three_workers),
+        cards,
+        12,
+        container_of=listed.get,
+        stop=stopped.append,
+    )
+
+    late()
+    late()
+    before_it_started = (list(cards.let_come), list(stopped))
+    storage.put(started_key(job_id, LASTS_AHEAD), b"a start")
+    late()
+    late()
+    while_modal_lists_no_container = list(stopped)
+    listed["fc-4"] = "ta-that-came-late"
+    late()
+    late()
+
+    assert before_it_started == ([CALLED_WITH_THE_FIRST], [])
+    assert while_modal_lists_no_container == []
+    assert stopped == ["ta-that-came-late"]
+    assert late.stopped == [(LASTS_AHEAD, "fc-4", "ta-that-came-late")]
+
+
+@pytest.mark.modal(seconds=900)
+def test_no_worker_is_ended_on_modal_for_the_container_that_comes_in_the_place_of_one_that_was_ended_while_it_rendered(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    slow_scene_file: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The job of the test above, and the late container is stopped seconds into its chunk called ahead.
+
+    A container of the first card comes late, takes a chunk called ahead, and
+    the job ends the worker of the second card that started last. Then that
+    container is stopped while it renders, as when Modal preempts one. Modal
+    brings another container of the first card, which takes the next chunk
+    called ahead, and runs the call of the one that is gone again later, by
+    itself.
+
+    The start of the one that is gone stays, so by the starts four workers
+    render. Modal says no container runs its call, so the job process counts
+    three and ends nobody: one worker ended, where two containers of the
+    first card came after its first.
+
+    No GPU is asked for. The stop, the calls, the list of the calls with
+    their statuses and the records of the containers are Modal's own.
+    """
+    storage = modal_volume_storage
+    storage.put_file(scene_key(SNAPSHOT_ID), slow_scene_file)
+    three_workers, chunks = one_long_chunk_three_short_ones_and_four_that_last(
+        spec, long=80, lasting=30
+    )
+    frames = three_workers.frame_end
+    job_id = open_job(storage, three_workers)
+    cards = FirstCardComesLate(
+        modal.Function.from_name(deployed_app, chunk_task_name(spec.blender_version)),
+        first=GPU,
+        has_a_worker=lambda chunk: chunk in started_chunks(storage, job_id),
+    )
+    late = StopsTheLateContainer(
+        storage,
+        (job_id, three_workers),
+        cards,
+        12,
+        container_of=container_modal_lists(lambda: cards.asked_with[GPU]),
+        stop=stop_container,
+    )
+
+    results = render_on_workers(
+        storage,
+        job_id,
+        f"{GPU},A10",
+        three_workers,
+        chunks,
+        tasks={spec.blender_version: cards},
+        started=late,
+        start_minutes=5,
+        container=partial(container_of, storage, job_id),
+        named=partial(call_named, storage, job_id),
+        called=partial(mark_called, storage, job_id),
+        forget=partial(forget_marks, storage, job_id),
+        containers_listed=containers_of_calls,
+        no_container_runs=calls_no_container_runs,
+        frame_keys=partial(frame_keys_in, storage, job_id),
+    )
+
+    of_the_job = f" berd job {job_id}: "
+    told = [
+        line.partition(of_the_job)[2]
+        for line in capsys.readouterr().out.splitlines()
+        if of_the_job in line
+    ]
+    joined = [line for line in told if "render, and the job may have 3" in line]
+    ended = [line for line in told if "that started last is ended" in line]
+    not_counted = [line for line in told if "no container runs the call" in line]
+    not_asked = [line for line in told if "could not ask Modal" in line]
+    assert not any(isinstance(result, Exception) for result in results)
+    assert job_status(storage, job_id).frames_done == frames
+    assert len(late.held) == 3, "No look found a worker on each place with frames left"
+    [(its_chunk, its_call, its_container)] = late.stopped
+    of_the_one_stopped = f"frames {its_chunk.start} to {its_chunk.end}"
+    assert joined == [
+        f"{of_the_one_stopped}: a worker with the GPU {GPU} has started on the chunk, "
+        "so 4 render, and the job may have 3"
+    ]
+    assert len(ended) == 1
+    assert told.index(ended[0]) == told.index(joined[0]) + 1
+    assert not_counted == [
+        f"{of_the_one_stopped}: Modal says no container runs the call of the chunk "
+        "now, so the chunk is not counted among the workers the job has, and no "
+        "worker is ended for it"
+    ]
+    assert told.index(not_counted[0]) > told.index(ended[0])
+    assert not_asked == []
+    ran_it_in_the_end = containers_of_calls(cards.asked_with[GPU].object_id, 100)[
+        its_call
+    ]
+    assert ran_it_in_the_end and its_container not in ran_it_in_the_end
+    stopped_by_the_test = kept_of_the_container(its_container)
+    assert stopped_by_the_test.finished_at > 0
+    assert stopped_by_the_test.result.status == (
+        api_pb2.GenericResult.GENERIC_STATUS_TERMINATED
+    )
 
 
 @pytest.mark.modal
@@ -7270,6 +7960,159 @@ def test_worker_on_modal_reaches_the_folder_of_its_job_and_nothing_else_of_the_w
         for name in (other.volume, made):
             modal.Volume.objects.delete(name, allow_missing=True)
             modal.Dict.objects.delete(name, allow_missing=True)
+
+
+@pytest.mark.modal
+def test_job_process_on_modal_writes_and_removes_nothing_through_the_links_in_the_folder_of_its_job(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    leave_links: Callable[[str, ModalVolumeStorage, str, dict[str, str]], None],
+    links_in: Callable[[ModalVolumeStorage, str], list[str]],
+) -> None:
+    """Job `a` has links where its marks, its staged video, its video and its frames go.
+
+    They lead into job `b` and into a snapshot. What the job process does to
+    the folder of a job, it does here to the folder of `a`, in its own
+    container and through the storage of its mount.
+    """
+    storage = modal_volume_storage
+    volume = storage.volume
+    beside_the_job = {
+        "jobs/b/job.json": b"the job file of b",
+        called_key("b", Chunk(1, 4)): b"",
+        started_key("b", Chunk(1, 4)): b"a container of job b",
+        frame_key("b", 1): b"a frame of job b",
+        video_key("b"): b"the video of job b",
+        "snapshots/s/scene.blend": b"a scene",
+    }
+    of_the_job = {"jobs/a/job.json": b"{}", "jobs/a/staged.mp4": b"the video of job a"}
+    for key, data in {**beside_the_job, **of_the_job}.items():
+        storage.put(key, data)
+    links = {
+        "called": "../b/called",
+        "started": f"/mnt/modal-volume-{volume}/jobs/b/started",
+        "incoming": "../../snapshots/s",
+        "video": "../b/video",
+        "frames": "../b/frames",
+        "estimate.json": "../b/job.json",
+        "error.txt": "../../snapshots/s/scene.blend",
+        "closed": "../b/job.json",
+    }
+    leave_links(deployed_app, storage, "a", links)
+    assert links_in(storage, "jobs/a") == sorted(f"jobs/a/{name}" for name in links)
+
+    class WritesAsTheJobProcess:
+        """Stands where the storage of a job stands, so that its first `get` runs in the job process."""
+
+        def __init__(self) -> None:
+            self.asked = False
+
+        def get(self, key: str) -> bytes:
+            if not self.asked:
+                self.asked = True
+                self.write_as_the_job_process()
+            raise ObjectNotFoundError(f"No object at {key!r}")
+
+        def write_as_the_job_process(self) -> None:
+            here = on_its_mount(ModalVolumeStorage(volume))
+            video = Path("/tmp/render.mp4")
+            video.write_bytes(b"the video of job a")
+            staged = "jobs/a/staged.mp4"
+            attempts = {
+                "its storage": lambda: (
+                    f"{type(here).__name__} on {type(here.files).__name__}"
+                ),
+                "marks its calls": lambda: mark_called(here, "a", [Chunk(5, 8)]),
+                "forgets its marks": lambda: forget_marks(here, "a", [Chunk(1, 4)]),
+                "stages its video": lambda: here.put_file(
+                    new_staged_video_key("a"), video
+                ),
+                "moves its video": lambda: here.rename(staged, video_key("a")),
+                "reads a frame": lambda: here.get(frame_key("a", 1)).decode(),
+                "reads its estimate": lambda: here.get(estimate_key("a")).decode(),
+                "lists its folder": lambda: [
+                    stored.key for stored in here.list(job_prefix("a"))
+                ],
+                "lists its frames": lambda: [
+                    stored.key for stored in here.list(frames_prefix("a"))
+                ],
+                "ends the job": lambda: job_process.run_job(here, "a", lambda: staged),
+            }
+            told = {}
+            for what, attempt in attempts.items():
+                try:
+                    told[what] = attempt()
+                except Exception as error:
+                    told[what] = f"{type(error).__name__}: {error}"
+            here.put("jobs/a/told.json", json.dumps(told).encode())
+
+        def put(self, key: str, data: bytes) -> None:
+            pass
+
+        def create(self, key: str, data: bytes) -> None:
+            pass
+
+        def list(self, prefix: str = "") -> list[StoredObject]:
+            return []
+
+    job_process_of(deployed_app, storage).remote(WritesAsTheJobProcess(), "a")
+
+    refused = "LinkInTheWayError: 'jobs/a/{}' is a link, and this storage follows none"
+    assert json.loads(storage.get("jobs/a/told.json")) == {
+        "its storage": "MountWithoutLinks on FolderWithoutLinks",
+        "marks its calls": refused.format("called"),
+        "forgets its marks": refused.format("started"),
+        "stages its video": refused.format("incoming"),
+        "moves its video": refused.format("video"),
+        "reads a frame": "ObjectNotFoundError: No object at 'jobs/a/frames/frame_0001.png'",
+        "reads its estimate": "ObjectNotFoundError: No object at 'jobs/a/estimate.json'",
+        "lists its folder": sorted(of_the_job),
+        "lists its frames": [],
+        "ends the job": None,
+    }
+    assert {
+        stored.key: storage.get(stored.key)
+        for prefix in ("jobs/b/", "snapshots/")
+        for stored in storage.list(prefix)
+    } == beside_the_job
+    assert storage.get("jobs/a/error.txt").decode() == LINK_FOUND
+    assert storage.get(closed_key("a")) == b""
+    assert storage.get("jobs/a/claim") == RESULT
+    assert links_in(storage, "jobs/a") == sorted(
+        f"jobs/a/{name}" for name in links if name not in ("error.txt", "closed")
+    )
+
+
+@pytest.mark.modal
+def test_job_on_modal_with_a_link_where_its_marks_go_ends_with_one_sentence_and_touches_no_other_job(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    scene_file: Path,
+    leave_links: Callable[[str, ModalVolumeStorage, str, dict[str, str]], None],
+    links_in: Callable[[ModalVolumeStorage, str], list[str]],
+) -> None:
+    storage = modal_volume_storage
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    job_id, other = open_job(storage, spec), open_job(storage, spec)
+    storage.put(called_key(other, Chunk(1, 2)), b"")
+    of_the_other = {
+        stored.key: storage.get(stored.key)
+        for stored in storage.list(job_prefix(other))
+    }
+    leave_links(deployed_app, storage, job_id, {"called": f"../{other}/called"})
+
+    job_process_of(deployed_app, storage).remote(storage, job_id)
+
+    status = job_status(storage, job_id)
+    assert (status.state, status.frames_done) == (JobState.FAILED, 0)
+    assert status.last_error == LINK_FOUND
+    assert storage.get(closed_key(job_id)) == b""
+    assert links_in(storage, f"jobs/{job_id}") == [f"jobs/{job_id}/called"]
+    assert {
+        stored.key: storage.get(stored.key)
+        for stored in storage.list(job_prefix(other))
+    } == of_the_other
 
 
 @pytest.mark.modal

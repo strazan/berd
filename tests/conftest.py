@@ -2,9 +2,11 @@ import ast
 import base64
 import collections
 import contextlib
+import fcntl
 import io
 import json
 import os
+import random
 import re
 import shlex
 import shutil
@@ -13,11 +15,12 @@ import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -39,6 +42,7 @@ from berd.backends.modal_sweep import REGISTER
 from berd.core import azure_storage, modal_storage
 from berd.core.azure_storage import AzureBlobStorage
 from berd.core.blender_lock import pinned_version
+from berd.core.job import JobError
 from berd.core.live_blender import (
     HELLO,
     PORT_VARIABLE,
@@ -46,7 +50,12 @@ from berd.core.live_blender import (
     LiveBlender,
 )
 from berd.core.local_storage import STAGING_DIRECTORY, LocalFolderStorage
-from berd.core.modal_storage import ModalVolumeStorage, MountedVolumeStorage
+from berd.core.modal_storage import (
+    ModalVolumeStorage,
+    MountedVolumeStorage,
+    volume_to_hand_on,
+)
+from berd.core.mount_without_links import FolderWithoutLinks, MountWithoutLinks
 from berd.core.storage import ObjectNotFoundError, Storage
 from berd.core.storage_setting import storage_named
 from berd.core.wire_formats import OFFICIAL
@@ -58,6 +67,8 @@ BLENDER_SCRIPTS = Path(__file__).resolve().parent / "blender_scripts"
 NO_GPU_OF_THIS_MACHINE = BLENDER_SCRIPTS / "no_gpu_of_this_machine"
 PYTHON_SOCKET = Path(blender_scripts.__file__).with_name("python_socket.py")
 XVFB_SCREEN = "-screen 0 1280x800x24"
+PORTS_NO_KERNEL_HANDS_OUT = range(20000, 30000)
+PORTS_TAKEN_BY_TESTS = Path(tempfile.gettempdir()) / "berd-test-ports"
 HELLO_REQUEST = OFFICIAL.request(HELLO)
 HELLO_ANSWER = b'{"status": "ok", "result": {}}\0'
 SCENE_SIZE = (96, 54)
@@ -128,6 +139,7 @@ TOKEN_CLAIMS = {
 CLOUD_ACCOUNT_VARIABLE = "BERD_TEST_AZURE_ACCOUNT"
 FOLDER = "folder"
 MODAL_MARKER = "modal"
+LINKS_LEFT = "The links are left in the folder of the job"
 MODAL_TOKEN_VARIABLES = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
 NO_MODAL_TOKEN = f"needs Modal: set {' and '.join(MODAL_TOKEN_VARIABLES)} to run it"
 PLACE_IN_THE_RUN = "place among the tests of the run"
@@ -152,6 +164,8 @@ ONE_PROCESS_FOR_MODAL = (
 MODAL_TEST_SECONDS = 300
 MODAL_VOLUME = "modal"
 MOUNTED_VOLUME = "mounted-volume"
+FOLDER_WITHOUT_LINKS = "folder-without-links"
+MOUNT_WITHOUT_LINKS = "mount-without-links"
 MODAL_TEST_NAME = "berd-test-"
 MODAL_LEFTOVER_AFTER = timedelta(hours=1)
 MODAL_CONFIG_VARIABLE = "MODAL_CONFIG_PATH"
@@ -878,10 +892,76 @@ def describe_image(
     return describe
 
 
+class PortsOfThisProcess:
+    def __init__(self, ports: Sequence[int], taken_by_tests: Path) -> None:
+        self.ports = ports
+        self.taken_by_tests = taken_by_tests
+        self.taken: set[int] = set()
+        self.locks: int | None = None
+
+    def take(self) -> int:
+        if self.locks is None:
+            self.locks = os.open(self.taken_by_tests, os.O_CREAT | os.O_RDWR)
+        for port in random.sample(self.ports, len(self.ports)):
+            if port in self.taken:
+                continue
+            try:
+                fcntl.lockf(self.locks, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, port)
+            except OSError:
+                continue
+            try:
+                socket.create_server(("127.0.0.1", port)).close()
+            except OSError:
+                fcntl.lockf(self.locks, fcntl.LOCK_UN, 1, port)
+                continue
+            self.taken.add(port)
+            return port
+        pytest.fail("No free port for a test.")
+
+    def give_back(self, port: int) -> None:
+        self.taken.remove(port)
+        assert self.locks is not None
+        fcntl.lockf(self.locks, fcntl.LOCK_UN, 1, port)
+
+
+PORTS = PortsOfThisProcess(PORTS_NO_KERNEL_HANDS_OUT, PORTS_TAKEN_BY_TESTS)
+
+
 @pytest.fixture
-def unused_port() -> int:
-    with socket.create_server(("127.0.0.1", 0)) as listener:
-        return listener.getsockname()[1]
+def ports_of_a_process() -> type[PortsOfThisProcess]:
+    return PortsOfThisProcess
+
+
+@contextmanager
+def ports_held() -> Iterator[Callable[[], int]]:
+    mine: list[int] = []
+
+    def take() -> int:
+        mine.append(PORTS.take())
+        return mine[-1]
+
+    try:
+        yield take
+    finally:
+        for port in mine:
+            PORTS.give_back(port)
+
+
+@pytest.fixture
+def port_of_this_test() -> Iterator[Callable[[], int]]:
+    with ports_held() as take:
+        yield take
+
+
+@pytest.fixture(scope="session")
+def port_of_this_run() -> Iterator[Callable[[], int]]:
+    with ports_held() as take:
+        yield take
+
+
+@pytest.fixture
+def unused_port(port_of_this_test: Callable[[], int]) -> int:
+    return port_of_this_test()
 
 
 @contextmanager
@@ -1210,6 +1290,16 @@ def mounted_volume_storage(
 
 
 @pytest.fixture
+def mount_without_links(
+    mounted_volume_storage: MountedVolumeStorage,
+) -> MountWithoutLinks:
+    """The storage of the job process on Modal: the mount of a Volume, no link followed."""
+    files = FolderWithoutLinks(mounted_volume_storage.files.root)
+    mounted_volume_storage.through_modal.serve_links_from(files)
+    return MountWithoutLinks(mounted_volume_storage.through_modal, files)
+
+
+@pytest.fixture
 def leave_aside() -> Callable[[ModalVolumeStorage, str], str]:
     """Puts a file in the `.staging` of a folder of a Modal Volume, as a container
     that was stopped in the middle of a write leaves one."""
@@ -1233,6 +1323,59 @@ def left_aside() -> Callable[[ModalVolumeStorage, str], list[str]]:
             return []
         return sorted(
             entry.path for entry in entries if entry.type is FileEntryType.FILE
+        )
+
+    return found
+
+
+@pytest.fixture
+def leave_links(
+    blender_version: str,
+) -> Callable[[str, ModalVolumeStorage, str, Mapping[str, str]], None]:
+    """Has a container of an app that mounts the folder of one job, as a render
+    worker of that job does, leave links there: each name below the folder of
+    the job to what it is to point at."""
+
+    def leave(
+        app: str, storage: ModalVolumeStorage, job_id: str, links: Mapping[str, str]
+    ) -> None:
+        class LeavesLinks:
+            """Stands where the storage of a job stands, so that `get` runs in the worker."""
+
+            def __init__(self, handed: modal.Volume | None) -> None:
+                self.handed = handed
+
+            def put(self, key: str, data: bytes) -> None:
+                pass
+
+            def get(self, key: str) -> bytes:
+                (mount,) = Path("/mnt").glob("modal-volume-*")
+                for name, target in links.items():
+                    link = mount / "jobs" / job_id / name
+                    link.parent.mkdir(parents=True, exist_ok=True)
+                    if not link.is_symlink():
+                        link.symlink_to(target)
+                self.handed.commit()
+                raise JobError(LINKS_LEFT)
+
+        worker = modal_app.with_the_folder_of_its_job(
+            modal.Function.from_name(app, modal_app.chunk_task_name(blender_version)),
+            storage,
+            None,
+            job_id,
+        )
+        with pytest.raises(JobError, match=LINKS_LEFT):
+            worker.remote(LeavesLinks(volume_to_hand_on(storage)), job_id, 1, 2)
+
+    return leave
+
+
+@pytest.fixture
+def links_in() -> Callable[[ModalVolumeStorage, str], list[str]]:
+    def found(storage: ModalVolumeStorage, folder: str) -> list[str]:
+        entries = modal.Volume.from_name(storage.volume).listdir(folder, recursive=True)
+        return sorted(
+            entry.path for entry in entries if entry.type is FileEntryType.SYMLINK
         )
 
     return found
@@ -1266,13 +1409,19 @@ def deployed_app(modal_app_name: str) -> str:
         *AZURE_STORAGES,
         pytest.param(MODAL_VOLUME, marks=pytest.mark.modal),
         MOUNTED_VOLUME,
+        FOLDER_WITHOUT_LINKS,
+        MOUNT_WITHOUT_LINKS,
     ]
 )
 def each_storage(request: pytest.FixtureRequest, tmp_path: Path) -> Storage:
     if request.param == FOLDER:
         return LocalFolderStorage(tmp_path / "storage")
+    if request.param == FOLDER_WITHOUT_LINKS:
+        return FolderWithoutLinks(tmp_path / "storage")
     if request.param == MOUNTED_VOLUME:
         return request.getfixturevalue("mounted_volume_storage")
+    if request.param == MOUNT_WITHOUT_LINKS:
+        return request.getfixturevalue("mount_without_links")
     if request.param == MODAL_VOLUME:
         return request.getfixturevalue("modal_volume_storage")
     return request.getfixturevalue(AZURE_STORAGES[request.param])
@@ -1281,8 +1430,7 @@ def each_storage(request: pytest.FixtureRequest, tmp_path: Path) -> Storage:
 def serve_python_socket(
     command: list[str | Path], folder: Path
 ) -> Iterator[LiveBlender]:
-    with socket.create_server(("127.0.0.1", 0)) as listener:
-        port = listener.getsockname()[1]
+    port = PORTS.take()
     log_file = folder / "blender.log"
     with log_file.open("w") as log:
         process = subprocess.Popen(
@@ -1310,6 +1458,7 @@ def serve_python_socket(
         with contextlib.suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGTERM)
         process.wait()
+        PORTS.give_back(port)
 
 
 @pytest.fixture(scope="session")

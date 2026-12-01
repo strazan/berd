@@ -131,13 +131,14 @@ class LocalFolderStorage:
         validate_prefix(prefix)
         objects = []
         for directory, _, names in (self._root / prefix.rpartition("/")[0]).walk():
+            folder = directory.relative_to(self._root).as_posix()
+            keys_begin = "" if directory == self._root else f"{folder}/"
             for name in names:
-                path = directory / name
-                key = path.relative_to(self._root).as_posix()
+                key = keys_begin + name
                 if not (is_valid_key(key) and key.startswith(prefix)):
                     continue
                 try:
-                    status = path.stat()
+                    status = (directory / name).stat()
                 except FileNotFoundError:
                     continue
                 if stat.S_ISREG(status.st_mode):

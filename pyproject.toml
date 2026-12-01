@@ -75,6 +75,7 @@ addopts = [
     "--strict-config",
     "--strict-markers",
     "--numprocesses=auto",
+    "--dist=worksteal",
 ]
 xfail_strict = true
 markers = [

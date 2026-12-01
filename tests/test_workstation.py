@@ -320,6 +320,7 @@ class Started:
     lifetime: timedelta
     idle: timedelta
     output: Path
+    errors: Path
 
     def display_was_used(self, milliseconds_ago: str) -> None:
         said = self.programs / "xprintidle.milliseconds"
@@ -377,11 +378,6 @@ class Started:
 Start = Callable[..., Started]
 
 
-def free_port() -> int:
-    with socket.create_server(("127.0.0.1", 0)) as listener:
-        return listener.getsockname()[1]
-
-
 def needed(programs: dict[str, str]) -> None:
     missing = [
         f"{program} (package {package})"
@@ -397,7 +393,7 @@ def needed(programs: dict[str, str]) -> None:
 
 
 @pytest.fixture
-def start(tmp_path: Path) -> Iterator[Start]:
+def start(tmp_path: Path, port_of_this_test: Callable[[], int]) -> Iterator[Start]:
     if sys.platform != "linux":
         pytest.skip("The start command of a workstation runs on Linux.")
     needed(SCREEN_PROGRAMS)
@@ -442,13 +438,14 @@ def start(tmp_path: Path) -> Iterator[Start]:
             package=str(PACKAGE),
             session=str(tmp_path / "session"),
             display=free_display(displays),
-            screen_port=free_port(),
-            viewer_port=free_port(),
-            blender_port=free_port(),
+            screen_port=port_of_this_test(),
+            viewer_port=port_of_this_test(),
+            blender_port=port_of_this_test(),
             scenes=str(tmp_path / "scenes"),
         )
         lifetime, output = timedelta(hours=3), tmp_path / "output-of-the-start-command"
-        with output.open("w") as said:
+        errors = tmp_path / "errors-of-the-start-command"
+        with output.open("w") as said, errors.open("w") as said_as_errors:
             process = subprocess.Popen(
                 [
                     "bash",
@@ -461,12 +458,19 @@ def start(tmp_path: Path) -> Iterator[Start]:
                     "PATH": f"{programs}{os.pathsep}{os.environ['PATH']}",
                 },
                 stdout=said,
-                stderr=subprocess.DEVNULL,
+                stderr=said_as_errors,
                 start_new_session=True,
             )
         started.append(
             Started(
-                machine, programs, process, datetime.now(UTC), lifetime, idle, output
+                machine,
+                programs,
+                process,
+                datetime.now(UTC),
+                lifetime,
+                idle,
+                output,
+                errors,
             )
         )
         return started[-1]
@@ -476,6 +480,13 @@ def start(tmp_path: Path) -> Iterator[Start]:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(workstation_here.process.pid, signal.SIGTERM)
         workstation_here.process.wait()
+        print(
+            "The start command and Blender printed:",
+            workstation_here.output.read_text(errors="replace"),
+            "They printed as errors:",
+            workstation_here.errors.read_text(errors="replace"),
+            sep="\n",
+        )
     for mine in displays:
         os.close(mine)
 
@@ -695,7 +706,7 @@ def test_start_command_serves_the_viewer_page_and_the_screen_on_the_viewer_port(
     started = start(stand_in(tmp_path, "blender", RECORDS_ITS_DISPLAY))
 
     assert started.process.wait(timeout=PROGRAM_SECONDS) == 0
-    assert arguments_of(started.programs / "websockify") == [
+    assert recorded(started.programs / "websockify") == [
         "--web",
         "/usr/share/novnc",
         str(started.machine.viewer_port),

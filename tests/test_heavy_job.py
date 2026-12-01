@@ -35,7 +35,7 @@ from berd.backends.job_estimate import (
     share_with_all_workers,
     start_of_a_later_chunk,
 )
-from berd.backends.job_process import JobFailedError
+from berd.backends.job_process import LINK_FOUND, JobFailedError
 from berd.backends.modal_app import (
     FRAMES_NOT_LOOKED_FOR,
     GOES_ON_ALONE,
@@ -58,6 +58,7 @@ from berd.core.job import (
     video_seconds,
 )
 from berd.core.local_storage import LocalFolderStorage
+from berd.core.storage import LinkInTheWayError
 
 GPU = "RTX-PRO-6000"
 JOB_ID = "5c07d2e9a1b4"
@@ -122,6 +123,7 @@ class Call:
             mark_started(
                 workers.storage, JOB_ID, self.chunk, self.container, self.object_id
             )
+            workers.marked_at[self.chunk] = now
             self.marked = True
         rendering = now - self.started - workers.before_the_first_frame
         due = min(len(self.to_render), int(rendering // workers.seconds_a_frame))
@@ -179,6 +181,7 @@ class PacedWorkers:
         self.calls: list[Call] = []
         self.stored: dict[int, float] = {}
         self.most_at_once_since: dict[float, int] = {}
+        self.marked_at: dict[Chunk, float] = {}
 
     @property
     def running(self) -> list[Call]:
@@ -199,6 +202,18 @@ class PacedWorkers:
             call.object_id: {call.container}
             for call in self.calls
             if self.clock.now >= call.started + self.list_is_behind
+        }
+
+    def started(self) -> dict[Chunk, float]:
+        """The chunks with a start mark, and how long ago each was marked by this clock.
+
+        Which chunks have a mark is read from the storage as the job process
+        reads it. The seconds are this clock's: those the product tells are by
+        the time of day, of which a job on a pretended clock has none.
+        """
+        return {
+            chunk: self.clock.now - self.marked_at[chunk]
+            for chunk in started_chunks(self.storage, JOB_ID)
         }
 
 
@@ -244,7 +259,7 @@ def render(
 ) -> list[Estimate]:
     estimates: list[Estimate] = []
     settings = {
-        "started": partial(started_chunks, storage, JOB_ID),
+        "started": workers.started,
         "forget": partial(forget_marks, storage, JOB_ID),
         "with_a_frame": partial(has_a_frame, storage, JOB_ID),
         "stop_worker": lambda container: None,
@@ -1176,6 +1191,25 @@ def test_job_whose_marks_cannot_be_removed_goes_on_with_one_worker_and_says_so(
     assert f"{MARKS_NOT_REMOVED} OSError('the volume does not answer')" in written
 
 
+def a_link_is_in_the_way(chunks: Collection[Chunk]) -> bool:
+    raise LinkInTheWayError("'jobs/job-a/started' is a link")
+
+
+def test_job_whose_marks_cannot_be_removed_below_a_link_ends_with_one_sentence_and_its_calls_stopped(
+    storage: LocalFolderStorage, clock: Clock
+) -> None:
+    workers = PacedWorkers(storage, clock, seconds_a_frame=200.0)
+
+    with pytest.raises(JobFailedError) as failed:
+        render(storage, workers, forget=a_link_is_in_the_way)
+
+    assert str(failed.value) == LINK_FOUND
+    assert len(workers.calls) > 1
+    assert {call.chunk for call in workers.stopped} == {
+        call.chunk for call in workers.calls
+    }
+
+
 WITHOUT_A_GPU = replace(AT_THE_DEFAULTS, chunk_size=4, max_cost=None, gpu=None)
 LIST_IS_BEHIND = 4.0
 
@@ -1280,6 +1314,7 @@ def test_chunk_with_the_start_mark_of_an_earlier_call_is_called_again_when_no_wo
     two = replace(WITHOUT_A_GPU, frame_end=8, max_workers=2)
     waits = two.chunks()[1]
     mark_started(storage, JOB_ID, waits, "a container that came late", "fc-earlier")
+    workers.marked_at[waits] = clock.now
 
     render(storage, workers, two)
 
@@ -1346,7 +1381,7 @@ def test_job_that_cannot_read_which_chunks_started_calls_none_again_until_it_can
         reads.append(clock.now)
         if len(reads) == 2:
             raise OSError("The connection was lost")
-        return started_chunks(storage, JOB_ID)
+        return workers.started()
 
     render(storage, workers, two, started=started_but_once_storage_is_down)
 

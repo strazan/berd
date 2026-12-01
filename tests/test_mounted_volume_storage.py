@@ -6,7 +6,7 @@ from pathlib import Path
 import modal
 import pytest
 from modal._utils.async_utils import synchronizer
-from modal.exception import InvalidError, NotFoundError
+from modal.exception import ConflictError, InvalidError, NotFoundError
 from modal.volume import _VolumeMountOptions
 
 from berd.backends.job_process import open_job
@@ -23,10 +23,12 @@ from berd.core.modal_storage import (
     NoLinkError,
     folder_to_mount,
     mount_folder,
+    remove_folder,
     remove_staged,
     volume_to_hand_on,
     volumes_to_mount,
 )
+from berd.core.mount_without_links import FolderWithoutLinks, MountWithoutLinks
 from berd.core.storage import (
     InvalidKeyError,
     ObjectExistsError,
@@ -77,8 +79,10 @@ def seen_outside(view: Path, committed: set[bytes], key: str) -> bytes | None:
 
 
 class Container(MountedVolumeStorage):
+    files_as = LocalFolderStorage
+
     def __init__(self, decides: ModalVolumeStorage, view: Path, volume: Path) -> None:
-        super().__init__(decides, LocalFolderStorage(view))
+        super().__init__(decides, self.files_as(view))
         volume.mkdir(exist_ok=True)
         object.__setattr__(self, "view", view)
         object.__setattr__(self, "volume", volume)
@@ -115,14 +119,23 @@ class Container(MountedVolumeStorage):
         self.known.update(names)
 
 
-@pytest.fixture
+class ContainerWithoutLinks(Container, MountWithoutLinks):
+    """A container whose storage follows no link on its mount, as the job process's."""
+
+    files_as = FolderWithoutLinks
+
+
+@pytest.fixture(
+    params=[Container, ContainerWithoutLinks],
+    ids=["follows-links", "follows-no-link"],
+)
 def containers(
-    decides_here: ModalVolumeStorage, tmp_path: Path
+    request: pytest.FixtureRequest, decides_here: ModalVolumeStorage, tmp_path: Path
 ) -> tuple[Container, Container]:
     volume = tmp_path / "volume"
     return (
-        Container(decides_here, tmp_path / "view-a", volume),
-        Container(decides_here, tmp_path / "view-b", volume),
+        request.param(decides_here, tmp_path / "view-a", volume),
+        request.param(decides_here, tmp_path / "view-b", volume),
     )
 
 
@@ -363,7 +376,8 @@ def test_storage_in_a_container_with_its_volume_mounted_works_on_the_mount(
 
     mounted = on_its_mount(renders)
 
-    assert mounted == MountedVolumeStorage(renders, mounted.files)
+    assert mounted == MountWithoutLinks(renders, mounted.files)
+    assert type(mounted.files) is FolderWithoutLinks
     assert mounted.files.root == tmp_path / "renders"
     assert on_its_mount(mounted) is mounted
     assert on_its_mount(ModalVolumeStorage("not-mounted")) == ModalVolumeStorage(
@@ -1070,6 +1084,48 @@ def test_removal_that_modal_refuses_is_passed_on(
         remove_staged(ModalVolumeStorage("renders"), "jobs/a")
 
 
+def test_folder_of_a_modal_volume_is_removed_whole_through_modal_and_of_no_other_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    volume = TakesRemovals()
+    monkeypatch.setattr(ModalVolumeStorage, "_volume", volume)
+    renders = ModalVolumeStorage("renders")
+    folder = LocalFolderStorage(tmp_path / "folder")
+    folder.put("jobs/c/job.json", b"{}")
+
+    remove_folder(renders, "jobs/a")
+    remove_folder(folder, "jobs/c")
+
+    assert volume.removed == [("jobs/a", True)]
+    assert files_under(tmp_path) == ["folder/jobs/c/job.json"]
+    with pytest.raises(InvalidKeyError):
+        remove_folder(renders, "jobs/../snapshots")
+
+
+@pytest.mark.parametrize(
+    "nothing_there", [FileNotFoundError("No such file"), NotFoundError("Not found")]
+)
+def test_folder_that_is_not_there_is_removed_already(
+    monkeypatch: pytest.MonkeyPatch, nothing_there: Exception
+) -> None:
+    volume = TakesRemovals(refuses=nothing_there)
+    monkeypatch.setattr(ModalVolumeStorage, "_volume", volume)
+
+    remove_folder(ModalVolumeStorage("renders"), "jobs/a")
+
+    assert volume.removed == [("jobs/a", True)]
+
+
+def test_removal_of_a_folder_that_modal_refuses_is_passed_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    volume = TakesRemovals(refuses=ConflictError("The path contains a symlink parent"))
+    monkeypatch.setattr(ModalVolumeStorage, "_volume", volume)
+
+    with pytest.raises(ConflictError, match="symlink parent"):
+        remove_folder(ModalVolumeStorage("renders"), "jobs/a")
+
+
 def test_container_handed_its_volume_works_on_the_mount_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1084,9 +1140,34 @@ def test_container_handed_its_volume_works_on_the_mount_alone(
     alone = on_its_mount_alone(renders, handed)
 
     assert alone == MountOnlyStorage(handed, alone.files)
+    assert type(alone.files) is LocalFolderStorage
     assert alone.files.root == tmp_path / "renders"
     assert on_its_mount_alone(folder, handed) is folder
     assert on_its_mount_alone(folder, None) is folder
+
+
+def test_worker_reads_and_lists_its_snapshot_through_the_link_berd_puts_in_its_container(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        storage_setting, "mount_folder", lambda volume: str(tmp_path / volume)
+    )
+    copy = tmp_path / "renders" / "jobs" / "job-a" / "snapshots" / "launch"
+    copy.mkdir(parents=True)
+    (copy / "scene.blend").write_bytes(b"a scene")
+    handed = MountedCopy(tmp_path / "renders", tmp_path / "volume")
+    handed.commit()
+
+    worker = on_its_mount_alone(
+        ModalVolumeStorage("renders"), handed, "jobs/job-a", ["snapshots"]
+    )
+
+    assert (tmp_path / "renders" / "snapshots").is_symlink()
+    assert type(worker.files) is LocalFolderStorage
+    assert worker.get("snapshots/launch/scene.blend") == b"a scene"
+    assert [stored.key for stored in worker.list("snapshots/launch/")] == [
+        "snapshots/launch/scene.blend"
+    ]
 
 
 def test_volume_that_is_not_mounted_or_not_handed_over_is_not_reached_another_way(
