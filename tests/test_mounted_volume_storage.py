@@ -6,7 +6,7 @@ from pathlib import Path
 import modal
 import pytest
 from modal._utils.async_utils import synchronizer
-from modal.exception import InvalidError, NotFoundError
+from modal.exception import ConflictError, InvalidError, NotFoundError
 from modal.volume import _VolumeMountOptions
 
 from berd.backends.job_process import open_job
@@ -23,6 +23,7 @@ from berd.core.modal_storage import (
     NoLinkError,
     folder_to_mount,
     mount_folder,
+    remove_folder,
     remove_staged,
     volume_to_hand_on,
     volumes_to_mount,
@@ -1068,6 +1069,48 @@ def test_removal_that_modal_refuses_is_passed_on(
 
     with pytest.raises(InvalidError, match="version 1"):
         remove_staged(ModalVolumeStorage("renders"), "jobs/a")
+
+
+def test_folder_of_a_modal_volume_is_removed_whole_through_modal_and_of_no_other_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    volume = TakesRemovals()
+    monkeypatch.setattr(ModalVolumeStorage, "_volume", volume)
+    renders = ModalVolumeStorage("renders")
+    folder = LocalFolderStorage(tmp_path / "folder")
+    folder.put("jobs/c/job.json", b"{}")
+
+    remove_folder(renders, "jobs/a")
+    remove_folder(folder, "jobs/c")
+
+    assert volume.removed == [("jobs/a", True)]
+    assert files_under(tmp_path) == ["folder/jobs/c/job.json"]
+    with pytest.raises(InvalidKeyError):
+        remove_folder(renders, "jobs/../snapshots")
+
+
+@pytest.mark.parametrize(
+    "nothing_there", [FileNotFoundError("No such file"), NotFoundError("Not found")]
+)
+def test_folder_that_is_not_there_is_removed_already(
+    monkeypatch: pytest.MonkeyPatch, nothing_there: Exception
+) -> None:
+    volume = TakesRemovals(refuses=nothing_there)
+    monkeypatch.setattr(ModalVolumeStorage, "_volume", volume)
+
+    remove_folder(ModalVolumeStorage("renders"), "jobs/a")
+
+    assert volume.removed == [("jobs/a", True)]
+
+
+def test_removal_of_a_folder_that_modal_refuses_is_passed_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    volume = TakesRemovals(refuses=ConflictError("The path contains a symlink parent"))
+    monkeypatch.setattr(ModalVolumeStorage, "_volume", volume)
+
+    with pytest.raises(ConflictError, match="symlink parent"):
+        remove_folder(ModalVolumeStorage("renders"), "jobs/a")
 
 
 def test_container_handed_its_volume_works_on_the_mount_alone(

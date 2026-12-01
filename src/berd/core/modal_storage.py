@@ -335,6 +335,20 @@ class ModalVolumeStorage:
                 partial(self._volume.remove_file, staged, recursive=True),
             )
 
+    def remove_folder(self, folder: str) -> None:
+        """Removes a folder whole: its objects, and what no listing shows.
+
+        No listing shows what was written aside there, an empty folder, or an
+        entry that is neither a file nor a folder. Modal removes such an entry
+        only with the folder it lies in, and leaves what a link names.
+        """
+        validate_key(folder)
+        with asking_modal(), suppress(*NOTHING_THERE):
+            self._ask(
+                f"{folder!r} was removed from",
+                partial(self._volume.remove_file, folder, recursive=True),
+            )
+
     def link(self, key: str, expires_in: timedelta) -> str:
         validate_key(key)
         validate_link_lifetime(expires_in)
@@ -600,6 +614,13 @@ def remove_staged(storage: object, folder: str) -> None:
         storage = storage.through_modal
     if isinstance(storage, ModalVolumeStorage):
         storage.remove_staged(folder)
+
+
+def remove_folder(storage: object, folder: str) -> None:
+    """Removes a folder of a Modal Volume whole, with what no listing of it
+    shows. Another storage holds nothing but the objects it lists."""
+    if isinstance(storage, ModalVolumeStorage):
+        storage.remove_folder(folder)
 
 
 def volume_to_hand_on(storage: object) -> modal.Volume | None:

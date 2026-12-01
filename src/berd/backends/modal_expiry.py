@@ -5,6 +5,7 @@ from typing import Any, Protocol
 import modal
 
 from berd.backends.expiry import expire
+from berd.backends.modal_log import say
 
 STORAGES = "berd-storages"
 DEFAULT_KEEP_DAYS = 30
@@ -25,7 +26,9 @@ def storages_named(name: str = STORAGES) -> Storages:
 
 
 def expire_storages(
-    storages: Storages, now: datetime | None = None
+    storages: Storages,
+    now: datetime | None = None,
+    tell: Callable[[str, str], object] = say,
 ) -> dict[str, list[str]]:
     expired = {}
     for storage in list(storages.keys()):
@@ -33,7 +36,7 @@ def expire_storages(
             continue
         try:
             days = storages.get(storage)
-            expired[str(storage)] = expire(storage, timedelta(days=days), now)
+            expired[str(storage)] = expire(storage, timedelta(days=days), now, tell)
         except Exception:
             continue
     return expired
