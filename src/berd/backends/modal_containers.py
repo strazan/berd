@@ -18,6 +18,11 @@ ASK_AGAIN_SECONDS = 20.0
 ASKS_AGAIN = 6
 CALLS_LISTED = 20
 CALLS_LISTED_FOR_A_WORKER = 4
+GONE_LOOK_SECONDS = 2.0
+A_CONTAINER_MAY_RUN_IT = (
+    "FUNCTION_CALL_INPUT_STATUS_RUNNING",
+    "FUNCTION_CALL_INPUT_STATUS_PENDING",
+)
 
 Containers = Mapping[str, Set[str]]
 
@@ -47,6 +52,63 @@ async def containers_of_calls(function_id: str, calls: int) -> dict[str, set[str
                 listed.container_id
             )
     return containers
+
+
+@synchronizer.create_blocking
+async def calls_no_container_runs(
+    function_id: str, listed: int, calls: Collection[str]
+) -> set[str]:
+    """Of these calls of a function, those Modal says no container runs now.
+
+    Modal ends a worker container now and then: it preempts it. It runs the
+    call that container had again by itself, when a container is free, and
+    tells nobody. Two things of Modal's own say that the container is gone:
+
+    - Its list of the calls of a function has a status for each call and the
+      container that took it last. For a call whose container is gone it goes
+      on saying "running", with that container, for about 14 seconds. Then it
+      says "failure", still with that container, until the call starts again:
+      then "running", with the new one.
+    - The record of a container has when it finished, 2 seconds after it was
+      ended.
+
+    So no container runs a call when the list says anything but "running" or
+    "pending" of it, or when the record of the container it names has a
+    finish time. A call the list says "pending" of with no container is one
+    the list is behind with, and counts as running.
+
+    Measured on 1 December 2026 with Modal's client 1.6.4, by stopping a
+    container while its call ran: Modal answers that as it answers a
+    preemption. Both are requests of the client and not calls Modal
+    documents, so whoever asks takes any failure of this as no answer.
+    """
+    client = await _Client.from_env()
+    answer = await client._stub.FunctionCallFetch(
+        api_pb2.FunctionCallFetchRequest(
+            function_id=function_id,
+            tail=api_pb2.FunctionCallFetchRequest.Tail(count=listed),
+        )
+    )
+    may_run = {
+        api_pb2.FunctionCallInputStatus.Value(name) for name in A_CONTAINER_MAY_RUN_IT
+    }
+    none_runs: set[str] = set()
+    named: dict[str, str] = {}
+    for of_a_call in answer.function_call_inputs:
+        call = of_a_call.function_call_id
+        if call not in calls:
+            continue
+        if of_a_call.status not in may_run:
+            none_runs.add(call)
+        elif of_a_call.container_id:
+            named[call] = of_a_call.container_id
+    for call, container in named.items():
+        record = await client._stub.TaskGetInfo(
+            api_pb2.TaskGetInfoRequest(task_id=container)
+        )
+        if record.info.finished_at:
+            none_runs.add(call)
+    return none_runs
 
 
 def calls_to_list(workers: int) -> int:
