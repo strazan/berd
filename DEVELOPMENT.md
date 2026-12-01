@@ -30,7 +30,8 @@ The tests also need `ffmpeg` and `ffprobe` on `PATH`.
 
 A test runs while other tests run, on the same machine. So a test:
 
-- **listens on a port the system gives it** (port 0, or the `unused_port` fixture), never on a number it picked;
+- **listens on a port the system gives it** (port 0) and keeps the socket, never on a number it picked;
+- **gives a program that has to listen a port it holds**: Blender, the screen of a workstation and `sshd` get a port of the `port_of_this_test` fixture, of `unused_port`, or of `port_of_this_run` for what a process keeps for its run. Such a port is one of 20000 to 29999, below the ports a system hands out by itself, and the test holds a lock on it that every test process on the machine sees, until the test ends. A port found by listening on port 0 and letting go is not held: the system can hand it to another listener before the program listens on it;
 - **writes below `tmp_path`**, or below a folder of `tmp_path_factory` for what a process keeps for its run;
 - **starts its own display** with `xvfb-run --auto-servernum`, which tries the next number when one is taken, or with a number it keeps: `tests/test_workstation.py` holds a lock on a file of the temporary folder for each display number while a test uses it, so two tests never start a screen on the same number;
 - **holds when every core is busy.** A bound in seconds is met on a machine where eight processes render at once, or the test waits for what it expects instead of for a time. A test that expects one thing to happen before another makes sure of the order itself: it does not send a signal to a program before it has seen the program wait, and it does not take a connection for closed before it has read what the other side sent.

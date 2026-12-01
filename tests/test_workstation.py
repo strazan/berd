@@ -377,11 +377,6 @@ class Started:
 Start = Callable[..., Started]
 
 
-def free_port() -> int:
-    with socket.create_server(("127.0.0.1", 0)) as listener:
-        return listener.getsockname()[1]
-
-
 def needed(programs: dict[str, str]) -> None:
     missing = [
         f"{program} (package {package})"
@@ -397,7 +392,7 @@ def needed(programs: dict[str, str]) -> None:
 
 
 @pytest.fixture
-def start(tmp_path: Path) -> Iterator[Start]:
+def start(tmp_path: Path, port_of_this_test: Callable[[], int]) -> Iterator[Start]:
     if sys.platform != "linux":
         pytest.skip("The start command of a workstation runs on Linux.")
     needed(SCREEN_PROGRAMS)
@@ -442,9 +437,9 @@ def start(tmp_path: Path) -> Iterator[Start]:
             package=str(PACKAGE),
             session=str(tmp_path / "session"),
             display=free_display(displays),
-            screen_port=free_port(),
-            viewer_port=free_port(),
-            blender_port=free_port(),
+            screen_port=port_of_this_test(),
+            viewer_port=port_of_this_test(),
+            blender_port=port_of_this_test(),
             scenes=str(tmp_path / "scenes"),
         )
         lifetime, output = timedelta(hours=3), tmp_path / "output-of-the-start-command"
