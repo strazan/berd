@@ -898,7 +898,35 @@ def test_status_of_a_job_tells_its_estimate_once_there_is_one(
 
     assert (before.estimated_seconds, before.estimated_cost) == (None, None)
     assert (after.estimated_seconds, after.estimated_cost) == (823, 3.1743)
+    assert (before.estimated_from, after.estimated_from) == (None, "chunk")
     assert after == before
+
+
+def test_status_of_a_job_says_that_its_estimate_is_from_a_first_frame(
+    storage: LocalFolderStorage,
+) -> None:
+    job_id = open_job(storage, SPEC)
+    estimate = Estimate(
+        seconds=823, cost=3.1743, frames=1, seconds_per_frame=130.0, first_frame=True
+    )
+
+    storage.put(estimate_key(job_id), estimate.to_json().encode())
+    status = job_status(storage, job_id)
+
+    assert (status.estimated_seconds, status.estimated_cost) == (823, 3.1743)
+    assert status.estimated_from == "first_frame"
+
+
+def test_estimate_says_in_storage_that_it_is_from_a_first_frame_and_nothing_where_it_is_not() -> (
+    None
+):
+    from_a_chunk = Estimate(seconds=823, cost=3.1743, frames=3, seconds_per_frame=10.0)
+    from_a_first_frame = replace(from_a_chunk, first_frame=True)
+
+    assert "first_frame" not in json.loads(from_a_chunk.to_json())
+    assert json.loads(from_a_first_frame.to_json())["first_frame"] is True
+    assert Estimate.from_json(from_a_first_frame.to_json()) == from_a_first_frame
+    assert from_a_first_frame != from_a_chunk
 
 
 def test_estimate_keeps_what_was_left_when_it_was_written_and_reads_more_than_it_knows() -> (

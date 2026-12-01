@@ -157,6 +157,7 @@ def progress(status: dict[str, Any]) -> dict[str, Any]:
         "rendered_on",
         "estimated_seconds",
         "estimated_cost",
+        "estimated_from",
         "gpu",
         "waiting_for_a_worker",
         "workers",

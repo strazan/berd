@@ -3,6 +3,8 @@ from datetime import UTC, datetime
 from typing import Protocol
 
 from berd.core.job import (
+    FROM_A_CHUNK,
+    FROM_A_FIRST_FRAME,
     Estimate,
     JobSpec,
     JobState,
@@ -62,5 +64,8 @@ def job_status(storage: Storage, job_id: str, now: datetime | None = None) -> Jo
         status, estimate, written.get(estimate_key(job_id)), now
     )
     return replace(
-        status, estimated_seconds=estimate.seconds, estimated_cost=estimate.cost
+        status,
+        estimated_seconds=estimate.seconds,
+        estimated_cost=estimate.cost,
+        estimated_from=FROM_A_FIRST_FRAME if estimate.first_frame else FROM_A_CHUNK,
     )
