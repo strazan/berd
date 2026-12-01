@@ -14,9 +14,12 @@ from berd.backends.job_estimate import (
     Renders,
     above_the_limit,
     above_the_limit_by_card,
+    as_told_from_a_first_frame,
     cost_by_card,
     estimate_from,
     first_frame_times,
+    first_frame_to_keep,
+    first_frames_of_chunks,
     frame_times_of_chunks,
     frames_to_tell,
     free_for_good,
@@ -40,6 +43,7 @@ from berd.core.job import (
     JobSpec,
     JobState,
     estimate_key,
+    first_frame_key,
     frame_key,
     frame_times_key,
     video_seconds,
@@ -551,6 +555,108 @@ def test_call_that_is_no_text_is_no_call_of_the_frame_times(
     assert frame_times_of_chunks(storage, JOB_ID, [chunk]) == {
         chunk: ([30.0, 40.0, 50.0], None)
     }
+
+
+def test_first_frame_a_worker_keeps_says_after_how_many_seconds_and_names_its_call() -> (
+    None
+):
+    chunk = Chunk(11, 18)
+
+    [(key, kept)] = first_frame_to_keep(JOB_ID, chunk, 101.7284, "fc-7").items()
+    [(_, without_a_call)] = first_frame_to_keep(JOB_ID, chunk, 101.7284).items()
+
+    assert key == first_frame_key(JOB_ID, chunk)
+    assert key == f"jobs/{JOB_ID}/first-frames/frames_0011_0018.json"
+    assert json.loads(kept) == {"written_after": 101.728, "call": "fc-7"}
+    assert json.loads(without_a_call) == {"written_after": 101.728}
+
+
+def test_first_frames_of_chunks_are_read_with_the_call_each_worker_named(
+    storage: LocalFolderStorage,
+) -> None:
+    first, second, third, fourth = (Chunk(n, n + 1) for n in (1, 3, 5, 7))
+    storage.put_all(first_frame_to_keep(JOB_ID, first, 101.7, "fc-1"))
+    storage.put_all(first_frame_to_keep(JOB_ID, second, 41.6))
+    storage.put(first_frame_key(JOB_ID, third), b"not json")
+    storage.put(f"jobs/{JOB_ID}/first-frames/something-else", b'{"written_after": 1}')
+    keep_frame_times(storage, JOB_ID, fourth, [30.0, 40.0], call="fc-4")
+    all_four = [first, second, third, fourth]
+
+    assert first_frames_of_chunks(storage, JOB_ID, all_four) == {
+        first: (101.7, "fc-1"),
+        second: (41.6, None),
+    }
+    assert first_frames_of_chunks(storage, JOB_ID, [second]) == {second: (41.6, None)}
+    assert first_frames_of_chunks(storage, JOB_ID, []) == {}
+    assert first_frames_of_chunks(storage, "another-job", all_four) == {}
+    assert first_frame_times(storage, JOB_ID) == [30.0, 40.0]
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        b"[101.7]",
+        b'{"written_after": "101.7"}',
+        b'{"written_after": [101.7]}',
+        b'{"written_after": 0}',
+        b'{"written_after": -3.5}',
+        b'{"written_after": true}',
+        b'{"call": "fc-1"}',
+    ],
+)
+def test_first_frame_that_is_no_number_of_seconds_above_none_is_not_read(
+    storage: LocalFolderStorage, stored: bytes
+) -> None:
+    chunk = Chunk(1, 2)
+    storage.put(first_frame_key(JOB_ID, chunk), stored)
+
+    assert first_frames_of_chunks(storage, JOB_ID, [chunk]) == {}
+
+
+def test_call_that_is_no_text_is_no_call_of_a_first_frame(
+    storage: LocalFolderStorage,
+) -> None:
+    chunk = Chunk(1, 2)
+    told = {"written_after": 101.7, "call": ["fc-1"]}
+    storage.put(first_frame_key(JOB_ID, chunk), json.dumps(told).encode())
+
+    assert first_frames_of_chunks(storage, JOB_ID, [chunk]) == {chunk: (101.7, None)}
+
+
+def test_first_frame_of_a_chunk_that_is_not_asked_for_is_not_read(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = Chunk(1, 2), Chunk(3, 4)
+    storage.put_all(first_frame_to_keep(JOB_ID, first, 101.7))
+    storage.put_all(first_frame_to_keep(JOB_ID, second, 41.6))
+    read: list[str] = []
+    get = storage.get
+
+    def reads(key: str) -> bytes:
+        read.append(key)
+        return get(key)
+
+    monkeypatch.setattr(storage, "get", reads)
+
+    first_frames_of_chunks(storage, JOB_ID, [second])
+
+    assert read == [first_frame_key(JOB_ID, second)]
+
+
+def test_first_frame_tells_a_frame_as_its_time_less_the_start_the_first_chunk_measured() -> (
+    None
+):
+    on_the_first_card = [41.6, 76.0]
+    start = 41.6 - 34.4
+
+    told = as_told_from_a_first_frame(104.9, on_the_first_card)
+
+    assert told is not None
+    assert seconds_a_frame(told) == pytest.approx(104.9 - start)
+    assert start_of_a_chunk(told) == pytest.approx(start)
+    assert as_told_from_a_first_frame(start, on_the_first_card) is None
+    assert as_told_from_a_first_frame(start - 2.0, on_the_first_card) is None
+    assert as_told_from_a_first_frame(104.9, [12.0]) == pytest.approx([104.9, 209.8])
 
 
 def test_seconds_until_the_end_are_none_where_no_chunk_is_known_to_render() -> None:

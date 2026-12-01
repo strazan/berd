@@ -457,6 +457,14 @@ def frame_times_key(job_id: str, chunk: Chunk) -> str:
     return f"{frame_times_prefix(job_id)}frames_{chunk.start:04d}_{chunk.end:04d}.json"
 
 
+def first_frames_prefix(job_id: str) -> str:
+    return job_prefix(job_id) + "first-frames/"
+
+
+def first_frame_key(job_id: str, chunk: Chunk) -> str:
+    return f"{first_frames_prefix(job_id)}frames_{chunk.start:04d}_{chunk.end:04d}.json"
+
+
 def called_prefix(job_id: str) -> str:
     return job_prefix(job_id) + "called/"
 

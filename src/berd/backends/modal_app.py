@@ -67,9 +67,12 @@ from berd.backends.job_estimate import (
     Renders,
     above_the_limit,
     above_the_limit_by_card,
+    as_told_from_a_first_frame,
     cost_by_card,
     estimate_from,
     first_frame_times,
+    first_frame_to_keep,
+    first_frames_of_chunks,
     frame_times_of_chunks,
     frame_times_to_keep,
     frames_to_tell,
@@ -516,6 +519,7 @@ def render_chunk_task(
     gpu_backend: str | None = None,
     card: str | None = None,
     blender_version: str | None = None,
+    first_frame: bool = False,
 ) -> list[int]:
     return rendered_chunk(
         storage,
@@ -523,6 +527,7 @@ def render_chunk_task(
         Chunk(start, end),
         volume=volume,
         frame_times=frame_times,
+        first_frame=first_frame,
         gpu_backend=gpu_backend,
         card=card,
         blender_version=blender_version,
@@ -537,6 +542,7 @@ def rendered_chunk(
     render: Callable[..., list[int]] = render_chunk,
     volume: MountedVolume | None = None,
     frame_times: bool = False,
+    first_frame: bool = False,
     clock: Callable[[], float] = time.monotonic,
     every: float = WATCH_SECONDS,
     gpu_backend: str | None = None,
@@ -585,6 +591,10 @@ def rendered_chunk(
             stored.append(frame)
             stored_after.append(rendered_at - began)
             waited.append(clock() - rendered_at)
+            if first_frame and len(stored_after) == 1 < frames_to_tell(chunk):
+                to_store.update(
+                    first_frame_to_keep(job_id, chunk, stored_after[0], own_call())
+                )
             if frame_times and len(stored_after) == frames_to_tell(chunk):
                 to_store.update(
                     frame_times_to_keep(
@@ -1225,6 +1235,9 @@ def render_on_workers(
     frame_times_by_chunk: Callable[
         [Collection[Chunk]], Mapping[Chunk, tuple[Sequence[float], str | None]]
     ] = lambda chunks: {},
+    first_frames_by_chunk: Callable[
+        [Collection[Chunk]], Mapping[Chunk, tuple[float, str | None]]
+    ] = lambda chunks: {},
     containers_listed: Callable[[str, int], Containers] | None = None,
     stop_worker: Callable[[str], object] = stop_container,
     beside: Callable[[Callable[[], object]], object] = at_once,
@@ -1389,6 +1402,7 @@ def render_on_workers(
     later_starts: list[float] = []
     writes: list[float] = []
     told_by_card: dict[str | None, Sequence[float]] = {}
+    at_its_first_frame: dict[str | None, Sequence[float]] = {}
     cards_started: dict[Chunk, set[str | None]] = {}
     most_at_work = [0]
     looked_again: list[float] = []
@@ -1472,6 +1486,7 @@ def render_on_workers(
             gpu_backend=GPU_BACKEND if gpu else None,
             card=asks[way].gpu,
             blender_version=spec.blender_version,
+            **({"first_frame": True} if its_card_has_not_told(way) else {}),
         )
         say(job_id, of_chunk(chunk, f"{CALL_STARTED} {id_of(call)}"))
         with noting:
@@ -2159,6 +2174,48 @@ def render_on_workers(
                 new = True
         return new
 
+    def what_first_frames_tell() -> bool:
+        """Takes the first frame of a worker for its card, until a chunk on that card has told. True for a new card.
+
+        A chunk tells its frame times after three frames, or when it ends
+        where it has fewer. Until then the first frame of a worker says what
+        its card takes for a frame: the time it was written after, less the
+        start the first chunk measured. That is for the seconds alone. The
+        cost of an estimate is made from the times a chunk has told, never
+        from these.
+        """
+        if not several_cards:
+            return False
+        known = told_by_card.keys() | at_its_first_frame.keys()
+        may_tell = {
+            chunk for chunk, cards in cards_started.items() if not cards <= known
+        }
+        if not may_tell:
+            return False
+        new = False
+        for chunk, (written_after, named) in first_frames_by_chunk(may_tell).items():
+            its_calls = made.get(chunk, ())
+            cards = {asks[call.way].gpu for call in its_calls if call.id == named}
+            times = as_told_from_a_first_frame(written_after, told[0])
+            if cards and times and cards.isdisjoint(known):
+                at_its_first_frame.update(dict.fromkeys(cards, times))
+                known = told_by_card.keys() | at_its_first_frame.keys()
+                new = True
+        return new
+
+    def say_not_made_again(error: Exception) -> None:
+        if not_made_again[-1:] != [repr(error)]:
+            say(job_id, f"{SECONDS_NOT_MADE_AGAIN} {error!r}")
+        not_made_again.append(repr(error))
+
+    def told_at_a_first_frame() -> bool:
+        """Whether a first frame told a new card. One that cannot be read tells none, and holds nothing up."""
+        try:
+            return what_first_frames_tell()
+        except Exception as error:
+            say_not_made_again(error)
+            return False
+
     def with_the_seconds_now(estimate: Estimate) -> Estimate:
         """The estimate with its seconds for the workers the job has now. Its cost stays."""
         rendering = renders_now()
@@ -2170,7 +2227,7 @@ def render_on_workers(
             wait_now(rendering),
             later_starts[-1] if later_starts else 0.0,
             writes[-1],
-            told_by_card,
+            {**at_its_first_frame, **told_by_card},
         )
         if left is None:
             return estimate
@@ -2237,13 +2294,12 @@ def render_on_workers(
             a_card_told = what_cards_told()
             if a_card_told:
                 stands(estimates[-1])
+            a_first_frame_told = told_at_a_first_frame()
             at_work = sum(len(renders.workers) for renders in renders_now())
-            if a_card_told or at_work > most_at_work[0]:
+            if a_card_told or a_first_frame_told or at_work > most_at_work[0]:
                 keep_once(with_the_seconds_now(standing[-1][0]))
         except Exception as error:
-            if not_made_again[-1:] != [repr(error)]:
-                say(job_id, f"{SECONDS_NOT_MADE_AGAIN} {error!r}")
-            not_made_again.append(repr(error))
+            say_not_made_again(error)
             return
         if a_card_told:
             stop_above_the_limit()
@@ -2511,6 +2567,7 @@ def run_job_on_workers(
         look_for_the_end=EndWatch(here, job_id).look,
         frame_times=partial(first_frame_times, here, job_id),
         frame_times_by_chunk=partial(frame_times_of_chunks, here, job_id),
+        first_frames_by_chunk=partial(first_frames_of_chunks, here, job_id),
         keep=lambda estimate: here.put(
             estimate_key(job_id), estimate.to_json().encode()
         ),
