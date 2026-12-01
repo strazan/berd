@@ -81,6 +81,7 @@ from berd.backends.job_estimate import (
     seconds_until_the_end,
     share_with_all_workers,
     start_of_a_later_chunk,
+    tells_when_it_ends,
 )
 from berd.backends.job_gpus import (
     NEXT_CARD_SECONDS,
@@ -325,6 +326,9 @@ GOES_ON_ALONE = (
 )
 FRAMES_NOT_LOOKED_FOR = "the job process could not look for the first frame:"
 MARKS_NOT_REMOVED = "the marks of the chunks that wait again were not removed:"
+NOT_ESTIMATED_AT_A_FIRST_FRAME = (
+    "the job process could not make an estimate from a first frame:"
+)
 SECONDS_NOT_MADE_AGAIN = (
     "the job process could not make the seconds of the estimate again:"
 )
@@ -1403,6 +1407,8 @@ def render_on_workers(
     writes: list[float] = []
     told_by_card: dict[str | None, Sequence[float]] = {}
     at_its_first_frame: dict[str | None, Sequence[float]] = {}
+    at_a_first_frame: list[float] = []
+    not_made_at_a_first_frame: list[str] = []
     cards_started: dict[Chunk, set[str | None]] = {}
     most_at_work = [0]
     looked_again: list[float] = []
@@ -1486,7 +1492,11 @@ def render_on_workers(
             gpu_backend=GPU_BACKEND if gpu else None,
             card=asks[way].gpu,
             blender_version=spec.blender_version,
-            **({"first_frame": True} if its_card_has_not_told(way) else {}),
+            **(
+                {"first_frame": True}
+                if is_asked_for_its_first_frame(chunk, way)
+                else {}
+            ),
         )
         say(job_id, of_chunk(chunk, f"{CALL_STARTED} {id_of(call)}"))
         with noting:
@@ -2144,6 +2154,74 @@ def render_on_workers(
         keep(estimate)
         kept_last.append(estimate)
 
+    def is_asked_for_its_first_frame(chunk: Chunk, way: int) -> bool:
+        """Whether the worker of a call is to tell when its first frame was written.
+
+        It is where its card has told nothing, and where the job has no
+        estimate and the chunk would tell its frame times only when it ends.
+        """
+        before_the_estimate = not estimates and not at_a_first_frame
+        return its_card_has_not_told(way) or (
+            before_the_estimate and tells_when_it_ends(chunk)
+        )
+
+    def shown_at_a_first_frame() -> None:
+        """Makes an estimate from the first frame of a worker, for the status, until a chunk has told.
+
+        A job whose chunks have two or three frames has no frame times until
+        a chunk ends. The first frame of a worker comes sooner. Its time is
+        taken for a frame, start and all, as the one frame of a chunk of one
+        is, so the estimate is too high by the start of a worker for every
+        further frame of a chunk. It is kept as one made from a first frame,
+        once, and stops no job: the stop is for the estimate from a chunk
+        that has told.
+        """
+        if at_a_first_frame:
+            return
+        may_tell = [chunk for chunk in chunks if tells_when_it_ends(chunk)]
+        if not may_tell:
+            return
+        try:
+            times = [
+                written_after
+                for chunk, (written_after, named) in first_frames_by_chunk(
+                    may_tell
+                ).items()
+                if any(call.id == named for call in made.get(chunk, ()))
+            ]
+            if not times:
+                return
+            at_a_first_frame.append(min(times))
+            rendering = renders_now()
+            estimate = estimate_now([at_a_first_frame[0]], rendering)()
+            keep_once(replace(with_what_is_left(estimate), first_frame=True))
+        except Exception as error:
+            if not_made_at_a_first_frame[-1:] != [repr(error)]:
+                say(job_id, f"{NOT_ESTIMATED_AT_A_FIRST_FRAME} {error!r}")
+            not_made_at_a_first_frame.append(repr(error))
+
+    def estimate_now(
+        stored_after: Sequence[float], rendering: Sequence[Renders]
+    ) -> Callable[..., Estimate]:
+        """The estimate of the whole job from these frame times, as the job stands now."""
+        return partial(
+            estimate_from,
+            spec,
+            stored_after,
+            ran(),
+            workers,
+            of_one_among([ways[way].second for way in ways_at_work()], of_a_worker),
+            of_the_job_process,
+            meter.spent,
+            meter.containers,
+            seconds_outside=meter.seconds_outside,
+            at_work=meter.worker_seconds - sum(taken_back) if starts else None,
+            to_start_again=len(taken_back),
+            rendering=rendering,
+            again=start_again_now(),
+            waiting=wait_now(rendering),
+        )
+
     def its_card_has_not_told(way: int) -> bool:
         """Whether a call this way is for a card none of whose chunks has told its frame times."""
         return several_cards and asks[way].gpu not in told_by_card
@@ -2320,30 +2398,10 @@ def render_on_workers(
         else:
             stored_after = frame_times()
             if stored_after is None:
+                shown_at_a_first_frame()
                 return
             told.append(stored_after)
-            rendering = renders_now()
-            first.append(
-                partial(
-                    estimate_from,
-                    spec,
-                    stored_after,
-                    ran(),
-                    workers,
-                    of_one_among(
-                        [ways[way].second for way in ways_at_work()], of_a_worker
-                    ),
-                    of_the_job_process,
-                    meter.spent,
-                    meter.containers,
-                    seconds_outside=meter.seconds_outside,
-                    at_work=meter.worker_seconds - sum(taken_back) if starts else None,
-                    to_start_again=len(taken_back),
-                    rendering=rendering,
-                    again=start_again_now(),
-                    waiting=wait_now(rendering),
-                )
-            )
+            first.append(estimate_now(stored_after, renders_now()))
             writes.append(write_seconds())
             estimates.append(with_what_is_left(first[0](write=writes[-1])))
         stands(estimates[-1])
