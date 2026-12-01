@@ -1,6 +1,6 @@
-<h1 align="center">
+<p align="center">
   <a href="https://berd.cloud"><img src="https://berd.cloud/_astro/berd-share.B4SDFwf-.png" alt="berd. Scene in. Video out. Blender scenes rendered into videos on Modal." width="720"></a>
-</h1>
+</p>
 
 <p align="center">
   <b><a href="https://berd.cloud">berd.cloud</a> · <a href="https://github.com/strazan/berd/blob/main/GUIDE.md">Guide</a> · <a href="https://github.com/strazan/berd">Source</a> · <a href="https://pypi.org/project/berd/">PyPI</a></b>
