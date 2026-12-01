@@ -60,6 +60,14 @@ from berd.core.storage_setting import STORAGE_VARIABLE
 from berd.workstation import WORKSTATION_VARIABLE
 
 BERD = Path(sys.executable).with_name("berd")
+ENDED_BY_CTRL_C_AS_AT_A_TERMINAL = """
+import os
+import signal
+import sys
+
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+os.execv(sys.argv[1], sys.argv[1:])
+"""
 BERD_TIMEOUT_SECONDS = 120
 WAIT_SECONDS = 120
 MAX_MEAN_CHANNEL_ERROR = 6
@@ -270,7 +278,9 @@ def test_command_that_ctrl_c_ends_prints_no_traceback_and_ends_by_the_signal(
         return int.from_bytes(unread, sys.byteorder) == 0
 
     process = subprocess.Popen(
-        [BERD, "python", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        [sys.executable, "-c", ENDED_BY_CTRL_C_AS_AT_A_TERMINAL, BERD, "python", code],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
     )
     try:
         wait_until(reads_its_code, "the command reads its code")
