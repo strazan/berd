@@ -7120,6 +7120,11 @@ def test_container_of_the_first_card_that_comes_late_on_modal_takes_a_chunk_call
     takes a chunk that waits ahead: a fourth worker, and the worker of the
     second card that started last is ended.
 
+    One worker is ended for that container, and no other, unless Modal ends a
+    container of the first card while it renders and brings another: that
+    one comes late too. So at most as many workers are ended as containers of
+    the first card came after its first, by Modal's list.
+
     The calls, the list of containers for each call, the starts the workers
     write and the stops are Modal's and the workers' own.
     """
@@ -7176,7 +7181,9 @@ def test_container_of_the_first_card_that_comes_late_on_modal_takes_a_chunk_call
     assert len(late.held) == 3, "No look found a worker on each place with frames left"
     assert min(late.held.values()) >= frames_left
     assert chunks[0] in late.held
-    assert len(joined) == len(ended) == 1
+    of_the_first_card = containers_of_calls(cards.asked_with[GPU].object_id, 100)
+    came_after_the_first = len(set().union(*of_the_first_card.values())) - 1
+    assert 1 <= len(joined) == len(ended) <= came_after_the_first
     came_for, _, how_many = joined[0].partition(": ")
     assert came_for in ahead
     held = [f"frames {chunk.start} to {chunk.end}" for chunk in late.held]
