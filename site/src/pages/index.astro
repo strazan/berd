@@ -157,6 +157,11 @@ const shell = [
           </li>
         </ul>
       </div>
+      {release.released && (
+        <p class="onward">
+          <a href={release.packagePage}>berd on PyPI</a>
+        </p>
+      )}
       <p class="fine">
         {!release.released && 'The repository is private. '}
         The setup never prints or logs a token. A second run changes nothing, and every file it
