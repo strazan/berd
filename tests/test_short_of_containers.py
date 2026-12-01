@@ -1,5 +1,5 @@
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -289,17 +289,44 @@ def render(
     return estimates
 
 
+Rendered = Callable[..., tuple[FewContainers, list[Estimate]]]
+
+
+@pytest.fixture(scope="module")
+def rendered_once(tmp_path_factory: pytest.TempPathFactory) -> Rendered:
+    """A job at 120 seconds a frame with nothing else set, rendered once for the tests that read it.
+
+    Each test asks for the job by when its containers come and by its spec, and
+    gets the stand-in after the job and the estimates the job kept. The job is
+    rendered when the first test asks, in a storage of its own and with the
+    cost meter of the product whatever meter that test has put in its place,
+    and the tests after it read the same one: none of them changes it.
+    """
+    jobs: dict[tuple[JobSpec, tuple[float, ...]], tuple[FewContainers, list]] = {}
+
+    def rendered(
+        come_after: Sequence[float], spec: JobSpec = TEN_WORKERS
+    ) -> tuple[FewContainers, list[Estimate]]:
+        asked_for = (spec, tuple(come_after))
+        if asked_for not in jobs:
+            storage = LocalFolderStorage(tmp_path_factory.mktemp("job") / "storage")
+            modal = FewContainers(storage, Clock(), come_after, seconds_a_frame=120.0)
+            with pytest.MonkeyPatch.context() as as_the_product_has_it:
+                as_the_product_has_it.setattr(modal_app, "CostMeter", CostMeter)
+                jobs[asked_for] = (modal, render(modal, spec))
+        modal, estimates = jobs[asked_for]
+        return modal, list(estimates)
+
+    return rendered
+
+
 SIX_AT_ONCE_AND_ONE_AFTER_22_MINUTES = [0, 0, 90, 90, 220, 220, 22 * 60]
 
 
 def test_job_that_modal_has_too_few_containers_for_renders_on_and_ends_with_every_frame(
-    storage: LocalFolderStorage,
+    rendered_once: Rendered,
 ) -> None:
-    modal = FewContainers(
-        storage, Clock(), SIX_AT_ONCE_AND_ONE_AFTER_22_MINUTES, seconds_a_frame=120.0
-    )
-
-    render(modal)
+    modal, _ = rendered_once(SIX_AT_ONCE_AND_ONE_AFTER_22_MINUTES)
 
     assert sorted(modal.stored) == list(range(1, 125))
     assert [call.chunk for call in modal.calls] == TEN_WORKERS.chunks()
@@ -313,12 +340,11 @@ def test_job_that_modal_has_too_few_containers_for_renders_on_and_ends_with_ever
 
 
 def test_worker_that_ends_its_chunk_takes_a_chunk_that_waits_for_a_container(
-    storage: LocalFolderStorage,
+    rendered_once: Rendered,
 ) -> None:
-    modal = FewContainers(storage, Clock(), [0, 0], seconds_a_frame=120.0)
     four_workers = replace(TEN_WORKERS, frame_end=32, max_workers=4)
 
-    render(modal, four_workers)
+    modal, _ = rendered_once([0, 0], four_workers)
 
     first, second, third, fourth = modal.calls
     assert [call.called for call in modal.calls] == [0, 0, 0, 0]
@@ -451,12 +477,11 @@ def test_chunk_without_a_gpu_that_is_called_again_with_no_region_may_wait_as_wel
 
 
 def test_job_with_a_gpu_calls_no_chunk_again_however_long_it_waits_for_a_card(
-    storage: LocalFolderStorage,
+    rendered_once: Rendered,
 ) -> None:
-    modal = FewContainers(storage, Clock(), [0, 0], seconds_a_frame=120.0)
     four_workers = replace(TEN_WORKERS, frame_end=32, max_workers=4)
 
-    render(modal, four_workers)
+    modal, _ = rendered_once([0, 0], four_workers)
 
     assert [call.chunk for call in modal.calls] == four_workers.chunks()
     assert [call.cancelled for call in modal.calls] == [False] * 4
@@ -479,11 +504,9 @@ def what_the_count_ends_at(modal: FewContainers, spec: JobSpec) -> float:
     ids=["all ten", "six and a seventh after 22 minutes", "two", "four, minutes apart"],
 )
 def test_estimate_counts_what_the_workers_have_done_and_not_what_those_that_wait_would_have(
-    storage: LocalFolderStorage, come_after: list[float]
+    rendered_once: Rendered, come_after: list[float]
 ) -> None:
-    modal = FewContainers(storage, Clock(), come_after, seconds_a_frame=120.0)
-
-    at_first, *_ = render(modal)
+    modal, (at_first, *_) = rendered_once(come_after)
 
     assert at_first.cost == pytest.approx(
         what_the_count_ends_at(modal, TEN_WORKERS), rel=0.04
@@ -501,13 +524,11 @@ def test_estimate_counts_what_the_workers_have_done_and_not_what_those_that_wait
     ids=["all ten", "two", "six and a seventh after 22 minutes", "four, minutes apart"],
 )
 def test_estimated_seconds_are_for_the_workers_the_job_has_when_it_is_estimated(
-    storage: LocalFolderStorage,
+    rendered_once: Rendered,
     come_after: list[float],
     said_against_taken: tuple[float, float],
 ) -> None:
-    modal = FewContainers(storage, Clock(), come_after, seconds_a_frame=120.0)
-
-    at_first, *_ = render(modal)
+    modal, (at_first, *_) = rendered_once(come_after)
 
     at_the_least, at_the_most = said_against_taken
     assert at_the_least <= at_first.seconds / modal.clock.now <= at_the_most
@@ -531,11 +552,9 @@ def test_estimated_seconds_are_for_the_workers_the_job_has_when_it_is_estimated(
     ],
 )
 def test_estimated_seconds_are_made_again_each_time_more_workers_render_than_before(
-    storage: LocalFolderStorage, come_after: list[float], times_kept: int
+    rendered_once: Rendered, come_after: list[float], times_kept: int
 ) -> None:
-    modal = FewContainers(storage, Clock(), come_after, seconds_a_frame=120.0)
-
-    kept = render(modal)
+    modal, kept = rendered_once(come_after)
 
     assert len(kept) == times_kept
     assert kept[-1].seconds == pytest.approx(modal.clock.now, rel=0.01)
@@ -545,11 +564,9 @@ def test_estimated_seconds_are_made_again_each_time_more_workers_render_than_bef
 
 
 def test_estimate_whose_seconds_are_made_again_says_how_long_is_left_from_then(
-    storage: LocalFolderStorage,
+    rendered_once: Rendered,
 ) -> None:
-    modal = FewContainers(storage, Clock(), [0, 300, 600, 900], seconds_a_frame=120.0)
-
-    kept = render(modal)
+    _, kept = rendered_once([0, 300, 600, 900])
 
     made_at = [estimate.seconds - estimate.left for estimate in kept]
     assert made_at[1] == pytest.approx(600, abs=3)
@@ -790,29 +807,50 @@ RAISE_IT = (
 )
 
 
+AtItsLimit = tuple[FewContainers, list[Estimate], JobFailedError, float, float]
+
+
 def at_its_limit_near_its_end(
-    storage: LocalFolderStorage, named: str = "the job", **settings: Any
-) -> tuple[FewContainers, list[Estimate], JobFailedError, float, float]:
+    rendered_once: Rendered,
+    storage: LocalFolderStorage,
+    named: str = "the job",
+    **settings: Any,
+) -> AtItsLimit:
     """A job of two containers that reaches a limit just under what it costs, which its estimate is under.
 
     Gives the stand-in, the estimates it kept, its failure, the limit, and
-    what the same job costs without one.
+    what the same job costs without one. The job without a limit is the one
+    of two containers that is rendered once for the tests that read it.
     """
-
-    def two_of_ten(folder: str) -> FewContainers:
-        on = LocalFolderStorage(storage.root / f"{named} {folder}")
-        return FewContainers(on, Clock(), [0, 0], seconds_a_frame=120.0)
-
-    without_a_limit = two_of_ten("without a limit")
-    render(without_a_limit)
+    without_a_limit, _ = rendered_once([0, 0])
     it_costs = what_the_count_ends_at(without_a_limit, TEN_WORKERS)
     limit = round(0.985 * it_costs, 2)
-    modal = two_of_ten("with a limit")
+    on = LocalFolderStorage(storage.root / f"{named} with a limit")
+    modal = FewContainers(on, Clock(), [0, 0], seconds_a_frame=120.0)
     kept: list[Estimate] = []
     given: dict[str, Any] = {"keep": kept.append, **settings}
     with pytest.raises(JobFailedError) as stopped:
         render(modal, replace(TEN_WORKERS, max_cost=limit), **given)
     return modal, kept, stopped.value, limit, it_costs
+
+
+@pytest.fixture(scope="module")
+def stopped_near_its_end_once(
+    rendered_once: Rendered, tmp_path_factory: pytest.TempPathFactory
+) -> Callable[[], AtItsLimit]:
+    """The job at its limit near its end with nothing else set, rendered once for the tests that read it."""
+    jobs: list[AtItsLimit] = []
+
+    def stopped() -> AtItsLimit:
+        if not jobs:
+            storage = LocalFolderStorage(tmp_path_factory.mktemp("job at its limit"))
+            with pytest.MonkeyPatch.context() as as_the_product_has_it:
+                as_the_product_has_it.setattr(modal_app, "CostMeter", CostMeter)
+                jobs.append(at_its_limit_near_its_end(rendered_once, storage))
+        modal, kept, failure, limit, it_costs = jobs[0]
+        return modal, list(kept), failure, limit, it_costs
+
+    return stopped
 
 
 def estimated_from(storage: LocalFolderStorage, estimate: Estimate) -> str | None:
@@ -826,9 +864,9 @@ def estimated_from(storage: LocalFolderStorage, estimate: Estimate) -> str | Non
 
 
 def test_job_that_reaches_its_limit_after_its_estimate_says_what_the_whole_costs_at_that_rate(
-    storage: LocalFolderStorage,
+    stopped_near_its_end_once: Callable[[], AtItsLimit],
 ) -> None:
-    modal, kept, stopped, limit, it_costs = at_its_limit_near_its_end(storage)
+    modal, kept, stopped, limit, it_costs = stopped_near_its_end_once()
 
     assert all(estimate.cost < limit for estimate in kept[:-1])
     at_the_limit = kept[-1]
@@ -870,7 +908,7 @@ def test_job_that_reaches_its_limit_with_a_first_frame_alone_says_at_most_what_t
 
 
 def test_estimate_kept_at_the_limit_says_in_the_status_whether_it_rests_on_a_first_frame_or_a_chunk(
-    storage: LocalFolderStorage,
+    storage: LocalFolderStorage, stopped_near_its_end_once: Callable[[], AtItsLimit]
 ) -> None:
     on_first_frames = LocalFolderStorage(storage.root / "a first frame alone")
     modal = FewContainers(on_first_frames, Clock(), [0] * 10, seconds_a_frame=120.0)
@@ -881,7 +919,7 @@ def test_estimate_kept_at_the_limit_says_in_the_status_whether_it_rests_on_a_fir
             modal, before_a_chunk_ends, keep=with_a_first_frame.append
         )
 
-    _, with_a_chunk, after_a_chunk, _, _ = at_its_limit_near_its_end(storage)
+    _, with_a_chunk, after_a_chunk, _, _ = stopped_near_its_end_once()
 
     assert with_a_first_frame[-1].first_frame is True
     assert estimated_from(storage, with_a_first_frame[-1]) == "first_frame"
@@ -908,7 +946,9 @@ def test_job_that_reaches_its_limit_before_a_frame_has_told_says_no_cost_of_the_
 
 
 def test_figure_at_the_limit_is_the_job_processs_own_and_its_write_changes_neither_the_stop_nor_the_count(
-    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+    rendered_once: Rendered,
+    storage: LocalFolderStorage,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     spent_at_the_stop: list[float] = []
 
@@ -932,15 +972,18 @@ def test_figure_at_the_limit_is_the_job_processs_own_and_its_write_changes_neith
     def never_asked() -> list[str]:
         raise AssertionError("the frames in storage are read for the figure")
 
-    as_it_is = at_its_limit_near_its_end(storage, "as it is")
+    as_it_is = at_its_limit_near_its_end(rendered_once, storage, "as it is")
     with_every_frame_stored = at_its_limit_near_its_end(
-        storage, "a worker wrote every frame", frame_keys=lambda: every_frame
+        rendered_once,
+        storage,
+        "a worker wrote every frame",
+        frame_keys=lambda: every_frame,
     )
     with_no_frames_to_read = at_its_limit_near_its_end(
-        storage, "the frames are not read", frame_keys=never_asked
+        rendered_once, storage, "the frames are not read", frame_keys=never_asked
     )
     not_written = at_its_limit_near_its_end(
-        storage, "the estimate is not written", keep=cannot_be_written
+        rendered_once, storage, "the estimate is not written", keep=cannot_be_written
     )
 
     jobs = [as_it_is, with_every_frame_stored, with_no_frames_to_read, not_written]
@@ -958,7 +1001,9 @@ def test_figure_at_the_limit_is_the_job_processs_own_and_its_write_changes_neith
 
 
 def test_estimate_that_cannot_be_kept_at_the_limit_is_said_in_the_log_and_the_sentence_stays(
-    storage: LocalFolderStorage, capsys: pytest.CaptureFixture[str]
+    rendered_once: Rendered,
+    storage: LocalFolderStorage,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     kept: list[Estimate] = []
 
@@ -967,7 +1012,9 @@ def test_estimate_that_cannot_be_kept_at_the_limit_is_said_in_the_log_and_the_se
             raise OSError("the volume is away")
         kept.append(estimate)
 
-    _, _, stopped, limit, _ = at_its_limit_near_its_end(storage, keep=keeps_twice)
+    _, _, stopped, limit, _ = at_its_limit_near_its_end(
+        rendered_once, storage, keep=keeps_twice
+    )
 
     assert len(kept) == 2
     [said] = re.findall(r"the whole job costs about \$([0-9.]+)\. ", str(stopped))
