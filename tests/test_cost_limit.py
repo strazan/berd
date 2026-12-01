@@ -934,8 +934,9 @@ def test_meter_that_goes_on_counts_a_container_for_each_call_that_waited_then(
     before.add_containers(1)
     before.holds_for(2, a_second=0.05)
     after = CostMeter(None, JOB_SECOND, WORKER_SECOND, Clock())
+    as_it_is_read = {name: float(of) for name, of in before.kept().items()}
 
-    after.go_on_from(before.kept(), more=0.1)
+    after.go_on_from(as_it_is_read, more=0.1)
 
     assert after.spent == pytest.approx(15 * 0.01 + 15 * 0.05 + 0.1)
     assert (after.containers, type(after.containers)) == (3, int)
