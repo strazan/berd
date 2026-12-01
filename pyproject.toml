@@ -28,6 +28,9 @@ classifiers = [
     "Topic :: Multimedia :: Video",
 ]
 
+[project.urls]
+Homepage = "https://berd.cloud"
+
 [project.optional-dependencies]
 azure = [
     "azure-identity>=1.27.0",
