@@ -1,4 +1,7 @@
+import { commandParts } from './command';
 import { LEAD_SEPARATOR, type Line } from './lines';
+
+const WHOLE_AT_MOST = 24;
 
 const ESCAPES: Record<string, string> = {
   '&': '&amp;',
@@ -16,12 +19,22 @@ function mark(text: string, kind = ''): string {
   return `<span class="${classes}">${escapeHtml(text)}</span>`;
 }
 
+function whole(text: string): string {
+  return commandParts(text)
+    .map((part) =>
+      part !== '' && part.length <= WHOLE_AT_MOST
+        ? `<span class="whole">${escapeHtml(part)}</span>`
+        : escapeHtml(part),
+    )
+    .join(' ');
+}
+
 function codeSpans(text: string): string {
   return text
     .split(/(`[^`]+`)/)
     .map((part) =>
       part.startsWith('`') && part.endsWith('`') && part.length > 2
-        ? `<code>${mark('`')}${escapeHtml(part.slice(1, -1))}${mark('`')}</code>`
+        ? `<code>${mark('`')}${whole(part.slice(1, -1))}${mark('`')}</code>`
         : escapeHtml(part),
     )
     .join('');
@@ -84,7 +97,7 @@ function row(line: Line): string {
       return `<code ${attributes(line, [line.lang ? 'open' : 'close'])}><span class="row__text">${mark(line.mark)}${lang}</span></code>`;
     }
     case 'code':
-      return `<code ${attributes(line, modifiers)}><span class="row__text">${escapeHtml(line.text)}</span></code>`;
+      return `<code ${attributes(line, modifiers)}><span class="row__text">${whole(line.text)}</span></code>`;
     case 'blank':
       return `<div ${attributes(line, modifiers)} aria-hidden="true"><span class="row__text"></span></div>`;
     default: {

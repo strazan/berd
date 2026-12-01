@@ -111,7 +111,9 @@ class ContainersWithCards:
     - Each worker writes its start for its chunk: its call and its container.
 
     With `leaves_after_its_chunk`, a container of the first card is gone when
-    it has ended a chunk, as one that Modal takes away.
+    it has ended a chunk, as one that Modal takes away. With
+    `one_more_at_its_call`, one more container of the first card comes
+    `comes_after_that` seconds after the first card was called so many times.
     """
 
     clock: Clock
@@ -121,6 +123,8 @@ class ContainersWithCards:
     step: float = 0.5
     leaves_after_its_chunk: bool = False
     test_ends_after: float = math.inf
+    one_more_at_its_call: int | None = None
+    comes_after_that: float = 10.0
     calls: list[Call] = field(default_factory=list)
     containers: list[Container] = field(default_factory=list)
     gone: list[Container] = field(default_factory=list)
@@ -141,6 +145,11 @@ class ContainersWithCards:
     def calls_a_chunk(self, chunk: Chunk, card: str) -> Call:
         call = Call(self, f"fc-{len(self.calls) + 1}", chunk, card, self.clock.now)
         self.calls.append(call)
+        of_the_first = [made for made in self.calls if made.card == card]
+        if card == next(iter(self.frame_seconds)) and (
+            len(of_the_first) == self.one_more_at_its_call
+        ):
+            self.first_card_comes.append(self.clock.now + self.comes_after_that)
         return call
 
     def running(self) -> list[Call]:
@@ -298,19 +307,22 @@ def rendered(
     first_card_comes: list[float],
     spec: JobSpec = TEN_WORKERS,
     gpu: str = BOTH,
+    chunks: list[Chunk] | None = None,
     **settings: Any,
 ) -> ContainersWithCards:
     modal = ContainersWithCards(
         Clock(), dict(scene), sorted(first_card_comes), spec.max_workers
     )
-    for knob in [name for name in settings if name in ("leaves_after_its_chunk",)]:
+    knobs = ("leaves_after_its_chunk", "one_more_at_its_call")
+    for knob in [name for name in settings if name in knobs]:
         setattr(modal, knob, settings.pop(knob))
+    chunks = chunks or spec.chunks()
     results = render_on_workers(
         LocalFolderStorage(tmp_path / "storage"),
         JOB_ID,
         gpu,
         spec,
-        spec.chunks(),
+        chunks,
         tasks={"5.2.5": modal},
         clock=modal.clock,
         container=modal.container,
@@ -323,7 +335,7 @@ def rendered(
             **settings,
         },
     )
-    assert results == [[*chunk.frames] for chunk in spec.chunks()]
+    assert results == [[*chunk.frames] for chunk in chunks]
     assert sorted(modal.stored) == [*spec.frames]
     return modal
 
@@ -907,3 +919,54 @@ def test_slower_worker_that_started_last_is_ended_and_the_one_that_started_befor
     assert started_first.cancelled_at is None or started_first.cancelled_at > 420.0
     assert started_last.chunk in forgotten
     assert started_first.chunk not in forgotten
+
+
+def test_job_that_the_test_on_modal_plays_has_a_container_of_the_first_card_join_for_a_chunk_called_ahead(
+    tmp_path: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The job of the test on Modal in which the first card comes late, with stand-in containers.
+
+    One container of the first card takes a long chunk and is busy. The short
+    chunks go on to the second card, their calls for the first are ended when
+    one frame is left, and two chunks are called ahead. With the second such
+    call a second container of the first card comes: no other call waits for
+    that card, so it takes a chunk that waits ahead.
+    """
+    one_thread = {FAST: 2.75, SLOW: 2.75}
+    spec = replace(TEN_WORKERS, frame_end=120, chunk_size=4, max_workers=3)
+    long, short = Chunk(1, 40), [Chunk(start, start + 3) for start in range(41, 120, 4)]
+
+    modal = rendered(
+        tmp_path,
+        one_thread,
+        [5.0],
+        spec=spec,
+        chunks=[long, *short],
+        one_more_at_its_call=5,
+    )
+
+    lines = lines_of(capsys.readouterr().out)
+    ahead = [line.partition(":")[0] for line in lines if AHEAD in line]
+    joined = [line for line in lines if "render, and the job may have 3" in line]
+    ended = [line for line in lines if "that started last is ended" in line]
+    assert len(joined) == len(ended) == 1
+    came_for, _, how_many = joined[0].partition(": ")
+    assert came_for in ahead[:2]
+    assert how_many == (
+        "a worker with the GPU RTX-PRO-6000 has started on the chunk, so 4 render, "
+        "and the job may have 3"
+    )
+    assert ended[0].endswith(
+        ": the worker with the GPU L40S that started last is ended, and its chunk "
+        "waits again"
+    )
+    assert lines.index(ended[0]) == lines.index(joined[0]) + 1
+    of_the_long = next(call for call in modal.calls if call.chunk == long)
+    came_late = next(
+        call for call in modal.calls if call.chunk.start == int(came_for.split()[1])
+    )
+    assert (of_the_long.card, of_the_long.taken_at) == (FAST, 5.0)
+    assert of_the_long.taken_by != came_late.taken_by
+    assert came_late.taken_at < 5.0 + 10 + 40 * 2.75
+    assert modal.came(FAST) == 2
+    assert modal.longest_over <= 2 * modal.step
