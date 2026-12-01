@@ -73,7 +73,7 @@ jobs:
           path: ~/.local/share/berd/blender
           key: blender-${{ hashFiles('src/berd/locks/versions.toml') }}
       - run: uv run berd blender install
-      - name: Run the tests. Those that need Modal run only when the repository has both secrets, and are named as not run otherwise
+      - name: Run the tests, in as many processes as the runner has cores. Those that need Modal run only when the repository has both secrets, in one process then, and are named as not run otherwise
         run: uv run pytest
         env:
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}

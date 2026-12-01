@@ -18,6 +18,23 @@ uv run ruff format
 
 The tests also need `ffmpeg` and `ffprobe` on `PATH`.
 
+### A run uses every core
+
+`uv run pytest` runs the tests in as many processes as the machine has cores, with [pytest-xdist](https://pytest-xdist.readthedocs.io): `pyproject.toml` gives pytest `--numprocesses=auto`. One process ran the whole suite in 14 minutes on a machine with 8 cores, of which it used one. Eight processes run it in about two and a half.
+
+- **The number is the machine's, not a fixed one**, because the machines differ: 8 cores on a development machine, 2 or 4 on a runner of GitHub. A fixed number would be too many processes on one and too few on the other.
+- **One process, as before: `uv run pytest -n 0`.** `-n 4` runs four. `--pdb` runs in one process by itself. A run of a single test starts the processes too, which costs about a second; `-n 0` saves it.
+- **With a Modal token the run is in one process, whatever `-n` says**, and its first lines say so. The tests that need Modal deploy apps and start workers; side by side they would meet Modal's limit on how fast apps are made, and each process would deploy the app that serves links for itself. So they run one after another, as before. To have the others in parallel, run the suite without the token, and `uv run pytest -m modal` with it.
+- **The results read the same.** The counts are those of a run in one process, and the section `NOT RUN` lists the tests that need Modal in the order of their files and lines. `tests/test_modal_marker.py` runs pytest in two processes and checks both.
+- **Each process starts what its tests ask for**: its own Blenders, its own two storage emulators, its own built scenes, each once and when the first test in that process asks. Nothing is shared between processes.
+
+A test runs while other tests run, on the same machine. So a test:
+
+- **listens on a port the system gives it** (port 0, or the `unused_port` fixture), never on a number it picked;
+- **writes below `tmp_path`**, or below a folder of `tmp_path_factory` for what a process keeps for its run;
+- **starts its own display** with `xvfb-run --auto-servernum`, which tries the next number when one is taken, or with a number it keeps: `tests/test_workstation.py` holds a lock on a file of the temporary folder for each display number while a test uses it, so two tests never start a screen on the same number;
+- **holds when every core is busy.** A bound in seconds is met on a machine where eight processes render at once, or the test waits for what it expects instead of for a time. A test that expects one thing to happen before another makes sure of the order itself: it does not send a signal to a program before it has seen the program wait, and it does not take a connection for closed before it has read what the other side sent.
+
 The tests of `berd connect` run MCP sessions through an SSH server they start themselves, as the current user and on a free port of `127.0.0.1`. They need `ssh`, `sshd` and `libnss_wrapper`, which lets `ssh` take a temporary folder for the home directory (`sudo apt-get install openssh-server libnss-wrapper`). `libnss_wrapper` exists on Linux only; on other systems the tests that need it are skipped.
 
 ### What an install brings

@@ -20,6 +20,18 @@ TOKEN_VARIABLES = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
 TAKES_TOO_LONG = f"{THIS_FILE}::test_modal_test_takes_as_long_as_it_is_told_to"
 SETUP_TAKES_TOO_LONG = f"{THIS_FILE}::test_setup_of_a_modal_test_takes_as_long_as_told"
 NOT_RUN = "NOT RUN: 1 test that needs Modal"
+NEED_MODAL = [
+    "test_modal_token_of_the_environment_signs_in",
+    "test_modal_test_takes_as_long_as_it_is_told_to",
+    "test_setup_of_a_modal_test_takes_as_long_as_told",
+    "test_modal_test_writes_into_the_registers_it_opens_by_their_names",
+    "test_registers_of_a_modal_test_are_its_own_and_are_gone_after_it_although_it_failed",
+]
+RAN_IN = re.compile(r"^\[(gw\d+)\] .* PASSED .*::(\w+)", re.MULTILINE)
+ONE_PROCESS = (
+    "MODAL_TOKEN_ID and MODAL_TOKEN_SECRET are set: the tests run in one process, "
+    "one after another, so the tests that need Modal do"
+)
 PYTEST_SECONDS = 120
 SECONDS_TO_TAKE_VARIABLE = "BERD_TEST_SECONDS_TO_TAKE"
 LEFT_BEHIND_VARIABLE = "BERD_TEST_LEFT_BEHIND"
@@ -32,14 +44,25 @@ TEST_NAME = "berd-test-"
 NOT_OUTCOMES = ("warning", "warnings", "deselected")
 
 
-def run_pytest(test: str, *options: str, **variables: str) -> tuple[int, str]:
+def run_pytest(
+    test: str, *options: str, processes: int = 0, **variables: str
+) -> tuple[int, str]:
     kept = {
         name: value
         for name, value in os.environ.items()
         if name not in (*TOKEN_VARIABLES, "GITHUB_ACTIONS")
     }
     completed = subprocess.run(
-        [sys.executable, "-m", "pytest", test, "-p", "no:cacheprovider", *options],
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            test,
+            "-p",
+            "no:cacheprovider",
+            f"--numprocesses={processes}",
+            *options,
+        ],
         cwd=REPOSITORY,
         env={**kept, **variables},
         capture_output=True,
@@ -142,6 +165,21 @@ def test_marked_test_without_a_modal_token_is_skipped_and_named_as_not_run(
     assert "::warning" not in output
 
 
+def test_run_on_several_processes_names_every_test_it_did_not_run_in_their_order() -> (
+    None
+):
+    status, output = run_pytest(THIS_FILE, "-m", "modal", processes=2)
+
+    assert status == 0
+    assert outcomes_of(output) == {"skipped": len(NEED_MODAL)}
+    lines = output.splitlines()
+    title = lines.index(
+        f" NOT RUN: {len(NEED_MODAL)} tests that need Modal ".center(80, "=")
+    )
+    listed = lines[title + 2 : title + 2 + len(NEED_MODAL)]
+    assert listed == [f"  {THIS_FILE}::{test}" for test in NEED_MODAL]
+
+
 def test_marked_test_without_a_modal_token_warns_in_github_actions() -> None:
     _, output = run_pytest(SIGNS_IN, GITHUB_ACTIONS="true")
 
@@ -242,6 +280,33 @@ def test_modal_test_that_ends_in_time_passes_under_its_limit(tmp_path: Path) -> 
     assert status == 0
     assert outcomes_of(output) == {"passed": 2}
     assert not left_behind.exists()
+
+
+def test_run_with_a_modal_token_is_in_one_process_however_many_it_is_asked_for() -> (
+    None
+):
+    status, output = run_pytest(
+        THIS_FILE,
+        "-k",
+        "as_it_is_told_to or as_long_as_told or sees_no_modal_token",
+        "-v",
+        processes=2,
+        **ANY_TOKEN,
+    )
+
+    assert status == 0
+    assert outcomes_of(output) == {"passed": 3}
+    assert ONE_PROCESS in output.splitlines()
+    assert "gw0" not in output
+
+
+def test_run_without_a_modal_token_is_in_as_many_processes_as_it_is_asked_for() -> None:
+    status, output = run_pytest(THIS_FILE, "-k", "outcomes_of_a_run", "-v", processes=2)
+
+    assert status == 0
+    assert outcomes_of(output) == {"passed": 6}
+    assert ONE_PROCESS not in output
+    assert {process for process, _ in RAN_IN.findall(output)} == {"gw0", "gw1"}
 
 
 @pytest.mark.modal
