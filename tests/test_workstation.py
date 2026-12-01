@@ -695,7 +695,7 @@ def test_start_command_serves_the_viewer_page_and_the_screen_on_the_viewer_port(
     started = start(stand_in(tmp_path, "blender", RECORDS_ITS_DISPLAY))
 
     assert started.process.wait(timeout=PROGRAM_SECONDS) == 0
-    assert arguments_of(started.programs / "websockify") == [
+    assert recorded(started.programs / "websockify") == [
         "--web",
         "/usr/share/novnc",
         str(started.machine.viewer_port),
