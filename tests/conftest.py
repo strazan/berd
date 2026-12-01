@@ -20,7 +20,7 @@ import threading
 import time
 import urllib.request
 import uuid
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -42,6 +42,7 @@ from berd.backends.modal_sweep import REGISTER
 from berd.core import azure_storage, modal_storage
 from berd.core.azure_storage import AzureBlobStorage
 from berd.core.blender_lock import pinned_version
+from berd.core.job import JobError
 from berd.core.live_blender import (
     HELLO,
     PORT_VARIABLE,
@@ -49,7 +50,11 @@ from berd.core.live_blender import (
     LiveBlender,
 )
 from berd.core.local_storage import STAGING_DIRECTORY, LocalFolderStorage
-from berd.core.modal_storage import ModalVolumeStorage, MountedVolumeStorage
+from berd.core.modal_storage import (
+    ModalVolumeStorage,
+    MountedVolumeStorage,
+    volume_to_hand_on,
+)
 from berd.core.storage import ObjectNotFoundError, Storage
 from berd.core.storage_setting import storage_named
 from berd.core.wire_formats import OFFICIAL
@@ -133,6 +138,7 @@ TOKEN_CLAIMS = {
 CLOUD_ACCOUNT_VARIABLE = "BERD_TEST_AZURE_ACCOUNT"
 FOLDER = "folder"
 MODAL_MARKER = "modal"
+LINKS_LEFT = "The links are left in the folder of the job"
 MODAL_TOKEN_VARIABLES = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
 NO_MODAL_TOKEN = f"needs Modal: set {' and '.join(MODAL_TOKEN_VARIABLES)} to run it"
 PLACE_IN_THE_RUN = "place among the tests of the run"
@@ -1304,6 +1310,59 @@ def left_aside() -> Callable[[ModalVolumeStorage, str], list[str]]:
             return []
         return sorted(
             entry.path for entry in entries if entry.type is FileEntryType.FILE
+        )
+
+    return found
+
+
+@pytest.fixture
+def leave_links(
+    blender_version: str,
+) -> Callable[[str, ModalVolumeStorage, str, Mapping[str, str]], None]:
+    """Has a container of an app that mounts the folder of one job, as a render
+    worker of that job does, leave links there: each name below the folder of
+    the job to what it is to point at."""
+
+    def leave(
+        app: str, storage: ModalVolumeStorage, job_id: str, links: Mapping[str, str]
+    ) -> None:
+        class LeavesLinks:
+            """Stands where the storage of a job stands, so that `get` runs in the worker."""
+
+            def __init__(self, handed: modal.Volume | None) -> None:
+                self.handed = handed
+
+            def put(self, key: str, data: bytes) -> None:
+                pass
+
+            def get(self, key: str) -> bytes:
+                (mount,) = Path("/mnt").glob("modal-volume-*")
+                for name, target in links.items():
+                    link = mount / "jobs" / job_id / name
+                    link.parent.mkdir(parents=True, exist_ok=True)
+                    if not link.is_symlink():
+                        link.symlink_to(target)
+                self.handed.commit()
+                raise JobError(LINKS_LEFT)
+
+        worker = modal_app.with_the_folder_of_its_job(
+            modal.Function.from_name(app, modal_app.chunk_task_name(blender_version)),
+            storage,
+            None,
+            job_id,
+        )
+        with pytest.raises(JobError, match=LINKS_LEFT):
+            worker.remote(LeavesLinks(volume_to_hand_on(storage)), job_id, 1, 2)
+
+    return leave
+
+
+@pytest.fixture
+def links_in() -> Callable[[ModalVolumeStorage, str], list[str]]:
+    def found(storage: ModalVolumeStorage, folder: str) -> list[str]:
+        entries = modal.Volume.from_name(storage.volume).listdir(folder, recursive=True)
+        return sorted(
+            entry.path for entry in entries if entry.type is FileEntryType.SYMLINK
         )
 
     return found
