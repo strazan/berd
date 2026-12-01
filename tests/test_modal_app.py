@@ -86,9 +86,12 @@ from berd.backends.job_process import (
     JobFailedError,
     cancel_job,
     claim,
+    claim_key,
     closed_key,
+    is_cancelled,
     new_staged_video_key,
     open_job,
+    open_key,
     run_job,
 )
 from berd.backends.modal_app import (
@@ -8170,6 +8173,70 @@ def test_job_on_modal_with_a_link_where_its_marks_go_ends_with_one_sentence_and_
         stored.key: storage.get(stored.key)
         for stored in storage.list(job_prefix(other))
     } == of_the_other
+
+
+CANCEL_IS_SEEN_SECONDS = 120
+A_FRAME_COMES_SECONDS = 240
+FRAMES_STAND_STILL_SECONDS = 10
+
+
+@pytest.mark.modal
+def test_cancel_of_a_job_on_modal_is_decided_by_its_claim_whatever_else_is_in_its_folder(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    slow_scene_file: Path,
+    slow_scene_frames: int,
+    leave_links: Callable[[str, ModalVolumeStorage, str, dict[str, str]], None],
+    links_in: Callable[[ModalVolumeStorage, str], list[str]],
+) -> None:
+    """Four jobs render, each with something else in its folder, and each is cancelled.
+
+    Nobody stops their calls on Modal: each job process finds the claim of
+    the cancel at its next look, ends its worker and ends itself.
+    """
+    storage = modal_volume_storage
+    storage.put_file(scene_key(SNAPSHOT_ID), slow_scene_file)
+    one_long_chunk = replace(
+        spec, frame_end=slow_scene_frames, chunk_size=slow_scene_frames
+    )
+    with_a_folder, not_open, with_a_video, with_a_link = (
+        open_job(storage, one_long_chunk) for _ in range(4)
+    )
+    jobs = (with_a_folder, not_open, with_a_video, with_a_link)
+    leave_links(deployed_app, storage, with_a_link, {"claim": "nowhere"})
+    assert links_in(storage, f"jobs/{with_a_link}") == [claim_key(with_a_link)]
+    job_process = job_process_of(deployed_app, storage)
+    calls = [job_process.spawn(storage, job_id) for job_id in jobs]
+    for job_id in jobs:
+        wait_for(
+            lambda job_id=job_id: job_status(storage, job_id).frames_done > 0,
+            A_FRAME_COMES_SECONDS,
+            f"a frame of the job {job_id}",
+        )
+    storage.put(f"{claim_key(with_a_folder)}/in-the-way", b"")
+    storage.delete(open_key(not_open))
+    storage.put(video_key(with_a_video), b"no video")
+
+    told = [cancel_job(storage, job_id) for job_id in jobs]
+
+    assert told == [Cancel.CANCELLED] * 4
+    for job_id in jobs:
+        assert is_cancelled(storage, job_id)
+    for call in calls:
+        call.get(timeout=CANCEL_IS_SEEN_SECONDS)
+    rendered = [job_status(storage, job_id).frames_done for job_id in jobs]
+    time.sleep(FRAMES_STAND_STILL_SECONDS)
+    for job_id, frames in zip(jobs, rendered, strict=True):
+        status = job_status(storage, job_id)
+        assert (status.state, status.frames_done) == (JobState.CANCELLED, frames)
+        assert 0 < frames < slow_scene_frames
+        assert storage.get(closed_key(job_id)) == b""
+    keys = {stored.key for stored in storage.list("jobs/")}
+    assert claim_key(with_a_folder) not in keys
+    assert claim_key(with_a_link) not in keys
+    assert {claim_key(not_open), claim_key(with_a_video)} <= keys
+    assert links_in(storage, f"jobs/{with_a_link}") == [claim_key(with_a_link)]
 
 
 @pytest.mark.modal
