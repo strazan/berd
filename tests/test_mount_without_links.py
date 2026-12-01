@@ -464,11 +464,12 @@ def test_folder_another_writer_makes_first_is_used_as_it_is(
 
 
 def test_name_that_is_a_pipe_or_a_socket_is_no_object_and_no_read_waits_for_it(
-    storage: FolderWithoutLinks, volume: Path
+    storage: FolderWithoutLinks, volume: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     os.mkfifo(volume / "jobs/a/frames/frame_0002.png")
     listens = socket.socket(socket.AF_UNIX)
-    listens.bind(str(volume / "jobs/a/frames/frame_0003.png"))
+    monkeypatch.chdir(volume / "jobs/a/frames")
+    listens.bind("frame_0003.png")
 
     for key in ("jobs/a/frames/frame_0002.png", "jobs/a/frames/frame_0003.png"):
         with pytest.raises(ObjectNotFoundError):
