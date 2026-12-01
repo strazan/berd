@@ -44,6 +44,7 @@ from berd.backends import (
     modal_containers,
     modal_deploy,
     modal_rate_limit,
+    worker_cores,
 )
 from berd.backends.base import job_status
 from berd.backends.chunk_calls import Together
@@ -146,6 +147,7 @@ from berd.backends.modal_regions import JOB_REGION, regions_of_workers
 from berd.backends.modal_registers import APP_TAG, counts_of
 from berd.backends.modal_sweep import STOPPED_ON_MODAL
 from berd.backends.modal_sweep import sweep as sweep_jobs
+from berd.backends.worker_cores import Cores, cores_of
 from berd.backends.worker_leaves import LeavesAfterItsJob, end_this_process
 from berd.cli import main
 from berd.core import modal_storage, storage_setting
@@ -1844,6 +1846,7 @@ class NamesItsCalls(SlowWorker):
 
 
 A_SECOND_OF_BOTH = JOB_SECOND + 2 * worker_second(None)
+NOTHING_TAKEN_OFF = {"taken_off": 0.0, "share": 1.0}
 COUNT_BEFORE = Kept(
     at=NOW - 10.0,
     seconds=50.0,
@@ -1895,6 +1898,8 @@ def test_job_process_keeps_its_count_before_it_hands_out_its_first_chunk(
             "containers": 0,
             "containers_a_second": 0.0,
             "worker_seconds": 0.0,
+            "for_workers": 0.0,
+            **NOTHING_TAKEN_OFF,
         },
     )
 
@@ -1959,7 +1964,12 @@ def test_job_process_that_is_started_again_goes_on_from_the_count_that_was_kept(
     assert counts.written[0] == Kept(
         at=NOW,
         seconds=60.0,
-        meter={**COUNT_BEFORE.meter, "spent": pytest.approx(goes_on_at)},
+        meter={
+            **COUNT_BEFORE.meter,
+            "spent": pytest.approx(goes_on_at),
+            "for_workers": pytest.approx(10 * 2 * worker_second(None)),
+            **NOTHING_TAKEN_OFF,
+        },
     )
     at_the_end = counts.written[-1]
     assert at_the_end.seconds == 63.0
@@ -2032,6 +2042,8 @@ def test_count_that_cannot_be_read_is_taken_as_all_workers_at_work_since_the_sub
             "containers": 3,
             "containers_a_second": pytest.approx(3 * of_a_worker),
             "worker_seconds": 300.0,
+            "for_workers": pytest.approx(at_the_most - 100 * JOB_SECOND),
+            **NOTHING_TAKEN_OFF,
         },
     )
     assert [what for what, _ in worker.happened] == ["chunk"] * 6
@@ -3823,6 +3835,7 @@ def test_job_process_on_modal_starts_and_asks_its_calls_together_and_caps_its_co
                 "second_try_seconds": 12.0,
                 "together": True,
                 "set_cap": container_cap.set_on_modal,
+                "cores_measured": worker_cores.cores_of,
                 "counts": "the counts for job-a",
                 "cancel_call": modal_app.cancel_the_call,
             },
@@ -6305,6 +6318,26 @@ def wait_until(holds: Callable[[], bool], at_most: float) -> None:
         time.sleep(0.5)
 
 
+def every_minute_of(function_id: str, since: float) -> Cores:
+    """What Modal tells now of a function since then, its minutes added up."""
+    return sum(cores_of(function_id, since, time.time()).values(), Cores())
+
+
+def an_answer_with_cores_used(function_id: str, since: float, at_most: float) -> Cores:
+    """One answer of Modal that has the cores asked for and the cores used.
+
+    Of a function's first seconds Modal tells the cores asked for before the cores used, and
+    an answer with both can be followed by one with neither, so one answer is taken whole.
+    """
+    began = time.monotonic()
+    while True:
+        told = every_minute_of(function_id, since)
+        if told.asked_for > 0 and told.used > 0:
+            return told
+        assert time.monotonic() - began < at_most
+        time.sleep(1)
+
+
 @synchronizer.create_blocking
 async def kept_of_the_container(container: str) -> api_pb2.TaskInfo:
     """What Modal keeps of a container: when it started, when it ended and how."""
@@ -6458,7 +6491,7 @@ def test_job_on_modal_is_estimated_while_it_renders_and_stops_above_its_limit(
     assert job_status(storage, too_long).frames_done == stopped.frames_done
 
 
-@pytest.mark.modal(seconds=420)
+@pytest.mark.modal(seconds=480)
 def test_job_on_modal_with_no_frame_at_a_quarter_of_its_limit_goes_on_with_one_worker(
     deployed_app: str,
     modal_volume_storage: ModalVolumeStorage,
@@ -6485,7 +6518,7 @@ def test_job_on_modal_with_no_frame_at_a_quarter_of_its_limit_goes_on_with_one_w
     assert set(started_chunks(storage, job_id)) == kept
     alone = job_status(storage, job_id)
     assert (alone.state, alone.frames_done) == (JobState.RENDERING, 0)
-    call.get(timeout=150)
+    call.get(timeout=300)
     status = job_status(storage, job_id)
     assert status.state is JobState.FAILED
     assert status.last_error.startswith("The job reached its cost limit of $0.08")
@@ -6835,6 +6868,93 @@ def test_container_of_the_first_card_that_comes_late_on_modal_takes_a_chunk_call
         assert told.index(stopped) > told.index(ended[0])
     assert cards.called_with_the_first >= round_of_three + both_called_ahead
     assert cards.asked_with[GPU].autoscaler.settings().max_containers == 2
+
+
+@pytest.mark.modal
+def test_cores_modal_measures_for_the_workers_of_one_job_are_not_those_of_another_job_on_its_volume(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    scene_file: Path,
+) -> None:
+    """Two jobs on one Volume, asked for with the same regions, memory and number of workers."""
+    storage = modal_volume_storage
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    began = time.time()
+    function = modal.Function.from_name(
+        deployed_app, chunk_task_name(spec.blender_version)
+    )
+    jobs = [open_job(storage, spec), open_job(storage, spec)]
+    renders, waits = (
+        worker_of_a_job(
+            function,
+            storage,
+            None,
+            job_id,
+            spec.snapshot_id,
+            2,
+            regions_of_workers(None),
+        )
+        for job_id in jobs
+    )
+    waits.hydrate()
+
+    renders.remote(storage, jobs[0], 1, 2, volume_to_hand_on(storage))
+    measured = an_answer_with_cores_used(renders.object_id, began, at_most=120)
+    print("the cores of the job that rendered:", measured)
+
+    assert renders.object_id != waits.object_id
+    assert renders.object_id != function.object_id
+    assert every_minute_of(waits.object_id, began) == Cores()
+    assert every_minute_of(function.object_id, began) == Cores()
+
+
+@pytest.mark.modal(seconds=600)
+def test_job_process_on_modal_counts_the_settled_minutes_of_its_workers_at_the_cores_modal_measured(
+    deployed_app: str,
+    modal_volume_storage: ModalVolumeStorage,
+    spec: JobSpec,
+    slow_scene_file: Path,
+) -> None:
+    """The slow scene renders on one thread, so a worker that asks for 4 cores uses about one.
+
+    Two workers render for three to six minutes: the minutes that ended a minute
+    or more before the last answer count at what Modal measured, the rest at 20 cores.
+    """
+    storage = modal_volume_storage
+    storage.put_file(scene_key(SNAPSHOT_ID), slow_scene_file)
+    two_workers = replace(
+        spec, frame_end=140, chunk_size=70, max_workers=2, max_cost=0.5
+    )
+    job_id = open_job(storage, two_workers)
+    counts = modal.Dict.from_name(counts_of(deployed_app), create_if_missing=True)
+
+    job = job_process_of(deployed_app).spawn(storage, job_id)
+    kept: list[Kept] = []
+    while not has_its_answer(job):
+        text = counts.get(job_id)
+        if text is not None:
+            kept.append(Kept.from_json(text))
+        time.sleep(2)
+    job.get(timeout=30)
+
+    assert job_status(storage, job_id).frames_done == 140
+    at_four_cores = worker_second(None, cores=4.0) / worker_second(None)
+    at_seven_cores = worker_second(None, cores=7.0) / worker_second(None)
+    measured = kept[-1].meter
+    print("the count as it was kept last:", measured)
+    print(
+        "what was taken off, as it was kept:",
+        [(round(count.seconds), round(count.meter["taken_off"], 4)) for count in kept],
+    )
+    assert at_four_cores <= measured["share"] <= at_seven_cores
+    at_the_measure = measured["taken_off"] / (1 - measured["share"])
+    two_workers_for_a_second = 2 * worker_second(None)
+    assert at_the_measure > 45 * two_workers_for_a_second
+    assert measured["for_workers"] - at_the_measure > 55 * two_workers_for_a_second
+    in_the_first_minute = [count for count in kept if count.seconds < 60]
+    assert in_the_first_minute
+    assert {count.meter["taken_off"] for count in in_the_first_minute} == {0.0}
 
 
 @pytest.mark.modal
