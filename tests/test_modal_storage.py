@@ -10,11 +10,13 @@ import urllib.request
 from collections.abc import Callable, Iterator
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import modal
 import pytest
-from modal.exception import NotFoundError
+from modal.exception import ConflictError, NotFoundError
+from modal.volume import FileEntryType
 from PIL import Image
 
 from berd import operations
@@ -53,6 +55,8 @@ from berd.core.storage import (
     StoredObject,
 )
 from berd.worker.render_chunk import scene_key
+
+from .conftest import DecidesHere
 
 LINK_LIFETIME = timedelta(minutes=5)
 LONGEST_LINK_LIFETIME = timedelta(hours=24)
@@ -208,6 +212,139 @@ def writes_no_file(monkeypatch: pytest.MonkeyPatch) -> None:
         raise ConnectionResetError(f"Stopped before {key} was written")
 
     monkeypatch.setattr(ModalVolumeStorage, "_upload", stop)
+
+
+class WithSomethingAtAKey(DecidesHere):
+    """A Modal Volume as its requests answer for one key, with a Dict that decides here.
+
+    `at_the_key` is what Modal finds there: nothing, a file, a folder, or the
+    refusal Modal gives where a link stands.
+    """
+
+    def __init__(self, at_the_key: object = None) -> None:
+        super().__init__("renders")
+        object.__setattr__(self, "at_the_key", at_the_key)
+        object.__setattr__(self, "uploaded", {})
+        object.__setattr__(self, "upload_fails", None)
+
+    def _volume_to_write(self) -> None:
+        return None
+
+    def _found(self, key: str) -> FileEntryType | None:
+        if isinstance(self.at_the_key, Exception):
+            raise self.at_the_key
+        return self.at_the_key
+
+    def _upload(self, key: str, source: Any) -> None:
+        with modal_storage.writing(key):
+            if self.upload_fails:
+                raise self.upload_fails
+            if isinstance(self.at_the_key, Exception):
+                raise self.at_the_key
+            if self.at_the_key is FileEntryType.DIRECTORY:
+                raise ConflictError(f'path "/{key}" is a directory')
+            self.uploaded[key] = source.getvalue()
+
+    def _read(self, key: str, file: Any, arrived: Any = None) -> Any:
+        if key not in self.uploaded:
+            raise FileNotFoundError(key)
+        file.write(self.uploaded[key])
+        return file
+
+
+A_LINK = ConflictError(
+    'path "/jobs/a/claim" contains a symlink parent: "/jobs/a/claim"'
+)
+
+
+def test_create_is_decided_by_the_dict_and_then_written_as_a_file() -> None:
+    storage = WithSomethingAtAKey()
+
+    storage.create("jobs/a/claim", b"cancel")
+
+    assert storage.created == {"jobs/a/claim": b"cancel"}
+    assert storage.uploaded == {"jobs/a/claim": b"cancel"}
+    with pytest.raises(ObjectExistsError):
+        storage.create("jobs/a/claim", b"result")
+    assert storage.get("jobs/a/claim") == b"cancel"
+
+
+def test_create_where_a_file_is_decides_nothing() -> None:
+    storage = WithSomethingAtAKey(FileEntryType.FILE)
+
+    with pytest.raises(ObjectExistsError, match="already an object at 'jobs/a/claim'"):
+        storage.create("jobs/a/claim", b"cancel")
+
+    assert storage.created == {}
+    assert storage.uploaded == {}
+
+
+@pytest.mark.parametrize(
+    "in_the_way", [FileEntryType.DIRECTORY, A_LINK], ids=["a folder", "a link"]
+)
+def test_create_where_the_key_can_be_no_file_is_decided_all_the_same_and_held_by_the_dict(
+    in_the_way: object,
+) -> None:
+    storage = WithSomethingAtAKey(in_the_way)
+
+    storage.create("jobs/a/claim", b"cancel")
+
+    assert storage.created == {"jobs/a/claim": b"cancel"}
+    assert storage.uploaded == {}
+    assert storage.get("jobs/a/claim") == b"cancel"
+    with pytest.raises(ObjectExistsError):
+        storage.create("jobs/a/claim", b"result")
+    assert storage.created == {"jobs/a/claim": b"cancel"}
+
+
+def test_create_whose_key_stops_being_free_for_a_file_once_it_is_decided_stands() -> (
+    None
+):
+    storage = WithSomethingAtAKey()
+    object.__setattr__(
+        storage, "upload_fails", ConflictError('path "/jobs/a/claim" is a directory')
+    )
+
+    storage.create("jobs/a/claim", b"cancel")
+
+    assert storage.created == {"jobs/a/claim": b"cancel"}
+    assert storage.get("jobs/a/claim") == b"cancel"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        modal_storage.NoAnswerError("Modal did not answer within 60 seconds"),
+        OSError("The connection was lost"),
+    ],
+)
+def test_create_passes_on_what_is_no_refusal_of_a_file_at_the_key(
+    failure: Exception,
+) -> None:
+    asked = WithSomethingAtAKey(failure)
+    written = WithSomethingAtAKey()
+    object.__setattr__(written, "upload_fails", failure)
+
+    with pytest.raises(type(failure)):
+        asked.create("jobs/a/claim", b"cancel")
+    with pytest.raises(type(failure)):
+        written.create("jobs/a/claim", b"cancel")
+
+    assert asked.created == {}
+    assert written.created == {"jobs/a/claim": b"cancel"}
+
+
+def test_put_where_the_key_can_be_no_file_is_refused_as_before() -> None:
+    storage = WithSomethingAtAKey(FileEntryType.DIRECTORY)
+
+    with pytest.raises(ModalStorageError) as refused:
+        storage.put("jobs/a/claim", b"cancel")
+
+    assert str(refused.value) == (
+        "'jobs/a/claim' cannot be an object beside the other keys: "
+        'path "/jobs/a/claim" is a directory'
+    )
+    assert storage.created == {}
 
 
 def test_objects_put_together_are_uploaded_one_after_the_other_or_not_at_all(
@@ -506,7 +643,7 @@ def test_object_put_over_a_created_one_is_the_one_that_is_read(
 
 
 @pytest.mark.modal
-def test_key_that_is_the_start_of_other_keys_or_below_an_object_cannot_be_written(
+def test_key_that_is_the_start_of_other_keys_or_below_an_object_is_no_file_and_is_created_in_the_dict_alone(
     modal_volume_storage: ModalVolumeStorage, tmp_path: Path
 ) -> None:
     storage = modal_volume_storage
@@ -515,11 +652,11 @@ def test_key_that_is_the_start_of_other_keys_or_below_an_object_cannot_be_writte
     storage.put("jobs/a/job.json", b"{}")
     storage.put("frame.png", b"frame")
 
-    for key in ("jobs/a", "jobs", "jobs/a/job.json/below"):
+    no_files = ("jobs/a", "jobs", "jobs/a/job.json/below")
+    for key in no_files:
         for write in (
             lambda key=key: storage.put(key, b"data"),
             lambda key=key: storage.put_file(key, source),
-            lambda key=key: storage.create(key, b"data"),
             lambda key=key: storage.rename("frame.png", key),
         ):
             with pytest.raises(ModalStorageError, match="beside the other keys"):
@@ -529,12 +666,17 @@ def test_key_that_is_the_start_of_other_keys_or_below_an_object_cannot_be_writte
         with pytest.raises(ObjectNotFoundError):
             storage.rename(key, "moved.bin")
 
-    assert list(storage.list()) == [
-        StoredObject("frame.png", 5),
-        StoredObject("jobs/a/job.json", 2),
-    ]
+    as_they_were = [StoredObject("frame.png", 5), StoredObject("jobs/a/job.json", 2)]
+    assert list(storage.list()) == as_they_were
     assert list(storage.list("jobs/a/job.json/below/")) == []
     assert not exists(modal.Dict.from_name(storage.volume))
+    for key in no_files:
+        storage.create(key, b"decided")
+        with pytest.raises(ObjectExistsError):
+            storage.create(key, b"again")
+        assert storage.get(key) == b"decided"
+    assert list(storage.list()) == as_they_were
+    assert storage.get("jobs/a/job.json") == b"{}"
 
 
 @pytest.mark.modal

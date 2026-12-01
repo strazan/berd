@@ -20,7 +20,7 @@ from PIL import Image
 from berd import operations
 from berd.backends import local
 from berd.backends.base import CannotRunJobError
-from berd.backends.job_process import closed_key, open_key
+from berd.backends.job_process import RESULT, claim, closed_key, open_key
 from berd.backends.local import LocalBackend
 from berd.blender_executable import BLENDER_VARIABLE, DATA_HOME_VARIABLE
 from berd.core.job import (
@@ -1370,6 +1370,7 @@ def test_cancel_stops_a_running_job_and_returns_its_state(
 
 def test_cancel_of_a_finished_job_returns_it_as_done(storage: Storage) -> None:
     store_job(storage, frames=SPEC.frames)
+    assert claim(storage, JOB_ID, RESULT)
     storage.put(video_key(JOB_ID), b"video")
 
     assert operations.cancel(LocalBackend(storage), JOB_ID)["state"] == "done"

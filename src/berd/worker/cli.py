@@ -3,8 +3,10 @@ import json
 import os
 import sys
 from collections.abc import Sequence
+from functools import partial
 from typing import Any
 
+from berd.backends.job_process import RESULT, claim
 from berd.blender_executable import BLENDER_VARIABLE, chosen_blender
 from berd.core.job import Chunk, JobError
 from berd.core.snapshot import SnapshotError
@@ -25,10 +27,17 @@ def run_render_chunk(storage: Storage, options: argparse.Namespace) -> dict[str,
 
 
 def run_stitch(storage: Storage, options: argparse.Namespace) -> dict[str, Any]:
-    return {
-        "job": options.job,
-        "video": stitch(storage, options.job, ffmpeg=options.ffmpeg),
-    }
+    """Stitches a job by hand, and claims its result where nobody has claimed the job.
+
+    The claim comes when the video is encoded, so a stitch that fails claims
+    nothing. A job that is claimed already gets its video all the same: that
+    is how a job whose stitch failed is finished by hand.
+    """
+    finished_by_hand = partial(claim, storage, options.job, RESULT)
+    video = stitch(
+        storage, options.job, ffmpeg=options.ffmpeg, before_the_video=finished_by_hand
+    )
+    return {"job": options.job, "video": video}
 
 
 def parse(arguments: Sequence[str] | None) -> argparse.Namespace:

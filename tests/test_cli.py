@@ -23,7 +23,7 @@ import pytest
 from PIL import Image
 
 from berd import cli, operations, workstation_blender
-from berd.backends.job_process import closed_key, open_key
+from berd.backends.job_process import RESULT, claim, closed_key, open_key
 from berd.backends.local import (
     BLENDER_VARIABLE,
     FFMPEG_VARIABLE,
@@ -1601,6 +1601,7 @@ def test_cancel_of_a_done_job_prints_it_as_done_and_marks_nothing(
 ) -> None:
     store_job(storage, frames=tuple(SPEC.frames))
     storage.put(open_key(JOB_ID), b"")
+    assert claim(storage, JOB_ID, RESULT)
     storage.put(video_key(JOB_ID), b"video")
     before = keys(storage, JOB_ID)
 

@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from berd.backends.job_process import RESULT, claim, claim_key
 from berd.core.job import (
     JobSpec,
     JobState,
@@ -25,6 +26,9 @@ from berd.core.storage import Storage
 from berd.worker import cli
 from berd.worker.cli import BLENDER_VARIABLE, STORAGE_VARIABLE, main
 from berd.worker.render_chunk import scene_key
+
+from .conftest import KeepsTheClaimAtEachVideo
+from .test_stitch import png
 
 JOB_ID = "3f9a1c0b77e2"
 SNAPSHOT_ID = "launch-20261125"
@@ -135,6 +139,33 @@ def test_stitch_that_cannot_use_the_frames_exits_1_and_says_why(
         "berd-worker: 4 of 4 frames are missing: 1, 2, 3, 4\n"
     )
     assert status(storage).state == JobState.FAILED
+    assert claim_key(JOB_ID) not in [stored.key for stored in storage.list()]
+
+
+@pytest.mark.parametrize("claimed_before", [None, RESULT])
+def test_stitch_by_hand_has_the_claim_of_the_job_by_the_time_its_video_is_there(
+    storage: Storage,
+    storage_root: Path,
+    ffmpeg: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    claimed_before: bytes | None,
+) -> None:
+    """A job nobody claimed is claimed for its result; one whose stitch failed has its claim and gets its video."""
+    keeps = KeepsTheClaimAtEachVideo(storage_root)
+    monkeypatch.setattr(cli, "storage_named", lambda setting: keeps)
+    for frame in range(1, 5):
+        storage.put(frame_key(JOB_ID, frame), png((90, 90, 90)))
+    if claimed_before:
+        assert claim(storage, JOB_ID, claimed_before)
+        storage.put(error_key(JOB_ID), b"Stitching the video failed")
+    arguments = ["stitch", "--job", JOB_ID, "--storage", str(storage_root)]
+
+    exit_status = main([*arguments, "--ffmpeg", str(ffmpeg)])
+
+    assert exit_status == 0
+    assert keeps.claims == [RESULT]
+    assert storage.get(claim_key(JOB_ID)) == RESULT
+    assert video_key(JOB_ID) in [stored.key for stored in storage.list()]
 
 
 def test_stitch_of_a_cancelled_job_exits_1_and_writes_no_video(

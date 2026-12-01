@@ -1299,6 +1299,35 @@ def mount_without_links(
     return MountWithoutLinks(mounted_volume_storage.through_modal, files)
 
 
+class KeepsTheClaimAtEachVideo(LocalFolderStorage):
+    """A storage folder that keeps what the claim of a job held each time its video came to its key."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.claims: list[bytes | None] = []
+
+    def rename(self, source: str, destination: str) -> None:
+        self._a_video_comes(destination)
+        super().rename(source, destination)
+
+    def put_file(self, key: str, source: Path, **settings: Any) -> None:
+        self._a_video_comes(key)
+        super().put_file(key, source, **settings)
+
+    def _a_video_comes(self, key: str) -> None:
+        if not key.endswith("/video/render.mp4"):
+            return
+        try:
+            self.claims.append(self.get(key.removesuffix("video/render.mp4") + "claim"))
+        except ObjectNotFoundError:
+            self.claims.append(None)
+
+
+@pytest.fixture
+def claim_at_each_video(tmp_path: Path) -> KeepsTheClaimAtEachVideo:
+    return KeepsTheClaimAtEachVideo(tmp_path / "storage")
+
+
 @pytest.fixture
 def leave_aside() -> Callable[[ModalVolumeStorage, str], str]:
     """Puts a file in the `.staging` of a folder of a Modal Volume, as a container
