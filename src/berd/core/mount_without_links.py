@@ -140,7 +140,6 @@ class FolderWithoutLinks(LocalFolderStorage):
                     arrived(len(piece))
 
     def rename(self, source: str, destination: str) -> None:
-        validate_key(destination)
         with self._folder_of_an_object(source) as (from_folder, old):
             if kind_of(old, from_folder) != stat.S_IFREG:
                 raise ObjectNotFoundError(f"No object at {source!r}")

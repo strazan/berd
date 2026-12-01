@@ -240,6 +240,18 @@ def test_writes_are_staged_in_the_folder_the_storage_was_given_for_it(
     ]
 
 
+def test_storage_whose_writes_are_staged_elsewhere_makes_its_own_folder_at_the_first_write(
+    kind: type[LocalFolderStorage], root: Path, tmp_path: Path
+) -> None:
+    storage = kind(root, tmp_path / "staged-elsewhere")
+
+    storage.put("job.json", b"{}")
+    storage.put_all({"jobs/a/job.json": b"{}"})
+
+    assert files_under(root) == ["job.json", "jobs/a/job.json"]
+    assert files_under(tmp_path / "staged-elsewhere") == []
+
+
 def test_create_leaves_no_second_file_behind(
     storage: LocalFolderStorage, root: Path
 ) -> None:
