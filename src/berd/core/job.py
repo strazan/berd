@@ -358,6 +358,7 @@ class JobStatus:
     rendered_on: list[RenderedOn] = field(default_factory=list, compare=False)
     estimated_seconds: int | None = field(default=None, compare=False)
     estimated_cost: float | None = field(default=None, compare=False)
+    estimated_from: str | None = field(default=None, compare=False)
     gpu: str | None = field(default=None, compare=False)
     waiting_for_a_worker: WaitingForAWorker | None = field(default=None, compare=False)
     workers: Workers | None = field(default=None, compare=False)
@@ -370,6 +371,11 @@ class Estimate:
     `seconds` count from the start of the job process, which a status cannot
     see. `left` is how many of them were left when the estimate was written,
     so that a status can count on from the time the estimate carries in storage.
+
+    `first_frame` is true for an estimate made from the first frame of a
+    worker, before any chunk has told its frame times. Such an estimate takes
+    the start of the worker for part of every frame, so it is too high, and it
+    stops no job.
     """
 
     seconds: int
@@ -377,6 +383,7 @@ class Estimate:
     frames: int
     seconds_per_frame: float
     left: float | None = field(default=None, compare=False)
+    first_frame: bool | None = None
 
     def to_json(self) -> str:
         told = {
@@ -400,6 +407,10 @@ class Estimate:
 
 
 KNOWN = {named.name for named in fields(Estimate)}
+
+
+FROM_A_FIRST_FRAME = "first_frame"
+FROM_A_CHUNK = "chunk"
 
 
 def new_job_id() -> str:
