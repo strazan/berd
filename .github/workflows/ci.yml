@@ -57,7 +57,12 @@ jobs:
           sudo apt-get install --yes --no-install-recommends \
             tigervnc-standalone-server tigervnc-tools xprintidle \
             libglu1-mesa libxtst6 libxv1
-          uv run python -c "from berd.workstation import fetch_virtualgl; print(fetch_virtualgl())" | sudo sh
+          for attempt in 1 2 3 4; do
+            uv run python -c "from berd.workstation import fetch_virtualgl; print(fetch_virtualgl())" | sudo sh && break
+            echo "The install of VirtualGL failed at try $attempt of 4."
+            [ "$attempt" -lt 4 ] || exit 1
+            sleep 20
+          done
       - name: Install Azurite, the storage emulator the Azure Blob storage tests start
         run: |
           node --version
