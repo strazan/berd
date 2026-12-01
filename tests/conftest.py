@@ -55,6 +55,7 @@ from berd.core.modal_storage import (
     MountedVolumeStorage,
     volume_to_hand_on,
 )
+from berd.core.mount_without_links import FolderWithoutLinks, MountWithoutLinks
 from berd.core.storage import ObjectNotFoundError, Storage
 from berd.core.storage_setting import storage_named
 from berd.core.wire_formats import OFFICIAL
@@ -163,6 +164,8 @@ ONE_PROCESS_FOR_MODAL = (
 MODAL_TEST_SECONDS = 300
 MODAL_VOLUME = "modal"
 MOUNTED_VOLUME = "mounted-volume"
+FOLDER_WITHOUT_LINKS = "folder-without-links"
+MOUNT_WITHOUT_LINKS = "mount-without-links"
 MODAL_TEST_NAME = "berd-test-"
 MODAL_LEFTOVER_AFTER = timedelta(hours=1)
 MODAL_CONFIG_VARIABLE = "MODAL_CONFIG_PATH"
@@ -1396,13 +1399,22 @@ def deployed_app(modal_app_name: str) -> str:
         *AZURE_STORAGES,
         pytest.param(MODAL_VOLUME, marks=pytest.mark.modal),
         MOUNTED_VOLUME,
+        FOLDER_WITHOUT_LINKS,
+        MOUNT_WITHOUT_LINKS,
     ]
 )
 def each_storage(request: pytest.FixtureRequest, tmp_path: Path) -> Storage:
     if request.param == FOLDER:
         return LocalFolderStorage(tmp_path / "storage")
-    if request.param == MOUNTED_VOLUME:
-        return request.getfixturevalue("mounted_volume_storage")
+    if request.param == FOLDER_WITHOUT_LINKS:
+        return FolderWithoutLinks(tmp_path / "storage")
+    if request.param in (MOUNTED_VOLUME, MOUNT_WITHOUT_LINKS):
+        mounted = request.getfixturevalue("mounted_volume_storage")
+        if request.param == MOUNTED_VOLUME:
+            return mounted
+        files = FolderWithoutLinks(mounted.files.root)
+        mounted.through_modal.serve_links_from(files)
+        return MountWithoutLinks(mounted.through_modal, files)
     if request.param == MODAL_VOLUME:
         return request.getfixturevalue("modal_volume_storage")
     return request.getfixturevalue(AZURE_STORAGES[request.param])
