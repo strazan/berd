@@ -37,7 +37,7 @@ berd setup
 ```
 
 - **`uv tool upgrade berd`** fetches the newest release and puts it in the place of the installed `berd`, on the Python it was installed with. The install line run again does not update: it says that `berd` is already installed.
-- **`berd --version`** prints one line of this form, `berd 0.1.0 (source 50ef79ca3ad780cb)`, and exits 0. It starts no Blender and asks Modal nothing.
+- **`berd --version`** prints one line of this form, `berd 0.1.1 (source 50ef79ca3ad780cb)`, and exits 0. It starts no Blender and asks Modal nothing.
   - The version is the one of the `berd` package, which `berd mcp` also tells a client as the version of its server.
   - The source is a fingerprint of the code this `berd` was built from, the same one [a deploy stamps the app on Modal with](DEVELOPMENT.md#the-modal-app). Two installs of one release print the same line. An install from the repository can have the version of a release and the source of another commit, so compare the whole line: two machines that print the same line run the same `berd`.
   - It is an option of `berd` itself, so it comes before a command, or without one.
