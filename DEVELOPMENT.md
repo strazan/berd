@@ -1556,6 +1556,10 @@ A write is all or nothing: a reader gets the object as it was or as it is now. A
 
 `LocalFolderStorage(folder)` in `berd.core.local_storage` keeps every object as a file under one folder. Its links are `file://` addresses and do not expire. `berd` uses it unless [the setting](#which-storage-a-command-uses) names another storage.
 
+- **What its `list` lists.** The files whose path below the folder is a key and starts with the prefix. A file whose path is no key is passed over and not looked at: a name with a space, a name that begins or ends with a dot, anything in `.staging`. The key of a file is the path of its folder, worked out once for the folder, and its name.
+- **Links are followed as the system follows them, and nothing checks where one points.** A link to a file is listed as that file, with its size and time, also when the file is outside the folder. A link to a folder is not followed where the listing comes to it from above; a prefix that names the link lists what is behind it. A link that points nowhere is passed over. So whoever can put a link into the folder decides what the folder lists; a worker on Modal [reaches only the folder of its job](#what-a-worker-reaches) and writes objects, not links.
+- **`tests/test_local_storage.py` pins the listing** of a tree with nested folders, an empty folder, names that are no keys and links of each kind: the keys, their order, the sizes and the times, and for every prefix the same as a listing that makes a path for every file.
+
 ### Azure Blob
 
 `AzureBlobStorage` in `berd.core.azure_storage` keeps every object as a blob in one container of an Azure storage account.
