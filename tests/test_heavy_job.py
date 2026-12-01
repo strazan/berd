@@ -361,7 +361,7 @@ def test_estimate_of_a_job_that_went_on_with_one_worker_counts_what_the_others_s
     assert estimate.cost > with_all_four_at_three_frames + 9 * 200.0 * price
 
 
-@pytest.mark.parametrize("seconds_a_frame", [0.6, 2.7, 30.0])
+@pytest.mark.parametrize("seconds_a_frame", [0.6, 2.7, 29.0])
 def test_job_that_has_a_frame_by_a_quarter_of_its_limit_renders_as_if_nobody_looked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seconds_a_frame: float
 ) -> None:
@@ -383,7 +383,7 @@ def test_job_that_has_a_frame_by_a_quarter_of_its_limit_renders_as_if_nobody_loo
 def test_job_process_looks_for_a_frame_once(
     storage: LocalFolderStorage, clock: Clock
 ) -> None:
-    workers = PacedWorkers(storage, clock, seconds_a_frame=30.0)
+    workers = PacedWorkers(storage, clock, seconds_a_frame=29.0)
     looks: list[tuple[float, list[Chunk]]] = []
 
     def with_a_frame(chunks: Collection[Chunk]) -> bool:
