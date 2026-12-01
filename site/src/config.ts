@@ -17,3 +17,10 @@ export const site = {
   twin: 'llms.txt',
   splitStore: 'berd-split',
 };
+
+export const home = {
+  url: 'https://berd.cloud',
+  name: 'berd',
+  shareAlt:
+    'Two halves, lime and blue. On lime: berd, Scene in. Video out. Blender scenes rendered into videos on Modal. On blue: For agents, and the commands berd snapshot, berd submit, berd status and berd video.',
+};
