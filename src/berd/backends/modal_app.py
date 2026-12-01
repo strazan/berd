@@ -117,11 +117,13 @@ from berd.backends.modal_call import (
     has_ended,
 )
 from berd.backends.modal_containers import (
+    GONE_LOOK_SECONDS,
     Beside,
     Containers,
     TakenLate,
     WorkersOfAJob,
     at_once,
+    calls_no_container_runs,
     calls_to_list,
     containers_of_calls,
     stop_container,
@@ -160,6 +162,13 @@ from berd.backends.modal_registers import (
     registers_of,
 )
 from berd.backends.modal_schedule import sweep_then_expiry
+from berd.backends.modal_starts import (
+    ByModal,
+    ListedStart,
+    StartsByModal,
+    calls_to_ask_for,
+    starts_of_calls,
+)
 from berd.backends.modal_sweep import (
     STOPPED_ON_MODAL,
     register_named,
@@ -365,6 +374,14 @@ FOR_ONE_THAT_COMES = "for a container with that card that comes"
 TOOK_ONE_AHEAD = "has started on the chunk, so"
 ONE_MORE_THAN_MAY = "render, and the job may have"
 STARTED_LAST = "that started last is ended, and its chunk waits again"
+NO_CONTAINER_RUNS_IT = (
+    "Modal says no container runs the call of the chunk now, so the chunk is not "
+    "counted among the workers the job has, and no worker is ended for it"
+)
+NOT_ASKED_WHAT_RUNS = (
+    "the job process could not ask Modal which calls with the first card a "
+    "container runs, so it counts the workers by their starts alone:"
+)
 NO_CHUNK_LEFT = "no chunk is left to hand out, so the chunk that waited ahead is called"
 PLACE_WAS_FREE = "a place of the job was free for"
 SO_CALLED = "seconds, so the chunk that waited ahead is called"
@@ -1249,6 +1266,9 @@ def render_on_workers(
         [Collection[Chunk]], Mapping[Chunk, tuple[float, str | None]]
     ] = lambda chunks: {},
     containers_listed: Callable[[str, int], Containers] | None = None,
+    starts_listed: Callable[[str, int], Mapping[str, ListedStart]] | None = None,
+    no_container_runs: Callable[[str, int, Collection[str]], Collection[str]]
+    | None = None,
     stop_worker: Callable[[str], object] = stop_container,
     beside: Callable[[Callable[[], object]], object] = at_once,
     kernels_of_use: Callable[[], bool] = lambda: True,
@@ -1433,6 +1453,35 @@ def render_on_workers(
     def listed(on: modal.Function) -> Containers:
         return containers_listed(id_of(on), calls_to_list(workers))
 
+    def starts_modal_lists(asked_about: Collection[str]) -> dict[str, ListedStart]:
+        """What Modal lists of the calls of every way the job has asked for a worker.
+
+        Each way's list goes back to the oldest of its calls that is asked about.
+        """
+        found: dict[str, ListedStart] = {}
+        for place, way in enumerate(ways):
+            if way.made:
+                with noting:
+                    on_this_way = list(calls_made_on.get(place, ()))
+                back = calls_to_ask_for(
+                    on_this_way, asked_about, calls_to_list(workers)
+                )
+                found.update(starts_listed(id_of(way.function), back))
+        return found
+
+    by_modal = (
+        StartsByModal(starts_modal_lists, clock, beside, partial(say, job_id))
+        if starts_listed and starts
+        else None
+    )
+    way_of_a_call: dict[str, int] = {}
+    calls_made_on: dict[int, list[str]] = {}
+    counted_from: dict[str, float] = {}
+    at_work_by_modal: set[str] = set()
+    containers_by_modal: set[str] = set()
+    new_by_its_mark: dict[str, bool] = {}
+    container_by_modal: set[str] = set()
+
     def listed_for(some: Sequence[Way]) -> Containers:
         found: dict[str, Any] = {}
         for way in some:
@@ -1468,6 +1517,9 @@ def render_on_workers(
     )
 
     to_tell_as_called: list[Chunk] = []
+    asked_what_runs: list[tuple[float, frozenset[str]]] = []
+    not_asked_what_runs: list[str] = []
+    told_no_container_runs: set[str] = set()
     cancelled_calls: list[str] = []
     looked_for_a_frame: list[float] = []
     alone: list[Chunk] = []
@@ -1488,6 +1540,7 @@ def render_on_workers(
         with noting:
             on = ways[way].function
         say(job_id, of_chunk(chunk, CALL_STARTS))
+        called_at = clock()
         call = on.spawn(
             storage,
             job_id,
@@ -1508,6 +1561,10 @@ def render_on_workers(
         with noting:
             if starts:
                 starts.went(chunk, id_of(call), beside=beside_the_others)
+            way_of_a_call[id_of(call)] = way
+            if by_modal:
+                calls_made_on.setdefault(way, []).append(id_of(call))
+                by_modal.called(id_of(call), called_at)
             watched = free.watched(id_of(call), call, way) if free else call
             return CallOut(id_of(call), way, watched)
 
@@ -1672,11 +1729,82 @@ def render_on_workers(
             if other is not call:
                 taken_from_its_worker(chunk, other)
 
-    def way_of(began: Started) -> int:
-        """The way of the call a worker started on, among the calls made for its chunk."""
+    def call_of_the_start(began: Started) -> CallOut:
+        """The call a worker started on, among the calls made for its chunk."""
         of_the_chunk = made[began.chunk]
         named = [call for call in of_the_chunk if call.id == began.call]
-        return (named or of_the_chunk)[-1].way
+        return (named or of_the_chunk)[-1]
+
+    def way_of(began: Started) -> int:
+        """The way of the call a worker started on."""
+        return call_of_the_start(began).way
+
+    def counts_from(call: str, started: float, until: float, price: float) -> None:
+        """Counts a call as at work from then, or from sooner than it was counted.
+
+        What was counted for a call is never taken back: a later word of a
+        sooner start adds the seconds between, and one of a later start adds
+        nothing.
+        """
+        before = counted_from.get(call)
+        if before is None or started < before:
+            meter.add((until if before is None else before) - started, price)
+            counted_from[call] = started
+
+    def counts_the_start_a_mark_tells(began: Started) -> None:
+        """Counts a worker from the start its mark tells, where Modal's list has not told a sooner one.
+
+        A mark is what a worker wrote. Its time can raise the count, by the
+        seconds it puts the start before what was counted, and never lowers it.
+        Whether the container is a new one is the mark's word too, until
+        Modal's list has named the containers of the call.
+        """
+        its_call = call_of_the_start(began)
+        price = ways[its_call.way].second
+        if by_modal:
+            now = clock()
+            counts_from(its_call.id, now - began.seconds, now, price)
+            if its_call.id in container_by_modal:
+                return
+            new_by_its_mark[its_call.id] = began.in_a_new_container
+        else:
+            meter.add(began.seconds, price)
+        if began.in_a_new_container:
+            meter.add_containers(1, price)
+
+    def counts_the_start_modal_lists(told: ByModal) -> None:
+        """Counts a call from the start Modal's list gives it, whatever its worker wrote.
+
+        A call that is out and has no mark is at work from here on, for the
+        count. One that is out no longer is counted up to when it left. A
+        container Modal names that it named for no call before is a new one,
+        also where a mark said otherwise.
+        """
+        way = way_of_a_call.get(told.call)
+        if way is None:
+            return
+        price = ways[way].second
+        until = clock() if told.left is None else told.left
+        counts_from(told.call, min(told.started, until), until, price)
+        if told.left is None:
+            at_work_by_modal.add(told.call)
+        new = told.containers - containers_by_modal
+        containers_by_modal.update(told.containers)
+        container_by_modal.add(told.call)
+        counted_by_its_mark = 1 if new_by_its_mark.get(told.call) else 0
+        if len(new) > counted_by_its_mark:
+            meter.add_containers(len(new) - counted_by_its_mark, price)
+
+    def ways_counted() -> list[int]:
+        """The way of each call that is out and at work, by its worker's mark or by Modal's list."""
+        return [
+            call.way
+            for chunk, held in out.items()
+            for call in held.calls
+            if not starts
+            or starts.has_started(chunk, call.id)
+            or call.id in at_work_by_modal
+        ]
 
     def started_by_now() -> Collection[Chunk] | None:
         """The chunks a worker wrote that it started on, read now. None when that cannot be read."""
@@ -2096,6 +2224,48 @@ def render_on_workers(
         except Exception as error:
             say(job_id, f"{MARKS_NOT_REMOVED} {error!r}")
 
+    def with_no_container(of_the_first_card: Mapping[str, Chunk]) -> Collection[Chunk]:
+        """Of the chunks a worker of the first card started on, those whose call no container runs now.
+
+        Modal ends a container now and then and runs its call again by
+        itself, when a container is free. The start its worker wrote stays,
+        so the chunk would go on counting as one a worker has, and a
+        container of the first card that comes in its place would be one
+        worker too many: a slower worker would be ended for a worker that is
+        not there.
+
+        Asked of Modal alone, for calls the job process made, at most every
+        `GONE_LOOK_SECONDS`, and only when the starts say one worker too
+        many. The answer can only keep a worker from being ended. When Modal
+        does not answer, the workers count by their starts, as before.
+        """
+        if not no_container_runs or not of_the_first_card:
+            return ()
+        if asked_what_runs and clock() - asked_what_runs[-1][0] < GONE_LOOK_SECONDS:
+            none_runs = asked_what_runs[-1][1]
+        else:
+            try:
+                first_card = id_of(ways[FIRST_WAY].function)
+                listed = calls_to_list(workers)
+                none_runs = frozenset(
+                    no_container_runs(first_card, listed, set(of_the_first_card))
+                )
+            except Exception as error:
+                if not_asked_what_runs[-1:] != [repr(error)]:
+                    say(job_id, f"{NOT_ASKED_WHAT_RUNS} {error!r}")
+                not_asked_what_runs.append(repr(error))
+                return ()
+            asked_what_runs[:] = [(clock(), none_runs)]
+        gone = {
+            call: chunk
+            for call, chunk in of_the_first_card.items()
+            if call in none_runs
+        }
+        for call in sorted(gone.keys() - told_no_container_runs):
+            told_no_container_runs.add(call)
+            say(job_id, of_chunk(gone[call], NO_CONTAINER_RUNS_IT))
+        return list(gone.values())
+
     def to_make_room_for_the_first_card() -> Sequence[Chunk]:
         """The chunks to take from their workers when the job has more workers than it may.
 
@@ -2107,19 +2277,29 @@ def render_on_workers(
 
         Who has a chunk is taken from the starts that name a call the job
         process made for that chunk, and from nothing else a worker wrote.
+        Before a worker is ended, a chunk of the first card whose call Modal
+        says no container runs is taken out of that count.
         """
         one_alone = bool(alone) and not tells_what_later_chunks_take()
         if not chunks_wait_ahead or one_alone:
             return ()
         has: list[HasAChunk] = []
+        of_the_first_card: dict[str, Chunk] = {}
         for chunk, held in out.items():
             named = [
-                (call.way, since)
+                (call.way, since, call.id)
                 for call in held.calls
                 if (since := starts.seconds_since_named(chunk, call.id)) is not None
             ]
             if named:
-                has.append(HasAChunk(chunk, *min(named)))
+                way, since, call_id = min(named)
+                has.append(HasAChunk(chunk, way, since))
+                if way == FIRST_WAY:
+                    of_the_first_card[call_id] = chunk
+        if not places.to_end(has):
+            return ()
+        gone = with_no_container(of_the_first_card)
+        has = [worker for worker in has if worker.chunk not in gone]
         to_end = places.to_end(has)
         if not to_end:
             return ()
@@ -2584,11 +2764,14 @@ def render_on_workers(
                 had_a_worker_on.add(way_of(began))
                 card = asks[way_of(began)].gpu
                 cards_started.setdefault(began.chunk, set()).add(card)
-                of_its_worker = ways[way_of(began)].second
-                meter.add(began.seconds, of_its_worker)
-                if began.in_a_new_container:
-                    meter.add_containers(1, of_its_worker)
-        at_work = [ways[way].second for way in ways_at_work()]
+                counts_the_start_a_mark_tells(began)
+        if by_modal:
+            with noting:
+                out_now = {call.id for held in out.values() for call in held.calls}
+            by_modal.look(out_now)
+            for told in by_modal.newly_told():
+                counts_the_start_modal_lists(told)
+        at_work = [ways[way].second for way in ways_counted()]
         meter.count(len(at_work), together(at_work))
         if cores:
             count_what_modal_measured()
@@ -2644,6 +2827,9 @@ def run_job_on_workers(
     own_call: Callable[[], str | None] = modal.current_function_call_id,
     start_minutes: float | None = DEFAULT_START_MINUTES,
     containers_listed: Callable[[str, int], Containers] | None = None,
+    starts_listed: Callable[[str, int], Mapping[str, ListedStart]] | None = None,
+    no_container_runs: Callable[[str, int, Collection[str]], Collection[str]]
+    | None = None,
     stop_worker: Callable[[str], object] = stop_container,
     second_try_seconds: float = SECOND_TRY_SECONDS,
     together: bool = False,
@@ -2695,6 +2881,8 @@ def run_job_on_workers(
         later_start=partial(start_of_a_later_chunk, here, job_id),
         write_seconds=partial(longest_write, here, job_id),
         containers_listed=containers_listed,
+        starts_listed=starts_listed,
+        no_container_runs=no_container_runs,
         stop_worker=stop_worker,
         beside=stops,
         kernels_of_use=partial(
@@ -2792,6 +2980,8 @@ def run_job(
         gpu,
         start_minutes=start_minutes,
         containers_listed=containers_of_calls,
+        starts_listed=starts_of_calls,
+        no_container_runs=calls_no_container_runs,
         second_try_seconds=second_try_seconds,
         together=True,
         set_cap=cap_on_modal,
