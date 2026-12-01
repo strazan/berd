@@ -3,6 +3,8 @@ import redForest from '../assets/media/examples/red-forest.jpg';
 import redForestLoop from '../assets/media/examples/red-forest.mp4';
 import singularity from '../assets/media/examples/singularity.jpg';
 import splashFox from '../assets/media/examples/splash-fox.jpg';
+import { clock } from '../lib/spans';
+import { cardFrame } from './cards';
 
 export interface Licence {
   name: string;
@@ -99,8 +101,8 @@ export const singularityExample: Example = {
   loop: null,
   job: {
     frames: 'One Cycles frame of a 670 MB film scene, 2560 × 1440',
-    workers: 'one RTX PRO 6000 worker',
-    time: '4 min 52 s',
+    workers: `one ${cardFrame.fastest.card} worker`,
+    time: clock(cardFrame.fastest.seconds),
     beside: null,
     date: null,
   },
