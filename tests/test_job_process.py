@@ -330,6 +330,38 @@ def test_cancel_is_decided_by_the_claim_whatever_else_the_job_holds(
     assert (job_status(storage, job_id).state is JobState.CANCELLED) == cancelled
 
 
+class ClaimedMeanwhile(LocalFolderStorage):
+    """A storage folder where another claims the job between a cancel's look and its own claim."""
+
+    def __init__(self, root: Path, another: bytes) -> None:
+        super().__init__(root)
+        self.another = another
+
+    def create(self, key: str, data: bytes) -> None:
+        super().create(key, self.another)
+        super().create(key, data)
+
+
+@pytest.mark.parametrize(
+    ("another", "told", "state"),
+    [
+        (CANCEL, Cancel.CANCELLED, JobState.CANCELLED),
+        (RESULT, Cancel.LEFT_ALONE, JobState.RENDERING),
+    ],
+    ids=["another cancel", "the job process"],
+)
+def test_cancel_whose_claim_another_got_first_goes_by_what_the_claim_holds(
+    tmp_path: Path, another: bytes, told: Cancel, state: JobState
+) -> None:
+    storage = ClaimedMeanwhile(tmp_path / "storage", another)
+    job_id = open_job(storage, SPEC)
+
+    assert cancel_job(storage, job_id) is told
+
+    assert storage.get(claim_key(job_id)) == another
+    assert job_status(storage, job_id).state is state
+
+
 def test_cancel_that_gets_the_claim_when_the_video_is_stitched_and_not_yet_claimed_wins(
     claim_at_each_video: LocalFolderStorage,
 ) -> None:
