@@ -1,4 +1,6 @@
+import ast
 import base64
+import collections
 import contextlib
 import io
 import json
@@ -129,6 +131,20 @@ MODAL_MARKER = "modal"
 MODAL_TOKEN_VARIABLES = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
 NO_MODAL_TOKEN = f"needs Modal: set {' and '.join(MODAL_TOKEN_VARIABLES)} to run it"
 PLACE_IN_THE_RUN = "place among the tests of the run"
+FILES_FOR_THE_CHANGE = pytest.StashKey[set[Path] | None]()
+REPOSITORY = Path(__file__).resolve().parent.parent
+TESTS = Path(__file__).resolve().parent
+SOURCE = REPOSITORY / "src"
+MAIN = "origin/main"
+SLOW_TESTS_SETTING = "slow_tests"
+SLOW_SECONDS = 0.5
+SLOW_TESTS_ARE = (
+    "# The test functions with a case that takes half a second or more in a run in\n"
+    "# one process. `uv run pytest --quick` leaves them out. Written by\n"
+    "# `uv run pytest --write-slow-tests`, for the test files of that run.\n"
+)
+NOT_THE_WHOLE_SUITE = "NOT THE WHOLE SUITE, so no run before a merge"
+EVERY_FILE_FOR = ("pyproject.toml", "uv.lock")
 ONE_PROCESS_FOR_MODAL = (
     f"{' and '.join(MODAL_TOKEN_VARIABLES)} are set: the tests run in one process, "
     "one after another, so the tests that need Modal do"
@@ -158,23 +174,240 @@ def has_modal_token() -> bool:
     return all(os.environ.get(name) for name in MODAL_TOKEN_VARIABLES)
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addini(
+        SLOW_TESTS_SETTING,
+        "the file that lists the test functions --quick leaves out",
+        default="tests/slow_tests.txt",
+    )
+    part = parser.getgroup("berd", "a part of the suite, for work in progress")
+    part.addoption(
+        "--quick",
+        action="store_true",
+        help=(
+            "leave out the test functions listed in tests/slow_tests.txt, which "
+            "take half a second or more. Not the whole suite: no run before a merge"
+        ),
+    )
+    part.addoption(
+        "--for-change",
+        action="store_true",
+        help=(
+            "run only the test files of what this checkout changes since "
+            f"{MAIN}: those that import a changed module or name a changed file. "
+            "Not the whole suite: no run before a merge"
+        ),
+    )
+    part.addoption(
+        "--write-slow-tests",
+        action="store_true",
+        help=(
+            "write tests/slow_tests.txt again from this run, for the test files "
+            "that ran. The run is in one process"
+        ),
+    )
+
+
+def slow_tests_file(config: pytest.Config) -> Path:
+    return config.rootpath / config.getini(SLOW_TESTS_SETTING)
+
+
+def slow_tests(config: pytest.Config) -> set[str]:
+    listed = slow_tests_file(config)
+    if not listed.exists():
+        return set()
+    lines = listed.read_text().splitlines()
+    return {line for line in lines if line and not line.startswith("#")}
+
+
+def function_of(test: str) -> str:
+    return test.partition("[")[0]
+
+
+def git(*arguments: str) -> list[str]:
+    done = subprocess.run(
+        ["git", *arguments], cwd=REPOSITORY, check=True, capture_output=True, text=True
+    )
+    return done.stdout.splitlines()
+
+
+def changed_since_main() -> set[str]:
+    try:
+        (fork,) = git("merge-base", "HEAD", MAIN)
+        untracked = git("ls-files", "--others", "--exclude-standard")
+        return {*git("diff", "--name-only", fork), *untracked}
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise pytest.UsageError(
+            f"--for-change asks git what this checkout changes since {MAIN}, and "
+            f"git did not say: {error}"
+        ) from error
+
+
+def modules_imported_by(test_file: Path) -> set[str]:
+    imported: set[str] = set()
+    for node in ast.walk(ast.parse(test_file.read_text())):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+            imported.update(f"{node.module}.{alias.name}" for alias in node.names)
+    return imported
+
+
+def module_of(path: Path) -> str | None:
+    if path.suffix != ".py" or not path.is_relative_to(SOURCE):
+        return None
+    parts = path.relative_to(SOURCE).with_suffix("").parts
+    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+
+
+def files_of_a_change(changed: set[str]) -> set[Path] | None:
+    """The test files of a change, or None where the change reaches every one.
+
+    A test file is of a changed file when it is that file, imports it as a
+    module, or names it. A change under tests/ that is no test file, to
+    pyproject.toml, to uv.lock, or to a file under src/ that no test file imports
+    or names reaches every test file. A change to the site reaches none.
+    """
+    every = sorted(TESTS.glob("test_*.py"))
+    imports = {test: modules_imported_by(test) for test in every}
+    texts = {test: test.read_text() for test in every}
+    chosen: set[Path] = set()
+    for name in sorted(changed):
+        path = REPOSITORY / name
+        if path in imports:
+            chosen.add(path)
+            continue
+        if path.is_relative_to(TESTS) or name in EVERY_FILE_FOR:
+            return None
+        if name.startswith("site/"):
+            continue
+        module = module_of(path)
+        of_this_file = {
+            test
+            for test in every
+            if module in imports[test] or path.name in texts[test]
+        }
+        if not of_this_file and path.is_relative_to(SOURCE):
+            return None
+        chosen |= of_this_file
+    return chosen
+
+
+def files_for_the_change(config: pytest.Config) -> set[Path] | None:
+    if FILES_FOR_THE_CHANGE not in config.stash:
+        config.stash[FILES_FOR_THE_CHANGE] = files_of_a_change(changed_since_main())
+    return config.stash[FILES_FOR_THE_CHANGE]
+
+
+def what_was_left_out(config: pytest.Config) -> list[str]:
+    left_out = []
+    if config.getoption("quick"):
+        left_out.append(
+            "--quick left out the test functions that take half a second or more, "
+            f"which {config.getini(SLOW_TESTS_SETTING)} lists: {len(slow_tests(config))}"
+        )
+    if config.getoption("for_change"):
+        chosen = files_for_the_change(config)
+        if chosen is not None:
+            every = len(list(TESTS.glob("test_*.py")))
+            left_out.append(
+                f"--for-change ran {len(chosen)} of the {every} test files, those "
+                f"of what this checkout changes since {MAIN}"
+            )
+    return left_out
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_cmdline_main(config: pytest.Config) -> None:
-    if has_modal_token():
+    if has_modal_token() or config.getoption("write_slow_tests"):
         config.option.numprocesses = 0
 
 
-def pytest_report_header() -> str | None:
-    return ONE_PROCESS_FOR_MODAL if has_modal_token() else None
+def pytest_configure(config: pytest.Config) -> None:
+    if config.getoption("write_slow_tests"):
+        if config.getoption("quick") or config.getoption("for_change"):
+            raise pytest.UsageError(
+                "--write-slow-tests writes the list from the tests that ran, so "
+                "it goes with neither --quick nor --for-change."
+            )
+        config.pluginmanager.register(WritesSlowTests())
 
 
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+def pytest_report_header(config: pytest.Config) -> list[str]:
+    said = [ONE_PROCESS_FOR_MODAL] if has_modal_token() else []
+    return [
+        *said,
+        *(f"{NOT_THE_WHOLE_SUITE}: {part}" for part in what_was_left_out(config)),
+    ]
+
+
+def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
+    if not config.getoption("for_change") or collection_path.parent != TESTS:
+        return None
+    if not collection_path.name.startswith("test_"):
+        return None
+    chosen = files_for_the_change(config)
+    return None if chosen is None or collection_path in chosen else True
+
+
+def pytest_collection_modifyitems(
+    config: pytest.Config, items: list[pytest.Item]
+) -> None:
+    if config.getoption("quick"):
+        slow = slow_tests(config)
+        left_out = [item for item in items if function_of(item.nodeid) in slow]
+        config.hook.pytest_deselected(items=left_out)
+        items[:] = [item for item in items if function_of(item.nodeid) not in slow]
     if has_modal_token():
         return
     for place, item in enumerate(items):
         if item.get_closest_marker(MODAL_MARKER):
             item.add_marker(pytest.mark.skip(reason=NO_MODAL_TOKEN))
             item.user_properties.append((PLACE_IN_THE_RUN, place))
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_sessionfinish(session: pytest.Session) -> Iterator[None]:
+    result = yield
+    config = session.config
+    left_out = what_was_left_out(config)
+    if left_out and not hasattr(config, "workerinput"):
+        reporter = config.pluginmanager.get_plugin("terminalreporter")
+        reporter.write_line(f"{NOT_THE_WHOLE_SUITE}: {'; '.join(left_out)}.")
+    return result
+
+
+class WritesSlowTests:
+    def __init__(self) -> None:
+        self.seconds: dict[str, float] = collections.defaultdict(float)
+
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        self.seconds[report.nodeid] += report.duration
+
+    def pytest_sessionfinish(self, session: pytest.Session) -> None:
+        config = session.config
+        ran = {test.partition("::")[0] for test in self.seconds}
+        of_other_files = {
+            test for test in slow_tests(config) if test.partition("::")[0] not in ran
+        }
+        slow = {
+            function_of(test)
+            for test, seconds in self.seconds.items()
+            if seconds >= SLOW_SECONDS
+        }
+        listed = "".join(f"{test}\n" for test in sorted(of_other_files | slow))
+        slow_tests_file(config).write_text(SLOW_TESTS_ARE + listed)
+
+
+@pytest.fixture(scope="session")
+def test_files_of() -> Callable[[set[str]], set[Path] | None]:
+    return files_of_a_change
+
+
+@pytest.fixture(scope="session")
+def changed_in_this_checkout() -> set[str]:
+    return changed_since_main()
 
 
 def not_run_for_modal(terminalreporter: pytest.TerminalReporter) -> list[str]:

@@ -37,6 +37,16 @@ A test runs while other tests run, on the same machine. So a test:
 
 The tests of `berd connect` run MCP sessions through an SSH server they start themselves, as the current user and on a free port of `127.0.0.1`. They need `ssh`, `sshd` and `libnss_wrapper`, which lets `ssh` take a temporary folder for the home directory (`sudo apt-get install openssh-server libnss-wrapper`). `libnss_wrapper` exists on Linux only; on other systems the tests that need it are skipped.
 
+### A part of the suite, for work in progress
+
+The whole suite runs before every merge. Two options run a part of it while a change is being made. Neither is a run before a merge, and a run with either says so twice: before its tests, and as its last line, after pytest's own: `NOT THE WHOLE SUITE, so no run before a merge: ...`.
+
+- **`uv run pytest --quick`** leaves out the test functions that take half a second or more: those that start a real Blender, the `berd` program or the screen of a workstation, and those that wait on a clock. `tests/slow_tests.txt` lists them: 384 functions with 519 tests on 1 Dec 2026. The other 3,695 tests take half a minute on 8 cores.
+- **`uv run pytest --for-change`** runs only the test files of what the checkout changes since `origin/main`, committed or not: a changed test file itself, the test files that import a changed module of `berd`, and the test files that name a changed file, such as `README.md` or `versions.toml`. A change that may reach any test gets every test file: one under `tests/` that is no test file, one to `pyproject.toml` or `uv.lock`, and one to a file under `src/` that no test file imports or names. A change to `site/` gets none. A module that most of berd uses brings most of the suite: `core/job.py` is imported by 43 test files. The two options go together: `uv run pytest --for-change --quick`.
+- **`uv run pytest --write-slow-tests`** writes `tests/slow_tests.txt` again from the seconds of that run, which is in one process so that the seconds of a test are its own. It writes the entries of the test files that ran and keeps those of the others, so `uv run pytest tests/test_setup.py --write-slow-tests` renews one file's. It does not go with `--quick` or `--for-change`. A test that became slow and is not listed only makes `--quick` slower, and a listed test that became quick is only left out, until the list is written again.
+
+`tests/test_part_of_the_suite.py` holds the three, with runs of pytest in a process of their own.
+
 ### What an install brings
 
 `pyproject.toml` names what the package requires, and `uv.lock` pins the versions the tests run with.
