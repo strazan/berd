@@ -1,12 +1,14 @@
 import math
 import re
 from dataclasses import dataclass, field, replace
+from itertools import pairwise
 from typing import Any
 
 import pytest
 
 from berd.backends import chunk_calls, chunk_start, modal_app, modal_containers
-from berd.backends.modal_app import render_on_workers
+from berd.backends.job_process import JobFailedError
+from berd.backends.modal_app import render_on_workers, run_job_on_workers
 from berd.core.job import Chunk, JobSpec, frame_key
 from berd.core.local_storage import LocalFolderStorage
 
@@ -140,6 +142,8 @@ class ContainersWithCards:
     taken_away_at: list[float] = field(default_factory=list)
     taken_first: dict[Chunk, float] = field(default_factory=dict)
     asked_what_runs: list[tuple[str, int, frozenset[str]]] = field(default_factory=list)
+    asked_what_runs_at: list[float] = field(default_factory=list)
+    says_of_calls_nobody_asked_about: bool = False
     calls: list[Call] = field(default_factory=list)
     containers: list[Container] = field(default_factory=list)
     gone: list[Container] = field(default_factory=list)
@@ -310,7 +314,11 @@ class ContainersWithCards:
     def no_container_runs(self, function_id: str, listed: int, calls: Any) -> set[str]:
         """Of these calls, those whose container is gone: what Modal's list and its records of containers say."""
         self.asked_what_runs.append((function_id, listed, frozenset(calls)))
+        self.asked_what_runs_at.append(self.clock.now)
         there = {container.id for container in self.containers}
+        of_others = (
+            {"fc-of-another-job"} if self.says_of_calls_nobody_asked_about else ()
+        )
         return {
             call.object_id
             for call in self.calls
@@ -318,7 +326,7 @@ class ContainersWithCards:
             and f"fu-{call.card}" == function_id
             and not call.done
             and call.taken_by not in there
-        }
+        }.union(of_others)
 
     def started(self) -> dict[Chunk, float]:
         return {
@@ -366,6 +374,7 @@ def rendered(
         "leaves_after_its_chunk",
         "one_more_at_its_call",
         "takes_the_late_one_away_after",
+        "says_of_calls_nobody_asked_about",
     )
     for knob in [name for name in settings if name in knobs]:
         setattr(modal, knob, settings.pop(knob))
@@ -1036,30 +1045,44 @@ def job_whose_late_container_is_taken_away(
 ) -> ContainersWithCards:
     """The job of the test on Modal, and Modal ends the first card's late container 5 seconds into its chunk.
 
-    That container has taken a chunk called ahead, and a worker of the second
-    card was ended for it. Ten seconds after it is gone another container of
-    the first card comes and takes the next chunk called ahead. The chunk of
-    the one that is gone is run again when a container of its card is free.
+    One chunk of 80 frames, three of four and four of 30. The late container
+    has taken a chunk called ahead, and a worker of the second card was ended
+    for it. Ten seconds after it is gone another container of the first card
+    comes and takes the next chunk called ahead, while the other worker of
+    the second card is on its 30 frames. The chunk of the one that is gone is
+    run again when a container of its card is free.
     """
-    spec = replace(TEN_WORKERS, frame_end=120, chunk_size=4, max_workers=3)
-    long, short = Chunk(1, 40), [Chunk(start, start + 3) for start in range(41, 120, 4)]
+    frames = [80, 4, 4, 4, 30, 30, 30, 30]
+    spec = replace(TEN_WORKERS, frame_end=sum(frames), chunk_size=4, max_workers=3)
+    chunks = [
+        Chunk(sum(frames[:place]) + 1, sum(frames[: place + 1]))
+        for place in range(len(frames))
+    ]
     return rendered(
         tmp_path,
         ONE_THREAD,
         [5.0],
         spec=spec,
-        chunks=[long, *short],
+        chunks=chunks,
         one_more_at_its_call=5,
         takes_the_late_one_away_after=5.0,
         **settings,
     )
 
 
+@pytest.mark.parametrize("of_other_calls_too", [False, True])
 def test_no_worker_is_ended_for_a_container_that_takes_the_place_of_one_modal_took_away(
-    tmp_path: Any, capsys: pytest.CaptureFixture[str]
+    tmp_path: Any, capsys: pytest.CaptureFixture[str], of_other_calls_too: bool
 ) -> None:
-    """Modal says no container runs the call of the one it took away, so three render and not four."""
-    modal = job_whose_late_container_is_taken_away(tmp_path, modal_says_what_runs=True)
+    """Modal says no container runs the call of the one it took away, so three render and not four.
+
+    What it says of a call the job process did not ask about changes nothing.
+    """
+    modal = job_whose_late_container_is_taken_away(
+        tmp_path,
+        modal_says_what_runs=True,
+        says_of_calls_nobody_asked_about=of_other_calls_too,
+    )
 
     lines = lines_of(capsys.readouterr().out)
     [taken_away], [at] = modal.taken_away, modal.taken_away_at
@@ -1087,8 +1110,48 @@ def test_no_worker_is_ended_for_a_container_that_takes_the_place_of_one_modal_to
     assert modal.most_at_work == 4
     assert modal.longest_over <= 2 * modal.step
     assert {function for function, _, _ in modal.asked_what_runs} == {f"fu-{FAST}"}
+    assert {listed for _, listed, _ in modal.asked_what_runs} == {20}
     of_the_first_card = {call.object_id for call in modal.calls if call.card == FAST}
     assert all(calls <= of_the_first_card for _, _, calls in modal.asked_what_runs)
+
+
+def test_modal_is_asked_what_runs_every_two_seconds_while_the_starts_say_one_worker_too_many(
+    tmp_path: Any,
+) -> None:
+    """From the container that came in the place of the one taken away, until that one's call runs again."""
+    modal = job_whose_late_container_is_taken_away(tmp_path, modal_says_what_runs=True)
+
+    [taken_away], asked_at = modal.taken_away, modal.asked_what_runs_at
+    over_by_the_starts = [
+        at
+        for at in asked_at
+        if at < taken_away.taken_at and taken_away in modal.taken_away
+    ]
+    gaps = [later - sooner for sooner, later in pairwise(over_by_the_starts)]
+    assert modal_containers.GONE_LOOK_SECONDS == 2
+    assert len(over_by_the_starts) > 10
+    assert set(gaps[1:]) == {2.0}
+
+
+def test_job_process_hands_on_what_says_which_calls_no_container_runs(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: list[dict[str, Any]] = []
+
+    def seen(*arguments: Any, **settings: Any) -> list[object]:
+        given.append(settings)
+        raise JobFailedError("seen")
+
+    monkeypatch.setattr(modal_app, "render_on_workers", seen)
+    storage = LocalFolderStorage(tmp_path / "storage")
+    storage.put(f"jobs/{JOB_ID}/job.json", TEN_WORKERS.to_json().encode())
+    storage.put(f"jobs/{JOB_ID}/open", b"")
+
+    run_job_on_workers(storage, JOB_ID, BOTH, no_container_runs=modal_does_not_answer)
+
+    assert [settings["no_container_runs"] for settings in given] == [
+        modal_does_not_answer
+    ]
 
 
 def modal_does_not_answer(function_id: str, listed: int, calls: Any) -> set[str]:

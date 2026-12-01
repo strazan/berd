@@ -627,12 +627,21 @@ def test_only_the_calls_asked_for_are_told_and_only_their_containers_are_asked_a
         listed_as("fc-of-another-job", "FAILURE", "ta-9"),
         listed_as("fc-also-another", "RUNNING", "ta-8"),
         listed_as("fc-1", "RUNNING", "ta-1"),
+        listed_as("fc-2", "PENDING"),
     ]
 
-    none_runs = calls_no_container_runs("fu-of-the-job", 40, {"fc-1", "fc-not-listed"})
+    none_runs = calls_no_container_runs(
+        "fu-of-the-job", 40, {"fc-1", "fc-2", "fc-not-listed"}
+    )
 
     assert none_runs == set()
-    assert modal_itself.asked[1:] == [api_pb2.TaskGetInfoRequest(task_id="ta-1")]
+    assert modal_itself.asked == [
+        api_pb2.FunctionCallFetchRequest(
+            function_id="fu-of-the-job",
+            tail=api_pb2.FunctionCallFetchRequest.Tail(count=40),
+        ),
+        api_pb2.TaskGetInfoRequest(task_id="ta-1"),
+    ]
 
 
 def test_asking_what_no_container_runs_fails_where_modal_has_no_record_of_a_container(
