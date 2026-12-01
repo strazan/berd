@@ -1,5 +1,6 @@
 import os
 import shutil
+import socket
 import stat
 from collections.abc import Callable
 from datetime import timedelta
@@ -17,6 +18,7 @@ from berd.core.mount_without_links import (
     kind_of,
 )
 from berd.core.storage import (
+    InvalidKeyError,
     LinkInTheWayError,
     ObjectExistsError,
     ObjectNotFoundError,
@@ -461,17 +463,21 @@ def test_folder_another_writer_makes_first_is_used_as_it_is(
     assert storage.get("jobs/a/incoming/0123/render.mp4") == b"the video of job a"
 
 
-def test_name_that_is_a_pipe_is_no_object_and_no_read_waits_for_it(
+def test_name_that_is_a_pipe_or_a_socket_is_no_object_and_no_read_waits_for_it(
     storage: FolderWithoutLinks, volume: Path
 ) -> None:
     os.mkfifo(volume / "jobs/a/frames/frame_0002.png")
+    listens = socket.socket(socket.AF_UNIX)
+    listens.bind(str(volume / "jobs/a/frames/frame_0003.png"))
 
-    with pytest.raises(ObjectNotFoundError):
-        storage.get("jobs/a/frames/frame_0002.png")
-    with pytest.raises(ObjectNotFoundError):
-        storage.delete("jobs/a/frames/frame_0002.png")
+    for key in ("jobs/a/frames/frame_0002.png", "jobs/a/frames/frame_0003.png"):
+        with pytest.raises(ObjectNotFoundError):
+            storage.get(key)
+        with pytest.raises(ObjectNotFoundError):
+            storage.delete(key)
+        assert not storage.holds(key)
 
-    assert not storage.holds("jobs/a/frames/frame_0002.png")
+    listens.close()
     assert [stored.key for stored in storage.list("jobs/a/frames/")] == [
         "jobs/a/frames/frame_0001.png"
     ]
@@ -535,6 +541,81 @@ def test_folder_that_is_gone_when_the_listing_comes_to_it_is_passed_over(
     monkeypatch.setattr(os, "open", gone_meanwhile)
 
     assert [stored.key for stored in storage.list("jobs/a/")] == ["jobs/a/job.json"]
+
+
+def test_folder_that_becomes_a_link_when_the_listing_comes_to_it_is_passed_over(
+    storage: FolderWithoutLinks,
+    volume: Path,
+    untouched: Callable[[], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opened = os.open
+
+    def becomes_a_link(path: Any, flags: int, *more: Any, **settings: Any) -> int:
+        if path == "frames" and not (volume / "jobs/a/frames").is_symlink():
+            shutil.rmtree(volume / "jobs/a/frames")
+            (volume / "jobs/a/frames").symlink_to("../b/frames")
+        return opened(path, flags, *more, **settings)
+
+    monkeypatch.setattr(os, "open", becomes_a_link)
+
+    assert [stored.key for stored in storage.list("jobs/a/")] == ["jobs/a/job.json"]
+    monkeypatch.undo()
+    untouched()
+
+
+def test_move_of_a_name_that_is_a_link_moves_nothing(
+    storage: FolderWithoutLinks,
+    volume: Path,
+    link: Callable[[str, str], Path],
+    untouched: Callable[[], None],
+) -> None:
+    at = link("incoming/0123/render.mp4", "../../../b/video/render.mp4")
+
+    with pytest.raises(ObjectNotFoundError, match="No object at 'jobs/a/incoming/"):
+        storage.rename("jobs/a/incoming/0123/render.mp4", "jobs/a/video/render.mp4")
+
+    assert at.is_symlink()
+    assert not (volume / "jobs/a/video").exists()
+    untouched()
+
+
+def test_key_below_a_file_or_in_a_folder_that_is_not_there_is_no_object_to_move_or_remove(
+    storage: FolderWithoutLinks,
+) -> None:
+    for key in ("jobs/a/job.json/below", "jobs/a/no-folder/render.mp4"):
+        with pytest.raises(ObjectNotFoundError):
+            storage.delete(key)
+        with pytest.raises(ObjectNotFoundError):
+            storage.rename(key, "jobs/a/moved")
+
+    assert storage.get("jobs/a/job.json") == IN_THE_JOB["jobs/a/job.json"]
+
+
+def test_name_that_is_no_key_is_refused_before_anything_is_staged_or_the_caller_acts(
+    storage: FolderWithoutLinks, volume: Path, source: Path
+) -> None:
+    acted = []
+
+    for write in (
+        lambda: storage.put(
+            "jobs/a/../b/job.json", b"x", before_it_appears=acted.append
+        ),
+        lambda: storage.put_file("../escape", source, before_it_appears=acted.append),
+        lambda: storage.put_all(
+            {"jobs/a/beside": b"1", "jobs/a/.hidden": b"2"},
+            before_they_appear=lambda: acted.append("all"),
+        ),
+        lambda: storage.create("/jobs/a/claim", b"result"),
+    ):
+        with pytest.raises(InvalidKeyError):
+            write()
+
+    assert acted == []
+    assert not (volume / ".staging").exists()
+    assert files_under(volume / "jobs" / "a") == {
+        name.removeprefix("jobs/a/"): data for name, data in IN_THE_JOB.items()
+    }
 
 
 def test_every_way_into_the_folder_storage_is_one_that_follows_no_link() -> None:

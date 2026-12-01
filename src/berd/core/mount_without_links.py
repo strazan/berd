@@ -140,13 +140,12 @@ class FolderWithoutLinks(LocalFolderStorage):
                     arrived(len(piece))
 
     def rename(self, source: str, destination: str) -> None:
-        with (
-            self._folder_of_an_object(source) as (from_folder, old),
-            self._folder_of(destination, make=True) as (to_folder, new),
-        ):
+        validate_key(destination)
+        with self._folder_of_an_object(source) as (from_folder, old):
             if kind_of(old, from_folder) != stat.S_IFREG:
                 raise ObjectNotFoundError(f"No object at {source!r}")
-            os.replace(old, new, src_dir_fd=from_folder, dst_dir_fd=to_folder)
+            with self._folder_of(destination, make=True) as (to_folder, new):
+                os.replace(old, new, src_dir_fd=from_folder, dst_dir_fd=to_folder)
 
     def delete(self, key: str) -> None:
         with self._folder_of_an_object(key) as (folder, name):
