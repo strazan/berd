@@ -9,6 +9,7 @@ from berd.backends.cost_limit import (
     count_lost,
     dollars,
     outside_chunks,
+    reached,
 )
 from berd.backends.job_process import JobFailedError
 from berd.backends.modal_prices import (
@@ -116,6 +117,53 @@ def test_meter_stops_the_job_when_the_limit_is_reached_and_says_how_to_raise_it(
         "To render the whole job, submit the snapshot again with a higher limit: "
         "`berd submit --max-cost`, or BERD_MAX_COST."
     )
+
+
+def test_job_at_its_limit_says_what_the_whole_costs_where_the_meter_is_told() -> None:
+    clock = Clock()
+    meter = CostMeter(0.5, 0.001, 0.01, clock)
+    asked: list[float] = []
+
+    def the_whole_costs() -> str:
+        asked.append(meter.spent)
+        return "The first 3 frames took 12 seconds each. At that rate the whole job costs about $0.80."
+
+    meter.the_whole_costs = the_whole_costs
+    meter.count(4)
+    clock.after(12)
+    meter.count(4)
+    clock.after(1)
+
+    with pytest.raises(JobFailedError) as stopped:
+        meter.count(4)
+
+    assert asked == [pytest.approx(13 * 0.041)]
+    assert str(stopped.value) == (
+        "The job reached its cost limit of $0.50, and its workers were stopped. "
+        "The first 3 frames took 12 seconds each. At that rate the whole job "
+        "costs about $0.80. To render the whole job, submit the snapshot again "
+        "with a higher limit: `berd submit --max-cost`, or BERD_MAX_COST."
+    )
+
+
+def test_job_at_its_limit_is_stopped_with_the_plain_sentence_where_the_whole_cannot_be_said() -> (
+    None
+):
+    clock = Clock()
+    meter = CostMeter(0.5, 0.001, 0.01, clock)
+
+    def fails() -> str:
+        raise OSError("the volume is away")
+
+    meter.the_whole_costs = fails
+    meter.count(4)
+    clock.after(13)
+
+    with pytest.raises(JobFailedError) as stopped:
+        meter.count(4)
+
+    assert str(stopped.value) == str(reached(0.5))
+    assert str(reached(0.5, "")) == str(reached(0.5))
 
 
 def test_seconds_of_a_worker_that_were_not_counted_are_added_and_can_reach_the_limit(

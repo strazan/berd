@@ -2518,12 +2518,57 @@ def test_cost_by_card_stops_no_job_whose_estimate_cannot_say_what_later_chunks_t
     three_in_two_rounds = replace(THREE_CHUNKS, max_cost=0.25)
     workers = TellsByCard(Clock(), {FAST: {1: 0.0}, SLOW: 5.0}, rounds=300)
 
-    with pytest.raises(JobFailedError, match="The job reached its cost limit"):
-        estimates_by_card(storage, monkeypatch, workers, spec=three_in_two_rounds)
+    kept: list[Estimate] = []
 
-    assert [cost > 0.25 for _, cost in made] == [True]
+    with pytest.raises(JobFailedError) as stopped:
+        estimates_by_card(
+            storage,
+            monkeypatch,
+            workers,
+            spec=three_in_two_rounds,
+            keep=kept.append,
+        )
+
+    when_the_slow_one_told, at_the_limit = made
+    assert when_the_slow_one_told[1] > 0.25 < at_the_limit[1]
+    assert kept[-1].cost == round(at_the_limit[1], 4)
+    assert kept[-1].first_frame is None
     [slow, *_] = [call for call in workers.calls if call.card == SLOW]
     assert workers.clock.now > slow.took_it_at + TELLS_AFTER + 30
+    assert str(stopped.value) == (
+        "The job reached its cost limit of $0.25, and its workers were stopped. "
+        "A frame took 12 seconds on workers with the GPU RTX-PRO-6000 and 300 "
+        "seconds on workers with the GPU L40S. At that rate the whole job costs "
+        f"about ${at_the_limit[1]:.2f}. To render the whole job, submit the "
+        "snapshot again with a higher limit: `berd submit --max-cost`, or "
+        "BERD_MAX_COST."
+    )
+
+
+def test_job_on_two_cards_of_which_one_has_told_says_at_its_limit_what_its_first_frames_took(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workers = TellsByCard(Clock(), {FAST: 0.0, SLOW: NEVER}, rounds=300)
+    kept: list[Estimate] = []
+
+    with pytest.raises(JobFailedError) as stopped:
+        estimates_by_card(
+            storage,
+            monkeypatch,
+            workers,
+            spec=replace(SPEC, max_cost=0.2),
+            keep=kept.append,
+        )
+
+    assert workers.clock.now > TELLS_AFTER + 10
+    assert kept[0].cost < 0.2 < kept[-1].cost
+    assert str(stopped.value) == (
+        "The job reached its cost limit of $0.20, and its workers were stopped. "
+        "The first 3 frames took 10 seconds each on workers with the GPU "
+        f"RTX-PRO-6000. At that rate the whole job costs about ${kept[-1].cost:.2f}. "
+        "To render the whole job, submit the snapshot again with a higher limit: "
+        "`berd submit --max-cost`, or BERD_MAX_COST."
+    )
 
 
 def test_estimate_made_after_a_second_card_has_told_has_its_cost_by_card(
