@@ -780,6 +780,31 @@ def test_video_that_is_ready_after_the_cancel_is_discarded(
     assert video_key(job_id) not in keys(storage, job_id)
 
 
+def test_local_backend_has_the_claim_of_its_job_by_the_time_its_video_is_there(
+    storage: Storage,
+    stand_in: Callable[[str], Path],
+    ffmpeg: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The steps of the backend run in processes of their own; the video is moved to its key in this one."""
+    backend = LocalBackend(storage, blender=stand_in(RENDERS_AT_ONCE), ffmpeg=ffmpeg)
+    job_id = open_job(storage, SPEC)
+    claims = []
+    move = LocalFolderStorage.rename
+
+    def moved(storage: LocalFolderStorage, source: str, destination: str) -> None:
+        if destination == video_key(job_id):
+            claims.append(storage.get(claim_key(job_id)))
+        move(storage, source, destination)
+
+    monkeypatch.setattr(LocalFolderStorage, "rename", moved)
+
+    backend.run(job_id)
+
+    assert claims == [RESULT]
+    assert backend.status(job_id) == JobStatus(JobState.DONE, 2, 2)
+
+
 def test_cancel_of_a_done_job_changes_nothing(
     storage: Storage,
     run_to_the_end: Callable[..., str],
@@ -846,13 +871,22 @@ def test_job_that_was_claimed_for_a_result_can_no_longer_be_cancelled(
     assert job_status(storage, job_id).state in RUNNING
 
 
-def test_job_that_the_backend_did_not_start_is_not_cancelled(storage: Storage) -> None:
+def test_job_that_the_backend_did_not_start_is_cancelled_and_renders_nothing_when_it_starts_later(
+    storage: Storage, stand_in: Callable[[str], Path], record: Path, ffmpeg: Path
+) -> None:
     job_id = "3f9a1c0b77e2"
     storage.put(spec_key(job_id), SPEC.to_json().encode())
+    backend = LocalBackend(storage, blender=stand_in(RECORDS_ITS_START), ffmpeg=ffmpeg)
 
-    LocalBackend(storage).cancel(job_id)
+    backend.cancel(job_id)
+    backend.run(job_id)
 
-    assert keys(storage, job_id) == [spec_key(job_id)]
+    assert backend.status(job_id) == JobStatus(JobState.CANCELLED, 0, 2)
+    assert storage.get(claim_key(job_id)) == CANCEL
+    assert not started(record)
+    assert keys(storage, job_id) == sorted(
+        [cancel_key(job_id), claim_key(job_id), closed_key(job_id), spec_key(job_id)]
+    )
 
 
 @pytest.mark.parametrize("renders", [RENDERS_AT_ONCE, FAILS])

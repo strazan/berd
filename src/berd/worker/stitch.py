@@ -62,6 +62,10 @@ def tell_nobody(what: str) -> None:
     pass
 
 
+def nothing() -> None:
+    pass
+
+
 class FetchedFrames:
     """Frames of a job in a folder on this machine, fetched a few at a time."""
 
@@ -97,7 +101,13 @@ def stitch(
     ffmpeg: Path | str = "ffmpeg",
     tell: Callable[[str], object] = tell_nobody,
     fetched: FetchedFrames | None = None,
+    before_the_video: Callable[[], object] = nothing,
 ) -> str:
+    """Checks the frames of a job and encodes them into its video.
+
+    `before_the_video` is called when the video is encoded and not yet
+    stored: whoever finishes a job claims it there, before its video is.
+    """
     spec = JobSpec.from_json(storage.get(spec_key(job_id)))
     if is_cancelled(storage, job_id):
         raise JobError(f"Job {job_id} is cancelled, and a cancelled job gets no video")
@@ -110,6 +120,7 @@ def stitch(
             video = Path(directory) / VIDEO_NAME
             encode(ffmpeg, spec, fetched.directory, video)
             tell(VIDEO_ENCODED)
+            before_the_video()
             storage.put_file(video_key(job_id), video)
             tell(VIDEO_STORED)
     except StitchError as error:

@@ -1574,6 +1574,7 @@ def test_cancel_of_a_done_job_returns_it_as_done_and_asks_nothing_of_modal(
     storage: LocalFolderStorage, on_modal: ModalStandIn, backend: ModalBackend
 ) -> None:
     job_id = backend.submit(job())
+    assert claim(storage, job_id, RESULT)
     storage.put(video_key(job_id), b"video")
     before = keys_of(storage, job_id)
 

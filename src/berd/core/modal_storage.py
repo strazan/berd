@@ -64,6 +64,10 @@ class NoLinkError(ModalStorageError):
     pass
 
 
+class NoFileCanBeThereError(ModalStorageError):
+    """The key can be no file of the Volume: something that is no file stands at it or on the way to it."""
+
+
 class NoAnswerError(ModalStorageError):
     pass
 
@@ -132,7 +136,7 @@ def writing(key: str) -> Iterator[None]:
         with asking_modal():
             yield
     except ConflictError as error:
-        raise ModalStorageError(
+        raise NoFileCanBeThereError(
             BESIDE_THE_OTHER_KEYS.format(key=key, reason=error)
         ) from error
 
@@ -249,11 +253,24 @@ class ModalVolumeStorage:
             self.put(key, data)
 
     def create(self, key: str, data: bytes) -> None:
+        """Creates the object, or raises `ObjectExistsError` where one is.
+
+        The Dict of the Volume decides, and what it decided stands whatever
+        is in the Volume. Where the key can be no file, because a folder or
+        something else that is no file stands at it, the object is held by
+        the Dict alone, as every created object is until its file is written.
+        It is read from there, and no listing shows it.
+        """
         validate_key(key)
         self._volume_to_write()
-        if self._has_file_where_one_can_be(key) or not self._decide(key, data):
-            raise ObjectExistsError(f"There is already an object at {key!r}")
-        self._upload(key, StillReadByAnUpload(data))
+        exists = ObjectExistsError(f"There is already an object at {key!r}")
+        with suppress(NoFileCanBeThereError):
+            if self._has_file_where_one_can_be(key):
+                raise exists
+        if not self._decide(key, data):
+            raise exists
+        with suppress(NoFileCanBeThereError):
+            self._upload(key, StillReadByAnUpload(data))
 
     def put_file(self, key: str, source: Path) -> None:
         validate_key(key)
@@ -535,7 +552,7 @@ class ModalVolumeStorage:
         with writing(key):
             found = self._found(key)
         if found is FileEntryType.DIRECTORY:
-            raise ModalStorageError(
+            raise NoFileCanBeThereError(
                 BESIDE_THE_OTHER_KEYS.format(
                     key=key, reason="it is the start of some of them"
                 )

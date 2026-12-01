@@ -1,10 +1,12 @@
 import os
+import re
 import time
 from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 
+from berd.backends import job_process
 from berd.backends.base import job_status
 from berd.backends.job_process import (
     CANCEL,
@@ -264,18 +266,200 @@ def test_stitch_a_backend_starts_can_read_the_frames_from_another_storage(
     assert spec_key(job_id) in storage.read
 
 
-def test_cancel_of_a_job_that_has_its_video_claims_and_marks_nothing(
+def test_video_that_nobody_claimed_the_job_for_finishes_nothing_to_a_cancel(
     storage: RecordsWrites,
 ) -> None:
     job_id = open_job(storage, SPEC)
-    storage.put(video_key(job_id), b"stitched by hand")
-    before = [stored.key for stored in storage.list()]
-
-    cancel_job(storage, job_id)
-
-    assert [stored.key for stored in storage.list()] == before
-    assert claim_key(job_id) not in before
+    storage.put(video_key(job_id), b"put there with no claim")
     assert job_status(storage, job_id) == JobStatus(JobState.DONE, 2, 2)
+
+    assert cancel_job(storage, job_id) is Cancel.CANCELLED
+
+    assert storage.get(claim_key(job_id)) == CANCEL
+    assert job_status(storage, job_id) == JobStatus(JobState.CANCELLED, 0, 2)
+
+
+def test_job_process_has_the_claim_of_its_job_by_the_time_its_video_is_there(
+    claim_at_each_video: LocalFolderStorage,
+) -> None:
+    storage = claim_at_each_video
+    job_id = open_job(storage, SPEC)
+
+    def stitched() -> str:
+        staged = new_staged_video_key(job_id)
+        storage.put(staged, b"the video")
+        return staged
+
+    run_job(storage, job_id, stitched)
+
+    assert storage.claims == [RESULT]
+    assert job_status(storage, job_id) == JobStatus(JobState.DONE, 2, 2)
+
+
+BESIDE_THE_CLAIM = {
+    "open": b"",
+    "video/render.mp4": b"a video",
+    "closed": b"",
+    "error.txt": b"an error",
+    "modal-call": b"fc-of-another",
+    "frames/frame_0001.png": b"a frame",
+    "frames/frame_0002.png": b"a frame",
+    "estimate.json": b"{}",
+}
+
+
+@pytest.mark.parametrize("absent", [None, *BESIDE_THE_CLAIM])
+@pytest.mark.parametrize("held", [None, CANCEL, RESULT])
+def test_cancel_is_decided_by_the_claim_whatever_else_the_job_holds(
+    storage: RecordsWrites, held: bytes | None, absent: str | None
+) -> None:
+    job_id = "3f9a1c0b77e2"
+    storage.put(spec_key(job_id), SPEC.to_json().encode())
+    for name, data in BESIDE_THE_CLAIM.items():
+        if name != absent:
+            storage.put(f"jobs/{job_id}/{name}", data)
+    if held:
+        assert claim(storage, job_id, held)
+
+    told = cancel_job(storage, job_id)
+
+    cancelled = held != RESULT
+    assert (told is not Cancel.LEFT_ALONE) == cancelled
+    assert storage.get(claim_key(job_id)) == (CANCEL if cancelled else RESULT)
+    assert (cancel_key(job_id) in [s.key for s in storage.list()]) == cancelled
+    assert (job_status(storage, job_id).state is JobState.CANCELLED) == cancelled
+
+
+class ClaimedMeanwhile(LocalFolderStorage):
+    """A storage folder where another claims the job between a cancel's look and its own claim."""
+
+    def __init__(self, root: Path, another: bytes) -> None:
+        super().__init__(root)
+        self.another = another
+
+    def create(self, key: str, data: bytes) -> None:
+        super().create(key, self.another)
+        super().create(key, data)
+
+
+@pytest.mark.parametrize(
+    ("another", "told", "state"),
+    [
+        (CANCEL, Cancel.CANCELLED, JobState.CANCELLED),
+        (RESULT, Cancel.LEFT_ALONE, JobState.RENDERING),
+    ],
+    ids=["another cancel", "the job process"],
+)
+def test_cancel_whose_claim_another_got_first_goes_by_what_the_claim_holds(
+    tmp_path: Path, another: bytes, told: Cancel, state: JobState
+) -> None:
+    storage = ClaimedMeanwhile(tmp_path / "storage", another)
+    job_id = open_job(storage, SPEC)
+
+    assert cancel_job(storage, job_id) is told
+
+    assert storage.get(claim_key(job_id)) == another
+    assert job_status(storage, job_id).state is state
+
+
+def test_cancel_that_gets_the_claim_when_the_video_is_stitched_and_not_yet_claimed_wins(
+    claim_at_each_video: LocalFolderStorage,
+) -> None:
+    """The last moment a cancel can come: the job process then moves no video and closes the job."""
+    storage = claim_at_each_video
+    job_id = open_job(storage, SPEC)
+    staged = new_staged_video_key(job_id)
+
+    def stitched_then_a_cancel_comes() -> str:
+        storage.put(staged, b"the video")
+        assert cancel_job(storage, job_id) is Cancel.CANCELLED
+        return staged
+
+    run_job(storage, job_id, stitched_then_a_cancel_comes)
+
+    assert storage.claims == []
+    assert job_status(storage, job_id) == JobStatus(JobState.CANCELLED, 0, 2)
+    assert sorted(stored.key for stored in storage.list(f"jobs/{job_id}/")) == sorted(
+        [
+            cancel_key(job_id),
+            claim_key(job_id),
+            closed_key(job_id),
+            staged,
+            spec_key(job_id),
+            f"jobs/{job_id}/open",
+        ]
+    )
+
+
+class CancelledAtTheMove(LocalFolderStorage):
+    """A storage folder where a cancel of the job comes when its video is about to be moved to its key."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.told: list[Cancel] = []
+
+    def rename(self, source: str, destination: str) -> None:
+        self.told.append(cancel_job(self, destination.split("/")[1]))
+        super().rename(source, destination)
+
+
+def test_cancel_that_comes_when_the_job_process_has_its_claim_leaves_the_job_to_end_as_done(
+    tmp_path: Path,
+) -> None:
+    storage = CancelledAtTheMove(tmp_path / "storage")
+    job_id = open_job(storage, SPEC)
+
+    def stitched() -> str:
+        staged = new_staged_video_key(job_id)
+        storage.put(staged, b"the video")
+        return staged
+
+    run_job(storage, job_id, stitched)
+
+    assert storage.told == [Cancel.LEFT_ALONE]
+    assert job_status(storage, job_id) == JobStatus(JobState.DONE, 2, 2)
+    assert storage.get(claim_key(job_id)) == RESULT
+    assert cancel_key(job_id) not in [stored.key for stored in storage.list()]
+
+
+PACKAGE = Path(job_process.__file__).parent.parent
+
+
+def modules_that_name(function: str) -> set[str]:
+    named = re.compile(rf"(?<![\w.]){function}\(|\bjob_process\.{function}\(")
+    return {
+        path.relative_to(PACKAGE).as_posix()
+        for path in PACKAGE.rglob("*.py")
+        if named.search(path.read_text())
+    }
+
+
+def test_video_comes_to_its_key_from_the_job_process_or_a_stitch_by_hand_and_from_nowhere_else() -> (
+    None
+):
+    """A workstation finishes no job itself: a job from it goes through a backend.
+
+    The job process of a backend moves the video it stitched to its key, and
+    `berd-worker stitch` stores one there. Both claim the job first, and the
+    tests of each hold that.
+    """
+    assert modules_that_name("video_key") == {
+        "core/job.py",
+        "worker/stitch.py",
+        "backends/job_process.py",
+        "job_fetch.py",
+        "operations.py",
+    }
+    assert modules_that_name("run_job") == {
+        "backends/job_process.py",
+        "backends/local.py",
+        "backends/modal_app.py",
+    }
+    assert modules_that_name("stitch") == {
+        "worker/stitch.py",
+        "worker/cli.py",
+        "backends/job_process.py",
+    }
 
 
 def test_cancel_that_stopped_after_its_claim_is_finished_also_when_a_video_came_since(
@@ -341,7 +525,7 @@ def test_cancel_of_a_job_that_has_its_result_asks_the_storage_twice_and_leaves_i
     assert [stored.key for stored in requests.list()] == before
 
 
-def test_cancel_of_a_job_that_no_backend_opened_asks_the_storage_once_and_leaves_it_alone(
+def test_cancel_of_a_job_that_no_backend_opened_claims_it_and_marks_it_as_any_job(
     requests: RecordsRequests,
 ) -> None:
     job_id = open_job(requests, SPEC)
@@ -350,8 +534,14 @@ def test_cancel_of_a_job_that_no_backend_opened_asks_the_storage_once_and_leaves
 
     told = cancel_job(requests, job_id)
 
-    assert told is Cancel.LEFT_ALONE
-    assert requests.asked == [f"list jobs/{job_id}/"]
+    assert told is Cancel.CANCELLED
+    assert requests.asked == [
+        f"list jobs/{job_id}/",
+        f"create {claim_key(job_id)}",
+        f"put {cancel_key(job_id)}",
+    ]
+    assert job_status(requests, job_id) == JobStatus(JobState.CANCELLED, 0, 2)
+    assert not claim(requests, job_id, RESULT)
 
 
 def test_cancel_that_stopped_after_its_claim_marks_the_job_without_claiming_again(
