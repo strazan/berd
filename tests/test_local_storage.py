@@ -1,10 +1,11 @@
 import os
 import shutil
+import stat
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 import pytest
 
@@ -14,6 +15,7 @@ from berd.core.storage import (
     InvalidKeyError,
     ObjectExistsError,
     StoredObject,
+    is_valid_key,
 )
 
 WRITTEN = datetime(2026, 11, 25, 23, 10, tzinfo=UTC)
@@ -251,6 +253,225 @@ def test_list_skips_files_that_are_not_objects(
     (root / "frames" / "notes for later.txt").write_bytes(b"")
 
     assert list(storage.list()) == [StoredObject("frames/0001.png", 5)]
+
+
+def listed_with_a_path_for_every_file(root: Path, prefix: str) -> list[tuple]:
+    """What `list` gave while it made a path for every file and took the key from that path."""
+    objects = []
+    for directory, _, names in (root / prefix.rpartition("/")[0]).walk():
+        for name in names:
+            path = directory / name
+            key = path.relative_to(root).as_posix()
+            if not (is_valid_key(key) and key.startswith(prefix)):
+                continue
+            try:
+                status = path.stat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(status.st_mode):
+                modified = datetime.fromtimestamp(status.st_mtime, UTC)
+                objects.append((key, status.st_size, modified))
+    return sorted(objects)
+
+
+def as_listed(storage: LocalFolderStorage, prefix: str) -> list[tuple]:
+    return [
+        (stored.key, stored.size, stored.modified) for stored in storage.list(prefix)
+    ]
+
+
+@pytest.fixture
+def tree(storage: LocalFolderStorage, root: Path, tmp_path: Path) -> Path:
+    """A storage folder with objects, files that are no objects, and links.
+
+    Gives the folder outside the storage that some of the links point into.
+    Every file has a size and a time of its own.
+    """
+    outside = tmp_path / "outside the storage"
+    (outside / "frames").mkdir(parents=True)
+    files = {
+        root / "top.json": 3,
+        root / "jobs/a/job.json": 5,
+        root / "jobs/a/frames/0001.png": 7,
+        root / "jobs/a/frames/0002.png": 11,
+        root / "jobs/a/frames/0010.png": 13,
+        root / "jobs/ab/job.json": 17,
+        root / "jobs/b/frames/deep/er/still/0001.png": 19,
+        root / "jobs/a/frames/.hidden.png": 23,
+        root / "jobs/a/frames/ends with a dot.": 29,
+        root / "jobs/a/frames/with a space.png": 31,
+        root / "jobs/a/frames/bild-\u00e5.png": 37,
+        root / "jobs/a/.staging/0f3a": 41,
+        root / "jobs/a/not a key/0001.png": 43,
+        root / ".staging/half-written": 47,
+        outside / "secret.png": 53,
+        outside / "frames/0001.png": 59,
+    }
+    for number, (path, size) in enumerate(files.items()):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * size)
+        written = WRITTEN.timestamp() + 60 * number + 0.25
+        os.utime(path, (written, written))
+    (root / "jobs/a/empty").mkdir()
+    (root / "jobs/a/frames/0003.png").symlink_to(root / "jobs/a/frames/0001.png")
+    (root / "jobs/a/frames/0004.png").symlink_to(outside / "secret.png")
+    (root / "jobs/a/frames/0005.png").symlink_to(outside / "no such file")
+    (root / "jobs/a/frames/0006.png").hardlink_to(root / "jobs/a/job.json")
+    (root / "jobs/a/frames/0007.png").symlink_to(root / "jobs/a/empty")
+    (root / "jobs/a/inside").symlink_to(root / "jobs/b", target_is_directory=True)
+    (root / "jobs/a/elsewhere").symlink_to(outside, target_is_directory=True)
+    return outside
+
+
+EVERY_PREFIX = [
+    "",
+    "t",
+    "top.json",
+    "jobs",
+    "jobs/",
+    "jobs/a",
+    "jobs/a/",
+    "jobs/a/job.json",
+    "jobs/a/frames",
+    "jobs/a/frames/",
+    "jobs/a/frames/000",
+    "jobs/a/frames/0001.",
+    "jobs/a/frames/001",
+    "jobs/a/empty/",
+    "jobs/a/inside/",
+    "jobs/a/inside/frames/deep/",
+    "jobs/a/elsewhere/",
+    "jobs/a/elsewhere/frames/",
+    "jobs/ab/",
+    "jobs/b/frames/deep/er/",
+    "jobs/c/",
+    "jobs/a/job.json/",
+    "videos",
+]
+MINUTES = [WRITTEN + timedelta(minutes=number, seconds=0.25) for number in range(16)]
+THE_WHOLE_TREE = [
+    ("jobs/a/frames/0001.png", 7, MINUTES[2]),
+    ("jobs/a/frames/0002.png", 11, MINUTES[3]),
+    ("jobs/a/frames/0003.png", 7, MINUTES[2]),
+    ("jobs/a/frames/0004.png", 53, MINUTES[14]),
+    ("jobs/a/frames/0006.png", 5, MINUTES[1]),
+    ("jobs/a/frames/0010.png", 13, MINUTES[4]),
+    ("jobs/a/job.json", 5, MINUTES[1]),
+    ("jobs/ab/job.json", 17, MINUTES[5]),
+    ("jobs/b/frames/deep/er/still/0001.png", 19, MINUTES[6]),
+    ("top.json", 3, MINUTES[0]),
+]
+
+
+def test_list_of_a_tree_is_these_keys_in_this_order_with_these_sizes_and_times(
+    storage: LocalFolderStorage, tree: Path
+) -> None:
+    assert as_listed(storage, "") == THE_WHOLE_TREE
+    assert as_listed(storage, "jobs/a/frames/000") == THE_WHOLE_TREE[:5]
+    assert as_listed(storage, "jobs/a") == THE_WHOLE_TREE[:8]
+    assert as_listed(storage, "jobs/a/") == THE_WHOLE_TREE[:7]
+    assert as_listed(storage, "jobs/b/frames/deep/er/") == [THE_WHOLE_TREE[8]]
+    assert (
+        as_listed(storage, "t") == as_listed(storage, "top.json") == [THE_WHOLE_TREE[9]]
+    )
+    for nothing_there in ("jobs/a/empty/", "jobs/c/", "jobs/a/job.json/", "videos"):
+        assert as_listed(storage, nothing_there) == []
+
+
+@pytest.mark.parametrize("prefix", EVERY_PREFIX)
+def test_list_gives_what_it_gave_with_a_path_for_every_file(
+    storage: LocalFolderStorage, root: Path, tree: Path, prefix: str
+) -> None:
+    assert as_listed(storage, prefix) == listed_with_a_path_for_every_file(
+        root.resolve(), prefix
+    )
+
+
+def test_list_of_a_folder_that_is_not_there_is_empty(tmp_path: Path) -> None:
+    storage = LocalFolderStorage(tmp_path / "no such folder")
+
+    assert [as_listed(storage, prefix) for prefix in EVERY_PREFIX] == [[]] * len(
+        EVERY_PREFIX
+    )
+    assert not (tmp_path / "no such folder").exists()
+
+
+def test_list_follows_a_link_to_a_file_and_no_link_to_a_folder_below_where_it_starts(
+    storage: LocalFolderStorage, tree: Path
+) -> None:
+    """What links do to a listing, and did before: none of it is a check of where a link points.
+
+    A link to a file is listed as that file, with its size and time, also when
+    the file is outside the storage. A link to a folder is passed over where
+    the listing comes to it from above, so nothing behind it is listed. Only a
+    prefix that names the link itself lists what is behind it, under the keys
+    of the link.
+    """
+    keys = [key for key, _, _ in as_listed(storage, "")]
+
+    assert ("jobs/a/frames/0003.png", 7, MINUTES[2]) in as_listed(storage, "")
+    assert ("jobs/a/frames/0004.png", 53, MINUTES[14]) in as_listed(storage, "")
+    assert "jobs/a/frames/0005.png" not in keys
+    assert "jobs/a/frames/0007.png" not in keys
+    assert not [key for key in keys if key.startswith("jobs/a/inside")]
+    assert not [key for key in keys if key.startswith("jobs/a/elsewhere")]
+    assert as_listed(storage, "jobs/a/inside/") == [
+        ("jobs/a/inside/frames/deep/er/still/0001.png", 19, MINUTES[6])
+    ]
+    assert as_listed(storage, "jobs/a/elsewhere/") == [
+        ("jobs/a/elsewhere/frames/0001.png", 59, MINUTES[15]),
+        ("jobs/a/elsewhere/secret.png", 53, MINUTES[14]),
+    ]
+
+
+def test_list_fails_on_a_link_that_leads_to_itself_only_where_its_name_is_a_key(
+    storage: LocalFolderStorage, root: Path
+) -> None:
+    storage.put("frames/0001.png", b"frame")
+    (root / "frames" / ".round and round").symlink_to(root / "frames/.round and round")
+
+    assert [stored.key for stored in storage.list()] == ["frames/0001.png"]
+
+    (root / "frames" / "0002.png").symlink_to(root / "frames" / "0002.png")
+    with pytest.raises(OSError, match="Too many levels of symbolic links"):
+        storage.list()
+
+
+def test_list_passes_over_a_file_that_is_gone_by_the_time_it_is_looked_at(
+    storage: LocalFolderStorage, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage.put("frames/0001.png", b"frame")
+    storage.put("frames/0002.png", b"frame")
+    looked_at = os.stat
+
+    def gone_meanwhile(path: Any, *arguments: Any, **settings: Any) -> os.stat_result:
+        if os.fspath(path).endswith("0001.png"):
+            Path(path).unlink(missing_ok=True)
+        return looked_at(path, *arguments, **settings)
+
+    monkeypatch.setattr(os, "stat", gone_meanwhile)
+
+    assert [stored.key for stored in storage.list()] == ["frames/0002.png"]
+
+
+def test_list_looks_at_no_file_whose_name_is_no_key_or_is_outside_the_prefix(
+    storage: LocalFolderStorage, root: Path, tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    looked_at: list[str] = []
+    stat_of = os.stat
+
+    def seen(path: Any, *arguments: Any, **settings: Any) -> os.stat_result:
+        if settings.get("follow_symlinks", True) and not arguments:
+            looked_at.append(Path(path).relative_to(root.resolve()).as_posix())
+        return stat_of(path, *arguments, **settings)
+
+    monkeypatch.setattr(os, "stat", seen)
+
+    storage.list("jobs/a/frames/000")
+
+    assert sorted(looked_at) == [
+        f"jobs/a/frames/000{number}.png" for number in range(1, 8)
+    ]
 
 
 def test_list_tells_the_modification_time_of_the_file_in_utc_in_any_time_zone(
