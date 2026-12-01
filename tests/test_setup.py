@@ -168,6 +168,7 @@ active = true
 """
 MODAL_SERVICE = "/modal.client.ModalClient/"
 REAL_MODAL_STEPS = (setup.token_state, setup.kept_for_clients, setup.store_token)
+STARTS_THE_SERVER = setup.tools_of
 THEIR_CONFIG = {
     "theme": "dark",
     "mcpServers": {
@@ -342,8 +343,17 @@ def program(path: Path, script: str) -> Path:
     return path
 
 
+@pytest.fixture(scope="session")
+def answers_of_this_berd() -> dict[tuple[str, ...], list[str]]:
+    return {}
+
+
 @pytest.fixture
-def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machine:
+def machine(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    answers_of_this_berd: dict[tuple[str, ...], list[str]],
+) -> Machine:
     home = tmp_path / "home"
     tools = tmp_path / "tools"
     settings = tmp_path / "blender-user"
@@ -367,9 +377,24 @@ def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machine:
     monkeypatch.setattr(setup, "store_token", faked.store_token)
     monkeypatch.setattr(setup, "sign_in", faked.sign_in)
     monkeypatch.setattr(setup, "at_a_terminal", faked.at_a_terminal)
+
+    async def started_once_for_each_kind_of_entry(server: dict[str, Any]) -> list[str]:
+        if server["command"] != str(BERD):
+            return await STARTS_THE_SERVER(server)
+        kind = (*server["args"], *sorted(server.get("env") or ()))
+        if kind not in answers_of_this_berd:
+            answers_of_this_berd[kind] = await STARTS_THE_SERVER(server)
+        return answers_of_this_berd[kind]
+
+    monkeypatch.setattr(setup, "tools_of", started_once_for_each_kind_of_entry)
     monkeypatch.setattr(ai_clients, "MAC_APP_FOLDERS", (Path("~/Applications"),))
     installed = executable_of(pinned_build(), blender_executable.install_root())
     return Machine(home, tools, settings, faked, program(installed, BLENDER))
+
+
+@pytest.fixture
+def starts_the_server(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(setup, "tools_of", STARTS_THE_SERVER)
 
 
 def berd_setup(*options: str) -> int:
@@ -416,6 +441,7 @@ def backups_of(path: Path) -> list[Path]:
     return sorted(path.parent.glob(f"{path.name}.before-berd-*"))
 
 
+@pytest.mark.usefixtures("starts_the_server")
 def test_setup_with_a_token_in_the_environment_sets_everything_up_and_asks_nothing(
     machine: Machine, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2082,6 +2108,7 @@ def test_blender_that_does_not_start_is_passed_over(
     )
 
 
+@pytest.mark.usefixtures("starts_the_server")
 def test_machine_berd_pins_no_blender_for_gets_the_rest_and_is_told_what_to_do(
     machine: Machine,
     capsys: pytest.CaptureFixture[str],
