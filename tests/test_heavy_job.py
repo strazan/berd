@@ -35,7 +35,7 @@ from berd.backends.job_estimate import (
     share_with_all_workers,
     start_of_a_later_chunk,
 )
-from berd.backends.job_process import JobFailedError
+from berd.backends.job_process import LINK_FOUND, JobFailedError
 from berd.backends.modal_app import (
     FRAMES_NOT_LOOKED_FOR,
     GOES_ON_ALONE,
@@ -58,6 +58,7 @@ from berd.core.job import (
     video_seconds,
 )
 from berd.core.local_storage import LocalFolderStorage
+from berd.core.storage import LinkInTheWayError
 
 GPU = "RTX-PRO-6000"
 JOB_ID = "5c07d2e9a1b4"
@@ -1188,6 +1189,25 @@ def test_job_whose_marks_cannot_be_removed_goes_on_with_one_worker_and_says_so(
     assert sorted(workers.stored) == [1, 2, 3]
     written = capsys.readouterr().out
     assert f"{MARKS_NOT_REMOVED} OSError('the volume does not answer')" in written
+
+
+def a_link_is_in_the_way(chunks: Collection[Chunk]) -> bool:
+    raise LinkInTheWayError("'jobs/job-a/started' is a link")
+
+
+def test_job_whose_marks_cannot_be_removed_below_a_link_ends_with_one_sentence_and_its_calls_stopped(
+    storage: LocalFolderStorage, clock: Clock
+) -> None:
+    workers = PacedWorkers(storage, clock, seconds_a_frame=200.0)
+
+    with pytest.raises(JobFailedError) as failed:
+        render(storage, workers, forget=a_link_is_in_the_way)
+
+    assert str(failed.value) == LINK_FOUND
+    assert len(workers.calls) > 1
+    assert {call.chunk for call in workers.stopped} == {
+        call.chunk for call in workers.calls
+    }
 
 
 WITHOUT_A_GPU = replace(AT_THE_DEFAULTS, chunk_size=4, max_cost=None, gpu=None)

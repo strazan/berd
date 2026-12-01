@@ -11,7 +11,7 @@ import tarfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from functools import partial
 from importlib.metadata import packages_distributions, version
@@ -79,6 +79,7 @@ from berd.backends.job_estimate import (
 )
 from berd.backends.job_process import (
     CANCEL,
+    LINK_FOUND,
     RESULT,
     JobCancelledError,
     JobFailedError,
@@ -187,19 +188,19 @@ from berd.core.modal_storage import (
     LINKS_FUNCTION,
     ModalStorageError,
     ModalVolumeStorage,
-    MountedVolumeStorage,
     MountOnlyStorage,
     folder_to_mount,
     volume_named,
     volume_to_hand_on,
 )
+from berd.core.mount_without_links import FolderWithoutLinks, MountWithoutLinks
 from berd.core.snapshot import (
     SNAPSHOTS_FOLDER,
     Manifest,
     PackedFile,
     manifest_key,
 )
-from berd.core.storage import Storage, StoredObject
+from berd.core.storage import LinkInTheWayError, Storage, StoredObject
 from berd.worker.kernel_caches import (
     NONE_KEPT,
     NOT_CHANGED,
@@ -953,7 +954,9 @@ def test_job_process_and_worker_each_use_the_folder_their_volume_is_mounted_at(
     snapshots = tmp_path / "renders" / "snapshots"
     assert snapshots.readlink() == tmp_path / "renders" / "jobs" / "job-a" / "snapshots"
     for storage in (in_job_process[0], given[-1]):
-        assert storage == MountedVolumeStorage(renders, storage.files)
+        assert storage == MountWithoutLinks(renders, storage.files)
+        assert type(storage.files) is FolderWithoutLinks
+    assert type(in_worker[0].files) is LocalFolderStorage
     assert given[-2] is renders
     for storage in (in_job_process[0], in_worker[0], given[-1]):
         assert storage.files.root == tmp_path / "renders"
@@ -3997,6 +4000,87 @@ def test_job_goes_on_when_the_chunks_it_called_cannot_be_marked_and_says_so(
     assert CALLS_NOT_MARKED == (
         "the chunks that were handed out were not marked for the status of the job:"
     )
+
+
+def a_link_is_in_the_way(chunks: Collection[Chunk]) -> None:
+    raise LinkInTheWayError("'jobs/job-a/called' is a link")
+
+
+def test_job_whose_marks_are_refused_below_a_link_ends_with_one_sentence_and_its_calls_stopped(
+    storage: CountsListings, no_pause: None
+) -> None:
+    spec = replace(WIDE_SPEC, frame_end=32, chunk_size=8, max_workers=2)
+    worker = SlowWorker(rounds=1_000)
+
+    with pytest.raises(JobFailedError) as failed:
+        render_on_workers(
+            storage,
+            "job-a",
+            None,
+            spec,
+            spec.chunks(),
+            tasks={"5.2.5": worker},
+            called=a_link_is_in_the_way,
+        )
+
+    assert str(failed.value) == LINK_FOUND
+    assert len(worker.calls) == 2
+    assert worker.stopped == worker.calls
+
+
+def test_job_with_a_link_where_its_marks_go_fails_with_that_sentence_and_touches_no_other_job(
+    tmp_path: Path, spec: JobSpec, no_pause: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The whole job process on the storage of its mount, and the count as at any failure.
+
+    The count is kept before the write that is refused, falls at no write
+    after it, names the calls that were stopped at the last, and is forgotten
+    once the job is closed.
+    """
+    storage = FolderWithoutLinks(tmp_path / "storage")
+    monkeypatch.setattr(modal_app, "on_its_mount", lambda storage: storage)
+    job_id = open_job(storage, replace(spec, max_workers=2))
+    other = open_job(storage, spec)
+    storage.put(called_key(other, Chunk(1, 2)), b"of the other job")
+    (storage.root / "jobs" / job_id / "called").symlink_to(f"../{other}/called")
+    others = sorted(stored.key for stored in storage.list(job_prefix(other)))
+    counts = KeepsEveryWrite()
+    worker = NamesItsCalls(rounds=1_000)
+
+    run_job_on_workers(
+        storage, job_id, tasks={spec.blender_version: worker}, counts=counts
+    )
+
+    assert job_status(storage, job_id) == JobStatus(JobState.FAILED, 0, 4, LINK_FOUND)
+    assert storage.get(closed_key(job_id)) == b""
+    assert len(worker.calls) == 2
+    assert len(worker.stopped) == 2
+    assert sorted(stored.key for stored in storage.list(job_prefix(other))) == others
+    assert storage.get(called_key(other, Chunk(1, 2))) == b"of the other job"
+    spent = [kept.meter["spent"] for kept in counts.written]
+    assert len(spent) >= 2
+    assert spent == sorted(spent)
+    assert counts.written[-1].calls == ("fc-1", "fc-2")
+    assert list(counts) == []
+
+
+def test_stitch_that_is_refused_below_a_link_is_not_tried_again_and_ends_with_the_sentence(
+    storage: CountsListings, spec: JobSpec, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_id = open_job(storage, spec)
+    tried = []
+
+    def refused(*arguments: object) -> None:
+        tried.append(arguments[1])
+        raise LinkInTheWayError(f"'jobs/{job_id}/incoming' is a link")
+
+    monkeypatch.setattr(modal_app, "stitch_staged", refused)
+
+    with pytest.raises(JobFailedError) as failed:
+        render_and_stitch(storage, job_id, lambda spec, chunks: [[] for _ in chunks])
+
+    assert str(failed.value) == LINK_FOUND
+    assert tried == [job_id]
 
 
 def test_job_process_marks_the_chunks_it_called_in_storage_without_bytes(

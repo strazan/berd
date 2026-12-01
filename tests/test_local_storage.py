@@ -11,6 +11,7 @@ import pytest
 
 from berd.core import local_storage
 from berd.core.local_storage import LocalFolderStorage
+from berd.core.mount_without_links import FolderWithoutLinks
 from berd.core.storage import (
     InvalidKeyError,
     ObjectExistsError,
@@ -26,9 +27,28 @@ def root(tmp_path: Path) -> Path:
     return tmp_path / "storage"
 
 
+@pytest.fixture(
+    params=[LocalFolderStorage, FolderWithoutLinks],
+    ids=["follows-links", "follows-no-link"],
+)
+def kind(request: pytest.FixtureRequest) -> type[LocalFolderStorage]:
+    """The folder storage, and the one of the job process on Modal that follows no link."""
+    return request.param
+
+
 @pytest.fixture
-def storage(root: Path) -> LocalFolderStorage:
+def storage(kind: type[LocalFolderStorage], root: Path) -> LocalFolderStorage:
+    return kind(root)
+
+
+@pytest.fixture
+def follows_links(root: Path) -> LocalFolderStorage:
     return LocalFolderStorage(root)
+
+
+@pytest.fixture
+def follows_no_link(root: Path) -> FolderWithoutLinks:
+    return FolderWithoutLinks(root)
 
 
 @pytest.fixture
@@ -192,12 +212,12 @@ def test_objects_put_together_are_all_on_disk_when_the_caller_can_act(
 
 
 def test_writes_are_staged_in_the_folder_the_storage_was_given_for_it(
-    root: Path, tmp_path: Path
+    kind: type[LocalFolderStorage], root: Path, tmp_path: Path
 ) -> None:
     source = tmp_path / "source.bin"
     source.write_bytes(b"from a file")
     staging = root / "jobs" / "a" / ".staging"
-    storage = LocalFolderStorage(root, staging)
+    storage = kind(root, staging)
     staged = []
 
     def look() -> None:
@@ -363,13 +383,25 @@ THE_WHOLE_TREE = [
 ]
 
 
+BEHIND_A_LINK = ("jobs/a/frames/0003.png", "jobs/a/frames/0004.png")
+
+
 def test_list_of_a_tree_is_these_keys_in_this_order_with_these_sizes_and_times(
     storage: LocalFolderStorage, tree: Path
 ) -> None:
-    assert as_listed(storage, "") == THE_WHOLE_TREE
-    assert as_listed(storage, "jobs/a/frames/000") == THE_WHOLE_TREE[:5]
-    assert as_listed(storage, "jobs/a") == THE_WHOLE_TREE[:8]
-    assert as_listed(storage, "jobs/a/") == THE_WHOLE_TREE[:7]
+    whole = [
+        listed
+        for listed in THE_WHOLE_TREE
+        if listed[0] not in BEHIND_A_LINK or type(storage) is LocalFolderStorage
+    ]
+    in_the_job = [listed for listed in whole if listed[0].startswith("jobs/a/")]
+    frames = [listed for listed in whole if listed[0].startswith("jobs/a/frames/000")]
+
+    assert len(whole) == (10 if type(storage) is LocalFolderStorage else 8)
+    assert as_listed(storage, "") == whole
+    assert as_listed(storage, "jobs/a/frames/000") == frames
+    assert as_listed(storage, "jobs/a") == [*in_the_job, THE_WHOLE_TREE[7]]
+    assert as_listed(storage, "jobs/a/") == in_the_job
     assert as_listed(storage, "jobs/b/frames/deep/er/") == [THE_WHOLE_TREE[8]]
     assert (
         as_listed(storage, "t") == as_listed(storage, "top.json") == [THE_WHOLE_TREE[9]]
@@ -382,13 +414,20 @@ def test_list_of_a_tree_is_these_keys_in_this_order_with_these_sizes_and_times(
 def test_list_gives_what_it_gave_with_a_path_for_every_file(
     storage: LocalFolderStorage, root: Path, tree: Path, prefix: str
 ) -> None:
-    assert as_listed(storage, prefix) == listed_with_a_path_for_every_file(
-        root.resolve(), prefix
-    )
+    """The storage that follows no link is held to the same listing, of the tree without its links."""
+    listed = as_listed(storage, prefix)
+
+    if type(storage) is FolderWithoutLinks:
+        for path in sorted(root.rglob("*")):
+            if path.is_symlink():
+                path.unlink()
+    assert listed == listed_with_a_path_for_every_file(root.resolve(), prefix)
 
 
-def test_list_of_a_folder_that_is_not_there_is_empty(tmp_path: Path) -> None:
-    storage = LocalFolderStorage(tmp_path / "no such folder")
+def test_list_of_a_folder_that_is_not_there_is_empty(
+    kind: type[LocalFolderStorage], tmp_path: Path
+) -> None:
+    storage = kind(tmp_path / "no such folder")
 
     assert [as_listed(storage, prefix) for prefix in EVERY_PREFIX] == [[]] * len(
         EVERY_PREFIX
@@ -397,7 +436,7 @@ def test_list_of_a_folder_that_is_not_there_is_empty(tmp_path: Path) -> None:
 
 
 def test_list_follows_a_link_to_a_file_and_no_link_to_a_folder_below_where_it_starts(
-    storage: LocalFolderStorage, tree: Path
+    follows_links: LocalFolderStorage, tree: Path
 ) -> None:
     """What links do to a listing, and did before: none of it is a check of where a link points.
 
@@ -407,6 +446,7 @@ def test_list_follows_a_link_to_a_file_and_no_link_to_a_folder_below_where_it_st
     prefix that names the link itself lists what is behind it, under the keys
     of the link.
     """
+    storage = follows_links
     keys = [key for key, _, _ in as_listed(storage, "")]
 
     assert ("jobs/a/frames/0003.png", 7, MINUTES[2]) in as_listed(storage, "")
@@ -424,9 +464,38 @@ def test_list_follows_a_link_to_a_file_and_no_link_to_a_folder_below_where_it_st
     ]
 
 
-def test_list_fails_on_a_link_that_leads_to_itself_only_where_its_name_is_a_key(
-    storage: LocalFolderStorage, root: Path
+def test_list_that_follows_no_link_passes_over_every_link_and_what_is_behind_it(
+    follows_no_link: FolderWithoutLinks, root: Path, tree: Path
 ) -> None:
+    """The hard link stays: it is the file itself, and a name of it lies in the storage."""
+    storage = follows_no_link
+    keys = [key for key, _, _ in as_listed(storage, "")]
+    (root / "jobs/a/frames/0008.png").symlink_to(root / "jobs/a/frames/0008.png")
+
+    assert not [key for key in keys if key in BEHIND_A_LINK]
+    assert not [key for key in keys if key.startswith("jobs/a/inside")]
+    assert not [key for key in keys if key.startswith("jobs/a/elsewhere")]
+    assert ("jobs/a/frames/0006.png", 5, MINUTES[1]) in as_listed(storage, "")
+    for behind_a_link in (
+        "jobs/a/inside/",
+        "jobs/a/inside/frames/deep/",
+        "jobs/a/elsewhere/",
+        "jobs/a/elsewhere/frames/",
+        "jobs/a/frames/0003.png",
+        "jobs/a/frames/0007.png/",
+    ):
+        assert as_listed(storage, behind_a_link) == []
+    assert [key for key, _, _ in as_listed(storage, "jobs/a/frames/000")] == [
+        "jobs/a/frames/0001.png",
+        "jobs/a/frames/0002.png",
+        "jobs/a/frames/0006.png",
+    ]
+
+
+def test_list_fails_on_a_link_that_leads_to_itself_only_where_its_name_is_a_key(
+    follows_links: LocalFolderStorage, root: Path
+) -> None:
+    storage = follows_links
     storage.put("frames/0001.png", b"frame")
     (root / "frames" / ".round and round").symlink_to(root / "frames/.round and round")
 
@@ -446,7 +515,7 @@ def test_list_passes_over_a_file_that_is_gone_by_the_time_it_is_looked_at(
 
     def gone_meanwhile(path: Any, *arguments: Any, **settings: Any) -> os.stat_result:
         if os.fspath(path).endswith("0001.png"):
-            Path(path).unlink(missing_ok=True)
+            (root / "frames" / "0001.png").unlink(missing_ok=True)
         return looked_at(path, *arguments, **settings)
 
     monkeypatch.setattr(os, "stat", gone_meanwhile)
@@ -463,6 +532,8 @@ def test_list_looks_at_no_file_whose_name_is_no_key_or_is_outside_the_prefix(
     def seen(path: Any, *arguments: Any, **settings: Any) -> os.stat_result:
         if settings.get("follow_symlinks", True) and not arguments:
             looked_at.append(Path(path).relative_to(root.resolve()).as_posix())
+        elif "dir_fd" in settings and Path(path).suffix:
+            looked_at.append(f"jobs/a/frames/{path}")
         return stat_of(path, *arguments, **settings)
 
     monkeypatch.setattr(os, "stat", seen)

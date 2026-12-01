@@ -208,3 +208,46 @@ def test_only_one_module_of_the_package_builds_a_storage() -> None:
         "MountOnlyStorage",
     } <= storages
     assert builds_one == ["core/storage_setting.py"]
+
+
+def calls_by_function(names: set[str]) -> dict[str, set[str]]:
+    """The functions of the package that call one of the names, by module."""
+    found: dict[str, set[str]] = {}
+    for path in PACKAGE.rglob("*.py"):
+        module = ast.parse(path.read_text())
+        for function in module.body:
+            if any(
+                isinstance(node, ast.Call) and called(node) in names
+                for node in ast.walk(function)
+            ):
+                at = getattr(function, "name", "the module itself")
+                found.setdefault(path.relative_to(PACKAGE).as_posix(), set()).add(at)
+    return found
+
+
+def test_storage_that_follows_no_link_is_built_for_the_mount_of_the_job_process_alone() -> (
+    None
+):
+    """A worker's folder of links, a storage folder on a machine and the workstation get none."""
+    assert calls_by_function({"FolderWithoutLinks", "MountWithoutLinks"}) == {
+        "core/storage_setting.py": {"on_its_mount"}
+    }
+    assert calls_by_function({"on_its_mount"}) == {
+        "backends/modal_app.py": {"run_job_on_workers"}
+    }
+
+
+def test_storage_folder_on_a_machine_follows_a_link_as_it_did(tmp_path: Path) -> None:
+    storage = storage_named(tmp_path / "storage")
+    storage.put("snapshots/launch/scene.blend", b"a scene")
+    (tmp_path / "textures").mkdir()
+    (tmp_path / "textures" / "wood.png").write_bytes(b"wood")
+    (tmp_path / "storage" / "textures").symlink_to(tmp_path / "textures")
+    (tmp_path / "storage" / "latest.blend").symlink_to("snapshots/launch/scene.blend")
+
+    assert type(storage) is LocalFolderStorage
+    assert storage.get("latest.blend") == b"a scene"
+    assert storage.get("textures/wood.png") == b"wood"
+    assert [stored.key for stored in storage.list("textures/")] == ["textures/wood.png"]
+    storage.put("textures/oak.png", b"oak")
+    assert (tmp_path / "textures" / "oak.png").read_bytes() == b"oak"
