@@ -8,7 +8,7 @@ Render Blender scenes into videos on [Modal](https://modal.com), driven from an 
 | A user at a local machine with Blender | [Installing](#installing), then [Setting up a machine](#setting-up-a-machine) |
 | Someone who works on `berd` | [DEVELOPMENT.md](DEVELOPMENT.md) |
 
-`DEVELOPMENT.md` and `agent/README.md`, which this guide links to in many places, are files of the repository of `berd`, which is private for now. The links open for someone who reads the guide in the repository, and not in the source archive, which holds neither file.
+`DEVELOPMENT.md` and `agent/README.md`, which this guide links to in many places, are files of [the repository of `berd`](https://github.com/strazan/berd). The links open for someone who reads the guide there, and not in the source archive, which holds neither file.
 
 ## Installing
 
@@ -20,13 +20,13 @@ export PATH="$HOME/.local/bin:$PATH"
 uv tool install --python 3.13 berd
 ```
 
-- **What it does.** The first line installs uv into `~/.local/bin`. The third has uv fetch `berd` and the packages it needs from PyPI and put `berd` and `berd-worker` into `~/.local/bin`, with a Python 3.13 that uv downloads when the machine has none. It needs no checkout and no access to the repository.
+- **What it does.** The first line installs uv into `~/.local/bin`. The third has uv fetch `berd` and the packages it needs from PyPI and put `berd` and `berd-worker` into `~/.local/bin`, with a Python 3.13 that uv downloads when the machine has none. It needs no checkout of the repository.
 - **`--python 3.13` belongs to the line.** `berd` runs on Python 3.13 and on no other. For an install by name, uv without the option takes the newest Python of the machine and does not look at that bound, which pip does, and which uv itself does for an install from source: with Python 3.14 there, uv 0.13.10 put `berd` on 3.14, which no test of `berd` runs on.
 - **What the machine needs.** `curl`.
 - **`PATH`.** The second line is for the shell that runs the three. uv's installer also writes `~/.local/bin` into the profile of the shell, for the shells that start later. Where a shell reads no profile, the full path `~/.local/bin/berd` works.
 - **With Homebrew on macOS,** `brew install strazan/tap/berd` installs the same `berd` with the Python it needs, once the tap `strazan/homebrew-tap` has the formula of this version. Homebrew installs neither Blender nor ffmpeg with it. [`berd setup`](#setting-up-a-machine) finds a Blender, or downloads it on a Mac with Apple silicon. ffmpeg is for a job that renders on this machine alone, and `brew install ffmpeg` brings it; a job on Modal does not use it.
 - **With pip,** `pip install berd` in an environment of Python 3.13. pip refuses another Python and says that `berd` requires 3.13.
-- **From the repository,** for a commit that is not released: `uv tool install git+https://github.com/strazan/berd`, or `uv tool install .` in a checkout. The repository is private for now, so this is for a machine whose `git` can read it; without that the line ends with `error: Git operation failed` and `fatal: could not read Username for 'https://github.com'`, and installs nothing. Installed this way, uv reads the Python bound itself and takes 3.13.
+- **From the repository,** for a commit that is not released: `uv tool install git+https://github.com/strazan/berd`, or `uv tool install .` in a checkout. Installed this way, uv reads the Python bound itself and takes 3.13.
 
 ### Updating, and which `berd` is installed
 
@@ -37,7 +37,7 @@ berd setup
 ```
 
 - **`uv tool upgrade berd`** fetches the newest release and puts it in the place of the installed `berd`, on the Python it was installed with. The install line run again does not update: it says that `berd` is already installed.
-- **`berd --version`** prints one line of this form, `berd 0.1.0 (source 50ef79ca3ad780cb)`, and exits 0. It starts no Blender and asks Modal nothing.
+- **`berd --version`** prints one line of this form, `berd 0.1.1 (source 50ef79ca3ad780cb)`, and exits 0. It starts no Blender and asks Modal nothing.
   - The version is the one of the `berd` package, which `berd mcp` also tells a client as the version of its server.
   - The source is a fingerprint of the code this `berd` was built from, the same one [a deploy stamps the app on Modal with](DEVELOPMENT.md#the-modal-app). Two installs of one release print the same line. An install from the repository can have the version of a release and the source of another commit, so compare the whole line: two machines that print the same line run the same `berd`.
   - It is an option of `berd` itself, so it comes before a command, or without one.
@@ -1169,7 +1169,7 @@ The start command of the sandbox is tested on the machine of the tests: a test r
 
 ## How it works inside
 
-[DEVELOPMENT.md](DEVELOPMENT.md), a file of the repository of `berd`, has what someone who works on `berd` needs: the tooling and the tests, and how snapshots, workers, the backends, the Modal app and storage work. The repository is private for now.
+[DEVELOPMENT.md](DEVELOPMENT.md), a file of [the repository of `berd`](https://github.com/strazan/berd), has what someone who works on `berd` needs: the tooling and the tests, and how snapshots, workers, the backends, the Modal app and storage work.
 
 ## Licence
 

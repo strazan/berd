@@ -1,4 +1,16 @@
-# berd
+<p align="center">
+  <a href="https://berd.cloud"><img src="https://berd.cloud/_astro/berd-share.B4SDFwf-.png" alt="berd. Scene in. Video out. Blender scenes rendered into videos on Modal." width="720"></a>
+</p>
+
+<p align="center">
+  <b><a href="https://berd.cloud">berd.cloud</a> · <a href="https://github.com/strazan/berd/blob/main/GUIDE.md">Guide</a> · <a href="https://github.com/strazan/berd">Source</a> · <a href="https://pypi.org/project/berd/">PyPI</a></b>
+</p>
+
+<p align="center">
+  <a href="https://pypi.org/project/berd/"><img src="https://img.shields.io/pypi/v/berd?label=PyPI&color=1a2ad6" alt="berd on PyPI"></a>
+  <img src="https://img.shields.io/badge/Python-3.13-1a2ad6" alt="Python 3.13">
+  <img src="https://img.shields.io/badge/licence-GPL--3.0--or--later-1a2ad6" alt="Licence: GPL-3.0-or-later">
+</p>
 
 `berd` renders Blender scenes into videos on [Modal](https://modal.com). It takes a scene, renders its frames on cloud workers, with GPUs when you ask for them, and gives back the video.
 
@@ -6,26 +18,31 @@ It is a command line tool for macOS and Linux. An AI agent can drive it as well,
 
 ## Install
 
+With [Homebrew](https://brew.sh), on macOS:
+
+```bash
+brew install strazan/tap/berd
+```
+
+With [uv](https://docs.astral.sh/uv/), on macOS and Linux:
+
 ```bash
 uv tool install --python 3.13 berd
 ```
 
-`berd` runs on Python 3.13. The option belongs to the line: without it, [uv](https://docs.astral.sh/uv/) takes the newest Python on the machine.
+`berd` runs on Python 3.13, so `--python 3.13` belongs to the line: without it, uv takes the newest Python on the machine. `pip install berd` works too, in an environment of Python 3.13.
 
-Other ways:
+## Set up
 
-- `pip install berd`, in an environment of Python 3.13.
-- `brew install strazan/tap/berd`, with Homebrew on macOS.
-
-## What it needs
-
-- **A Modal account.** `berd setup` signs the machine in to Modal. The first job puts the app that renders into your Modal workspace by itself, and Modal bills that workspace for what runs.
-- **Blender 5.2.5,** to read a scene on your machine. The rendering itself happens on Modal. `berd blender install` downloads it, for Linux on x86-64 and for a Mac with Apple silicon.
+Once, on a new machine:
 
 ```bash
 berd setup
 berd blender install
 ```
+
+- **A Modal account.** `berd setup` signs the machine in to Modal. The first job puts the app that renders into your Modal workspace by itself, and Modal bills that workspace for what runs.
+- **Blender 5.2.5,** to read a scene on your machine. The rendering itself happens on Modal. `berd blender install` downloads it, for Linux on x86-64 and for a Mac with Apple silicon.
 
 ## One job
 
@@ -41,7 +58,7 @@ berd video <job id>
 3. `berd status` shows how far the job is.
 4. `berd video` prints a link to the finished video.
 
-A job stops when it reaches its cost limit, which `--max-cost` sets.
+A job stops when it reaches its cost limit: 1 US dollar, or what `--max-cost` sets.
 
 ## Commands
 
@@ -67,7 +84,9 @@ A job stops when it reaches its cost limit, which `--max-cost` sets.
 
 ## Guide
 
-`GUIDE.md` has everything else: each command with its options and its output, the workstation, the limits of a job. It is in the source archive of `berd`, the `.tar.gz` file under "Download files" on PyPI.
+[`GUIDE.md`](https://github.com/strazan/berd/blob/main/GUIDE.md) has everything else: each command with its options and its output, the workstation, the limits of a job. It is in the repository and in the source archive of `berd`, the `.tar.gz` file under "Download files" on PyPI.
+
+Questions and bugs go to the [issues](https://github.com/strazan/berd/issues) of the repository. [`DEVELOPMENT.md`](https://github.com/strazan/berd/blob/main/DEVELOPMENT.md) is for work on `berd` itself: the tooling, the tests and how its parts work.
 
 ## Licence
 
