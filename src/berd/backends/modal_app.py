@@ -1713,8 +1713,8 @@ def render_on_workers(
         """The way of the call a worker started on."""
         return call_of_the_start(began).way
 
-    def counts_from(call: str, started: float, until: float, price: float) -> bool:
-        """Counts a call as at work from then, or from sooner than it was counted. True the first time.
+    def counts_from(call: str, started: float, until: float, price: float) -> None:
+        """Counts a call as at work from then, or from sooner than it was counted.
 
         What was counted for a call is never taken back: a later word of a
         sooner start adds the seconds between, and one of a later start adds
@@ -1724,7 +1724,6 @@ def render_on_workers(
         if before is None or started < before:
             meter.add((until if before is None else before) - started, price)
             counted_from[call] = started
-        return before is None
 
     def counts_the_start_a_mark_tells(began: Started) -> None:
         """Counts a worker from the start its mark tells, where Modal's list has not told a sooner one.
@@ -1760,9 +1759,7 @@ def render_on_workers(
             return
         price = ways[way].second
         until = clock() if told.left is None else told.left
-        first = counts_from(told.call, min(told.started, until), until, price)
-        if first:
-            had_a_worker_on.add(way)
+        counts_from(told.call, min(told.started, until), until, price)
         if told.left is None:
             at_work_by_modal.add(told.call)
         new = told.containers - containers_by_modal

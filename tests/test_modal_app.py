@@ -1612,6 +1612,23 @@ def test_job_process_reads_the_first_frames_of_chunks_from_the_folder_of_its_job
     assert read == [{chunk: (101.7, "fc-of-a-worker")}]
 
 
+def test_job_process_hands_the_reader_of_modals_starts_on_to_its_rounds(
+    storage: CountsListings, spec: JobSpec, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: list[object] = []
+
+    def takes_it(*job: Any, starts_listed: Any, **settings: Any) -> list:
+        given.append(starts_listed)
+        return [[], []]
+
+    monkeypatch.setattr(modal_app, "render_on_workers", takes_it)
+
+    run_job_on_workers(storage, open_job(storage, spec))
+    run_job_on_workers(storage, open_job(storage, spec), starts_listed=starts_of_calls)
+
+    assert given == [None, starts_of_calls]
+
+
 def test_job_process_looks_for_no_kernel_caches_in_a_job_whose_workers_it_asked_with_no_card(
     storage: CountsListings, spec: JobSpec
 ) -> None:

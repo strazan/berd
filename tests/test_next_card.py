@@ -21,6 +21,7 @@ from berd.backends.modal_app import (
     worker_second,
 )
 from berd.backends.modal_regions import LIST_CATCHES_UP_SECONDS
+from berd.backends.modal_starts import ListedStart
 from berd.core.job import (
     Chunk,
     Estimate,
@@ -1381,6 +1382,40 @@ def test_worker_that_is_ended_for_a_faster_card_was_counted_at_the_price_of_its_
         (1, fast),
     ]
     assert [told[1] for told in counted if told[0] == "add"] == [fast, slow, fast]
+
+
+def test_workers_of_two_cards_whose_marks_are_never_found_are_counted_by_modals_list_each_at_its_price(
+    storage: LocalFolderStorage, counted: list[tuple[Any, ...]]
+) -> None:
+    workers = WorkersWithCards(Clock(), {FAST: {1: 10.0}, SLOW: 5.0}, rounds=300)
+    asked: list[str] = []
+
+    def starts(function_id: str, calls: int) -> dict[str, ListedStart]:
+        asked.append(function_id)
+        return {
+            call.object_id: ListedStart(
+                {f"ta-of-{call.object_id}"}, workers.comes(call)
+            )
+            for call in workers.calls
+            if f"fu-{call.card}" == function_id and call.taken_for() >= 0
+        }
+
+    rendered(storage, workers, started=dict, starts_listed=starts)
+
+    fast, slow = worker_second(FAST), worker_second(SLOW)
+    assert set(asked) == {f"fu-{FAST}", f"fu-{SLOW}"}
+    assert [told[1] for told in counted if told[0] == "add"] == [fast, slow]
+    assert [told[1:] for told in counted if told[0] == "containers"] == [
+        (1, fast),
+        (1, slow),
+    ]
+    a_second = {
+        (workers, round(price, 8))
+        for _, workers, price in (told for told in counted if told[0] == "count")
+    }
+    both = (2, round(fast + slow, 8))
+    assert {(0, 0), (1, round(fast, 8)), both} <= a_second
+    assert a_second <= {(0, 0), (1, round(fast, 8)), both, (1, round(slow, 8))}
 
 
 def test_job_on_two_cards_is_stopped_at_its_cost_limit_while_both_render(
