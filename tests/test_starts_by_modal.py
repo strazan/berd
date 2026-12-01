@@ -561,6 +561,7 @@ def test_modals_list_tells_each_call_a_container_has_with_the_seconds_from_its_c
         listed("fc-4", "ta-4", called=1_796_000_001.0),
         listed("fc-5", "ta-5", called=1_796_000_010.0, started=1_796_000_030.0),
         listed("fc-5", "ta-6", called=1_796_000_010.0, started=1_796_000_012.0),
+        listed("fc-6", "ta-7", started=1_796_000_012.0),
     ]
 
     starts = listed_starts(answer)
@@ -570,6 +571,7 @@ def test_modals_list_tells_each_call_a_container_has_with_the_seconds_from_its_c
         "fc-3": ListedStart({"ta-3"}, None),
         "fc-4": ListedStart({"ta-4"}, None),
         "fc-5": ListedStart({"ta-5", "ta-6"}, pytest.approx(2.0)),
+        "fc-6": ListedStart({"ta-7"}, None),
     }
 
 
@@ -678,6 +680,29 @@ def test_modal_is_asked_every_four_seconds_while_something_is_new_and_every_fift
     later = [second for second in asked_at if second >= 60]
     assert in_the_first_minute == list(range(0, 60, int(LOOK_SECONDS)))
     assert later == list(range(71, 181, int(LATER_LOOK_SECONDS)))
+
+
+def test_modal_is_asked_every_four_seconds_again_when_it_has_named_a_call() -> None:
+    starts, lists, clock, _ = watch()
+    starts.called("fc-1", at=1000.0)
+    starts.called("fc-2", at=1000.0)
+    asked_at = []
+    for second in range(300):
+        clock.now = 1000.0 + second
+        if second == 200:
+            lists.starts["fc-1"] = ListedStart({"ta-1"}, 199.0)
+        before = lists.asked
+        starts.look(out={"fc-1", "fc-2"})
+        if lists.asked > before:
+            asked_at.append(second)
+
+    named_at = min(second for second in asked_at if second >= 200)
+    in_the_minute_after = [
+        second for second in asked_at if named_at < second < named_at + 60
+    ]
+    assert in_the_minute_after == list(range(named_at + 4, named_at + 60, 4))
+    just_before = [second for second in asked_at if 150 <= second < 200]
+    assert {later - sooner for sooner, later in pairwise(just_before)} == {15}
 
 
 def test_modal_is_not_asked_when_no_call_waits_to_be_named() -> None:
