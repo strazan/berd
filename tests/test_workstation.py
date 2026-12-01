@@ -320,6 +320,7 @@ class Started:
     lifetime: timedelta
     idle: timedelta
     output: Path
+    errors: Path
 
     def display_was_used(self, milliseconds_ago: str) -> None:
         said = self.programs / "xprintidle.milliseconds"
@@ -443,7 +444,8 @@ def start(tmp_path: Path, port_of_this_test: Callable[[], int]) -> Iterator[Star
             scenes=str(tmp_path / "scenes"),
         )
         lifetime, output = timedelta(hours=3), tmp_path / "output-of-the-start-command"
-        with output.open("w") as said:
+        errors = tmp_path / "errors-of-the-start-command"
+        with output.open("w") as said, errors.open("w") as said_as_errors:
             process = subprocess.Popen(
                 [
                     "bash",
@@ -456,12 +458,19 @@ def start(tmp_path: Path, port_of_this_test: Callable[[], int]) -> Iterator[Star
                     "PATH": f"{programs}{os.pathsep}{os.environ['PATH']}",
                 },
                 stdout=said,
-                stderr=subprocess.DEVNULL,
+                stderr=said_as_errors,
                 start_new_session=True,
             )
         started.append(
             Started(
-                machine, programs, process, datetime.now(UTC), lifetime, idle, output
+                machine,
+                programs,
+                process,
+                datetime.now(UTC),
+                lifetime,
+                idle,
+                output,
+                errors,
             )
         )
         return started[-1]
@@ -471,6 +480,13 @@ def start(tmp_path: Path, port_of_this_test: Callable[[], int]) -> Iterator[Star
         with contextlib.suppress(ProcessLookupError):
             os.killpg(workstation_here.process.pid, signal.SIGTERM)
         workstation_here.process.wait()
+        print(
+            "The start command and Blender printed:",
+            workstation_here.output.read_text(errors="replace"),
+            "They printed as errors:",
+            workstation_here.errors.read_text(errors="replace"),
+            sep="\n",
+        )
     for mine in displays:
         os.close(mine)
 
