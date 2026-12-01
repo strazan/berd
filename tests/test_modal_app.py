@@ -69,6 +69,8 @@ from berd.backends.job_count import CountOfAJob, Kept, made_at
 from berd.backends.job_estimate import (
     estimate_from,
     first_frame_times,
+    first_frame_to_keep,
+    first_frames_of_chunks,
     frame_times_of_chunks,
     keep_frame_times,
     longest_write,
@@ -164,6 +166,7 @@ from berd.core.job import (
     cancel_key,
     devices_prefix,
     estimate_key,
+    first_frame_key,
     frame_key,
     frame_times_key,
     frame_times_prefix,
@@ -1584,6 +1587,25 @@ def test_job_process_reads_the_frame_times_of_chunks_from_the_folder_of_its_job(
     run_job_on_workers(storage, job_id, "A10,L40S")
 
     assert read == [{chunk: ([12.0, 22.0], "fc-of-a-worker")}]
+
+
+def test_job_process_reads_the_first_frames_of_chunks_from_the_folder_of_its_job(
+    storage: CountsListings, spec: JobSpec, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_id = open_job(storage, spec)
+    chunk = Chunk(1, 2)
+    storage.put_all(first_frame_to_keep(job_id, chunk, 101.7, "fc-of-a-worker"))
+    read: list[object] = []
+
+    def reads_them(*job: Any, first_frames_by_chunk: Any, **settings: Any) -> list:
+        read.append(first_frames_by_chunk([chunk]))
+        return [[], []]
+
+    monkeypatch.setattr(modal_app, "render_on_workers", reads_them)
+
+    run_job_on_workers(storage, job_id, "A10,L40S")
+
+    assert read == [{chunk: (101.7, "fc-of-a-worker")}]
 
 
 def test_job_process_looks_for_no_kernel_caches_in_a_job_whose_workers_it_asked_with_no_card(
@@ -4132,6 +4154,103 @@ def test_worker_names_its_call_with_the_frame_times_it_writes(
     assert call == own_call
     told = json.loads(storage.get(frame_times_key("job-a", Chunk(1, 3))))
     assert ("call" in told) == (own_call is not None)
+
+
+def stores_frame_by_frame(
+    storage: Storage, job_id: str, chunk: Chunk, **settings: Any
+) -> list[int]:
+    """Renders a chunk a frame a second, and writes each frame with what goes beside it."""
+    for frame in chunk.frames:
+        settings["on_frame"](frame, 100.0 + frame)
+        storage.put_all(
+            {
+                frame_key(job_id, frame): b"a frame",
+                **settings["beside_the_frames"](),
+            }
+        )
+    return list(chunk.frames)
+
+
+@pytest.mark.parametrize("own_call", ["fc-of-this-worker", None])
+def test_worker_asked_for_its_first_frame_writes_it_with_that_frame_and_names_its_call(
+    tmp_path: Path, own_call: str | None
+) -> None:
+    storage = TellsHowItWasWritten(tmp_path / "storage")
+    clock = ClockOfTheTest(90.0)
+    chunk = Chunk(1, 3)
+
+    rendered_chunk(
+        storage,
+        "job-a",
+        chunk,
+        stores_frame_by_frame,
+        first_frame=True,
+        clock=clock,
+        own_call=lambda: own_call,
+    )
+
+    key = first_frame_key("job-a", chunk)
+    assert first_frames_of_chunks(storage, "job-a", [chunk]) == {
+        chunk: (11.0, own_call)
+    }
+    assert key not in storage.put_alone
+    with_it = [sorted(write) for write in storage.put_together if key in write]
+    assert with_it == [sorted([frame_key("job-a", 1), key])]
+    assert first_frame_times(storage, "job-a") is None
+
+
+def test_worker_that_is_not_asked_for_its_first_frame_writes_none(
+    storage: CountsListings,
+) -> None:
+    chunk = Chunk(1, 3)
+
+    rendered_chunk(
+        storage,
+        "job-a",
+        chunk,
+        stores_frame_by_frame,
+        frame_times=True,
+        clock=ClockOfTheTest(90.0),
+    )
+
+    assert first_frames_of_chunks(storage, "job-a", [chunk]) == {}
+    assert first_frame_times(storage, "job-a") is not None
+
+
+def test_worker_of_a_chunk_of_one_frame_writes_no_first_frame_beside_its_frame_times(
+    storage: CountsListings,
+) -> None:
+    chunk = Chunk(4, 4)
+
+    rendered_chunk(
+        storage,
+        "job-a",
+        chunk,
+        stores_frame_by_frame,
+        frame_times=True,
+        first_frame=True,
+        clock=ClockOfTheTest(90.0),
+    )
+
+    assert first_frames_of_chunks(storage, "job-a", [chunk]) == {}
+    assert first_frame_times(storage, "job-a") is not None
+
+
+def test_worker_function_hands_on_that_it_is_asked_for_its_first_frame(
+    storage: CountsListings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[Any] = []
+
+    def rendered(*chunk: Any, first_frame: bool, **settings: Any) -> list[int]:
+        asked.append(first_frame)
+        return []
+
+    monkeypatch.setattr(modal_app, "rendered_chunk", rendered)
+
+    modal_app.render_chunk_task(storage, "job-a", 1, 2)
+    modal_app.render_chunk_task(storage, "job-a", 1, 2, first_frame=True)
+
+    assert asked == [False, True]
 
 
 def test_estimate_of_a_job_counts_the_longest_wait_for_storage_once_for_every_chunk(
