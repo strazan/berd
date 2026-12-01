@@ -643,7 +643,7 @@ def test_object_put_over_a_created_one_is_the_one_that_is_read(
 
 
 @pytest.mark.modal
-def test_key_that_is_the_start_of_other_keys_or_below_an_object_cannot_be_written(
+def test_key_that_is_the_start_of_other_keys_or_below_an_object_is_no_file_and_is_created_in_the_dict_alone(
     modal_volume_storage: ModalVolumeStorage, tmp_path: Path
 ) -> None:
     storage = modal_volume_storage
@@ -652,11 +652,11 @@ def test_key_that_is_the_start_of_other_keys_or_below_an_object_cannot_be_writte
     storage.put("jobs/a/job.json", b"{}")
     storage.put("frame.png", b"frame")
 
-    for key in ("jobs/a", "jobs", "jobs/a/job.json/below"):
+    no_files = ("jobs/a", "jobs", "jobs/a/job.json/below")
+    for key in no_files:
         for write in (
             lambda key=key: storage.put(key, b"data"),
             lambda key=key: storage.put_file(key, source),
-            lambda key=key: storage.create(key, b"data"),
             lambda key=key: storage.rename("frame.png", key),
         ):
             with pytest.raises(ModalStorageError, match="beside the other keys"):
@@ -666,12 +666,17 @@ def test_key_that_is_the_start_of_other_keys_or_below_an_object_cannot_be_writte
         with pytest.raises(ObjectNotFoundError):
             storage.rename(key, "moved.bin")
 
-    assert list(storage.list()) == [
-        StoredObject("frame.png", 5),
-        StoredObject("jobs/a/job.json", 2),
-    ]
+    as_they_were = [StoredObject("frame.png", 5), StoredObject("jobs/a/job.json", 2)]
+    assert list(storage.list()) == as_they_were
     assert list(storage.list("jobs/a/job.json/below/")) == []
     assert not exists(modal.Dict.from_name(storage.volume))
+    for key in no_files:
+        storage.create(key, b"decided")
+        with pytest.raises(ObjectExistsError):
+            storage.create(key, b"again")
+        assert storage.get(key) == b"decided"
+    assert list(storage.list()) == as_they_were
+    assert storage.get("jobs/a/job.json") == b"{}"
 
 
 @pytest.mark.modal
