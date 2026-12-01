@@ -9,10 +9,10 @@ from berd.core.modal_storage import (
     ModalStorageError,
     ModalVolumeStorage,
     MountedVolume,
-    MountedVolumeStorage,
     MountOnlyStorage,
     mount_folder,
 )
+from berd.core.mount_without_links import FolderWithoutLinks, MountWithoutLinks
 from berd.core.storage import Storage
 
 STORAGE_VARIABLE = "BERD_STORAGE"
@@ -28,10 +28,16 @@ def storage_named(setting: Path | str) -> Storage:
 
 
 def on_its_mount(storage: Storage) -> Storage:
+    """The storage of a container that mounts the whole Volume: the job process.
+
+    It works on the files of the mount and follows no link there. A render
+    worker writes the folder of its job, and a scene a user gave runs in a
+    render worker, so a link in the Volume is one berd did not make.
+    """
     if isinstance(storage, ModalVolumeStorage):
         folder = Path(mount_folder(storage.volume))
         if folder.is_dir():
-            return MountedVolumeStorage(storage, LocalFolderStorage(folder))
+            return MountWithoutLinks(storage, FolderWithoutLinks(folder))
     return storage
 
 

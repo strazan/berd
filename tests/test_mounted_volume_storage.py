@@ -28,6 +28,7 @@ from berd.core.modal_storage import (
     volume_to_hand_on,
     volumes_to_mount,
 )
+from berd.core.mount_without_links import FolderWithoutLinks, MountWithoutLinks
 from berd.core.storage import (
     InvalidKeyError,
     ObjectExistsError,
@@ -78,8 +79,10 @@ def seen_outside(view: Path, committed: set[bytes], key: str) -> bytes | None:
 
 
 class Container(MountedVolumeStorage):
+    files_as = LocalFolderStorage
+
     def __init__(self, decides: ModalVolumeStorage, view: Path, volume: Path) -> None:
-        super().__init__(decides, LocalFolderStorage(view))
+        super().__init__(decides, self.files_as(view))
         volume.mkdir(exist_ok=True)
         object.__setattr__(self, "view", view)
         object.__setattr__(self, "volume", volume)
@@ -116,14 +119,23 @@ class Container(MountedVolumeStorage):
         self.known.update(names)
 
 
-@pytest.fixture
+class ContainerWithoutLinks(Container, MountWithoutLinks):
+    """A container whose storage follows no link on its mount, as the job process's."""
+
+    files_as = FolderWithoutLinks
+
+
+@pytest.fixture(
+    params=[Container, ContainerWithoutLinks],
+    ids=["follows-links", "follows-no-link"],
+)
 def containers(
-    decides_here: ModalVolumeStorage, tmp_path: Path
+    request: pytest.FixtureRequest, decides_here: ModalVolumeStorage, tmp_path: Path
 ) -> tuple[Container, Container]:
     volume = tmp_path / "volume"
     return (
-        Container(decides_here, tmp_path / "view-a", volume),
-        Container(decides_here, tmp_path / "view-b", volume),
+        request.param(decides_here, tmp_path / "view-a", volume),
+        request.param(decides_here, tmp_path / "view-b", volume),
     )
 
 
@@ -364,7 +376,8 @@ def test_storage_in_a_container_with_its_volume_mounted_works_on_the_mount(
 
     mounted = on_its_mount(renders)
 
-    assert mounted == MountedVolumeStorage(renders, mounted.files)
+    assert mounted == MountWithoutLinks(renders, mounted.files)
+    assert type(mounted.files) is FolderWithoutLinks
     assert mounted.files.root == tmp_path / "renders"
     assert on_its_mount(mounted) is mounted
     assert on_its_mount(ModalVolumeStorage("not-mounted")) == ModalVolumeStorage(
@@ -1127,9 +1140,34 @@ def test_container_handed_its_volume_works_on_the_mount_alone(
     alone = on_its_mount_alone(renders, handed)
 
     assert alone == MountOnlyStorage(handed, alone.files)
+    assert type(alone.files) is LocalFolderStorage
     assert alone.files.root == tmp_path / "renders"
     assert on_its_mount_alone(folder, handed) is folder
     assert on_its_mount_alone(folder, None) is folder
+
+
+def test_worker_reads_and_lists_its_snapshot_through_the_link_berd_puts_in_its_container(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        storage_setting, "mount_folder", lambda volume: str(tmp_path / volume)
+    )
+    copy = tmp_path / "renders" / "jobs" / "job-a" / "snapshots" / "launch"
+    copy.mkdir(parents=True)
+    (copy / "scene.blend").write_bytes(b"a scene")
+    handed = MountedCopy(tmp_path / "renders", tmp_path / "volume")
+    handed.commit()
+
+    worker = on_its_mount_alone(
+        ModalVolumeStorage("renders"), handed, "jobs/job-a", ["snapshots"]
+    )
+
+    assert (tmp_path / "renders" / "snapshots").is_symlink()
+    assert type(worker.files) is LocalFolderStorage
+    assert worker.get("snapshots/launch/scene.blend") == b"a scene"
+    assert [stored.key for stored in worker.list("snapshots/launch/")] == [
+        "snapshots/launch/scene.blend"
+    ]
 
 
 def test_volume_that_is_not_mounted_or_not_handed_over_is_not_reached_another_way(

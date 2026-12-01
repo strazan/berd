@@ -55,6 +55,7 @@ from berd.core.modal_storage import (
     MountedVolumeStorage,
     volume_to_hand_on,
 )
+from berd.core.mount_without_links import FolderWithoutLinks, MountWithoutLinks
 from berd.core.storage import ObjectNotFoundError, Storage
 from berd.core.storage_setting import storage_named
 from berd.core.wire_formats import OFFICIAL
@@ -163,6 +164,8 @@ ONE_PROCESS_FOR_MODAL = (
 MODAL_TEST_SECONDS = 300
 MODAL_VOLUME = "modal"
 MOUNTED_VOLUME = "mounted-volume"
+FOLDER_WITHOUT_LINKS = "folder-without-links"
+MOUNT_WITHOUT_LINKS = "mount-without-links"
 MODAL_TEST_NAME = "berd-test-"
 MODAL_LEFTOVER_AFTER = timedelta(hours=1)
 MODAL_CONFIG_VARIABLE = "MODAL_CONFIG_PATH"
@@ -1287,6 +1290,16 @@ def mounted_volume_storage(
 
 
 @pytest.fixture
+def mount_without_links(
+    mounted_volume_storage: MountedVolumeStorage,
+) -> MountWithoutLinks:
+    """The storage of the job process on Modal: the mount of a Volume, no link followed."""
+    files = FolderWithoutLinks(mounted_volume_storage.files.root)
+    mounted_volume_storage.through_modal.serve_links_from(files)
+    return MountWithoutLinks(mounted_volume_storage.through_modal, files)
+
+
+@pytest.fixture
 def leave_aside() -> Callable[[ModalVolumeStorage, str], str]:
     """Puts a file in the `.staging` of a folder of a Modal Volume, as a container
     that was stopped in the middle of a write leaves one."""
@@ -1396,13 +1409,19 @@ def deployed_app(modal_app_name: str) -> str:
         *AZURE_STORAGES,
         pytest.param(MODAL_VOLUME, marks=pytest.mark.modal),
         MOUNTED_VOLUME,
+        FOLDER_WITHOUT_LINKS,
+        MOUNT_WITHOUT_LINKS,
     ]
 )
 def each_storage(request: pytest.FixtureRequest, tmp_path: Path) -> Storage:
     if request.param == FOLDER:
         return LocalFolderStorage(tmp_path / "storage")
+    if request.param == FOLDER_WITHOUT_LINKS:
+        return FolderWithoutLinks(tmp_path / "storage")
     if request.param == MOUNTED_VOLUME:
         return request.getfixturevalue("mounted_volume_storage")
+    if request.param == MOUNT_WITHOUT_LINKS:
+        return request.getfixturevalue("mount_without_links")
     if request.param == MODAL_VOLUME:
         return request.getfixturevalue("modal_volume_storage")
     return request.getfixturevalue(AZURE_STORAGES[request.param])

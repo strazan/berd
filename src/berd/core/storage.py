@@ -23,6 +23,13 @@ class ObjectExistsError(Exception):
     pass
 
 
+class LinkInTheWayError(OSError):
+    """A key lies below a name that is a link, in a storage that follows no link.
+
+    Nothing was written, moved or removed.
+    """
+
+
 @dataclass(frozen=True)
 class StoredObject:
     key: str

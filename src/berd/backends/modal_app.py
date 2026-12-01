@@ -104,6 +104,7 @@ from berd.backends.job_process import (
     JobFailedError,
     chunk_failed,
     claim_key,
+    found_a_link,
     is_cancelled,
     new_staged_video_key,
     stitch_failed,
@@ -198,7 +199,7 @@ from berd.core.modal_storage import (
     volumes_to_mount,
 )
 from berd.core.snapshot import SNAPSHOTS_FOLDER, read_manifest, snapshot_prefix
-from berd.core.storage import Storage
+from berd.core.storage import LinkInTheWayError, Storage
 from berd.core.storage_setting import on_its_mount, on_its_mount_alone
 from berd.worker.kernel_caches import (
     Folders,
@@ -1008,6 +1009,8 @@ def render_and_stitch(
                     frames_from,
                     fetched,
                 )
+            except LinkInTheWayError as found:
+                raise found_a_link() from found
             except Exception as error:
                 failure = reason_of(error)
             else:
@@ -1571,6 +1574,8 @@ def render_on_workers(
     def mark_as_called(handed_out: Sequence[Chunk]) -> None:
         try:
             called(handed_out)
+        except LinkInTheWayError as found:
+            raise found_a_link() from found
         except Exception as error:
             say(job_id, f"{CALLS_NOT_MARKED} {error!r}")
 
@@ -2221,6 +2226,8 @@ def render_on_workers(
     def forget_the_marks_of(came_back: Sequence[Chunk]) -> None:
         try:
             forget(came_back)
+        except LinkInTheWayError as found:
+            raise found_a_link() from found
         except Exception as error:
             say(job_id, f"{MARKS_NOT_REMOVED} {error!r}")
 

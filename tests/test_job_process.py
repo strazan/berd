@@ -8,6 +8,7 @@ import pytest
 from berd.backends.base import job_status
 from berd.backends.job_process import (
     CANCEL,
+    LINK_FOUND,
     RESULT,
     Cancel,
     JobCancelledError,
@@ -31,7 +32,8 @@ from berd.core.job import (
     video_key,
 )
 from berd.core.local_storage import LocalFolderStorage
-from berd.core.storage import ObjectNotFoundError, StoredObject
+from berd.core.mount_without_links import FolderWithoutLinks, MountWithoutLinks
+from berd.core.storage import LinkInTheWayError, ObjectNotFoundError, StoredObject
 from berd.worker.stitch import StitchError
 
 NO_FFMPEG = "ffmpeg-must-not-start"
@@ -115,6 +117,73 @@ def test_job_whose_work_stops_with_an_unexpected_error_fails_with_the_error_and_
         JobState.FAILED, 0, 2, "OSError('No space left on device')"
     )
     assert storage.written[-1] == closed_key(job_id)
+
+
+def test_job_whose_work_is_refused_below_a_link_fails_with_one_sentence_and_is_closed(
+    storage: RecordsWrites,
+) -> None:
+    job_id = open_job(storage, SPEC)
+
+    def refused() -> str:
+        raise LinkInTheWayError(f"'jobs/{job_id}/called' is a link")
+
+    run_job(storage, job_id, refused)
+
+    assert job_status(storage, job_id) == JobStatus(JobState.FAILED, 0, 2, LINK_FOUND)
+    assert storage.written[-2:] == [f"jobs/{job_id}/error.txt", closed_key(job_id)]
+    assert LINK_FOUND == (
+        "The job was stopped: its folder in the storage holds a link that berd did "
+        "not make. berd writes nothing through a link, and nothing outside the "
+        "folder of the job was changed. A scene that only renders makes no link "
+        "there, so look at what this scene runs before you submit it again."
+    )
+
+
+def test_video_that_cannot_be_moved_to_its_key_below_a_link_fails_the_job_and_closes_it(
+    tmp_path: Path,
+) -> None:
+    storage = FolderWithoutLinks(tmp_path / "storage")
+    job_id, other = open_job(storage, SPEC), open_job(storage, SPEC)
+    storage.put(video_key(other), b"the video of the other job")
+    (storage.root / "jobs" / job_id / "video").symlink_to(f"../{other}/video")
+
+    def stitched() -> str:
+        staged = new_staged_video_key(job_id)
+        storage.put(staged, b"the video of this job")
+        return staged
+
+    run_job(storage, job_id, stitched)
+
+    assert job_status(storage, job_id) == JobStatus(JobState.FAILED, 0, 2, LINK_FOUND)
+    assert storage.get(claim_key(job_id)) == RESULT
+    assert storage.get(closed_key(job_id)) == b""
+    assert storage.get(video_key(other)) == b"the video of the other job"
+    assert job_status(storage, other).state is JobState.DONE
+
+
+def test_error_and_the_close_of_a_job_are_written_where_links_stand_at_their_names(
+    mount_without_links: MountWithoutLinks,
+) -> None:
+    storage = mount_without_links
+    job_id, other = open_job(storage, SPEC), open_job(storage, SPEC)
+    before = sorted(
+        (stored.key, stored.size) for stored in storage.list(f"jobs/{other}/")
+    )
+    for name in ("claim", "error.txt", "closed", "cancelled"):
+        (storage.files.root / "jobs" / job_id / name).symlink_to(f"../{other}/job.json")
+
+    run_job(storage, job_id, runs_out_of_disk_space)
+
+    assert job_status(storage, job_id) == JobStatus(
+        JobState.FAILED, 0, 2, "OSError('No space left on device')"
+    )
+    assert storage.get(claim_key(job_id)) == RESULT
+    assert storage.get(closed_key(job_id)) == b""
+    assert (storage.files.root / "jobs" / job_id / "cancelled").is_symlink()
+    assert before == sorted(
+        (stored.key, stored.size) for stored in storage.list(f"jobs/{other}/")
+    )
+    assert storage.get(spec_key(other)) == SPEC.to_json().encode()
 
 
 def test_job_process_marks_a_cancel_it_sees_before_it_closes_the_job(
