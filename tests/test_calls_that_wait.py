@@ -28,6 +28,7 @@ from berd.backends.cost_limit import (
     STOPPED_SECONDS,
     CostMeter,
     of_its_own_container,
+    outside_chunks,
 )
 from berd.backends.job_count import CountOfAJob, Kept
 from berd.backends.job_process import JobCancelledError, JobFailedError
@@ -364,6 +365,29 @@ def test_job_reaches_its_limit_by_what_its_waiting_calls_hold_and_what_it_has_sp
     without_the_list = Workers(Clock(), **late)
     rendered(elsewhere, without_the_list, low, by_modal=False)
     assert without_the_list.clock.now > 60
+
+
+def test_smallest_limit_a_job_is_started_with_is_not_reached_by_its_first_count_alone(
+    storage: LocalFolderStorage, tmp_path: Path, watched: Watched
+) -> None:
+    refused = outside_chunks(4, PRICE) + ITS_OWN_CONTAINER
+    no_container_comes = {"come_after": 600.0, "mark": NO_MARK}
+    not_started = Workers(Clock(), **no_container_comes)
+
+    with pytest.raises(JobFailedError, match="so no worker was started"):
+        rendered(storage, not_started, replace(FOUR_WORKERS, max_cost=refused))
+
+    assert (not_started.calls, watched.rounds) == ([], [])
+    started = Workers(Clock(), **no_container_comes)
+    just_above = replace(FOUR_WORKERS, max_cost=refused + 1e-9)
+    stopped_at(LocalFolderStorage(tmp_path / "just above"), started, just_above)
+    at_its_first_count, a_second_later = watched.rounds
+    assert len(started.calls) == 4
+    assert (at_its_first_count.waiting, at_its_first_count.containers) == (4, 0)
+    assert at_its_first_count.counted_and_held == pytest.approx(refused)
+    assert at_its_first_count.counted_and_held < refused + 1e-9
+    assert a_second_later.at == at_its_first_count.at + 1
+    assert a_second_later.counted_and_held > refused + 1e-9
 
 
 def test_calls_hold_no_more_however_long_they_wait(

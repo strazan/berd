@@ -48,8 +48,9 @@ def too_low_for(limit: float, workers: int, held: float) -> JobFailedError:
     return JobFailedError(
         f"The cost limit of {dollars(limit)} is not above what is held of it for "
         f"the start and the stay of the job's {workers} "
-        f"{'worker' if workers == 1 else 'workers'}, {dollars(held)}, so no worker "
-        "was started. Submit the snapshot again with a higher limit or fewer "
+        f"{'worker' if workers == 1 else 'workers'} and of its job process, "
+        f"{dollars(held)}, so no worker was started. "
+        "Submit the snapshot again with a higher limit or fewer "
         "workers: `berd submit --max-cost` and `--max-workers`, or "
         "BERD_MAX_COST and BERD_MAX_WORKERS."
     )
@@ -301,7 +302,15 @@ class CostMeter:
         return self.limit is not None and self.spent >= share * self.limit
 
     def must_hold(self, workers: int, worker_second: float | None = None) -> None:
-        held = self.held_for(workers, worker_second)
+        """Refuses a limit that the job holds whole before it has rendered anything.
+
+        That is the start and the stay of a container for each of its workers
+        and of the container of its job process: what its first count finds
+        held and counted, when every worker's call is out and waits.
+        """
+        held = self.held_for(workers, worker_second) + of_its_own_container(
+            self.job_second
+        )
         if self.limit is not None and self.limit <= held:
             raise too_low_for(self.limit, workers, held)
 

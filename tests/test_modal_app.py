@@ -2756,7 +2756,8 @@ def test_job_whose_limit_the_start_and_stay_of_its_workers_use_up_starts_no_work
     assert status.state is JobState.FAILED
     assert status.last_error.startswith(
         "The cost limit of $0.016 is not above what is held of it for the start "
-        "and the stay of the job's 2 workers, $0.0193, so no worker was started."
+        "and the stay of the job's 2 workers and of its job process, $0.0211, so "
+        "no worker was started."
     )
     assert worker.calls == []
     assert status.estimated_cost is None
@@ -3403,7 +3404,7 @@ def test_estimate_made_once_the_chunks_have_ended_stops_no_job(
 ) -> None:
     worker = WritesFrameTimesWithItsLastFrames(rounds=2, stored_after=[4.0, 4.5, 5.0])
     held_for_two_workers = outside_chunks(2, worker_second(None))
-    a_little_above = held_for_two_workers + 0.00001
+    a_little_above = held_for_two_workers + ITS_OWN_CONTAINER + 0.00001
     job = replace(
         spec, frame_end=8, chunk_size=4, max_workers=2, max_cost=a_little_above
     )
