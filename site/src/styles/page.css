@@ -670,6 +670,10 @@ html.js .pair__side {
   overflow-wrap: anywhere;
 }
 
+.row .whole {
+  white-space: nowrap;
+}
+
 .sheet strong code {
   background: rgba(6, 10, 58, 0.12);
 }
