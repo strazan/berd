@@ -7,6 +7,7 @@ from pathlib import Path
 
 import modal
 import pytest
+from modal.exception import ConflictError
 
 from berd.backends import expiry
 from berd.backends.expiry import expire
@@ -122,7 +123,7 @@ def refuses_the_folder_of(
 ) -> Callable[[LocalFolderStorage, str], None]:
     def remove_folder(storage: LocalFolderStorage, folder: str) -> None:
         if folder in [f"jobs/{job_id}" for job_id in jobs]:
-            raise OSError(f"Modal refused to remove {folder}")
+            raise ConflictError(f"Modal refused to remove {folder}")
 
     return remove_folder
 
@@ -160,7 +161,7 @@ def test_job_whose_folder_cannot_be_removed_does_not_keep_the_jobs_beside_it_fro
         (
             "refused",
             "The job is past the days it is kept and could not be removed. The next "
-            "expiry tries again: OSError('Modal refused to remove jobs/refused')",
+            "expiry tries again: ConflictError('Modal refused to remove jobs/refused')",
         )
     ]
 
@@ -197,7 +198,7 @@ def test_job_that_could_not_be_removed_is_said_in_the_log_of_the_expiry_on_modal
     (line,) = capsys.readouterr().out.splitlines()
     assert line.endswith(
         " berd job old: The job is past the days it is kept and could not be removed. "
-        "The next expiry tries again: OSError('Modal refused to remove jobs/old')"
+        "The next expiry tries again: ConflictError('Modal refused to remove jobs/old')"
     )
 
 
@@ -237,11 +238,11 @@ def test_object_that_another_expiry_removed_first_does_not_stop_this_one(
     storage: RecordsDeletes,
 ) -> None:
     write_job(storage, "old", days_ago=31)
-    storage.gone_already = {"jobs/old/open", "jobs/old/claim"}
+    storage.gone_already = {"jobs/old/job.json", "jobs/old/open", "jobs/old/claim"}
 
     assert expire(storage, KEEP) == ["old"]
 
-    assert keys(storage) == ["jobs/old/claim", "jobs/old/open"]
+    assert keys(storage) == ["jobs/old/claim", "jobs/old/job.json", "jobs/old/open"]
 
 
 def test_age_is_counted_from_the_time_given(storage: RecordsDeletes) -> None:
