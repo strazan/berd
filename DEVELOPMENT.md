@@ -391,7 +391,7 @@ berd deploy
 ```json
 {
   "app": "berd",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "job_process": "run_job",
   "links": "https://<workspace>--berd-links.us-east.modal.run",
   "workers": {
