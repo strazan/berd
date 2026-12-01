@@ -1480,7 +1480,7 @@ def render_on_workers(
     )
 
     to_tell_as_called: list[Chunk] = []
-    asked_what_runs: list[tuple[float, frozenset[str], frozenset[str]]] = []
+    asked_what_runs: list[tuple[float, frozenset[str]]] = []
     not_asked_what_runs: list[str] = []
     told_no_container_runs: set[str] = set()
     cancelled_calls: list[str] = []
@@ -2128,30 +2128,30 @@ def render_on_workers(
         """
         if not no_container_runs or not of_the_first_card:
             return ()
-        calls = frozenset(of_the_first_card)
-        fresh = [
-            none_runs
-            for at, asked, none_runs in asked_what_runs
-            if clock() - at < GONE_LOOK_SECONDS and calls <= asked
-        ]
-        if fresh:
-            none_runs = fresh[0]
+        if asked_what_runs and clock() - asked_what_runs[-1][0] < GONE_LOOK_SECONDS:
+            none_runs = asked_what_runs[-1][1]
         else:
             try:
-                answer = no_container_runs(
-                    id_of(ways[FIRST_WAY].function), calls_to_list(workers), calls
+                first_card = id_of(ways[FIRST_WAY].function)
+                listed = calls_to_list(workers)
+                none_runs = frozenset(
+                    no_container_runs(first_card, listed, set(of_the_first_card))
                 )
-                none_runs = calls.intersection(answer)
             except Exception as error:
                 if not_asked_what_runs[-1:] != [repr(error)]:
                     say(job_id, f"{NOT_ASKED_WHAT_RUNS} {error!r}")
                 not_asked_what_runs.append(repr(error))
                 return ()
-            asked_what_runs[:] = [(clock(), calls, none_runs)]
-        for call in sorted(none_runs - told_no_container_runs):
+            asked_what_runs[:] = [(clock(), none_runs)]
+        gone = {
+            call: chunk
+            for call, chunk in of_the_first_card.items()
+            if call in none_runs
+        }
+        for call in sorted(gone.keys() - told_no_container_runs):
             told_no_container_runs.add(call)
-            say(job_id, of_chunk(of_the_first_card[call], NO_CONTAINER_RUNS_IT))
-        return [of_the_first_card[call] for call in none_runs & calls]
+            say(job_id, of_chunk(gone[call], NO_CONTAINER_RUNS_IT))
+        return list(gone.values())
 
     def to_make_room_for_the_first_card() -> Sequence[Chunk]:
         """The chunks to take from their workers when the job has more workers than it may.
