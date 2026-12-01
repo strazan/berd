@@ -172,6 +172,7 @@ from berd.core.job import (
     frame_times_prefix,
     frames_prefix,
     job_prefix,
+    rendered_frames,
     spec_key,
     started_key,
     video_key,
@@ -6832,16 +6833,26 @@ class FirstCardComesLate:
     are two ways of asking for the one function, each with containers of its
     own.
 
-    The first card may have one container. When it has been called `calls`
-    times, it may have two: that second container is the card that comes late.
+    The first card may have one container, until `a_second_container_may_come`
+    lets it have two: that second container is the card that comes late.
+
+    That one container gets the first chunk called with the card: the second
+    call with it is made only once `has_a_worker` says so of the first chunk.
+    Modal may bring the container after half a minute and more, and gives it
+    any call that waits, not the one made first.
     """
 
-    def __init__(self, function: modal.Function, first: str, calls: int) -> None:
+    def __init__(
+        self,
+        function: modal.Function,
+        first: str,
+        has_a_worker: Callable[[Chunk], bool] = lambda chunk: True,
+    ) -> None:
         self.function = function
         self.first = first
-        self.calls = calls
+        self.has_a_worker = has_a_worker
         self.asked_with: dict[str, modal.Function] = {}
-        self.called_with_the_first = 0
+        self.called_with_the_first: list[Chunk] = []
 
     def with_options(self, **options: Any) -> Any:
         card = options.pop("gpu")
@@ -6856,74 +6867,341 @@ class FirstCardComesLate:
         container_cap.set_on_modal(self.asked_with[self.first], 2)
 
 
-def one_long_chunk_and_short_ones(
-    spec: JobSpec, long: int, short: int, frames_of_a_short_one: int = 4
+def one_long_chunk_three_short_ones_and_four_that_last(
+    spec: JobSpec, long: int, lasting: int, short: int = 4
 ) -> tuple[JobSpec, list[Chunk]]:
-    """A job of three workers, and its chunks as the test hands them out: one of `long` frames, then `short` chunks.
+    """A job of three workers, and its chunks as the test hands them out.
 
-    The chunks are the test's own list and not those of the job's `chunk_size`:
-    a worker takes any range of the job's frames.
+    One of `long` frames, three of `short` frames, and four of `lasting`
+    frames. The chunks are the test's own list and not those of the job's
+    `chunk_size`: a worker takes any range of the job's frames.
     """
-    frames = long + short * frames_of_a_short_one
-    job = replace(
-        spec, frame_end=frames, chunk_size=frames_of_a_short_one, max_workers=3
-    )
-    starts = range(long + 1, frames, frames_of_a_short_one)
+    frames = [long, *[short] * 3, *[lasting] * 4]
+    job = replace(spec, frame_end=sum(frames), chunk_size=short, max_workers=3)
     return job, [
-        Chunk(1, long),
-        *(Chunk(start, start + frames_of_a_short_one - 1) for start in starts),
+        Chunk(sum(frames[:place]) + 1, sum(frames[: place + 1]))
+        for place in range(len(frames))
     ]
 
 
 class TheFirstCard(WithoutOptix):
-    """The first card of `FirstCardComesLate`: it lets a second container come at its call that says so."""
+    """The first card of `FirstCardComesLate`: it keeps the chunk of each call made with it.
+
+    Its second call waits until the one container of the card has the first chunk.
+    """
 
     def __init__(self, function: modal.Function, cards: FirstCardComesLate) -> None:
         super().__init__(function)
         self.cards = cards
 
     def spawn(self, *arguments: Any, **more: Any) -> Any:
-        self.cards.called_with_the_first += 1
-        if self.cards.called_with_the_first == self.cards.calls:
-            self.cards.a_second_container_may_come()
+        _, _, first_frame, last_frame = arguments[:4]
+        called = self.cards.called_with_the_first
+        if len(called) == 1:
+            wait_until(lambda: self.cards.has_a_worker(called[0]), at_most=240)
+        called.append(Chunk(first_frame, last_frame))
         return super().spawn(*arguments, **more)
 
 
-@pytest.mark.modal(seconds=600)
+class ComesWhenEveryPlaceIsHeld:
+    """Reads the starts the workers wrote, for the job process, and lets the late container come once.
+
+    It may come at a look that finds all of this:
+
+    - A worker on each place of the job with `frames_left` frames or more of
+      its chunk still to render: so many chunks have a start and frames
+      missing in storage, and none of them fewer than that.
+    - Of those chunks, only the first one of the job was ever called with the
+      first card: its one container has it.
+    - A chunk called with the first card that no worker started on.
+
+    A worker that is late or slow only puts that look off: where one worker
+    is far into its chunk when another starts, the look that finds all of it
+    is the one after the first has started on its next chunk. Until those
+    frames are rendered no place can come free, so the container that comes
+    finds every place held, and the only calls that wait for it are for
+    chunks ahead.
+
+    `held` is what each of those workers had left at that look.
+    """
+
+    def __init__(
+        self,
+        storage: Storage,
+        job: tuple[str, JobSpec],
+        cards: FirstCardComesLate,
+        frames_left: int,
+    ) -> None:
+        self.storage = storage
+        self.job_id, self.spec = job
+        self.cards = cards
+        self.frames_left = frames_left
+        self.held: dict[Chunk, int] = {}
+
+    def __call__(self) -> dict[Chunk, float]:
+        started = started_chunks(self.storage, self.job_id)
+        called = self.cards.called_with_the_first
+        if not self.held and set(called) - set(started):
+            stored = rendered_frames(
+                self.job_id, self.spec, frame_keys_in(self.storage, self.job_id)
+            )
+            left = {chunk: len(set(chunk.frames) - stored) for chunk in started}
+            at_work = {chunk: frames for chunk, frames in left.items() if frames}
+            if (
+                len(at_work) == self.spec.max_workers
+                and min(at_work.values()) >= self.frames_left
+                and set(at_work) & set(called) == {called[0]}
+            ):
+                self.held = at_work
+                self.cards.a_second_container_may_come()
+        return started
+
+
+class MayHaveTwo(FirstCardComesLate):
+    """The cards of the test on Modal without Modal: it keeps each time the first card may have a second container."""
+
+    def __init__(
+        self,
+        function: Any = None,
+        has_a_worker: Callable[[Chunk], bool] = lambda chunk: True,
+    ) -> None:
+        super().__init__(function or WorkerStandIn(), GPU, has_a_worker)
+        self.let_come: list[list[Chunk]] = []
+
+    def a_second_container_may_come(self) -> None:
+        self.let_come.append(list(self.called_with_the_first))
+
+
+LONG, SHORT_ONE, SHORT_OTHER = Chunk(1, 80), Chunk(81, 84), Chunk(85, 88)
+AHEAD, LASTS, LASTS_TOO = Chunk(89, 92), Chunk(93, 122), Chunk(123, 152)
+LASTS_AHEAD, LASTS_LATER = Chunk(153, 182), Chunk(183, 212)
+CALLED_WITH_THE_FIRST = [LONG, SHORT_ONE, SHORT_OTHER, AHEAD, LASTS_AHEAD]
+SHORT_ONES_DONE = {SHORT_ONE: 4, SHORT_OTHER: 4}
+
+
+def looked_at(
+    storage: Storage,
+    spec: JobSpec,
+    called_with_the_first: Sequence[Chunk],
+    rendered: Mapping[Chunk, int],
+) -> tuple[ComesWhenEveryPlaceIsHeld, MayHaveTwo]:
+    """One look of the test on Modal at a job: these chunks have a start and so many frames in storage."""
+    three_workers = replace(spec, frame_end=212, chunk_size=4, max_workers=3)
+    job_id = open_job(storage, three_workers)
+    cards = MayHaveTwo()
+    cards.called_with_the_first.extend(called_with_the_first)
+    for chunk, frames in rendered.items():
+        storage.put(started_key(job_id, chunk), b"ta-of-a-worker")
+        for frame in chunk.frames[:frames]:
+            storage.put(frame_key(job_id, frame), b"a frame")
+    late = ComesWhenEveryPlaceIsHeld(storage, (job_id, three_workers), cards, 12)
+    assert set(late()) == set(rendered)
+    return late, cards
+
+
+@pytest.mark.parametrize(
+    ("rendered", "held"),
+    [
+        (
+            {LONG: 20, **SHORT_ONES_DONE, LASTS: 2, LASTS_TOO: 0},
+            {LONG: 60, LASTS: 28, LASTS_TOO: 30},
+        ),
+        (
+            {LONG: 40, **SHORT_ONES_DONE, LASTS: 18, LASTS_TOO: 0},
+            {LONG: 40, LASTS: 12, LASTS_TOO: 30},
+        ),
+        (
+            {LONG: 68, **SHORT_ONES_DONE, LASTS: 30, LASTS_TOO: 18, LASTS_LATER: 0},
+            {LONG: 12, LASTS_TOO: 12, LASTS_LATER: 30},
+        ),
+    ],
+    ids=[
+        "the workers of the second card in step",
+        "one of them 18 frames later than the other",
+        "one of them later still, when the other has started on its next chunk",
+    ],
+)
+def test_late_container_of_the_test_on_modal_comes_when_each_of_three_workers_has_frames_left(
+    storage: CountsListings,
+    spec: JobSpec,
+    rendered: dict[Chunk, int],
+    held: dict[Chunk, int],
+) -> None:
+    late, cards = looked_at(storage, spec, CALLED_WITH_THE_FIRST, rendered)
+
+    assert late.held == held
+    assert cards.let_come == [CALLED_WITH_THE_FIRST]
+
+
+@pytest.mark.parametrize(
+    ("called", "rendered"),
+    [
+        (
+            CALLED_WITH_THE_FIRST,
+            {LONG: 30, SHORT_ONE: 4, SHORT_OTHER: 3, LASTS: 5},
+        ),
+        (
+            CALLED_WITH_THE_FIRST,
+            {LONG: 30, **SHORT_ONES_DONE, LASTS: 5},
+        ),
+        (
+            CALLED_WITH_THE_FIRST,
+            {LONG: 30, **SHORT_ONES_DONE, LASTS: 19, LASTS_TOO: 0},
+        ),
+        (
+            CALLED_WITH_THE_FIRST,
+            {LONG: 69, **SHORT_ONES_DONE, LASTS: 5, LASTS_TOO: 0},
+        ),
+        (
+            [LONG, SHORT_ONE, SHORT_OTHER],
+            {LONG: 30, **SHORT_ONES_DONE, LASTS: 5, LASTS_TOO: 0},
+        ),
+        (
+            [LONG, SHORT_ONE, SHORT_OTHER, LASTS, LASTS_AHEAD],
+            {LONG: 30, **SHORT_ONES_DONE, LASTS: 5, LASTS_TOO: 0},
+        ),
+        (
+            CALLED_WITH_THE_FIRST,
+            {LONG: 80, LASTS_AHEAD: 0, LASTS: 5, LASTS_TOO: 0},
+        ),
+    ],
+    ids=[
+        "a short chunk has a frame left",
+        "a place is free",
+        "a worker of the second card has 11 frames left",
+        "the worker of the first card has 11 frames left",
+        "no chunk waits for the first card",
+        "a worker of the second card has a chunk that is called with the first card too",
+        "the long chunk has ended and another container of the first card renders",
+    ],
+)
+def test_late_container_of_the_test_on_modal_does_not_come_while_a_place_could_come_free_or_another_call_waits(
+    storage: CountsListings,
+    spec: JobSpec,
+    called: list[Chunk],
+    rendered: dict[Chunk, int],
+) -> None:
+    late, cards = looked_at(storage, spec, called, rendered)
+
+    assert (late.held, cards.let_come) == ({}, [])
+
+
+def test_late_container_of_the_test_on_modal_is_let_come_once(
+    storage: CountsListings, spec: JobSpec
+) -> None:
+    rendered = {LONG: 30, **SHORT_ONES_DONE, LASTS: 15, LASTS_TOO: 0}
+    late, cards = looked_at(storage, spec, CALLED_WITH_THE_FIRST, rendered)
+
+    cards.called_with_the_first.append(LASTS_LATER)
+    late()
+
+    assert late.held == {LONG: 50, LASTS: 15, LASTS_TOO: 30}
+    assert len(cards.let_come) == 1
+
+
+class KeepsItsCalls:
+    """A worker function that keeps the frames of each call, and what was known of the first chunk then."""
+
+    def __init__(self, asked: list[bool]) -> None:
+        self.asked = asked
+        self.calls: list[tuple[int, int, int]] = []
+
+    def with_options(self, **options: Any) -> "KeepsItsCalls":
+        return self
+
+    def spawn(
+        self, storage: Storage, job_id: str, start: int, end: int, **more: Any
+    ) -> None:
+        self.calls.append((start, end, len(self.asked)))
+
+
+def test_second_call_with_the_first_card_of_the_test_on_modal_waits_until_its_container_has_the_first_chunk(
+    storage: CountsListings,
+) -> None:
+    """The container takes the first chunk at the third look: the other calls are made after that, with no wait between them."""
+    asked: list[bool] = []
+
+    def has_a_worker(chunk: Chunk) -> bool:
+        asked.append(chunk == LONG and len(asked) >= 2)
+        return asked[-1]
+
+    function = KeepsItsCalls(asked)
+    first_card = MayHaveTwo(function, has_a_worker).with_options(gpu=GPU)
+
+    for chunk in (LONG, SHORT_ONE, SHORT_OTHER):
+        first_card.spawn(storage, "job-a", chunk.start, chunk.end)
+
+    assert asked == [False, False, True]
+    assert function.calls == [(1, 80, 0), (81, 84, 3), (85, 88, 3)]
+
+
+def test_chunks_of_the_test_on_modal_are_one_long_three_short_and_four_that_last(
+    spec: JobSpec,
+) -> None:
+    job, chunks = one_long_chunk_three_short_ones_and_four_that_last(spec, 80, 30)
+
+    assert chunks == [
+        LONG,
+        SHORT_ONE,
+        SHORT_OTHER,
+        AHEAD,
+        LASTS,
+        LASTS_TOO,
+        LASTS_AHEAD,
+        LASTS_LATER,
+    ]
+    assert (job.frame_end, job.max_workers) == (212, 3)
+    assert [frame for chunk in chunks for frame in chunk.frames] == list(job.frames)
+
+
+@pytest.mark.modal(seconds=900)
 def test_container_of_the_first_card_that_comes_late_on_modal_takes_a_chunk_called_ahead_and_a_slower_worker_is_ended(
     deployed_app: str,
     modal_volume_storage: ModalVolumeStorage,
     spec: JobSpec,
     slow_scene_file: Path,
-    slow_scene_frames: int,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """No GPU is asked for. The cards are names, and how many containers the first may have is the test's doing.
 
     Three workers. The one container of the first card takes the long chunk
-    and is busy with it. The short chunks go on to the second card. When
+    and is busy with it: the test lets the job make its next call only when
+    that container has started on it. The two short chunks go on to the
+    second card. When
     their workers there have one frame left, their calls for the first card
-    are ended, and a chunk is called ahead of its turn for each. At the second
-    such call the first card may have a second container. No other call waits
-    for that card then, so the container that comes takes a chunk that waits
-    ahead: a fourth worker, and the worker of the second card that started
-    last is ended.
+    are ended, and a chunk is called ahead of its turn for each. The places
+    those workers leave get chunks of 30 frames, with the second card alone.
+
+    The first card may have a second container only when each of the three
+    workers has a chunk with 12 frames or more left, and a chunk waits ahead:
+    however late or slow a worker of the second card is, no place is free
+    when that container comes, and no other call waits for its card. So it
+    takes a chunk that waits ahead: a fourth worker, and the worker of the
+    second card that started last is ended.
+
+    One worker is ended for that container, and no other, unless Modal ends a
+    container of the first card while it renders and brings another: that
+    one comes late too. So at most as many workers are ended as containers of
+    the first card came after its first, by Modal's list.
 
     The calls, the list of containers for each call, the starts the workers
     write and the stops are Modal's and the workers' own.
     """
     storage = modal_volume_storage
     storage.put_file(scene_key(SNAPSHOT_ID), slow_scene_file)
-    three_workers, chunks = one_long_chunk_and_short_ones(
-        spec, long=slow_scene_frames, short=20
+    three_workers, chunks = one_long_chunk_three_short_ones_and_four_that_last(
+        spec, long=80, lasting=30
     )
     frames = three_workers.frame_end
     job_id = open_job(storage, three_workers)
-    round_of_three, both_called_ahead = 3, 2
+    round_of_three, both_called_ahead, frames_left = 3, 2, 12
     cards = FirstCardComesLate(
         modal.Function.from_name(deployed_app, chunk_task_name(spec.blender_version)),
         first=GPU,
-        calls=round_of_three + both_called_ahead,
+        has_a_worker=lambda chunk: chunk in started_chunks(storage, job_id),
+    )
+    late = ComesWhenEveryPlaceIsHeld(
+        storage, (job_id, three_workers), cards, frames_left
     )
 
     results = render_on_workers(
@@ -6933,7 +7211,7 @@ def test_container_of_the_first_card_that_comes_late_on_modal_takes_a_chunk_call
         three_workers,
         chunks,
         tasks={spec.blender_version: cards},
-        started=partial(started_chunks, storage, job_id),
+        started=late,
         start_minutes=5,
         container=partial(container_of, storage, job_id),
         named=partial(call_named, storage, job_id),
@@ -6960,9 +7238,16 @@ def test_container_of_the_first_card_that_comes_late_on_modal_takes_a_chunk_call
     assert not any(isinstance(result, Exception) for result in results)
     assert job_status(storage, job_id).frames_done == frames
     assert len(ahead) >= both_called_ahead
-    assert len(joined) == len(ended) == 1
+    assert len(late.held) == 3, "No look found a worker on each place with frames left"
+    assert min(late.held.values()) >= frames_left
+    assert chunks[0] in late.held
+    of_the_first_card = containers_of_calls(cards.asked_with[GPU].object_id, 100)
+    came_after_the_first = len(set().union(*of_the_first_card.values())) - 1
+    assert 1 <= len(joined) == len(ended) <= came_after_the_first
     came_for, _, how_many = joined[0].partition(": ")
     assert came_for in ahead
+    held = [f"frames {chunk.start} to {chunk.end}" for chunk in late.held]
+    assert came_for not in held
     assert how_many == (
         f"a worker with the GPU {GPU} has started on the chunk, so 4 render, "
         "and the job may have 3"
@@ -6972,6 +7257,7 @@ def test_container_of_the_first_card_that_comes_late_on_modal_takes_a_chunk_call
         "the worker with the GPU A10 that started last is ended, and its chunk "
         "waits again"
     )
+    assert lost_its_worker in held
     assert told.index(ended[0]) == told.index(joined[0]) + 1
     its_calls = [
         (at, line.partition(is_started)[2])
@@ -6988,7 +7274,7 @@ def test_container_of_the_first_card_that_comes_late_on_modal_takes_a_chunk_call
     for container in held_the_ended_call:
         stopped = f"the worker container {container} has no chunk left and is stopped"
         assert told.index(stopped) > told.index(ended[0])
-    assert cards.called_with_the_first >= round_of_three + both_called_ahead
+    assert len(cards.called_with_the_first) >= round_of_three + both_called_ahead
     assert cards.asked_with[GPU].autoscaler.settings().max_containers == 2
 
 
