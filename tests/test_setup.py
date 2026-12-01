@@ -2613,15 +2613,17 @@ def test_half_a_token_in_the_environment_is_not_stored(
 def test_config_that_cannot_be_written_leaves_nothing_behind(
     machine: Machine, modal_itself: ModalStandIn, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    folder = machine.home / "read-only"
-    folder.mkdir(mode=0o500)
-    monkeypatch.setenv("MODAL_CONFIG_PATH", str(folder / "modal.toml"))
+    no_folder = machine.home / "a-file-and-no-folder"
+    no_folder.write_text("what the file held")
+    before = sorted(machine.home.iterdir())
+    monkeypatch.setenv("MODAL_CONFIG_PATH", str(no_folder / "modal.toml"))
 
     stored = modal_token_program("store")
 
     assert stored["changed"] is False
-    assert "Permission denied" in stored["problem"]
-    assert list(folder.iterdir()) == []
+    assert "Not a directory" in stored["problem"]
+    assert sorted(machine.home.iterdir()) == before
+    assert no_folder.read_text() == "what the file held"
 
 
 def test_storing_that_modal_ends_half_way_leaves_no_empty_config(
