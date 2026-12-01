@@ -2518,12 +2518,21 @@ def test_cost_by_card_stops_no_job_whose_estimate_cannot_say_what_later_chunks_t
     three_in_two_rounds = replace(THREE_CHUNKS, max_cost=0.25)
     workers = TellsByCard(Clock(), {FAST: {1: 0.0}, SLOW: 5.0}, rounds=300)
 
-    with pytest.raises(JobFailedError, match="The job reached its cost limit"):
+    with pytest.raises(JobFailedError) as stopped:
         estimates_by_card(storage, monkeypatch, workers, spec=three_in_two_rounds)
 
-    assert [cost > 0.25 for _, cost in made] == [True]
+    when_the_slow_one_told, at_the_limit = made
+    assert when_the_slow_one_told[1] > 0.25 < at_the_limit[1]
     [slow, *_] = [call for call in workers.calls if call.card == SLOW]
     assert workers.clock.now > slow.took_it_at + TELLS_AFTER + 30
+    assert str(stopped.value) == (
+        "The job reached its cost limit of $0.25, and its workers were stopped. "
+        "A frame took 12 seconds on workers with the GPU RTX-PRO-6000 and 300 "
+        "seconds on workers with the GPU L40S. At that rate the whole job costs "
+        f"about ${at_the_limit[1]:.2f}. To render the whole job, submit the "
+        "snapshot again with a higher limit: `berd submit --max-cost`, or "
+        "BERD_MAX_COST."
+    )
 
 
 def test_estimate_made_after_a_second_card_has_told_has_its_cost_by_card(
