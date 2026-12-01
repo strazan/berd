@@ -226,6 +226,8 @@ from berd.worker.render_chunk import RenderError, render_chunk, scene_key
 from .test_stitch import png
 
 SNAPSHOT_ID = "launch-20261127"
+SLOW_SNAPSHOT_ID = "slow-20261127"
+FRAMES_OF_A_WORKER_THAT_GOES_ON_SECONDS = 15
 OTHER_BLENDER_VERSION = "4.5.0"
 GPU = "RTX-PRO-6000"
 OF_EARLIER_JOBS = "kernels/OPTIX.tar"
@@ -6781,13 +6783,29 @@ def test_job_on_modal_is_estimated_while_it_renders_and_stops_above_its_limit(
     modal_volume_storage: ModalVolumeStorage,
     spec: JobSpec,
     scene_file: Path,
+    slow_scene_file: Path,
 ) -> None:
+    """The job that is stopped renders the slow scene in two chunks of 1,000 frames.
+
+    So a worker that went on after the stop would store a frame every few
+    seconds for an hour, and the frames tell. A worker that is stopped can
+    still store what it had rendered: Modal ends its container some seconds
+    after the stop, and the count holds `STOPPED_SECONDS` for that. The frames
+    are read once that time is over, and must stand still from then on.
+    """
     storage = modal_volume_storage
     storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    storage.put_file(scene_key(SLOW_SNAPSHOT_ID), slow_scene_file)
     run_job = job_process_of(deployed_app, storage)
     two_chunks = replace(spec, frame_end=8, chunk_size=4, max_workers=2)
-    many_chunks = replace(spec, frame_end=2000, chunk_size=8, max_workers=2)
-    too_long = open_job(storage, replace(many_chunks, max_cost=0.1))
+    long_chunks = replace(
+        spec,
+        snapshot_id=SLOW_SNAPSHOT_ID,
+        frame_end=2000,
+        chunk_size=1000,
+        max_workers=2,
+    )
+    too_long = open_job(storage, replace(long_chunks, max_cost=0.1))
     short = open_job(storage, replace(two_chunks, max_cost=0.1))
 
     calls = [run_job.spawn(storage, too_long), run_job.spawn(storage, short)]
@@ -6806,8 +6824,11 @@ def test_job_on_modal_is_estimated_while_it_renders_and_stops_above_its_limit(
     )
     assert held_for_two_containers_the_job_process_stops < done.estimated_cost < 0.1
     assert 0 < done.estimated_seconds < 120
-    time.sleep(8)
-    assert job_status(storage, too_long).frames_done == stopped.frames_done
+    time.sleep(STOPPED_SECONDS)
+    once_its_workers_are_gone = job_status(storage, too_long).frames_done
+    time.sleep(FRAMES_OF_A_WORKER_THAT_GOES_ON_SECONDS)
+    still = job_status(storage, too_long).frames_done
+    assert stopped.frames_done <= once_its_workers_are_gone == still < 2000
 
 
 @pytest.mark.modal(seconds=480)

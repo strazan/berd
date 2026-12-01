@@ -1,58 +1,77 @@
 ---
+export interface Runner {
+  label: string;
+  seconds: number;
+  value?: string;
+  after?: string;
+}
+
 interface Props {
   title: string;
   detail: string;
-  fastLabel: string;
-  fastValue: string;
-  fastSeconds: number;
-  slowLabel: string;
-  slowSeconds: number;
+  runners: Runner[];
+  wide?: boolean;
 }
 
 const RUN_MS = 3600;
-const { title, detail, fastLabel, fastValue, fastSeconds, slowLabel, slowSeconds } = Astro.props;
-const ratio = fastSeconds / slowSeconds;
-const counts = Number.isInteger(slowSeconds);
+const { title, detail, runners, wide = false } = Astro.props;
+const longest = Math.max(...runners.map((runner) => runner.seconds));
+const rows = runners.map((runner, index) => {
+  const share = runner.seconds / longest;
+  return {
+    ...runner,
+    lead: index === 0,
+    share: share.toFixed(4),
+    counts: runner.value === undefined && Number.isInteger(runner.seconds),
+    runMs: Math.round(RUN_MS * share),
+  };
+});
 ---
 
-<div class="race" data-seen style={`--ratio:${ratio.toFixed(4)};--run:${RUN_MS}ms`}>
+<div class:list={['race', { 'race--wide': wide }]} data-seen style={`--run:${RUN_MS}ms`}>
   <p class="race__title">{title}</p>
   <p class="race__detail">{detail}</p>
   <dl>
-    <div class="race__row race__row--fast">
-      <dt>{fastLabel}</dt>
-      <dd>
-        <span class="race__track">
-          <i></i>
-        </span>
-        <span class="race__value">{fastValue}</span>
-      </dd>
-    </div>
-    <div class="race__row race__row--slow">
-      <dt>{slowLabel}</dt>
-      <dd>
-        <span class="race__track">
-          <i></i>
-        </span>
-        <span class:list={['race__value', { 'race__value--counts': counts }]}>
-          {counts ? (
-            <span data-count-to={slowSeconds} data-count-ms={RUN_MS}>
-              {slowSeconds}
-            </span>
-          ) : (
-            slowSeconds
-          )}{' '}
-          s
-        </span>
-      </dd>
-    </div>
+    {rows.map((row) => (
+      <div
+        class:list={['race__row', { 'race__row--lead': row.lead }]}
+        style={`--share:${row.share}`}
+      >
+        <dt>{row.label}</dt>
+        <dd>
+          <span class="race__track">
+            <i />
+          </span>
+          <span class:list={['race__value', { 'race__value--counts': row.counts }]}>
+            {row.value ??
+              (row.counts ? (
+                <>
+                  <span data-count-to={row.seconds} data-count-ms={row.runMs}>
+                    {row.seconds}
+                  </span>{' '}
+                  s
+                </>
+              ) : (
+                `${row.seconds} s`
+              ))}
+            {row.after && <small>{row.after}</small>}
+          </span>
+        </dd>
+      </div>
+    ))}
   </dl>
 </div>
 
 <style>
   .race {
+    --value: clamp(5.2rem, calc(8 * var(--u)), 7rem);
+
     padding-top: 0.9rem;
     border-top: 1px solid var(--ink-rule);
+  }
+
+  .race--wide {
+    --value: clamp(7.6rem, calc(11.6 * var(--u)), 10.4rem);
   }
 
   .race__title {
@@ -83,7 +102,7 @@ const counts = Number.isInteger(slowSeconds);
     align-items: center;
     margin: 0.3rem 0 0;
     gap: 0.9rem;
-    grid-template-columns: minmax(0, 1fr) clamp(5.2rem, calc(8 * var(--u)), 7rem);
+    grid-template-columns: minmax(0, 1fr) var(--value);
   }
 
   .race__track {
@@ -100,13 +119,13 @@ const counts = Number.isInteger(slowSeconds);
 
   .race__track i {
     position: absolute;
+    width: max(3px, calc(var(--share) * 100%));
     background: var(--navy);
-    inset: 0;
+    inset: 0 auto 0 0;
     transform-origin: left;
   }
 
-  .race__row--fast .race__track i {
-    width: max(3px, calc(var(--ratio) * 100%));
+  .race__row--lead .race__track i {
     background: var(--blue);
   }
 
@@ -117,7 +136,14 @@ const counts = Number.isInteger(slowSeconds);
     white-space: nowrap;
   }
 
-  .race__row--fast .race__value {
+  .race__value small {
+    margin-left: 0.5em;
+    font: 500 0.68rem/1 var(--mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .race__row--lead .race__value {
     color: var(--blue);
     font-style: italic;
   }
@@ -130,20 +156,12 @@ const counts = Number.isInteger(slowSeconds);
     opacity: 0;
   }
 
-  :global(.js) .race.is-in .race__row--slow .race__track i {
-    animation: race-grow var(--run) linear both;
+  :global(.js) .race.is-in .race__track i {
+    animation: race-grow calc(var(--run) * var(--share)) linear both;
   }
 
-  :global(.js) .race.is-in .race__row--fast .race__track i {
-    animation: race-grow calc(var(--run) * var(--ratio)) linear both;
-  }
-
-  :global(.js) .race.is-in .race__row--fast .race__value {
-    animation: race-show 0.3s calc(var(--run) * var(--ratio)) linear both;
-  }
-
-  :global(.js) .race.is-in .race__row--slow .race__value:not(.race__value--counts) {
-    animation: race-show 0.3s var(--run) linear both;
+  :global(.js) .race.is-in .race__value:not(.race__value--counts) {
+    animation: race-show 0.3s calc(var(--run) * var(--share)) linear both;
   }
 
   @keyframes race-grow {
