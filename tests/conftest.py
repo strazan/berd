@@ -2,9 +2,11 @@ import ast
 import base64
 import collections
 import contextlib
+import fcntl
 import io
 import json
 import os
+import random
 import re
 import shlex
 import shutil
@@ -13,11 +15,12 @@ import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -58,6 +61,8 @@ BLENDER_SCRIPTS = Path(__file__).resolve().parent / "blender_scripts"
 NO_GPU_OF_THIS_MACHINE = BLENDER_SCRIPTS / "no_gpu_of_this_machine"
 PYTHON_SOCKET = Path(blender_scripts.__file__).with_name("python_socket.py")
 XVFB_SCREEN = "-screen 0 1280x800x24"
+PORTS_NO_KERNEL_HANDS_OUT = range(20000, 30000)
+PORTS_TAKEN_BY_TESTS = Path(tempfile.gettempdir()) / "berd-test-ports"
 HELLO_REQUEST = OFFICIAL.request(HELLO)
 HELLO_ANSWER = b'{"status": "ok", "result": {}}\0'
 SCENE_SIZE = (96, 54)
@@ -878,10 +883,76 @@ def describe_image(
     return describe
 
 
+class PortsOfThisProcess:
+    def __init__(self, ports: Sequence[int], taken_by_tests: Path) -> None:
+        self.ports = ports
+        self.taken_by_tests = taken_by_tests
+        self.taken: set[int] = set()
+        self.locks: int | None = None
+
+    def take(self) -> int:
+        if self.locks is None:
+            self.locks = os.open(self.taken_by_tests, os.O_CREAT | os.O_RDWR)
+        for port in random.sample(self.ports, len(self.ports)):
+            if port in self.taken:
+                continue
+            try:
+                fcntl.lockf(self.locks, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, port)
+            except OSError:
+                continue
+            try:
+                socket.create_server(("127.0.0.1", port)).close()
+            except OSError:
+                fcntl.lockf(self.locks, fcntl.LOCK_UN, 1, port)
+                continue
+            self.taken.add(port)
+            return port
+        pytest.fail("No free port for a test.")
+
+    def give_back(self, port: int) -> None:
+        self.taken.remove(port)
+        assert self.locks is not None
+        fcntl.lockf(self.locks, fcntl.LOCK_UN, 1, port)
+
+
+PORTS = PortsOfThisProcess(PORTS_NO_KERNEL_HANDS_OUT, PORTS_TAKEN_BY_TESTS)
+
+
 @pytest.fixture
-def unused_port() -> int:
-    with socket.create_server(("127.0.0.1", 0)) as listener:
-        return listener.getsockname()[1]
+def ports_of_a_process() -> type[PortsOfThisProcess]:
+    return PortsOfThisProcess
+
+
+@contextmanager
+def ports_held() -> Iterator[Callable[[], int]]:
+    mine: list[int] = []
+
+    def take() -> int:
+        mine.append(PORTS.take())
+        return mine[-1]
+
+    try:
+        yield take
+    finally:
+        for port in mine:
+            PORTS.give_back(port)
+
+
+@pytest.fixture
+def port_of_this_test() -> Iterator[Callable[[], int]]:
+    with ports_held() as take:
+        yield take
+
+
+@pytest.fixture(scope="session")
+def port_of_this_run() -> Iterator[Callable[[], int]]:
+    with ports_held() as take:
+        yield take
+
+
+@pytest.fixture
+def unused_port(port_of_this_test: Callable[[], int]) -> int:
+    return port_of_this_test()
 
 
 @contextmanager
@@ -1281,8 +1352,7 @@ def each_storage(request: pytest.FixtureRequest, tmp_path: Path) -> Storage:
 def serve_python_socket(
     command: list[str | Path], folder: Path
 ) -> Iterator[LiveBlender]:
-    with socket.create_server(("127.0.0.1", 0)) as listener:
-        port = listener.getsockname()[1]
+    port = PORTS.take()
     log_file = folder / "blender.log"
     with log_file.open("w") as log:
         process = subprocess.Popen(
@@ -1310,6 +1380,7 @@ def serve_python_socket(
         with contextlib.suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGTERM)
         process.wait()
+        PORTS.give_back(port)
 
 
 @pytest.fixture(scope="session")

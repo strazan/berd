@@ -211,6 +211,7 @@ def designer(laptop: Laptop, nss_wrapper: str, tmp_path: Path) -> dict[str, str]
 def ssh_server(
     nss_wrapper: str,
     live_blender: LiveBlender,
+    port_of_this_run: Callable[[], int],
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Iterator[SshServer]:
     sshd = tool("sshd", "openssh-server")
@@ -232,8 +233,7 @@ def ssh_server(
     stock_server.parent.mkdir()
     stock_server.write_text(STOCK_SERVER.format(python=sys.executable))
     stock_server.chmod(0o755)
-    with socket.create_server(("127.0.0.1", 0)) as listener:
-        port = listener.getsockname()[1]
+    port = port_of_this_run()
     config = folder / "sshd_config"
     config.write_text(
         SSHD_CONFIG.format(
