@@ -1,8 +1,9 @@
 const MINUTE = 60;
 
 export function clock(seconds: number): string {
-  const minutes = Math.floor(seconds / MINUTE);
-  const rest = Math.round(seconds - minutes * MINUTE);
+  const whole = Math.round(seconds);
+  const minutes = Math.floor(whole / MINUTE);
+  const rest = whole % MINUTE;
   if (minutes === 0) {
     return `${String(rest)} s`;
   }
