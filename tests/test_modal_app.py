@@ -325,6 +325,7 @@ class WorkerStandIn:
         gpu_backend: str | None = None,
         card: str | None = None,
         blender_version: str | None = None,
+        first_frame: bool = False,
     ) -> "CallStandIn":
         self.calls.append(arguments)
         self.asked_for_frame_times.append(frame_times)
@@ -362,6 +363,7 @@ class RendersHere(WorkerStandIn):
         gpu_backend: str | None = None,
         card: str | None = None,
         blender_version: str | None = None,
+        first_frame: bool = False,
     ) -> CallStandIn:
         return CallStandIn(
             render_chunk(
@@ -1768,6 +1770,7 @@ class SlowWorker(WorkerStandIn):
         gpu_backend: str | None = None,
         card: str | None = None,
         blender_version: str | None = None,
+        first_frame: bool = False,
     ) -> "SlowCall":
         self.calls.append(arguments)
         self.asked_for_frame_times.append(frame_times)

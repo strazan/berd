@@ -26,6 +26,8 @@ from berd.backends.cost_limit import STOPPED_SECONDS, TAKEN_LATE_SECONDS, CostMe
 from berd.backends.job_estimate import (
     SECONDS_WITH_ALL_WORKERS,
     first_frame_times,
+    first_frame_to_keep,
+    first_frames_of_chunks,
     frames_to_tell,
     has_a_frame,
     keep_frame_times,
@@ -81,6 +83,7 @@ class Call:
         self.ended: float | None = None
         self.blender_starts = modal.blender_starts
         self.taken_late_at: float | None = None
+        self.tells_its_first_frame = False
 
     @property
     def is_out(self) -> bool:
@@ -102,6 +105,12 @@ class Call:
             modal.storage.put(frame_key(JOB_ID, frame), b"a frame")
             modal.stored[frame] = now
             self.rendered += 1
+            if self.tells_its_first_frame and self.rendered == 1:
+                first = self.blender_starts + modal.seconds_a_frame
+                storage_of_the_job = modal.storage
+                storage_of_the_job.put_all(
+                    first_frame_to_keep(JOB_ID, self.chunk, first, self.object_id)
+                )
             if self.tells and self.rendered == frames_to_tell(self.chunk):
                 first = self.blender_starts + modal.seconds_a_frame
                 keep_frame_times(
@@ -180,6 +189,7 @@ class FewContainers:
         self, *arguments: Any, frame_times: bool = False, **settings: Any
     ) -> Call:
         call = Call(self, Chunk(arguments[2], arguments[3]), frame_times)
+        call.tells_its_first_frame = bool(settings.get("first_frame"))
         self.calls.append(call)
         return call
 
@@ -257,7 +267,6 @@ def render(
         tasks={spec.blender_version: modal},
         clock=modal.clock,
         frame_times=partial(first_frame_times, storage, JOB_ID),
-        keep=estimates.append,
         started=partial(started_chunks, storage, JOB_ID),
         start_minutes=start_minutes,
         container=partial(container_of, storage, JOB_ID),
@@ -267,7 +276,7 @@ def render(
         stop_worker=modal.stop,
         forget=partial(forget_marks, storage, JOB_ID),
         with_a_frame=partial(has_a_frame, storage, JOB_ID),
-        **settings,
+        **{"keep": estimates.append, **settings},
     )
     return estimates
 
@@ -571,6 +580,200 @@ def test_seconds_that_are_made_again_count_the_write_that_ends_each_chunk(
 
     rounds_to_come = 4
     assert made_again(60.0).seconds >= made_again(0.0).seconds + rounds_to_come * 60
+
+
+ONE_ROUND_OF_THREES = replace(TEN_WORKERS, frame_end=30, chunk_size=3)
+
+
+def render_with_first_frames(
+    modal: FewContainers, spec: JobSpec = ONE_ROUND_OF_THREES, **settings: Any
+) -> list[Estimate]:
+    return render(
+        modal,
+        spec,
+        first_frames_by_chunk=partial(first_frames_of_chunks, modal.storage, JOB_ID),
+        **settings,
+    )
+
+
+def test_job_of_one_round_of_short_chunks_has_an_estimate_from_a_first_frame_before_a_chunk_ends(
+    storage: LocalFolderStorage,
+) -> None:
+    modal = FewContainers(storage, Clock(), [0] * 10, seconds_a_frame=120.0)
+
+    from_a_first_frame, from_a_chunk = render_with_first_frames(modal)
+
+    first_frame, a_chunk = BLENDER_STARTS + 120.0, BLENDER_STARTS + 3 * 120.0
+    assert (from_a_first_frame.first_frame, from_a_chunk.first_frame) == (True, None)
+    made_at = from_a_first_frame.seconds - from_a_first_frame.left
+    assert made_at == pytest.approx(first_frame, abs=3)
+    assert from_a_chunk.seconds - from_a_chunk.left >= a_chunk
+    assert (from_a_first_frame.frames, from_a_first_frame.seconds_per_frame) == (
+        1,
+        first_frame,
+    )
+    over_by_a_start_for_each_further_frame = 3 * first_frame / a_chunk
+    assert from_a_first_frame.cost / from_a_chunk.cost == pytest.approx(
+        over_by_a_start_for_each_further_frame, rel=0.02
+    )
+    assert from_a_chunk.cost == pytest.approx(
+        what_the_count_ends_at(modal, ONE_ROUND_OF_THREES), rel=0.04
+    )
+    assert all(call.tells_its_first_frame for call in modal.calls)
+
+
+def test_job_that_fits_its_limit_is_not_stopped_by_a_first_frame_that_says_it_does_not(
+    storage: LocalFolderStorage,
+) -> None:
+    def modal_in(folder: str) -> FewContainers:
+        return FewContainers(
+            LocalFolderStorage(storage.root / folder),
+            Clock(),
+            [0] * 10,
+            seconds_a_frame=30.0,
+            blender_starts=60.0,
+        )
+
+    without_a_limit = modal_in("without a limit")
+    render_with_first_frames(without_a_limit)
+    it_costs = what_the_count_ends_at(without_a_limit, ONE_ROUND_OF_THREES)
+    fits = replace(ONE_ROUND_OF_THREES, max_cost=round(1.5 * it_costs, 4))
+    modal = modal_in("with a limit")
+
+    from_a_first_frame, from_a_chunk = render_with_first_frames(modal, fits)
+
+    assert from_a_first_frame.first_frame
+    assert from_a_first_frame.cost > fits.max_cost > from_a_chunk.cost
+    assert sorted(modal.stored) == list(range(1, 31))
+    assert [call.cancelled for call in modal.calls] == [False] * 10
+
+
+def test_job_whose_chunk_says_it_is_above_its_limit_is_stopped_then_and_not_at_its_first_frame(
+    storage: LocalFolderStorage,
+) -> None:
+    half_come_later = [0] * 5 + [200] * 5
+    modal = FewContainers(storage, Clock(), half_come_later, seconds_a_frame=120.0)
+    too_low = replace(ONE_ROUND_OF_THREES, max_cost=3.0)
+    kept: list[Estimate] = []
+
+    with pytest.raises(JobFailedError, match="The first 3 frames took 120 seconds"):
+        render_with_first_frames(modal, too_low, keep=kept.append)
+
+    from_a_first_frame, from_a_chunk = kept
+    assert (from_a_first_frame.first_frame, from_a_chunk.first_frame) == (True, None)
+    assert from_a_first_frame.cost > 3.0 < from_a_chunk.cost
+    first_frame, a_chunk = BLENDER_STARTS + 120.0, BLENDER_STARTS + 3 * 120.0
+    made_at = from_a_first_frame.seconds - from_a_first_frame.left
+    assert made_at == pytest.approx(first_frame, abs=3)
+    assert a_chunk <= modal.clock.now <= a_chunk + 10
+
+
+def test_job_with_chunks_of_more_than_three_frames_asks_for_no_first_frame(
+    storage: LocalFolderStorage,
+) -> None:
+    modal = FewContainers(storage, Clock(), [0] * 10, seconds_a_frame=120.0)
+
+    kept = render_with_first_frames(modal, TEN_WORKERS)
+
+    assert not any(call.tells_its_first_frame for call in modal.calls)
+    assert not any(estimate.first_frame for estimate in kept)
+
+
+def test_job_with_chunks_of_one_frame_asks_for_no_first_frame(
+    storage: LocalFolderStorage,
+) -> None:
+    modal = FewContainers(storage, Clock(), [0] * 4, seconds_a_frame=30.0)
+    chunks_of_one = replace(TEN_WORKERS, frame_end=8, max_workers=4, chunk_size=1)
+
+    kept = render_with_first_frames(modal, chunks_of_one)
+
+    assert not any(call.tells_its_first_frame for call in modal.calls)
+    assert not any(estimate.first_frame for estimate in kept)
+
+
+def test_worker_called_when_the_job_has_an_estimate_is_asked_for_no_first_frame(
+    storage: LocalFolderStorage,
+) -> None:
+    modal = FewContainers(storage, Clock(), [0] * 4, seconds_a_frame=120.0)
+    two_rounds = replace(ONE_ROUND_OF_THREES, frame_end=24, max_workers=4)
+
+    kept = render_with_first_frames(modal, two_rounds)
+
+    assert [call.tells_its_first_frame for call in modal.calls] == [True] * 4 + [
+        False
+    ] * 4
+    assert [bool(estimate.first_frame) for estimate in kept][:2] == [True, False]
+
+
+def test_first_frame_that_names_no_call_of_its_chunk_makes_no_estimate(
+    storage: LocalFolderStorage,
+) -> None:
+    modal = FewContainers(storage, Clock(), [0] * 10, seconds_a_frame=120.0)
+    read = partial(first_frames_of_chunks, storage, JOB_ID)
+
+    def of_another_job(chunks: Any) -> dict[Chunk, tuple[float, Any]]:
+        return {
+            chunk: (after, "fc-of-another-job")
+            for chunk, (after, _) in read(chunks).items()
+        }
+
+    kept = render(modal, ONE_ROUND_OF_THREES, first_frames_by_chunk=of_another_job)
+
+    assert [estimate.first_frame for estimate in kept] == [None]
+
+
+def test_estimate_from_a_first_frame_takes_the_soonest_of_those_it_finds(
+    storage: LocalFolderStorage,
+) -> None:
+    modal = FewContainers(storage, Clock(), [0] * 10, seconds_a_frame=120.0)
+    came_sooner = ONE_ROUND_OF_THREES.chunks()[4]
+
+    def one_came_sooner(chunks: Any) -> dict[Chunk, tuple[float, Any]]:
+        found = first_frames_of_chunks(storage, JOB_ID, chunks)
+        return {
+            chunk: (after - 25.0 if chunk == came_sooner else after, call)
+            for chunk, (after, call) in found.items()
+        }
+
+    from_a_first_frame, _ = render(
+        modal, ONE_ROUND_OF_THREES, first_frames_by_chunk=one_came_sooner
+    )
+
+    assert from_a_first_frame.first_frame
+    assert from_a_first_frame.seconds_per_frame == BLENDER_STARTS + 120.0 - 25.0
+
+
+def test_first_frames_that_cannot_be_read_make_no_estimate_and_the_job_ends(
+    storage: LocalFolderStorage, capsys: pytest.CaptureFixture[str]
+) -> None:
+    modal = FewContainers(storage, Clock(), [0] * 10, seconds_a_frame=120.0)
+
+    def not_read(chunks: Any) -> dict[Chunk, tuple[float, Any]]:
+        raise OSError("the volume is away")
+
+    kept = render(modal, ONE_ROUND_OF_THREES, first_frames_by_chunk=not_read)
+
+    assert [estimate.first_frame for estimate in kept] == [None]
+    assert sorted(modal.stored) == list(range(1, 31))
+    said = capsys.readouterr().out
+    assert said.count("could not make an estimate from a first frame") == 1
+    assert "OSError('the volume is away')" in said
+
+
+def test_first_frames_are_read_only_until_the_job_has_an_estimate_from_one(
+    storage: LocalFolderStorage,
+) -> None:
+    modal = FewContainers(storage, Clock(), [0] * 10, seconds_a_frame=120.0)
+    read_at: list[float] = []
+
+    def reads(chunks: Any) -> dict[Chunk, tuple[float, Any]]:
+        read_at.append(modal.clock.now)
+        return first_frames_of_chunks(storage, JOB_ID, chunks)
+
+    render(modal, ONE_ROUND_OF_THREES, first_frames_by_chunk=reads)
+
+    assert len(read_at) > 10
+    assert max(read_at) == pytest.approx(BLENDER_STARTS + 120.0, abs=3)
 
 
 def test_estimate_of_workers_that_start_seconds_apart_counts_what_each_has_done(

@@ -220,6 +220,11 @@ def frames_to_tell(chunk: Chunk) -> int:
     return min(TEST_FRAMES, len(chunk.frames))
 
 
+def tells_when_it_ends(chunk: Chunk) -> bool:
+    """Whether a chunk tells its frame times only with its last frame, and has a frame before that one."""
+    return 1 < len(chunk.frames) == frames_to_tell(chunk)
+
+
 def seconds_a_frame(stored_after: Sequence[float]) -> float:
     """The time between the frames a chunk told.
 

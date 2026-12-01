@@ -2629,7 +2629,9 @@ def test_seconds_take_a_card_at_its_first_frame_until_a_chunk_on_it_has_told(
     assert when_the_slow_one_told.seconds == pytest.approx(
         slow_took_it + A_SLOW_CHUNK + video, abs=3
     )
-    assert at_the_first_frame.cost == kept[0].cost
+    from_the_fast_chunk = next(made for made in kept if not made.first_frame)
+    assert at_the_first_frame.cost == from_the_fast_chunk.cost
+    assert not at_the_first_frame.first_frame
     assert {FAST: FAST_TOLD, SLOW: [350.0, 698.0]} in cards
     assert cards[-1] == {FAST: FAST_TOLD, SLOW: SLOW_TOLD}
     [(given, _)] = made
@@ -2665,18 +2667,24 @@ def test_first_frames_are_read_only_until_each_card_has_one_or_has_told(
     assert max(workers.first_frames_read_at) == pytest.approx(
         slow_took_it + FIRST_FRAME_AFTER, abs=3
     )
-    assert all(chunks == {SECOND} for chunks in workers.first_frames_read)
+    for_the_first_estimate = [
+        chunks for chunks in workers.first_frames_read if FIRST in chunks
+    ]
+    for_the_slow_card = workers.first_frames_read[len(for_the_first_estimate) :]
+    assert for_the_slow_card
+    assert all(chunks == {SECOND} for chunks in for_the_slow_card)
     assert max(workers.read_at) > max(workers.first_frames_read_at) + 10
 
 
 def test_job_that_names_one_card_asks_for_no_first_frame_and_reads_none(
     storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    chunks_of_four = replace(SPEC, frame_end=8, chunk_size=4)
     workers = TellsItsFirstFrame(Clock(), {FAST: 0.0}, rounds=300)
 
-    at_their_first_frame(storage, monkeypatch, workers, gpu=FAST)
+    at_their_first_frame(storage, monkeypatch, workers, gpu=FAST, spec=chunks_of_four)
 
-    assert workers.asked_for_a_first_frame == [(1, FAST, None), (3, FAST, None)]
+    assert workers.asked_for_a_first_frame == [(1, FAST, None), (5, FAST, None)]
     assert workers.first_frames_read_at == []
 
 
