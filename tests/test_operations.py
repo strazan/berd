@@ -488,8 +488,8 @@ def test_submit_refuses_frames_that_are_not_among_those_of_the_scene_and_starts_
 
     assert str(refused.value) == (
         f"Snapshot {MANIFEST.snapshot_id} has the frames 3 to 10, and {named} not "
-        "among them. Ask for frames of the scene, or set the frame range of the "
-        "scene and save a new snapshot."
+        "among them. Ask for frames from 3 to 10, or name none, which renders "
+        "them all."
     )
     assert storage.list("jobs/") == []
 
