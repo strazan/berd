@@ -6,13 +6,15 @@ import Command from '../components/Command.astro';
 import Example from '../components/Example.astro';
 import Handover from '../components/Handover.astro';
 import Pair from '../components/Pair.astro';
-import Race from '../components/Race.astro';
+import Race, { type Runner } from '../components/Race.astro';
 import Replay from '../components/Replay.astro';
 import { release, site } from '../config';
+import { cardFrame } from '../data/cards';
 import { redForestExample, singularityExample, splashFoxExample } from '../data/examples';
 import { SPEED } from '../data/job';
 import Page from '../layouts/Page.astro';
 import { stats, toLines, type Line } from '../lib/lines';
+import { clock, timesAsLong } from '../lib/spans';
 
 const lines = toLines(brief);
 const count = stats(lines);
@@ -29,6 +31,21 @@ if (paired !== lines.length) {
 }
 
 const plateSizes = '(min-width: 64rem) 61vw, 86vw';
+
+const { fastest, slower } = cardFrame;
+const cards: Runner[] = [
+  {
+    label: `${fastest.card} · the default`,
+    seconds: fastest.seconds,
+    value: clock(fastest.seconds),
+  },
+  ...slower.map((run) => ({
+    label: run.card,
+    seconds: run.seconds,
+    value: timesAsLong(run.seconds, fastest.seconds),
+    after: 'as long',
+  })),
+];
 
 const shell = [
   { does: 'A snapshot of a scene file', command: 'berd snapshot --scene scene.blend' },
@@ -269,21 +286,20 @@ const shell = [
         <Race
           title="One frame of Cycles"
           detail="A ring of monkey heads around a glass sphere · 1920 × 1080 · 256 samples · denoised · 27 November 2026"
-          fastLabel="GPU worker · RTX PRO 6000, OptiX"
-          fastValue="2.7 s"
-          fastSeconds={2.7}
-          slowLabel="CPU worker · 8 cores"
-          slowSeconds={124}
+          runners={[
+            { label: 'GPU worker · RTX PRO 6000, OptiX', seconds: 2.7, value: '2.7 s' },
+            { label: 'CPU worker · 8 cores', seconds: 124 },
+          ]}
         />
         <Race
           title="One frame of EEVEE"
           detail="The scene Blender starts with · 1920 × 1080 · 64 samples · 27 November 2026"
-          fastLabel="GPU worker · RTX PRO 6000"
-          fastValue="0.2–0.3 s"
-          fastSeconds={0.25}
-          slowLabel="CPU worker"
-          slowSeconds={6.3}
+          runners={[
+            { label: 'GPU worker · RTX PRO 6000', seconds: 0.25, value: '0.2–0.3 s' },
+            { label: 'CPU worker', seconds: 6.3 },
+          ]}
         />
+        <Race title="One frame on each card" detail={cardFrame.detail} runners={cards} wide />
       </div>
       <dl class="figs">
         <div>
