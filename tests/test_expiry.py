@@ -439,16 +439,18 @@ def test_job_on_modal_with_links_in_its_folder_expires_whole_and_keeps_neither_t
         "jobs/a/frames/frame_0002.png",
         "jobs/a/frames/of-another-job",
     ]
-    jobs, storages = f"{deployed_app}-jobs", f"{deployed_app}-storages"
+    jobs, of_the_sweep, storages = (
+        f"{deployed_app}-{register}" for register in ("jobs", "storages", "expired")
+    )
     try:
         for job_id in ("a", "b"):
             register_named(jobs)[job_id] = storage
-
-        swept = modal.Function.from_name(deployed_app, SWEEP).remote(jobs, storages)
         storages_named(storages)[storage] = 0
+
+        swept = modal.Function.from_name(deployed_app, SWEEP).remote(jobs, of_the_sweep)
         expired = modal.Function.from_name(deployed_app, EXPIRY).remote(storages)
     finally:
-        for register in (jobs, storages):
+        for register in (jobs, of_the_sweep, storages):
             modal.Dict.objects.delete(register, allow_missing=True)
 
     assert swept == {"left": ["a"], "forgotten": [], "stopped": ["b"], "ended": []}
