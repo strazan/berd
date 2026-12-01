@@ -82,6 +82,9 @@ from berd.backends.job_estimate import (
     share_with_all_workers,
     start_of_a_later_chunk,
     tells_when_it_ends,
+    the_whole_costs,
+    what_a_frame_took_by_card,
+    what_the_frames_took,
 )
 from berd.backends.job_gpus import (
     NEXT_CARD_SECONDS,
@@ -328,6 +331,9 @@ FRAMES_NOT_LOOKED_FOR = "the job process could not look for the first frame:"
 MARKS_NOT_REMOVED = "the marks of the chunks that wait again were not removed:"
 NOT_ESTIMATED_AT_A_FIRST_FRAME = (
     "the job process could not make an estimate from a first frame:"
+)
+NOT_KEPT_AT_THE_LIMIT = (
+    "the estimate made when the job reached its cost limit could not be kept:"
 )
 SECONDS_NOT_MADE_AGAIN = (
     "the job process could not make the seconds of the estimate again:"
@@ -2320,30 +2326,83 @@ def render_on_workers(
         card. It is worked out when a card other than the first has told, and
         for the estimate a job makes after that.
         """
-        cost = None
-        if len(told_by_card) > 1:
-            rendering = renders_now()
-            cost = cost_by_card(
-                spec,
-                told[0],
-                rendering,
-                told_by_card,
-                {ask.gpu: ask.second for ask in asks},
-                of_one_among([ways[way].second for way in ways_at_work()], of_a_worker),
-                of_the_job_process,
-                workers,
-                meter.spent,
-                meter.containers,
-                start_again_now(),
-                wait_now(rendering),
-                later_starts[-1] if later_starts else 0.0,
-                writes[-1],
-                meter.seconds_outside,
-            )
+        cost = cost_by_card_now()
         if cost is None:
             standing.append((estimate, False))
         else:
             standing.append((replace(estimate, cost=round(cost, 4)), True))
+
+    def cost_by_card_now() -> float | None:
+        """The cost of the whole job by card, as the job stands now. None until a second card has told."""
+        return cost_as_laid_out(told[0]) if len(told_by_card) > 1 else None
+
+    def cost_as_laid_out(stored_after: Sequence[float]) -> float | None:
+        """What the job has cost and what its chunks still cost, as the seconds lay them out. None where no chunk renders.
+
+        `stored_after` is what a card that has told nothing is taken at.
+        Everything in it is the job process's own: what it has counted, the
+        calls it made, and the seconds on its own clock since it found the
+        start of each worker.
+        """
+        rendering = renders_now()
+        return cost_by_card(
+            spec,
+            stored_after,
+            rendering,
+            told_by_card,
+            {ask.gpu: ask.second for ask in asks},
+            of_one_among([ways[way].second for way in ways_at_work()], of_a_worker),
+            of_the_job_process,
+            workers,
+            meter.spent,
+            meter.containers,
+            start_again_now(),
+            wait_now(rendering),
+            later_starts[-1] if later_starts else 0.0,
+            writes[-1] if writes else 0.0,
+            meter.seconds_outside,
+        )
+
+    def what_the_whole_costs() -> str:
+        """What the whole job costs at the rate known when its cost limit stops it, for its failure to say.
+
+        The rate is what a frame took on each card where a second card has
+        told, else what the frames of the first chunk took, else the first
+        frame of a worker, which has its start in it and so is too high. Until
+        a frame has told there is none, and the failure says none.
+
+        The figure is what the job process has counted, and what its chunks
+        still take at that rate as the seconds lay them out, by its own clock.
+        Nothing a worker wrote is read for it beyond those frame times: not
+        the frames in storage. The estimate that is kept for the status is
+        that figure, marked as from a first frame where it is.
+        """
+        if not told and not at_a_first_frame:
+            return ""
+        from_a_first_frame = not told
+        stored_after = told[0] if told else [at_a_first_frame[0]]
+        estimate = estimate_now(stored_after, renders_now())()
+        laid_out = cost_as_laid_out(stored_after)
+        if laid_out is not None:
+            estimate = replace(estimate, cost=round(laid_out, 4))
+        if from_a_first_frame:
+            estimate = replace(estimate, first_frame=True)
+        keeps_at_the_limit(estimate)
+        took = (
+            what_a_frame_took_by_card(told_by_card)
+            if len(told_by_card) > 1
+            else what_the_frames_took(estimate, gpus_of_the_workers())
+        )
+        return the_whole_costs(took, estimate.cost, at_most=from_a_first_frame)
+
+    def keeps_at_the_limit(estimate: Estimate) -> None:
+        """Keeps the estimate made when the cost limit stops the job. One that cannot be kept changes nothing."""
+        try:
+            keep_once(with_what_is_left(estimate))
+        except Exception as error:
+            say(job_id, f"{NOT_KEPT_AT_THE_LIMIT} {error!r}")
+
+    meter.the_whole_costs = what_the_whole_costs
 
     def stop_above_the_limit() -> None:
         """Fails a job whose estimate that stands is above its cost limit, once it may be stopped by one."""

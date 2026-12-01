@@ -552,9 +552,8 @@ def told(seconds: float) -> str:
     return "under 0.01" if rounded == "0" and seconds > 0 else rounded
 
 
-def above_the_limit(
-    estimate: Estimate, limit: float, gpus: Sequence[str] = ()
-) -> JobFailedError:
+def what_the_frames_took(estimate: Estimate, gpus: Sequence[str] = ()) -> str:
+    """What the frames an estimate is made from took, as the start of a sentence."""
     on_a_gpu = f" on workers with {in_words(gpus)}" if gpus else ""
     took = (
         f"The first frame took {told(estimate.seconds_per_frame)} seconds"
@@ -562,9 +561,42 @@ def above_the_limit(
         else f"The first {estimate.frames} frames took "
         f"{told(estimate.seconds_per_frame)} seconds each"
     )
+    return f"{took}{on_a_gpu}"
+
+
+def what_a_frame_took_by_card(
+    told_by_card: Mapping[str | None, Sequence[float]],
+) -> str:
+    """What a frame took on each card that has told, as the start of a sentence."""
+    each = [
+        f"{told(seconds_a_frame(times))} seconds on workers with the GPU {card}"
+        for card, times in told_by_card.items()
+    ]
+    *others, last = each
+    took = f"{', '.join(others)} and {last}" if others else last
+    return f"A frame took {took}"
+
+
+def the_whole_costs(took: str, cost: float, at_most: bool = False) -> str:
+    """The sentences of a job at its cost limit that say what the whole job costs, and at which rate.
+
+    `at_most` is for a rate that is too high: the first frame of a worker,
+    which has the start of the worker in it.
+    """
+    if at_most:
+        return (
+            f"{took}, with the start of its worker. At that rate the whole job "
+            f"costs at most about {about(cost)}."
+        )
+    return f"{took}. At that rate the whole job costs about {about(cost)}."
+
+
+def above_the_limit(
+    estimate: Estimate, limit: float, gpus: Sequence[str] = ()
+) -> JobFailedError:
     return JobFailedError(
-        f"{took}{on_a_gpu}. At that rate the whole job costs about "
-        f"{about(estimate.cost)}, which is above its cost limit of "
+        f"{what_the_frames_took(estimate, gpus)}. At that rate the whole job costs "
+        f"about {about(estimate.cost)}, which is above its cost limit of "
         f"{dollars(limit)}, so the job was stopped. {RAISE_THE_LIMIT}"
     )
 
@@ -573,14 +605,8 @@ def above_the_limit_by_card(
     cost: float, limit: float, told_by_card: Mapping[str | None, Sequence[float]]
 ) -> JobFailedError:
     """The failure of a job whose cost, worked out from the frames of each card, is above its limit."""
-    each = [
-        f"{told(seconds_a_frame(times))} seconds on workers with the GPU {card}"
-        for card, times in told_by_card.items()
-    ]
-    *others, last = each
-    took = f"{', '.join(others)} and {last}" if others else last
     return JobFailedError(
-        f"A frame took {took}. At that rate the whole job costs about "
-        f"{about(cost)}, which is above its cost limit of "
+        f"{what_a_frame_took_by_card(told_by_card)}. At that rate the whole job "
+        f"costs about {about(cost)}, which is above its cost limit of "
         f"{dollars(limit)}, so the job was stopped. {RAISE_THE_LIMIT}"
     )

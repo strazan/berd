@@ -1,3 +1,4 @@
+import re
 from collections.abc import Sequence
 from dataclasses import replace
 from functools import partial
@@ -34,10 +35,17 @@ from berd.backends.job_estimate import (
     share_with_all_workers,
     start_of_a_later_chunk,
 )
-from berd.backends.job_process import JobFailedError
+from berd.backends.job_process import JobFailedError, open_job
 from berd.backends.modal_app import render_on_workers
 from berd.backends.modal_regions import LIST_CATCHES_UP_SECONDS, SECOND_TRY_SECONDS
-from berd.core.job import Chunk, Estimate, JobSpec, frame_key, spec_key
+from berd.core.job import (
+    Chunk,
+    Estimate,
+    JobSpec,
+    estimate_key,
+    frame_key,
+    spec_key,
+)
 from berd.core.local_storage import LocalFolderStorage
 
 GPU = "RTX-PRO-6000"
@@ -774,6 +782,197 @@ def test_first_frames_are_read_only_until_the_job_has_an_estimate_from_one(
 
     assert len(read_at) > 10
     assert max(read_at) == pytest.approx(BLENDER_STARTS + 120.0, abs=3)
+
+
+RAISE_IT = (
+    "To render the whole job, submit the snapshot again with a higher limit: "
+    "`berd submit --max-cost`, or BERD_MAX_COST."
+)
+
+
+def at_its_limit_near_its_end(
+    storage: LocalFolderStorage, named: str = "the job", **settings: Any
+) -> tuple[FewContainers, list[Estimate], JobFailedError, float, float]:
+    """A job of two containers that reaches a limit just under what it costs, which its estimate is under.
+
+    Gives the stand-in, the estimates it kept, its failure, the limit, and
+    what the same job costs without one.
+    """
+
+    def two_of_ten(folder: str) -> FewContainers:
+        on = LocalFolderStorage(storage.root / f"{named} {folder}")
+        return FewContainers(on, Clock(), [0, 0], seconds_a_frame=120.0)
+
+    without_a_limit = two_of_ten("without a limit")
+    render(without_a_limit)
+    it_costs = what_the_count_ends_at(without_a_limit, TEN_WORKERS)
+    limit = round(0.985 * it_costs, 2)
+    modal = two_of_ten("with a limit")
+    kept: list[Estimate] = []
+    given: dict[str, Any] = {"keep": kept.append, **settings}
+    with pytest.raises(JobFailedError) as stopped:
+        render(modal, replace(TEN_WORKERS, max_cost=limit), **given)
+    return modal, kept, stopped.value, limit, it_costs
+
+
+def estimated_from(storage: LocalFolderStorage, estimate: Estimate) -> str | None:
+    """What the status of a job says its estimate is from, with this estimate kept for it."""
+    of_a_job = LocalFolderStorage(storage.root / "a job with the estimate")
+    job_id = open_job(of_a_job, TEN_WORKERS)
+    of_a_job.put(estimate_key(job_id), estimate.to_json().encode())
+    status = job_status(of_a_job, job_id)
+    assert status.estimated_cost == estimate.cost
+    return status.estimated_from
+
+
+def test_job_that_reaches_its_limit_after_its_estimate_says_what_the_whole_costs_at_that_rate(
+    storage: LocalFolderStorage,
+) -> None:
+    modal, kept, stopped, limit, it_costs = at_its_limit_near_its_end(storage)
+
+    assert all(estimate.cost < limit for estimate in kept[:-1])
+    at_the_limit = kept[-1]
+    frames_left = 124 - len(modal.stored)
+    assert 0 < frames_left < 8
+    assert limit < at_the_limit.cost == pytest.approx(it_costs, rel=0.03)
+    assert at_the_limit.cost == pytest.approx(
+        limit + frames_left * 120.0 * modal_app.worker_second(GPU), rel=0.01
+    )
+    assert str(stopped) == (
+        f"The job reached its cost limit of ${limit:.2f}, and its workers were "
+        "stopped. The first 3 frames took 120 seconds each on workers with the GPU "
+        f"RTX-PRO-6000. At that rate the whole job costs about ${at_the_limit.cost:.2f}. "
+        f"{RAISE_IT}"
+    )
+
+
+def test_job_that_reaches_its_limit_with_a_first_frame_alone_says_at_most_what_the_whole_costs(
+    storage: LocalFolderStorage,
+) -> None:
+    modal = FewContainers(storage, Clock(), [0] * 10, seconds_a_frame=120.0)
+    before_a_chunk_ends = replace(ONE_ROUND_OF_THREES, max_cost=3.0)
+    kept: list[Estimate] = []
+
+    with pytest.raises(JobFailedError) as stopped:
+        render_with_first_frames(modal, before_a_chunk_ends, keep=kept.append)
+
+    first_frame, a_chunk = BLENDER_STARTS + 120.0, BLENDER_STARTS + 3 * 120.0
+    assert first_frame < modal.clock.now < a_chunk
+    from_a_first_frame, at_the_limit = kept
+    assert from_a_first_frame.first_frame
+    assert at_the_limit.cost > 3.0
+    assert str(stopped.value) == (
+        "The job reached its cost limit of $3.00, and its workers were stopped. "
+        "The first frame took 130 seconds on workers with the GPU RTX-PRO-6000, "
+        "with the start of its worker. At that rate the whole job costs at most "
+        f"about ${at_the_limit.cost:.2f}. {RAISE_IT}"
+    )
+
+
+def test_estimate_kept_at_the_limit_says_in_the_status_whether_it_rests_on_a_first_frame_or_a_chunk(
+    storage: LocalFolderStorage,
+) -> None:
+    on_first_frames = LocalFolderStorage(storage.root / "a first frame alone")
+    modal = FewContainers(on_first_frames, Clock(), [0] * 10, seconds_a_frame=120.0)
+    before_a_chunk_ends = replace(ONE_ROUND_OF_THREES, max_cost=3.0)
+    with_a_first_frame: list[Estimate] = []
+    with pytest.raises(JobFailedError, match="with the start of its worker"):
+        render_with_first_frames(
+            modal, before_a_chunk_ends, keep=with_a_first_frame.append
+        )
+
+    _, with_a_chunk, after_a_chunk, _, _ = at_its_limit_near_its_end(storage)
+
+    assert with_a_first_frame[-1].first_frame is True
+    assert estimated_from(storage, with_a_first_frame[-1]) == "first_frame"
+    assert "The first 3 frames took 120 seconds each" in str(after_a_chunk)
+    assert with_a_chunk[-1].first_frame is None
+    assert estimated_from(storage, with_a_chunk[-1]) == "chunk"
+
+
+def test_job_that_reaches_its_limit_before_a_frame_has_told_says_no_cost_of_the_whole(
+    storage: LocalFolderStorage,
+) -> None:
+    modal = FewContainers(storage, Clock(), [0] * 10, seconds_a_frame=120.0)
+    before_a_frame = replace(ONE_ROUND_OF_THREES, max_cost=0.5)
+    kept: list[Estimate] = []
+
+    with pytest.raises(JobFailedError) as stopped:
+        render_with_first_frames(modal, before_a_frame, keep=kept.append)
+
+    assert modal.clock.now < BLENDER_STARTS + 120.0
+    assert kept == []
+    assert str(stopped.value) == (
+        f"The job reached its cost limit of $0.50, and its workers were stopped. {RAISE_IT}"
+    )
+
+
+def test_figure_at_the_limit_is_the_job_processs_own_and_its_write_changes_neither_the_stop_nor_the_count(
+    storage: LocalFolderStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spent_at_the_stop: list[float] = []
+
+    class TellsWhatItSpent(CostMeter):
+        def stop_at_the_limit(self) -> None:
+            try:
+                super().stop_at_the_limit()
+            except JobFailedError:
+                spent_at_the_stop.append(self.spent)
+                raise
+
+    monkeypatch.setattr(modal_app, "CostMeter", TellsWhatItSpent)
+    every_frame = [frame_key(JOB_ID, frame) for frame in range(1, 125)]
+    written: list[Estimate] = []
+
+    def cannot_be_written(estimate: Estimate) -> None:
+        if len(written) == 2:
+            raise OSError("the volume is away")
+        written.append(estimate)
+
+    def never_asked() -> list[str]:
+        raise AssertionError("the frames in storage are read for the figure")
+
+    as_it_is = at_its_limit_near_its_end(storage, "as it is")
+    with_every_frame_stored = at_its_limit_near_its_end(
+        storage, "a worker wrote every frame", frame_keys=lambda: every_frame
+    )
+    with_no_frames_to_read = at_its_limit_near_its_end(
+        storage, "the frames are not read", frame_keys=never_asked
+    )
+    not_written = at_its_limit_near_its_end(
+        storage, "the estimate is not written", keep=cannot_be_written
+    )
+
+    jobs = [as_it_is, with_every_frame_stored, with_no_frames_to_read, not_written]
+    figure = re.compile(r"about \$[0-9.]+\. ")
+    assert len({figure.sub("about that. ", str(job[2])) for job in jobs}) == 1
+    said = [float(figure.search(str(job[2]))[0][7:-2]) for job in jobs]
+    assert max(said) - min(said) <= 0.01
+    assert len({modal.clock.now for modal, *_ in jobs}) == 1
+    assert len(spent_at_the_stop) == 4
+    assert max(spent_at_the_stop) - min(spent_at_the_stop) < 0.0001
+    assert len({len(modal.stored) for modal, *_ in jobs}) == 1
+    figures = [kept[-1].cost for _, kept, *_ in jobs[:3]]
+    assert figures == pytest.approx([as_it_is[1][-1].cost] * 3, abs=0.0002)
+    assert len(written) == 2
+
+
+def test_estimate_that_cannot_be_kept_at_the_limit_is_said_in_the_log_and_the_sentence_stays(
+    storage: LocalFolderStorage, capsys: pytest.CaptureFixture[str]
+) -> None:
+    kept: list[Estimate] = []
+
+    def keeps_twice(estimate: Estimate) -> None:
+        if len(kept) == 2:
+            raise OSError("the volume is away")
+        kept.append(estimate)
+
+    _, _, stopped, limit, _ = at_its_limit_near_its_end(storage, keep=keeps_twice)
+
+    assert len(kept) == 2
+    [said] = re.findall(r"the whole job costs about \$([0-9.]+)\. ", str(stopped))
+    assert float(said) > limit
+    assert "could not be kept: OSError('the volume is away')" in capsys.readouterr().out
 
 
 def test_estimate_of_workers_that_start_seconds_apart_counts_what_each_has_done(

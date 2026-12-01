@@ -32,6 +32,9 @@ from berd.backends.job_estimate import (
     share_with_all_workers,
     start_of_a_chunk,
     start_of_a_later_chunk,
+    the_whole_costs,
+    what_a_frame_took_by_card,
+    what_the_frames_took,
 )
 from berd.backends.job_process import open_job
 from berd.core.job import (
@@ -1378,6 +1381,31 @@ def test_cost_by_card_counts_the_job_process_for_the_time_with_all_the_workers_a
         0.05
         + of_the_workers
         + (fast_ends_in + a_later_chunk + video_seconds(24)) * 0.0001
+    )
+
+
+def test_job_at_its_cost_limit_says_what_the_whole_costs_and_at_which_rate() -> None:
+    from_a_chunk = Estimate(seconds=400, cost=0.4321, frames=3, seconds_per_frame=12.4)
+    from_one_frame = replace(from_a_chunk, frames=1, seconds_per_frame=130.0)
+    by_card = {"L40S": [41.6, 76.0], "A10": [101.7, 200.3]}
+
+    assert the_whole_costs(what_the_frames_took(from_a_chunk), 0.4321) == (
+        "The first 3 frames took 12.4 seconds each. At that rate the whole job "
+        "costs about $0.43."
+    )
+    assert the_whole_costs(what_the_frames_took(from_a_chunk, ["A10"]), 5.0) == (
+        "The first 3 frames took 12.4 seconds each on workers with the GPU A10. "
+        "At that rate the whole job costs about $5.00."
+    )
+    assert the_whole_costs(
+        what_the_frames_took(from_one_frame, ["A10"]), 7.891, at_most=True
+    ) == (
+        "The first frame took 130 seconds on workers with the GPU A10, with the "
+        "start of its worker. At that rate the whole job costs at most about $7.89."
+    )
+    assert the_whole_costs(what_a_frame_took_by_card(by_card), 5.4321) == (
+        "A frame took 34.4 seconds on workers with the GPU L40S and 98.6 seconds "
+        "on workers with the GPU A10. At that rate the whole job costs about $5.43."
     )
 
 

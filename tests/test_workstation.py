@@ -140,6 +140,9 @@ result = {
 }
 """
 CHECK_SECONDS = 0.2
+IDLE_WHILE_USED = timedelta(seconds=3)
+USED_EVERY = 0.25
+USES = 18
 GPU_IN_EVERY_BLENDER = (
     Path(__file__).resolve().parent / "blender_scripts" / "gpu_in_every_blender"
 )
@@ -323,6 +326,15 @@ class Started:
         new = said.with_name("xprintidle.new")
         new.write_text(milliseconds_ago)
         new.replace(said)
+
+    def marker_of_its_use(self) -> Path:
+        marker = Path(self.machine.used_marker)
+        deadline = time.monotonic() + PROGRAM_SECONDS
+        while not marker.exists():
+            if self.process.poll() is not None or time.monotonic() > deadline:
+                pytest.fail("The start command did not make the marker of its use.")
+            time.sleep(0.05)
+        return marker
 
     def runs_for(self, seconds: float) -> bool:
         try:
@@ -897,14 +909,14 @@ def test_workstation_with_a_gpu_runs_on_while_calls_of_berd_mark_it_as_used(
     started = start(
         stand_in(tmp_path, "blender", STAYS),
         gpu=GPU,
-        idle=timedelta(seconds=2),
+        idle=IDLE_WHILE_USED,
         display_used=UNUSED_FOR_GOOD,
     )
-    used = Path(started.machine.used_marker)
+    used = started.marker_of_its_use()
 
-    for _ in range(10):
-        assert started.runs_for(0.5)
+    for _ in range(USES):
         os.utime(used)
+        assert started.runs_for(USED_EVERY)
 
     assert started.process.wait(timeout=PROGRAM_SECONDS) == ENDED_BY_THE_WATCH
 
@@ -916,15 +928,16 @@ def test_workstation_with_a_gpu_runs_on_while_files_of_a_scene_arrive(
     started = start(
         stand_in(tmp_path, "blender", STAYS),
         gpu=GPU,
-        idle=timedelta(seconds=2),
+        idle=IDLE_WHILE_USED,
         display_used=UNUSED_FOR_GOOD,
     )
     scenes = Path(started.machine.scenes)
     scenes.mkdir()
+    started.marker_of_its_use()
 
-    for arrived in range(10):
-        assert started.runs_for(0.5)
+    for arrived in range(USES):
         (scenes / f"texture-{arrived}.png").write_bytes(b"a texture")
+        assert started.runs_for(USED_EVERY)
 
     assert started.process.wait(timeout=PROGRAM_SECONDS) == ENDED_BY_THE_WATCH
 
@@ -3348,14 +3361,17 @@ def test_name_that_is_kept_is_read_from_a_folder_that_takes_no_new_file(
     named: list[tuple[str, str]], machine_name_file: Path
 ) -> None:
     name = workstation.name_of_this_machine()
-    machine_name_file.parent.chmod(0o500)
+    folder = machine_name_file.parent
+    before = (sorted(folder.iterdir()), folder.stat().st_mtime_ns)
+    folder.chmod(0o500)
     try:
         status = main(["down"])
     finally:
-        machine_name_file.parent.chmod(0o700)
+        folder.chmod(0o700)
 
     assert status == 0
     assert named == [("down", name)]
+    assert (sorted(folder.iterdir()), folder.stat().st_mtime_ns) == before
 
 
 def test_setting_and_name_on_the_command_line_win_and_make_no_name_for_the_machine(

@@ -81,10 +81,16 @@ def count_lost(limit: float) -> JobFailedError:
     )
 
 
-def reached(limit: float) -> JobFailedError:
+def reached(limit: float, the_whole_costs: str = "") -> JobFailedError:
+    """The failure of a job that reached its cost limit.
+
+    `the_whole_costs` is a sentence that says what the whole job costs at the
+    rate known by then, where one is known.
+    """
+    at_that_rate = f"{the_whole_costs} " if the_whole_costs else ""
     return JobFailedError(
         f"The job reached its cost limit of {dollars(limit)}, and its workers "
-        f"were stopped. {RAISE_THE_LIMIT}"
+        f"were stopped. {at_that_rate}{RAISE_THE_LIMIT}"
     )
 
 
@@ -116,6 +122,9 @@ class CostMeter:
     for_workers: float = field(default=0.0, init=False)
     taken_off: float = field(default=0.0, init=False)
     share: float = field(default=1.0, init=False)
+    the_whole_costs: Callable[[], str] = field(
+        default=lambda: "", init=False, repr=False, compare=False
+    )
 
     def price(self, worker_second: float | None) -> float:
         return self.worker_second if worker_second is None else worker_second
@@ -253,5 +262,11 @@ class CostMeter:
         self.stop_at_the_limit()
 
     def stop_at_the_limit(self) -> None:
-        if self.limit is not None and self.spent >= self.limit:
-            raise reached(self.limit)
+        """Fails the job at its limit, with what the whole job costs where `the_whole_costs` can say it."""
+        if self.limit is None or self.spent < self.limit:
+            return
+        try:
+            the_whole_costs = self.the_whole_costs()
+        except Exception:
+            the_whole_costs = ""
+        raise reached(self.limit, the_whole_costs)
