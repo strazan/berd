@@ -338,12 +338,12 @@ def test_worker_switches_on_no_pass_the_scene_has_off(
 
 
 @pytest.mark.parametrize(
-    ("changes_the_image", "features"),
+    ("changes_the_image", "engine", "features"),
     [
-        ("use_pass_vector", []),
-        ("use_pass_environment", ["transparent-film"]),
-        ("use_pass_shadow_catcher", ["shadow-catcher"]),
-        ("use_pass_z", []),
+        ("use_pass_vector", "CYCLES", []),
+        ("use_pass_environment", "CYCLES", ["transparent-film"]),
+        ("use_pass_shadow_catcher", "CYCLES", ["shadow-catcher"]),
+        ("use_pass_z", "BLENDER_WORKBENCH", []),
     ],
     ids=[
         "vector-without-motion-blur",
@@ -356,9 +356,10 @@ def test_pass_that_stays_on_changes_the_image_blender_renders(
     scene_with_passes: Callable[..., Scene],
     as_blender_renders_it: Callable[..., Pixels],
     changes_the_image: str,
+    engine: str,
     features: list[str],
 ) -> None:
-    scene = scene_with_passes("CYCLES", *features)
+    scene = scene_with_passes(engine, *features)
 
     with_every_pass = as_blender_renders_it(scene)
 
