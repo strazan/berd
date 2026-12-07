@@ -34,6 +34,7 @@ CHANGE_THE_IMAGE = [
     "use_pass_environment",
     "use_pass_shadow_catcher",
     "use_pass_vector",
+    "use_pass_z",
 ]
 LEFT_OUT = [
     "denoising_store_passes",
@@ -71,7 +72,6 @@ LEFT_OUT = [
     "use_pass_volume_majorant",
     "use_pass_volume_scatter",
     "use_pass_volume_transmit",
-    "use_pass_z",
 ]
 STAYS_ON = sorted([THE_IMAGE, *SETTINGS_OF_PASSES, *CHANGE_THE_IMAGE])
 EVERY_PASS = sorted({*STAYS_ON, *LEFT_OUT})
@@ -338,25 +338,28 @@ def test_worker_switches_on_no_pass_the_scene_has_off(
 
 
 @pytest.mark.parametrize(
-    ("changes_the_image", "features"),
+    ("changes_the_image", "engine", "features"),
     [
-        ("use_pass_vector", []),
-        ("use_pass_environment", ["transparent-film"]),
-        ("use_pass_shadow_catcher", ["shadow-catcher"]),
+        ("use_pass_vector", "CYCLES", []),
+        ("use_pass_environment", "CYCLES", ["transparent-film"]),
+        ("use_pass_shadow_catcher", "CYCLES", ["shadow-catcher"]),
+        ("use_pass_z", "BLENDER_WORKBENCH", []),
     ],
     ids=[
         "vector-without-motion-blur",
         "environment-with-a-transparent-film",
         "shadow-catcher-with-a-shadow-catcher",
+        "depth-with-grease-pencil-behind-a-mesh",
     ],
 )
-def test_pass_that_stays_on_changes_the_image_cycles_renders(
+def test_pass_that_stays_on_changes_the_image_blender_renders(
     scene_with_passes: Callable[..., Scene],
     as_blender_renders_it: Callable[..., Pixels],
     changes_the_image: str,
+    engine: str,
     features: list[str],
 ) -> None:
-    scene = scene_with_passes("CYCLES", *features)
+    scene = scene_with_passes(engine, *features)
 
     with_every_pass = as_blender_renders_it(scene)
 

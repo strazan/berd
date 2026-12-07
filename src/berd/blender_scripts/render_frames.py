@@ -21,6 +21,7 @@ PASSES_UNDER_ANOTHER_NAME = (
 THE_IMAGE = "use_pass_combined"
 SETTING_OF_A_PASS = "use_pass_cryptomatte_accurate"
 CHANGE_THE_IMAGE = (
+    "use_pass_z",
     "use_pass_vector",
     "use_pass_environment",
     "use_pass_shadow_catcher",
