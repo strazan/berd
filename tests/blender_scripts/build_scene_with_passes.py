@@ -4,9 +4,10 @@
         <scene.blend> <engine> [feature ...]
 
 The scene has what the passes are about: a material with subsurface, transmission
-and emission and an AOV output, a volume, a stroke of grease pencil, a surface
-that is blended, three light groups, mist and an object that turns between
-frames 1 and 2. It denoises and samples adaptively.
+and emission and an AOV output, a volume, a stroke of grease pencil in front of
+the meshes and a line of it that passes behind one, a surface that is blended,
+three light groups, mist and an object that turns between frames 1 and 2. It
+denoises and samples adaptively.
 
 A feature is one of `shadow-catcher`, `transparent-film`, `motion-blur`,
 `second-layer`, `composited`, `compositor-off`, `strip` and `sequencer-off`.
@@ -41,6 +42,19 @@ fog = bpy.context.object
 bpy.ops.mesh.primitive_uv_sphere_add(radius=0.6, location=(-0.6, -2.2, 0))
 bubble = bpy.context.object
 bpy.ops.object.grease_pencil_add(type="STROKE", location=(0.5, -2.5, -0.5))
+stroke = bpy.context.object
+line = bpy.data.grease_pencils.new("line")
+line.materials.append(stroke.data.materials["Red"])
+drawn = line.layers.new("behind the monkey").frames.new(1).drawing
+drawn.add_strokes([2])
+for point, x in zip(drawn.strokes[0].points, (-2.5, 2.5), strict=True):
+    point.position = (x, 0, 0)
+    point.radius = 0.25
+    point.opacity = 1
+behind = bpy.data.objects.new("line", line)
+behind.location = (-1.3, 1.2, -0.3)
+behind.rotation_euler.z = 0.82
+scene.collection.objects.link(behind)
 bpy.ops.object.light_add(type="AREA", location=(-3, -2, 4))
 fill = bpy.context.object
 fill.data.energy = 300
