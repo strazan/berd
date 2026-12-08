@@ -864,16 +864,16 @@ html.js .pair__side {
 
     .pair__content {
       --u: calc(100cqi / 44);
-      --salute: calc((100cqi - 1.6rem) / 4.46);
+      --salute: calc((100cqi - 1.6rem) / 4.41);
     }
 
     .display--hero {
-      font-size: clamp(2.5rem, calc(100cqi / 7.84), 10rem);
+      font-size: clamp(2.5rem, calc(100cqi / 7.77), 10rem);
       white-space: nowrap;
     }
 
     .display--end {
-      font-size: clamp(2.5rem, calc(100cqi / 7.84), 10rem);
+      font-size: clamp(2.5rem, calc(100cqi / 7.77), 10rem);
     }
 
     html.js .divide {
