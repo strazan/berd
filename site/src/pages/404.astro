@@ -44,7 +44,7 @@ const twin = `${import.meta.env.BASE_URL}${site.twin}`;
 
   .lost__human,
   .lost__agent {
-    padding: clamp(1.4rem, 2.4vw, 2.2rem) var(--pad) clamp(2.4rem, 5vw, 4rem);
+    padding: clamp(1.25rem, 2vw, 2rem) var(--pad) clamp(2.4rem, 5vw, 4rem);
   }
 
   .lost__human .wordmark {
@@ -54,8 +54,9 @@ const twin = `${import.meta.env.BASE_URL}${site.twin}`;
   }
 
   .lost__title {
-    font-size: clamp(3.5rem, 11vw, 9rem);
-    line-height: 0.86;
+    font-size: clamp(3.25rem, 11vw, 7.75rem);
+    letter-spacing: -0.048em;
+    line-height: 0.98;
   }
 
   .lost__title em {
@@ -64,28 +65,29 @@ const twin = `${import.meta.env.BASE_URL}${site.twin}`;
 
   .lost__back {
     max-width: 22rem;
-    margin-top: clamp(1.6rem, 3vw, 2.6rem);
+    margin-top: var(--gap);
     text-decoration: none;
   }
 
   .lost__agent {
-    background: var(--blue);
-    color: var(--white);
+    border-top: 1px solid var(--line);
   }
 
   .lost__salute {
     margin-left: -0.05em;
-    font: italic 330 clamp(2.4rem, 6vw, 5rem) / 0.9 var(--serif);
-    letter-spacing: -0.055em;
+    color: var(--quiet);
+    font: 500 clamp(2.4rem, 6vw, 5rem) / 0.98 var(--sans);
+    letter-spacing: -0.048em;
   }
 
   .lost__brief {
     margin-top: 1.1rem;
-    font: 400 clamp(1.1rem, 1.5vw, 1.35rem) / 1.3 var(--serif);
+    font: 400 clamp(1.125rem, 1.5vw, 1.375rem) / 1.45 var(--sans);
+    letter-spacing: -0.014em;
   }
 
   .lost__brief a {
-    font: 500 0.84em var(--mono);
+    font: 500 0.875em var(--mono);
   }
 
   @media (min-width: 64rem) {
@@ -94,11 +96,13 @@ const twin = `${import.meta.env.BASE_URL}${site.twin}`;
     }
 
     .lost__title {
-      font-size: clamp(3.5rem, 8.4vw, 10rem);
+      font-size: clamp(3.25rem, 7.4vw, 9rem);
     }
 
     .lost__agent {
       padding-top: clamp(6rem, 12vw, 11rem);
+      border-top: 0;
+      border-left: 1px solid var(--line);
     }
   }
 </style>

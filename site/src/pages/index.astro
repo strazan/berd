@@ -103,13 +103,17 @@ const shell = [
         Scene in. <em>Video out.</em>
       </h1>
       <Example example={singularityExample} figure={1} sizes={plateSizes} first />
-      <p class="lede">
-        berd renders Blender scenes into videos on Modal, on GPU workers when a job asks for them.
-        An AI agent runs it, through ten MCP tools. Each tool is also a command, so you can run it
-        yourself from a shell.
-      </p>
-      <p class="part">To use it, give the brief to your agent.</p>
-      <Handover size={size} />
+      <div class="cols">
+        <p class="lede">
+          berd renders Blender scenes into videos on Modal, on GPU workers when a job asks for them.
+          An AI agent runs it, through ten MCP tools. Each tool is also a command, so you can run it
+          yourself from a shell.
+        </p>
+        <div class="cols__side">
+          <p class="part">To use it, give the brief to your agent.</p>
+          <Handover size={size} />
+        </div>
+      </div>
     </Pair>
 
     <Pair id="station" topic="The workstation" subject="the workstation" lines={told('station')}>
@@ -151,34 +155,38 @@ const shell = [
       <h2 class="display">
         It needs <em>one Modal token.</em>
       </h2>
-      <p class="lede">
-        berd runs in your own Modal workspace, and what runs there is billed to that workspace.
-      </p>
-      <div class="card">
-        {!release.released && (
-          <p class="card__note">
-            <b>Not released yet</b> These are the install lines planned for the first release. They
-            do not work today.
+      <div class="cols">
+        <p class="lede">
+          berd runs in your own Modal workspace, and what runs there is billed to that workspace.
+        </p>
+        <div class="cols__side">
+          <div class="card">
+            {!release.released && (
+              <p class="card__note">
+                <b>Not released yet</b> These are the install lines planned for the first release.
+                They do not work today.
+              </p>
+            )}
+            <ul class="card__lines">
+              <li>
+                <span class="card__who">On a local machine with macOS</span>
+                <Command line={release.installMac} />
+                {!release.released && <span class="card__tag">planned</span>}
+              </li>
+              <li>
+                <span class="card__who">On an agent's machine</span>
+                <Command line={release.installAgent} />
+                {!release.released && <span class="card__tag">planned</span>}
+              </li>
+            </ul>
+          </div>
+          <p class="fine">
+            {!release.released && 'The repository is private. '}
+            The setup never prints or logs a token. A second run changes nothing, and every file it
+            changes is backed up first.
           </p>
-        )}
-        <ul class="card__lines">
-          <li>
-            <span class="card__who">On a local machine with macOS</span>
-            <Command line={release.installMac} />
-            {!release.released && <span class="card__tag">planned</span>}
-          </li>
-          <li>
-            <span class="card__who">On an agent's machine</span>
-            <Command line={release.installAgent} />
-            {!release.released && <span class="card__tag">planned</span>}
-          </li>
-        </ul>
+        </div>
       </div>
-      <p class="fine">
-        {!release.released && 'The repository is private. '}
-        The setup never prints or logs a token. A second run changes nothing, and every file it
-        changes is backed up first.
-      </p>
     </Pair>
     <Pair id="tools" topic="Ten tools" subject="ten tools" lines={told('tools')}>
       <h2 class="display">
@@ -217,21 +225,25 @@ const shell = [
           </dd>
         </div>
       </dl>
-      <p class="part">Or run a job yourself, from a shell.</p>
-      <div class="card">
-        <ul class="card__lines">
-          {shell.map((line) => (
-            <li>
-              <span class="card__who">{line.does}</span>
-              <Command line={line.command} />
-            </li>
-          ))}
-        </ul>
+      <div class="cols">
+        <p class="part">Or run a job yourself, from a shell.</p>
+        <div class="cols__side">
+          <div class="card">
+            <ul class="card__lines">
+              {shell.map((line) => (
+                <li>
+                  <span class="card__who">{line.does}</span>
+                  <Command line={line.command} />
+                </li>
+              ))}
+            </ul>
+          </div>
+          <p class="fine">
+            No agent is needed for these. <code>berd setup</code> signs in to Modal in the browser
+            first, and each of the four prints one JSON object.
+          </p>
+        </div>
       </div>
-      <p class="fine">
-        No agent is needed for these. <code>berd setup</code> signs in to Modal in the browser
-        first, and each of the four prints one JSON object.
-      </p>
     </Pair>
     <Pair id="job" topic="One job" subject="one job" lines={told('job')}>
       <h2 class="display">
@@ -299,7 +311,7 @@ const shell = [
             { label: 'CPU worker', seconds: 6.3 },
           ]}
         />
-        <Race title="One frame on each card" detail={cardFrame.detail} runners={cards} wide />
+        <Race title="One frame on each card" detail={cardFrame.detail} runners={cards} />
       </div>
       <dl class="figs">
         <div>
@@ -329,12 +341,16 @@ const shell = [
       <h2 class="display display--end">
         Give the brief <em>to your agent.</em>
       </h2>
-      <p class="lede">
-        {release.released
-          ? `Your agent installs berd, asks you for a Modal token, and reports back with the link to the video.`
-          : `Your agent installs berd, asks you for a Modal token, and reports back with the link to the video. berd is not released yet, and the brief says so to the agent: the install lines in it are planned and do not work today.`}
-      </p>
-      <Handover size={size} />
+      <div class="cols">
+        <p class="lede">
+          {release.released
+            ? `Your agent installs berd, asks you for a Modal token, and reports back with the link to the video.`
+            : `Your agent installs berd, asks you for a Modal token, and reports back with the link to the video. berd is not released yet, and the brief says so to the agent: the install lines in it are planned and do not work today.`}
+        </p>
+        <div class="cols__side">
+          <Handover size={size} />
+        </div>
+      </div>
     </Pair>
   </main>
 </Page>

@@ -58,7 +58,7 @@ const facts = [
       <b>Fig. {figure}</b>
       <a href={source}>{title}</a>
       {` by ${author} · rendered by berd at 16:9 · ${kept}`}
-      {licence.deed ? <a href={licence.deed}>{licence.name}</a> : licence.name}
+      {licence.deed ? <a href={licence.deed}>{licence.name}</a> : <span>{licence.name}</span>}
     </span>
     <span>
       {facts.map((fact, index) => (

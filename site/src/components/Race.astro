@@ -10,11 +10,10 @@ interface Props {
   title: string;
   detail: string;
   runners: Runner[];
-  wide?: boolean;
 }
 
 const RUN_MS = 3600;
-const { title, detail, runners, wide = false } = Astro.props;
+const { title, detail, runners } = Astro.props;
 const longest = Math.max(...runners.map((runner) => runner.seconds));
 const rows = runners.map((runner, index) => {
   const share = runner.seconds / longest;
@@ -28,7 +27,7 @@ const rows = runners.map((runner, index) => {
 });
 ---
 
-<div class:list={['race', { 'race--wide': wide }]} data-seen style={`--run:${RUN_MS}ms`}>
+<div class="race" data-seen style={`--run:${RUN_MS}ms`}>
   <p class="race__title">{title}</p>
   <p class="race__detail">{detail}</p>
   <dl>
@@ -64,88 +63,73 @@ const rows = runners.map((runner, index) => {
 
 <style>
   .race {
-    --value: clamp(5.2rem, calc(8 * var(--u)), 7rem);
+    --value: clamp(7.4rem, calc(11 * var(--u)), 10.5rem);
 
-    padding-top: 0.9rem;
-    border-top: 1px solid var(--ink-rule);
-  }
-
-  .race--wide {
-    --value: clamp(7.6rem, calc(11.6 * var(--u)), 10.4rem);
+    padding-top: 1.1rem;
+    border-top: 1px solid var(--line);
   }
 
   .race__title {
-    font: 420 clamp(1.4rem, calc(2 * var(--u)), 1.8rem) / 1.1 var(--serif);
+    font: 500 clamp(1.125rem, calc(1.1 * var(--u)), 1.375rem) / 1.2 var(--sans);
     letter-spacing: -0.02em;
   }
 
   .race__detail {
-    margin-top: 0.3rem;
-    color: var(--ink-soft);
-    font: 400 0.7rem/1.4 var(--mono);
+    max-width: 62ch;
+    margin-top: 0.35rem;
+    color: var(--quiet);
+    font: 400 0.8125rem/1.5 var(--sans);
   }
 
   dl {
     display: grid;
-    margin: 0.9rem 0 0;
-    gap: 0.7rem;
+    margin: 1.25rem 0 0;
+    gap: 1rem;
   }
 
   dt {
-    font: 500 0.68rem/1.4 var(--mono);
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font: 400 0.875rem/1.4 var(--sans);
   }
 
   dd {
     display: grid;
     align-items: center;
-    margin: 0.3rem 0 0;
-    gap: 0.9rem;
+    margin: 0.35rem 0 0;
+    gap: 1.25rem;
     grid-template-columns: minmax(0, 1fr) var(--value);
   }
 
   .race__track {
     position: relative;
     display: block;
-    height: clamp(1.4rem, calc(2.2 * var(--u)), 2rem);
-    border-bottom: 1px solid var(--ink-rule);
-    background: repeating-linear-gradient(
-      90deg,
-      var(--ink-rule) 0 1px,
-      transparent 1px calc(100% / 12)
-    );
+    height: clamp(0.75rem, calc(1 * var(--u)), 1.125rem);
+    box-shadow: inset 0 -1px 0 var(--line);
   }
 
   .race__track i {
     position: absolute;
     width: max(3px, calc(var(--share) * 100%));
-    background: var(--navy);
+    box-shadow: inset 0 0 0 1px var(--ink);
     inset: 0 auto 0 0;
     transform-origin: left;
   }
 
   .race__row--lead .race__track i {
-    background: var(--blue);
+    background: var(--ink);
   }
 
   .race__value {
-    font: 400 clamp(1.5rem, calc(2.4 * var(--u)), 2.2rem) / 1 var(--serif);
+    font: 300 clamp(1.5rem, calc(2.2 * var(--u)), 2.25rem) / 1 var(--sans);
     font-variant-numeric: tabular-nums;
-    letter-spacing: -0.03em;
+    letter-spacing: -0.04em;
     white-space: nowrap;
   }
 
   .race__value small {
     margin-left: 0.5em;
-    font: 500 0.68rem/1 var(--mono);
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-  }
-
-  .race__row--lead .race__value {
-    color: var(--blue);
-    font-style: italic;
+    color: var(--quiet);
+    font: 400 0.8125rem/1 var(--sans);
+    letter-spacing: 0;
   }
 
   :global(.js) .race:not(.is-in) .race__track i {
