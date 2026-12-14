@@ -1,4 +1,4 @@
-// The opening of /new: the name is typed in behind a cursor, a capital walks
+// The opening of the homepage: the name is typed in behind a cursor, a capital walks
 // along it to the C, and the name then flies to its place at the top of the
 // page as the page comes up behind it.
 //
@@ -40,7 +40,7 @@ const FADE_MS = 360;
 
 // The opening plays once a session: this is kept in sessionStorage once it has
 // started, and the page's own first script hides the cover on a later visit
-// (src/pages/new.astro).
+// (src/components/Home.astro).
 const SEEN = 'berd-intro';
 
 function remember(): void {

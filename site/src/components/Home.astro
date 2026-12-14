@@ -1,0 +1,101 @@
+---
+import { prompt } from '../brief';
+import Brief from './Brief.astro';
+import Credit from './Credit.astro';
+import { site } from '../config';
+import Page from '../layouts/NewPage.astro';
+import '../styles/new.css';
+
+interface Props {
+  preview?: boolean;
+}
+
+const { preview = false } = Astro.props;
+const twin = `${import.meta.env.BASE_URL}${site.twin}`;
+const film = `${import.meta.env.BASE_URL}new/berdcloud`;
+const terminal = `${import.meta.env.BASE_URL}${preview ? 'new/' : ''}terminal`;
+---
+
+<Page paper="#fbfaf9" draft={preview} path="/">
+  <script is:inline>
+    // The opening plays once a session, and never on the way back to the page,
+    // by the browser's back or forward or from the commands, even for a reader
+    // who went to the commands first. Otherwise the page starts as it ends,
+    // before its first paint, and /?intro plays it again. The key is the one
+    // src/scripts/intro.ts sets. All of it is in a block, so that its names stay
+    // out of the page's other scripts.
+    {
+      let seen = false;
+      try {
+        seen = Boolean(sessionStorage.getItem('berd-intro'));
+      } catch {
+        // Without storage the opening plays each time.
+      }
+      let back = performance.getEntriesByType?.('navigation')[0]?.type === 'back_forward';
+      try {
+        const from = new URL(document.referrer).pathname.replace(/\/$/, '');
+        back ||= from.endsWith('/terminal');
+      } catch {
+        // No page before this one.
+      }
+      if (back || (seen && !new URLSearchParams(location.search).has('intro'))) {
+        document.documentElement.classList.add('intro-seen');
+      }
+    }
+  </script>
+  <div class="intro" aria-hidden="true">
+    <div class="intro-paper"></div>
+    <div class="intro-word"></div>
+  </div>
+  <main class="column column--home">
+    <h1 class="name">berdCloud</h1>
+    <div class="story">
+      <div class="picture">
+        <noscript>
+          <img src={`${film}.webp`} alt="" />
+        </noscript>
+        <video
+          aria-hidden="true"
+          muted
+          playsinline
+          loop
+          preload="none"
+          poster={`${film}.webp`}
+          src={`${film}.mp4`}
+        ></video>
+        <button type="button" aria-label="Play falling berdCloud letters" hidden></button>
+      </div>
+      <p class="lead">
+        your computer is for making things, not frying itself on renders. berdCloud sends them to
+        GPUs in the cloud. Run it from your terminal, or hand your AI agent the brief.
+      </p>
+    </div>
+    <div class="handover">
+      <button
+        class="pill copy"
+        type="button"
+        data-copy
+        data-prompt={prompt}
+        data-done="Copied. Paste into your agent."
+        data-failed={`Not copied. See /${site.twin}`}
+      >
+        <span data-copy-label>Copy Agent Instructions</span>
+      </button>
+      <a class="pill without-js" href={twin}>
+        Agent Instructions
+      </a>
+      <a class="pill pill--muted" href={terminal}>
+        Terminal
+      </a>
+      <span class="visually-hidden" role="status" data-copy-status></span>
+    </div>
+  </main>
+  <Credit />
+  <Brief />
+</Page>
+
+<script>
+  import '../scripts/new-handover';
+  import '../scripts/intro';
+  import '../scripts/picture';
+</script>

@@ -2,10 +2,9 @@
 import ShareImage from '../components/ShareImage.astro';
 import { home, release, site } from '../config';
 
-// The layout of the pages under /new, a design being tried out. Each of them
-// brings its own stylesheet, where the site's other pages share one
-// (layouts/Page.astro).
+// Keep the preview links under /new and point their metadata to the public pages.
 interface Props {
+  path: string;
   title?: string;
   missing?: boolean;
   /** The colour of the page's paper, for the browser's own frame. */
@@ -14,11 +13,11 @@ interface Props {
   draft?: boolean;
 }
 
-const { title = site.title, missing = false, paper = '#f6f5f2', draft = false } = Astro.props;
+const { path, title = site.title, missing = false, paper = '#f6f5f2', draft = false } = Astro.props;
 const twin = `${import.meta.env.BASE_URL}${site.twin}`;
 // The b of the name, in public/new: the rest of the site keeps its own icons.
 const icons = `${import.meta.env.BASE_URL}new/`;
-const canonical = new URL(Astro.url.pathname, home.url).href;
+const canonical = new URL(path, home.url).href;
 ---
 
 <!doctype html>
@@ -34,7 +33,7 @@ const canonical = new URL(Astro.url.pathname, home.url).href;
         <link rel="canonical" href={canonical} />
         <meta property="og:type" content="website" />
         <meta property="og:site_name" content={home.name} />
-        <meta property="og:title" content={site.title} />
+        <meta property="og:title" content={title} />
         <meta property="og:description" content={site.description} />
         <meta property="og:url" content={canonical} />
         <ShareImage />

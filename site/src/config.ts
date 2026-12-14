@@ -11,16 +11,16 @@ export const release: Release = {
 };
 
 export const site = {
-  title: 'berd: Blender scenes rendered into videos on Modal',
+  title: 'berdCloud — Blender rendering on cloud GPUs',
   description:
-    'berd renders Blender scenes into videos on Modal. An AI agent runs it, through ten MCP tools, and each tool is also a command you can run yourself from a shell.',
+    'Render Blender scenes on cloud GPUs with berdCloud. Run it from your terminal or give the instructions to your AI agent.',
   twin: 'llms.txt',
   splitStore: 'berd-split',
 };
 
 export const home = {
   url: 'https://berd.cloud',
-  name: 'berd',
+  name: 'berdCloud',
   shareAlt:
     'Colorful 3D berdCloud lettering piled beneath two blue cushions stamped with berdCloud and bC.',
 };
