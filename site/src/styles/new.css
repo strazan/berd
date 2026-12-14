@@ -1,14 +1,10 @@
-/* berd.cloud/new, from Frame 2: one column of one sans on pale paper. The
-   name, the square with the paragraph under it, the buttons and the line at
-   the foot are 64px apart, and the paragraph is 32px under the square.
+/* On /new the square sits 48px below the name at the base size.
+   The paragraph follows 32px below the square. The buttons and footer
+   keep their 64px spacing.
 
-   Past the frame's 908px the whole page grows with the window, as one
-   picture, the way teenage.engineering's does: every size is in em of the
-   text, and the text is 17/908 of the window. Up to 908px it is the frame at
-   its own size, and on a phone narrower than the column the column narrows
-   and the text stays 17px. The text is never smaller than the reader's own
-   size, and stops growing at 2.5 times it, so that zooming in always makes it
-   larger: up to twice its largest at the browser's furthest zoom.
+   The column and spacing scale with the type. With the browser's default
+   text size, the type stays at 17px through 908px, then grows with the
+   window up to 36px. Both limits respect the reader's font preferences.
 
    The face is Allo, set where it is installed. It is not served from the
    site, so elsewhere the system's own sans stands in. */
@@ -38,7 +34,7 @@
 html {
   background: var(--paper);
   color: var(--ink);
-  font: 400 clamp(1.0625rem, 100vw * 17 / 908, 2.6563rem) / 1.2 var(--face);
+  font: 400 clamp(1.0625rem, 100vw * 17 / 908, 2.25rem) / 1.2 var(--face);
   font-kerning: normal;
 
   /* Allo's text cut. */
@@ -74,20 +70,20 @@ html.js .without-js {
   white-space: nowrap;
 }
 
-/* The column: 342px of a 17px text, centred, 70px from the top, and 24px
-   from each side of a phone. */
+/* At the base size the column is 342px wide, 54px from the top, with
+   24px on each side on a phone. */
 .column {
   display: flex;
   width: min(20.12em, 100% - 2.824em);
   flex-direction: column;
   align-items: center;
-  padding: 4.118em 0 0;
+  padding: 3.176em 0 0;
   margin: 0 auto;
   gap: var(--gap);
 }
 
 .column--home {
-  gap: var(--gap-wide);
+  gap: 0;
 }
 
 /* The square and the paragraph under it. */
@@ -95,7 +91,32 @@ html.js .without-js {
   display: flex;
   width: 100%;
   flex-direction: column;
+  margin-block: 2.824em var(--gap-wide);
   gap: var(--gap-near);
+}
+
+.name,
+.intro-word {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+#logo-notice {
+  position: fixed;
+  z-index: 11;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  margin: 0;
+  padding: 0.65em 0.9em;
+  border: 1px solid rgb(36 37 37 / 10%);
+  border-radius: 0.75em;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 3px 14px rgb(36 37 37 / 12%);
+  font-size: clamp(14px, 0.8em, 17px);
 }
 
 /* The name, in Allo's display cut. */
@@ -257,8 +278,7 @@ html.js .handover--failed .without-js {
   }
 }
 
-/* The line at the foot: 12px, centred, 64px below the buttons, and as far
-   from the bottom as the name is from the top. */
+/* The centred credit sits 64px below the buttons at the base size. */
 .credit {
   padding: var(--gap-wide) 0 4.118em;
   text-align: center;

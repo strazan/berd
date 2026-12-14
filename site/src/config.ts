@@ -22,5 +22,5 @@ export const home = {
   url: 'https://berd.cloud',
   name: 'berd',
   shareAlt:
-    'Two halves, lime and blue. On lime: berd, Scene in. Video out. Blender scenes rendered into videos on Modal. On blue: For agents, and the commands berd snapshot, berd submit, berd status and berd video.',
+    'Colorful 3D berdCloud lettering piled beneath two blue cushions stamped with berdCloud and bC.',
 };

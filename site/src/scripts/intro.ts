@@ -6,7 +6,7 @@
 // steady beat, and what moves after a cut springs, with the spring of the
 // page (scripts/spring.ts). Each cut clicks, softly (scripts/clicks.ts).
 
-import { sounds, type Click } from './clicks';
+import { sound, type Click } from './clicks';
 import { LETTERS, settle, type Spring } from './spring';
 
 // The GIF's beat is 40ms; the intro runs a little slower.
@@ -169,7 +169,6 @@ function play(intro: HTMLElement, name: HTMLElement, word: HTMLElement, paper: H
   let leaving = false;
   // Whether the name has reached the heading yet, which it clicks as it does.
   let arrived = false;
-  const sound = sounds();
   let start = 0;
   let last = 0;
   let loaded = document.readyState === 'complete';
@@ -364,7 +363,6 @@ function play(intro: HTMLElement, name: HTMLElement, word: HTMLElement, paper: H
     probe.remove();
     removeEventListeners();
     window.removeEventListener('load', onLoad);
-    sound.close();
   }
 
   // Any touch, click, key or scroll ends the intro. The cover stays over the
@@ -373,22 +371,10 @@ function play(intro: HTMLElement, name: HTMLElement, word: HTMLElement, paper: H
     land();
   }
   const skipOn = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const;
-  // A click, a tap or a key also lets the page make sound, so that the landing
-  // is heard. A tap counts only once it ends, so its end is listened for too.
-  function wake(): void {
-    sound.wake();
-  }
-  const wakeOn = ['pointerdown', 'pointerup', 'touchend', 'keydown'] as const;
   function removeEventListeners(): void {
     for (const type of skipOn) {
       window.removeEventListener(type, skip);
     }
-    for (const type of wakeOn) {
-      window.removeEventListener(type, wake);
-    }
-  }
-  for (const type of wakeOn) {
-    window.addEventListener(type, wake, { passive: true });
   }
   for (const type of skipOn) {
     window.addEventListener(type, skip, { passive: true });

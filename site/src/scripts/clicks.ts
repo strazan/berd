@@ -1,4 +1,4 @@
-// Clicks for the opening of /new (scripts/intro.ts): a soft tick for each
+// Clicks for the /new controls and opening (scripts/intro.ts). A soft tick for each
 // letter typed, a rounder one for each step of the capital, and a low one as
 // the name lands. They are made here from noise and a short tone, so that
 // there is no sound file to load.
@@ -8,7 +8,7 @@
 // them. A click, a tap or a key during the intro lets the landing be heard.
 // Escape does not count: browsers never take it as a go-ahead.
 
-export type Click = 'cursor' | 'key' | 'capital' | 'last' | 'land';
+export type Click = 'cursor' | 'key' | 'capital' | 'last' | 'land' | 'hover' | 'press';
 
 interface Voice {
   // A band of noise: its centre in Hz, its width as a Q, and how loud it is.
@@ -23,6 +23,8 @@ interface Voice {
 }
 
 const VOICES: Record<Click, Voice> = {
+  hover: { band: 4100, q: 1.5, noise: 0.32, tone: [2160, 1560, 0.043], ring: 0.018 },
+  press: { band: 1780, q: 1.15, noise: 0.82, tone: [870, 340, 0.175], ring: 0.035 },
   cursor: { band: 3800, q: 1.6, noise: 0.55, ring: 0.012 },
   key: { band: 3300, q: 1.3, noise: 0.8, tone: [1900, 1500, 0.05], ring: 0.018 },
   capital: { band: 2300, q: 1.1, noise: 0.75, tone: [1100, 700, 0.1], ring: 0.024 },
@@ -93,24 +95,21 @@ export function voices(
   };
 }
 
-export interface Sounds {
+interface Sounds {
   // Plays a click now, if the page may make sound.
   play(click: Click): void;
   // Asks again to make sound: call it from a click, a tap or a key.
   wake(): void;
-  // Lets the last click ring out, then lets the sound go.
-  close(): void;
 }
 
 type Policy = 'allowed' | 'allowed-muted' | 'disallowed';
 
-export function sounds(): Sounds {
+function sounds(): Sounds {
   let ctx: AudioContext | null = null;
   let make: ((click: Click, at: number) => void) | null = null;
-  let closed = false;
 
   function open(): void {
-    if (closed || typeof AudioContext !== 'function') {
+    if (typeof AudioContext !== 'function') {
       return;
     }
     if (!ctx) {
@@ -124,7 +123,10 @@ export function sounds(): Sounds {
       master.connect(ctx.destination);
       make = voices(ctx, master);
     }
-    if (ctx.state === 'suspended') {
+    if (
+      ctx.state === 'suspended' &&
+      (!navigator.userActivation || navigator.userActivation.isActive)
+    ) {
       ctx.resume().catch(() => undefined);
     }
   }
@@ -138,9 +140,16 @@ export function sounds(): Sounds {
 
   return {
     play(click) {
-      // A click is made only while the context runs: one made while it
-      // waits would sound late, with all the others, once it starts.
-      if (ctx?.state === 'running' && make) {
+      // A first press can arrive while resume() is still pending. Never
+      // queue the opening or hover sounds to play after a later gesture.
+      if (click === 'press') {
+        open();
+      }
+      if (
+        ctx &&
+        make &&
+        (ctx.state === 'running' || (click === 'press' && navigator.userActivation?.isActive))
+      ) {
         make(click, ctx.currentTime);
       }
     },
@@ -151,15 +160,7 @@ export function sounds(): Sounds {
         open();
       }
     },
-    close() {
-      closed = true;
-      const done = ctx;
-      ctx = null;
-      if (done) {
-        window.setTimeout(() => {
-          done.close().catch(() => undefined);
-        }, 400);
-      }
-    },
   };
 }
+
+export const sound = sounds();

@@ -1,5 +1,5 @@
 ---
-import share from '../assets/share/berd-share.png';
+import ShareImage from '../components/ShareImage.astro';
 import { home, release, site } from '../config';
 
 // The layout of the pages under /new, a design being tried out. Each of them
@@ -19,7 +19,6 @@ const twin = `${import.meta.env.BASE_URL}${site.twin}`;
 // The b of the name, in public/new: the rest of the site keeps its own icons.
 const icons = `${import.meta.env.BASE_URL}new/`;
 const canonical = new URL(Astro.url.pathname, home.url).href;
-const picture = new URL(share.src, home.url).href;
 ---
 
 <!doctype html>
@@ -38,13 +37,7 @@ const picture = new URL(share.src, home.url).href;
         <meta property="og:title" content={site.title} />
         <meta property="og:description" content={site.description} />
         <meta property="og:url" content={canonical} />
-        <meta property="og:image" content={picture} />
-        <meta property="og:image:type" content={`image/${share.format}`} />
-        <meta property="og:image:width" content={String(share.width)} />
-        <meta property="og:image:height" content={String(share.height)} />
-        <meta property="og:image:alt" content={home.shareAlt} />
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta name="twitter:image" content={picture} />
+        <ShareImage />
       </>
     )}
     <meta name="theme-color" content={paper} />
@@ -64,5 +57,11 @@ const picture = new URL(share.src, home.url).href;
   </head>
   <body>
     <slot />
+    <div id="logo-notice" hidden role="status">
+      Logo is not for download
+    </div>
+    <script>
+      import '../scripts/new-controls';
+    </script>
   </body>
 </html>
