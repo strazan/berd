@@ -14,7 +14,7 @@
    site, so elsewhere the system's own sans stands in. */
 
 :root {
-  --paper: #f2f1ef;
+  --paper: #fbfaf9;
   --ink: #242525;
   --face:
     'Allo Variable', allo, system-ui, -apple-system, 'Segoe UI', roboto, 'Helvetica Neue', arial,
