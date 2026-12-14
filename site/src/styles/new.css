@@ -109,9 +109,33 @@ html.js .without-js {
 }
 
 .picture {
+  position: relative;
   width: 100%;
   aspect-ratio: 1;
   background: rgb(138 138 138 / 10%);
+}
+
+.picture img,
+.picture video {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.picture button {
+  position: absolute;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  inset: 0;
+}
+
+/* Keep the film out of view until the opening uncovers the square.
+   The observer in picture.ts then starts it at the very first drop. */
+html:not(.js) .picture video,
+html.js:not(.intro-seen, .intro-reveal) .intro + main .picture video {
+  display: none;
 }
 
 .lead {
@@ -198,7 +222,7 @@ html.js .handover--failed .without-js {
   transform: scale(0.98);
 }
 
-/* The second button: the grey of the square, a little stronger, under ink. */
+/* The second button: ink on light grey. */
 .pill--muted {
   background: rgb(138 138 138 / 16%);
   color: var(--ink);
@@ -259,8 +283,7 @@ html.js .handover--failed .without-js {
   }
 }
 
-/* berd.cloud/new/terminal: the same column, with the commands in the grey
-   of the square. */
+/* berd.cloud/new/terminal: the same column, with the commands on light grey. */
 .name--home {
   color: inherit;
   text-decoration: none;

@@ -7,6 +7,7 @@ import Page from '../layouts/NewPage.astro';
 import '../styles/new.css';
 
 const twin = `${import.meta.env.BASE_URL}${site.twin}`;
+const film = `${import.meta.env.BASE_URL}new/berdcloud`;
 const terminal = `${import.meta.env.BASE_URL}new/terminal`;
 ---
 
@@ -44,7 +45,21 @@ const terminal = `${import.meta.env.BASE_URL}new/terminal`;
   <main class="column column--home">
     <h1 class="name">berdCloud</h1>
     <div class="story">
-      <div class="picture" aria-hidden="true"></div>
+      <div class="picture">
+        <noscript>
+          <img src={`${film}.webp`} alt="" />
+        </noscript>
+        <video
+          aria-hidden="true"
+          muted
+          playsinline
+          loop
+          preload="none"
+          poster={`${film}.webp`}
+          src={`${film}.mp4`}
+        ></video>
+        <button type="button" aria-label="Play falling berdCloud letters" hidden></button>
+      </div>
       <p class="lead">
         your computer is for making things, not frying itself on renders. berdCloud sends them to
         GPUs in the cloud. Run it from your terminal, or hand your AI agent the brief.
@@ -77,4 +92,5 @@ const terminal = `${import.meta.env.BASE_URL}new/terminal`;
 <script>
   import '../scripts/new-handover';
   import '../scripts/intro';
+  import '../scripts/picture';
 </script>
