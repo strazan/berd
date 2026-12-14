@@ -1,0 +1,20 @@
+---
+// A box of commands on berd.cloud/new/terminal. Each line is a button that
+// copies its own command, so that a box of several is never pasted as one
+// (src/scripts/commands.ts). A screen reader hears what it does, "Copy" and
+// the command, from a label, so that nothing unseen is copied with the
+// commands when a reader selects them by hand.
+interface Props {
+  lines: string[];
+}
+
+const { lines } = Astro.props;
+---
+
+<div class="commands">
+  {lines.map((line) => (
+    <button class="command" type="button" data-command={line} aria-label={`Copy ${line}`}>
+      <code>{line}</code>
+    </button>
+  ))}
+</div>

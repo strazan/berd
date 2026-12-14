@@ -1,0 +1,74 @@
+---
+import Commands from '../../components/Commands.astro';
+import Credit from '../../components/Credit.astro';
+import { release } from '../../config';
+import Page from '../../layouts/NewPage.astro';
+import '../../styles/new.css';
+
+// berd.cloud/new/terminal, behind the muted button of /new: the commands for
+// running berdCloud yourself, as the README gives them.
+const home = `${import.meta.env.BASE_URL}new`;
+const guide = 'https://github.com/strazan/berd/blob/main/GUIDE.md';
+const job = [
+  'berd snapshot --scene scene.blend',
+  'berd submit <snapshot id> --gpu',
+  'berd status <job id>',
+  'berd video <job id>',
+];
+---
+
+<Page title="berdCloud: run it from your terminal" paper="#f2f1ef" draft>
+  <main class="column column--terminal">
+    <a class="name name--home" href={home}>
+      berdCloud
+    </a>
+
+    <header class="opening">
+      <h1>Run it from your terminal.</h1>
+      <p>
+        Install it, sign in once, and four commands take a scene from your laptop to a finished
+        video.
+      </p>
+    </header>
+
+    <section class="step">
+      <h2>Install it</h2>
+      <p>With Homebrew, on macOS:</p>
+      <Commands lines={[release.installMac]} />
+      <p>Or with uv, on macOS and Linux:</p>
+      <Commands lines={[release.installAgent]} />
+    </section>
+
+    <section class="step">
+      <h2>Set it up, once</h2>
+      <Commands lines={['berd setup', 'berd blender install']} />
+      <p>
+        This signs you in to Modal, where the frames are rendered and billed, and downloads the
+        Blender that reads your scene.
+      </p>
+    </section>
+
+    <section class="step">
+      <h2>Render a scene</h2>
+      <Commands lines={job} />
+      <p>
+        Pack the scene, render it on GPUs, see how far it is, and get the link to the video. A job
+        stops at 1&nbsp;US&nbsp;dollar, or at what <code>--max-cost</code> sets.
+      </p>
+    </section>
+
+    <p class="closing">
+      <code>berd --help</code> lists every command, and <a href={guide}>the guide</a> has the rest.
+    </p>
+
+    <a class="pill pill--muted" href={home}>
+      Back
+    </a>
+    <span class="visually-hidden" role="status" data-command-status></span>
+  </main>
+  <Credit />
+</Page>
+
+<script>
+  import '../../scripts/commands';
+</script>

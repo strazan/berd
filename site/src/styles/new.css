@@ -1,0 +1,663 @@
+/* berd.cloud/new, from Frame 2: one column of one sans on pale paper. The
+   name, the square with the paragraph under it, the buttons and the line at
+   the foot are 64px apart, and the paragraph is 32px under the square.
+
+   Past the frame's 908px the whole page grows with the window, as one
+   picture, the way teenage.engineering's does: every size is in em of the
+   text, and the text is 17/908 of the window. Up to 908px it is the frame at
+   its own size, and on a phone narrower than the column the column narrows
+   and the text stays 17px. The text is never smaller than the reader's own
+   size, and stops growing at 2.5 times it, so that zooming in always makes it
+   larger: up to twice its largest at the browser's furthest zoom.
+
+   The face is Allo, set where it is installed. It is not served from the
+   site, so elsewhere the system's own sans stands in. */
+
+:root {
+  --paper: #f2f1ef;
+  --ink: #242525;
+  --face:
+    'Allo Variable', allo, system-ui, -apple-system, 'Segoe UI', roboto, 'Helvetica Neue', arial,
+    sans-serif;
+
+  /* 40px of 17px, between the parts of the page of commands; 64px and 32px
+     on the front page. */
+  --gap: 2.353em;
+  --gap-wide: 3.765em;
+  --gap-near: 1.882em;
+
+  color-scheme: light;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  background: var(--paper);
+  color: var(--ink);
+  font: 400 clamp(1.0625rem, 100vw * 17 / 908, 2.6563rem) / 1.2 var(--face);
+  font-kerning: normal;
+
+  /* Allo's text cut. */
+  font-variation-settings: 'opsz' 14;
+  letter-spacing: -0.02em;
+
+  /* As thin as Figma draws it: macOS otherwise thickens the strokes. */
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+
+html:not(.js) .copy,
+html.js .without-js {
+  display: none;
+}
+
+.visually-hidden {
+  position: absolute;
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The column: 342px of a 17px text, centred, 70px from the top, and 24px
+   from each side of a phone. */
+.column {
+  display: flex;
+  width: min(20.12em, 100% - 2.824em);
+  flex-direction: column;
+  align-items: center;
+  padding: 4.118em 0 0;
+  margin: 0 auto;
+  gap: var(--gap);
+}
+
+.column--home {
+  gap: var(--gap-wide);
+}
+
+/* The square and the paragraph under it. */
+.story {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  gap: var(--gap-near);
+}
+
+/* The name, in Allo's display cut. */
+.name {
+  margin: 0;
+  font-size: 1em;
+  font-variation-settings: 'opsz' 32;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+  line-height: 0.9;
+}
+
+.picture {
+  width: 100%;
+  aspect-ratio: 1;
+  background: rgb(138 138 138 / 10%);
+}
+
+.lead {
+  width: 100%;
+  margin: 0;
+  text-align: justify;
+  text-wrap: pretty;
+}
+
+/* On a narrow screen, justified lines are kept even by breaking words; where
+   the column is too short a measure even for that, as on a phone zoomed in,
+   the lines are left ragged. */
+@media (width < 26rem) {
+  .lead {
+    hyphens: auto;
+  }
+}
+
+@media (width < 20rem) {
+  .lead {
+    text-align: start;
+  }
+}
+
+/* The two buttons, 8px apart: the black one copies the brief, the muted one
+   goes to the page of the commands. Where the column is too short for both,
+   the second goes below the first. If the copy fails, the link to the
+   instructions shows between them.
+
+   The row may be wider than the column, out to the margins of the page, so
+   that the longer label the first button says once it has copied does not
+   send the second to the next line where there is room beside it. */
+.handover {
+  display: flex;
+  width: max-content;
+  max-width: calc(100vw - 2.824em);
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.471em;
+}
+
+html.js .handover--failed .without-js {
+  display: inline-flex;
+}
+
+/* The button: a black pill, 14px by 18px around its label. Its border is
+   transparent, so that where the system sets the colours it keeps an edge.
+
+   The whole pill grows a little under the pointer and gives a little when
+   pressed. It keeps a layer of its own from the start, so that its label is
+   drawn once and only scaled: a pill that only takes a layer while it moves
+   draws its label again as the move starts and ends, and the label shifts by
+   a fraction of a pixel each time. When its label changes the pill also
+   slides, on the translate property (scripts/handover.ts). */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(0.824em - 1px) calc(1.059em - 1px);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: #000;
+  color: #efefef;
+  cursor: pointer;
+  font: inherit;
+  letter-spacing: inherit;
+  text-decoration: none;
+  text-wrap: balance;
+  transition: transform 160ms cubic-bezier(0.2, 0, 0, 1);
+  will-change: transform;
+}
+
+/* Only where there is a pointer to hover with, so a tap does not leave it
+   grown. */
+@media (hover: hover) {
+  .pill:hover {
+    background: var(--ink);
+    transform: scale(1.04);
+  }
+}
+
+.pill:active {
+  transform: scale(0.98);
+}
+
+/* The second button: the grey of the square, a little stronger, under ink. */
+.pill--muted {
+  background: rgb(138 138 138 / 16%);
+  color: var(--ink);
+}
+
+@media (hover: hover) {
+  .pill--muted:hover {
+    background: rgb(138 138 138 / 24%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pill {
+    transition: none;
+  }
+}
+
+/* Figma sets its lines on whole pixels: the 17px text on 20px lines, the name
+   on 15. */
+@supports (line-height: round(1em, 1px)) {
+  .lead,
+  .pill {
+    line-height: round(1.2em, 1px);
+  }
+
+  .name {
+    line-height: round(0.9em, 1px);
+  }
+
+  .credit p {
+    line-height: round(1.2em, 1px);
+  }
+}
+
+/* The line at the foot: 12px, centred, 64px below the buttons, and as far
+   from the bottom as the name is from the top. */
+.credit {
+  padding: var(--gap-wide) 0 4.118em;
+  text-align: center;
+}
+
+.credit p {
+  margin: 0;
+  font-size: 0.706em;
+}
+
+/* berd.cloud/new/terminal: the same column, with the commands in the grey
+   of the square. */
+.name--home {
+  color: inherit;
+  text-decoration: none;
+}
+
+.opening,
+.step,
+.closing {
+  width: 100%;
+  margin: 0;
+}
+
+.opening h1,
+.step h2 {
+  margin: 0;
+  font-size: 1em;
+  font-weight: 500;
+}
+
+.opening p,
+.step p {
+  margin: 0;
+}
+
+/* Each part: its heading, then its lines and commands 12px apart. */
+.step {
+  display: flex;
+  flex-direction: column;
+  gap: 0.706em;
+}
+
+.closing a {
+  color: inherit;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.15em;
+}
+
+/* A mono of the system: Berkeley Mono would need a licence. */
+code {
+  font-family: ui-monospace, 'SF Mono', menlo, consolas, monospace;
+  font-size: 0.8em;
+  font-variation-settings: normal;
+  letter-spacing: 0;
+}
+
+/* The box of commands, one to a line, each after a prompt that is drawn, not
+   written, so that it is not copied with the command. On a phone too long a
+   command goes on below itself at a space, under the command, not the
+   prompt; the break is only drawn, and is not copied either. */
+.commands {
+  background: rgb(138 138 138 / 10%);
+}
+
+/* Each line is a button that copies its command (scripts/commands.ts). The
+   box's padding is the lines' own, so that all of the box can be clicked. */
+.command {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0 1.059em;
+  border: 0;
+  margin: 0;
+  background: none;
+  color: inherit;
+  cursor: copy;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: start;
+}
+
+.command:first-child {
+  padding-top: 0.824em;
+}
+
+.command:last-child {
+  padding-bottom: 0.824em;
+}
+
+.command:focus-visible {
+  outline-offset: -2px;
+}
+
+@media (hover: hover) {
+  .command:hover {
+    background: rgb(138 138 138 / 10%);
+  }
+}
+
+.command code {
+  display: block;
+  padding-left: 2ch;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  text-indent: -2ch;
+  white-space: pre-wrap;
+}
+
+/* The prompt sits in a slot of its own, two characters wide. For a moment
+   after a line is copied it says how that went, in ink: a tick, or a cross
+   where the copy failed. Its words are left out of the line's name, which
+   the status beside the boxes says instead; a browser that cannot leave them
+   out takes the first content of each pair. */
+.command code::before {
+  display: inline-block;
+  width: 2ch;
+  color: rgb(36 37 37 / 45%);
+  content: '$';
+  content: '$' / '';
+  text-indent: 0;
+}
+
+.command--done code::before {
+  color: var(--ink);
+  content: '\2713';
+  content: '\2713' / '';
+}
+
+.command--failed code::before {
+  color: var(--ink);
+  content: '\2717';
+  content: '\2717' / '';
+}
+
+/* With a mouse, a pill that says Copy stands in for the cursor over the
+   boxes: a black one like the button, 12px, centred on the pointer. It pops
+   in from a little smaller. The system's cursor is hidden only while the
+   pill shows. Its border is transparent, as the button's is, so that where
+   the system sets the colours it keeps an edge. */
+html.copy-cursor-shown .command {
+  cursor: none;
+}
+
+.copy-cursor {
+  position: fixed;
+  z-index: 20;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+}
+
+.copy-cursor span {
+  position: absolute;
+  padding: calc(0.35em - 1px) calc(0.75em - 1px);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: #000;
+  color: #efefef;
+  font-size: 0.706em;
+  line-height: 1.2;
+  opacity: 0;
+  scale: 0.6;
+  transition:
+    opacity 120ms cubic-bezier(0.2, 0, 0, 1),
+    scale 160ms cubic-bezier(0.2, 0, 0, 1);
+  translate: -50% -50%;
+  white-space: nowrap;
+}
+
+.copy-cursor--on span {
+  opacity: 1;
+  scale: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .copy-cursor span {
+    transition: none;
+  }
+}
+
+/* Between /new and its page of commands the browser pans, as if the two
+   were one canvas with the commands to the right of the front page: going
+   to them, the front page leaves to the left as they come in from the right,
+   and back the other way. Each page names its root, so that each keeps to
+   its side whichever way the reader goes, by a link or by the browser's own
+   back and forward. Both move together, on the spring the name flies on in
+   the opening (LANDING in scripts/intro.ts), sampled into linear(). Where the
+   browser cannot, or the reader asks for less motion, the page just
+   changes. */
+@media (prefers-reduced-motion: no-preference) {
+  @view-transition {
+    navigation: auto;
+  }
+}
+
+:root:has(.column--home) {
+  view-transition-name: home;
+}
+
+:root:has(.column--terminal) {
+  view-transition-name: terminal;
+}
+
+:root {
+  --pan: 600ms
+    linear(
+      0,
+      0.0198,
+      0.0713,
+      0.1438,
+      0.229,
+      0.3202,
+      0.4124,
+      0.5019,
+      0.5859,
+      0.6629,
+      0.7317,
+      0.7921,
+      0.844,
+      0.8877,
+      0.9239,
+      0.9531,
+      0.9763,
+      0.994,
+      1.0072,
+      1.0166,
+      1.0228,
+      1.0264,
+      1.0281,
+      1.0283,
+      1.0273,
+      1.0256,
+      1.0234,
+      1.0209,
+      1.0183,
+      1.0157,
+      1.0132,
+      1.0109,
+      1.0088,
+      1.0069,
+      1.0053,
+      1.0039,
+      1.0028,
+      1.0018,
+      1.0011,
+      1.0005,
+      1
+    );
+}
+
+::view-transition-old(home) {
+  animation: var(--pan) both pan-off-left;
+}
+
+::view-transition-new(home) {
+  animation: var(--pan) both pan-in-left;
+}
+
+::view-transition-old(terminal) {
+  animation: var(--pan) both pan-off-right;
+}
+
+::view-transition-new(terminal) {
+  animation: var(--pan) both pan-in-right;
+}
+
+@keyframes pan-off-left {
+  to {
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes pan-in-left {
+  from {
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes pan-off-right {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes pan-in-right {
+  from {
+    transform: translateX(100%);
+  }
+}
+
+/* The opening, played by scripts/intro.ts: the name typed in and set,
+   centred on the page, before it flies to its place at the top. The cover is
+   there from the first paint, so that the page does not show first. It goes
+   by itself after 2.5s, in case the script never runs, and is never there
+   without scripts or for a reader who asks for less motion. */
+.intro {
+  display: none;
+}
+
+html.js .intro {
+  position: fixed;
+  z-index: 10;
+  display: block;
+  animation: intro-gone 0s 2.5s forwards;
+  cursor: default;
+  inset: 0;
+  user-select: none;
+}
+
+html.js .intro--running {
+  animation: none;
+}
+
+/* Played once a session: see the script at the top of src/pages/new.astro. */
+html.intro-seen .intro {
+  display: none;
+}
+
+@keyframes intro-gone {
+  to {
+    visibility: hidden;
+  }
+}
+
+.intro-paper {
+  position: absolute;
+  background: var(--paper);
+  inset: 0;
+  transition: opacity 360ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.intro-paper--gone {
+  opacity: 0;
+}
+
+/* A point at the centre of the window: the letters are placed from it. */
+.intro-word {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 0;
+  height: 0;
+  font-variation-settings: 'opsz' 32;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+  white-space: pre;
+}
+
+.intro-word span {
+  position: absolute;
+  top: 0;
+  left: 0;
+  will-change: transform;
+}
+
+/* While it plays, the heading waits for the name to land on it, and the rest
+   of the page comes up behind the name as it flies, one part after another,
+   on a gentle spring. */
+html.has-intro .name {
+  /* See-through, not hidden, so that a screen reader still finds the page's
+     heading while the name is being played. */
+  opacity: 0;
+}
+
+html.has-intro:not(.intro-reveal) :is(.picture, .lead, .handover, .credit) {
+  opacity: 0;
+  transform: translateY(0.8em);
+}
+
+html.intro-reveal :is(.picture, .lead, .handover, .credit) {
+  transition:
+    opacity 400ms cubic-bezier(0.2, 0, 0, 1),
+    transform 750ms cubic-bezier(0.2, 0, 0, 1);
+  transition-timing-function:
+    cubic-bezier(0.2, 0, 0, 1),
+    linear(
+      0,
+      0.08,
+      0.262,
+      0.478,
+      0.682,
+      0.849,
+      0.97,
+      1.046,
+      1.085,
+      1.095,
+      1.087,
+      1.069,
+      1.049,
+      1.03,
+      1.014,
+      1.003,
+      0.995,
+      0.992,
+      0.991,
+      0.992,
+      0.993,
+      0.995,
+      0.997,
+      0.999,
+      1
+    );
+}
+
+html.intro-reveal .picture {
+  transition-delay: 80ms;
+}
+
+html.intro-reveal .lead {
+  transition-delay: 150ms;
+}
+
+html.intro-reveal .handover {
+  transition-delay: 220ms;
+}
+
+html.intro-reveal .credit {
+  transition-delay: 290ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.js .intro {
+    display: none;
+  }
+}
