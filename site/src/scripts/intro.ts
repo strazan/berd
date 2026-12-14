@@ -369,18 +369,26 @@ function play(intro: HTMLElement, name: HTMLElement, word: HTMLElement, paper: H
 
   // Any touch, click, key or scroll ends the intro. The cover stays over the
   // page until the name has landed, so the same tap does not reach a button.
-  // A click or a key also lets the page make sound, so the landing is heard.
-  function skip(event: Event): void {
-    if (event.type === 'pointerdown' || event.type === 'keydown') {
-      sound.wake();
-    }
+  function skip(): void {
     land();
   }
   const skipOn = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const;
+  // A click, a tap or a key also lets the page make sound, so that the landing
+  // is heard. A tap counts only once it ends, so its end is listened for too.
+  function wake(): void {
+    sound.wake();
+  }
+  const wakeOn = ['pointerdown', 'pointerup', 'touchend', 'keydown'] as const;
   function removeEventListeners(): void {
     for (const type of skipOn) {
       window.removeEventListener(type, skip);
     }
+    for (const type of wakeOn) {
+      window.removeEventListener(type, wake);
+    }
+  }
+  for (const type of wakeOn) {
+    window.addEventListener(type, wake, { passive: true });
   }
   for (const type of skipOn) {
     window.addEventListener(type, skip, { passive: true });

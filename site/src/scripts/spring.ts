@@ -1,6 +1,6 @@
 // The spring of /new. The opening springs its letters with it
 // (scripts/intro.ts), and the buttons whose label changes spring with it
-// after (scripts/handover.ts, scripts/commands.ts), so that the page moves
+// after (scripts/new-handover.ts, scripts/commands.ts), so that the page moves
 // one way throughout.
 //
 // After a "Type in motion" GIF: every change of a letter is a cut, on a

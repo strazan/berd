@@ -5,7 +5,8 @@
 //
 // A browser lets a page make sound only once the reader has clicked or typed
 // on the site. Until then the clicks are left out and the intro plays without
-// them. A click or a key during the intro lets the landing be heard.
+// them. A click, a tap or a key during the intro lets the landing be heard.
+// Escape does not count: browsers never take it as a go-ahead.
 
 export type Click = 'cursor' | 'key' | 'capital' | 'last' | 'land';
 
@@ -95,7 +96,7 @@ export function voices(
 export interface Sounds {
   // Plays a click now, if the page may make sound.
   play(click: Click): void;
-  // Asks again to make sound: call it from a click or a key.
+  // Asks again to make sound: call it from a click, a tap or a key.
   wake(): void;
   // Lets the last click ring out, then lets the sound go.
   close(): void;
@@ -143,7 +144,13 @@ export function sounds(): Sounds {
         make(click, ctx.currentTime);
       }
     },
-    wake: open,
+    // Asked only in the moment of a click, a tap or a key where the browser
+    // can say so, since it refuses the context at any other time.
+    wake() {
+      if (!navigator.userActivation || navigator.userActivation.isActive) {
+        open();
+      }
+    },
     close() {
       closed = true;
       const done = ctx;

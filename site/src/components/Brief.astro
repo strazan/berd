@@ -3,7 +3,7 @@ import { brief } from '../brief';
 import { toLines, toMarkdown } from '../lib/lines';
 
 // The brief the copy button puts on the clipboard: the same markdown as
-// /llms.txt, kept once in the page as a JSON string (scripts/handover.ts).
+// /llms.txt, kept once in the page as a JSON string (scripts/new-handover.ts).
 const markdown = JSON.stringify(toMarkdown(toLines(brief))).replaceAll('<', '\\u003c');
 ---
 

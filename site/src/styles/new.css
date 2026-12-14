@@ -166,7 +166,7 @@ html.js .handover--failed .without-js {
    drawn once and only scaled: a pill that only takes a layer while it moves
    draws its label again as the move starts and ends, and the label shifts by
    a fraction of a pixel each time. When its label changes the pill also
-   slides, on the translate property (scripts/handover.ts). */
+   slides, on the translate property (scripts/new-handover.ts). */
 .pill {
   display: inline-flex;
   align-items: center;
