@@ -136,11 +136,17 @@ html.js .without-js {
   background: rgb(138 138 138 / 10%);
 }
 
+/* The bottom square of the film stays in the flow. Its transparent
+   top passes in front of the name without moving it or intercepting clicks. */
 .picture img,
 .picture video {
+  position: absolute;
+  bottom: 0;
+  left: 0;
   display: block;
   width: 100%;
-  height: 100%;
+  aspect-ratio: 9 / 14;
+  pointer-events: none;
 }
 
 .picture button {

@@ -1,0 +1,10 @@
+{
+  "main": "./public/_worker.js",
+  "compatibility_date": "2026-10-01",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "run_worker_first": ["/berdcloud-og.mp4", "/new/berdcloud.mp4", "/new/berdcloud.webm"],
+    "not_found_handling": "404-page",
+  },
+}

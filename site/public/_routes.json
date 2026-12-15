@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "include": ["/berdcloud-og.mp4", "/new/berdcloud.mp4", "/new/berdcloud.webm"],
+  "exclude": []
+}

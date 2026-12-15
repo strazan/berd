@@ -61,7 +61,7 @@ const terminal = `${import.meta.env.BASE_URL}${preview ? 'new/' : ''}terminal`;
           loop
           preload="none"
           poster={`${film}.webp`}
-          src={`${film}.mp4`}
+          data-film={film}
         ></video>
         <button type="button" aria-label="Play falling berdCloud letters" hidden></button>
       </div>

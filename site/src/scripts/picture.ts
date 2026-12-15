@@ -4,6 +4,12 @@ const film = document.querySelector<HTMLVideoElement>('.picture video');
 const toggle = document.querySelector<HTMLButtonElement>('.picture button');
 
 if (film && toggle) {
+  // WebKit needs HEVC for transparent video. Other browsers can decode
+  // HEVC without its alpha channel, so give them the VP9 version.
+  const webkit = 'webkitSupportsPresentationMode' in film;
+  const hevc = webkit && film.canPlayType('video/mp4; codecs="hvc1"');
+  film.src = `${film.dataset.film}.${hevc ? 'mp4' : 'webm'}`;
+
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
   let wantsPlay = !motion.matches;
   let visible = false;
