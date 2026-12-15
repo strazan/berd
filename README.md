@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://berd.cloud"><img src="https://berd.cloud/_astro/berd-share.B4SDFwf-.png" alt="berd. Scene in. Video out. Blender scenes rendered into videos on Modal." width="720"></a>
+  <a href="https://berd.cloud"><img src="https://berd.cloud/berdcloud-og.jpg" alt="Colorful 3D berdCloud lettering piled beneath two blue cushions stamped with berdCloud and bC." width="720"></a>
 </p>
 
 <p align="center">
