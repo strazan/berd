@@ -4,10 +4,15 @@
 
    The column and spacing scale with the type. With the browser's default
    text size, the type stays at 17px through 908px, then grows with the
-   window up to 36px. Both limits respect the reader's font preferences.
+   window up to 36px. Both limits respect the reader's font preferences. */
 
-   The face is Allo, set where it is installed. It is not served from the
-   site, so elsewhere the system's own sans stands in. */
+@font-face {
+  font-family: 'Allo Variable';
+  src: url('/fonts/allo/AlloVariableFriendly.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
 
 :root {
   --paper: #fbfaf9;

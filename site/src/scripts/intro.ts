@@ -459,9 +459,12 @@ if (intro && heading && word && paper) {
   if (still || seen || performance.now() > TOO_LATE_MS) {
     intro.remove();
   } else {
-    // The type is measured, so it waits for the fonts, but not for long.
-    void Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 300))]).then(() => {
-      if (performance.now() > TOO_LATE_MS) {
+    // Measure the letters in Allo so their widths stay fixed throughout the
+    // animation. If the font is slow, show the page and let it swap in.
+    const font = document.fonts.load('500 1em "Allo Variable"', NAME).catch(() => []);
+    const timeout = new Promise<void>((resolve) => setTimeout(resolve, 800));
+    void Promise.race([font, timeout]).then((faces) => {
+      if (!faces?.length || performance.now() > TOO_LATE_MS) {
         intro.remove();
       } else {
         remember();
