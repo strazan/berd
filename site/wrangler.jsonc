@@ -4,7 +4,13 @@
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    "run_worker_first": ["/berdcloud-og.mp4", "/new/berdcloud.mp4", "/new/berdcloud.webm"],
+    "run_worker_first": [
+      "/berdcloud-og.mp4",
+      "/new/berdcloud.mp4",
+      "/new/berdcloud.webm",
+      "/new/berdcloud-1080.mp4",
+      "/new/berdcloud-1080.webm",
+    ],
     "not_found_handling": "404-page",
   },
 }

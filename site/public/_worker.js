@@ -9,6 +9,10 @@ export default {
 
     const headers = new Headers(asset.headers);
     headers.set('Accept-Ranges', 'bytes');
+    // The page marks the film's address with what is in the file.
+    if (new URL(request.url).searchParams.has('v')) {
+      headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+    }
     const range = request.headers.get('Range')?.match(/^bytes=(\d*)-(\d*)$/i);
     const validator = request.headers.get('If-Range');
     if (

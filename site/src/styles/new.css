@@ -6,11 +6,13 @@
    text size, the type stays at 17px through 908px, then grows with the
    window up to 36px. Both limits respect the reader's font preferences. */
 
+/* Allo cut down to what these pages use: Latin, weights 400 to 500 and optical
+   sizes 14 to 32. The whole font is beside it, to cut it again from. */
 @font-face {
   font-family: 'Allo Variable';
-  src: url('/fonts/allo/AlloVariableFriendly.woff2') format('woff2');
+  src: url('../assets/fonts/allo/allo-latin.woff2') format('woff2');
   font-style: normal;
-  font-weight: 100 900;
+  font-weight: 400 500;
   font-display: swap;
 }
 
@@ -134,15 +136,16 @@ html.js .without-js {
   line-height: 0.9;
 }
 
+/* The page draws the square so its rim stays fixed between video frames. */
 .picture {
   position: relative;
   width: 100%;
   aspect-ratio: 1;
-  background: rgb(138 138 138 / 10%);
+  background: linear-gradient(145deg, #f6f5f3, #f1f1f0 54%, #ececeb);
 }
 
-/* The bottom square of the film stays in the flow. Its transparent
-   top passes in front of the name without moving it or intercepting clicks. */
+/* Only the letters and shadows move. They pass in front of the name
+   without shifting the layout or intercepting clicks. */
 .picture img,
 .picture video {
   position: absolute;
@@ -300,8 +303,12 @@ html.js .handover--failed .without-js {
   font-size: 0.706em;
 }
 
-/* Each name links to its page on X, and shows it only by turning grey under
-   the pointer. */
+.credit p + p {
+  margin-top: 1.37em;
+}
+
+/* Each name links to its page on X, and the stars to the repository. A link
+   shows only by turning grey under the pointer. */
 .credit a {
   color: inherit;
   text-decoration: none;

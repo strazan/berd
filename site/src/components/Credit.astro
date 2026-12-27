@@ -1,11 +1,22 @@
 ---
-// The line at the foot of the pages of berd.cloud/new, from Frame 2.
+// The line at the foot of the pages of berd.cloud/new, from Frame 2, and the
+// stars of the repository under it.
+const repository = 'strazan/berd';
 ---
 
 <footer class="credit">
   <p>
-    Built in Stockholm by <a href="https://x.com/siggelabor">Sigge</a>,
+    built in Stockholm by <a href="https://x.com/siggelabor">Sigge</a>,
     <a href="https://x.com/eduardwieandt">Eduard</a> &amp;
     <a href="https://x.com/BertBeauprez">Bert</a>.
   </p>
+  <p>
+    <a href={`https://github.com/${repository}`} data-stars={repository}>
+      stars on GitHub
+    </a>
+  </p>
 </footer>
+
+<script>
+  import '../scripts/stars';
+</script>

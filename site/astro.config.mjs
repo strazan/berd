@@ -1,7 +1,21 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { defineConfig } from 'astro/config';
 import { home } from './src/config.ts';
 
+// A mark of what is in the home page's film goes into its addresses, so that a
+// browser can keep the film for good (public/_worker.js) and still gets a new one.
+const film = createHash('sha256');
+for (const end of ['.webm', '-1080.webm', '.mp4', '-1080.mp4', '.webp']) {
+  film.update(readFileSync(new URL(`./public/new/berdcloud${end}`, import.meta.url)));
+}
+
 export default defineConfig({
+  vite: {
+    define: {
+      'import.meta.env.FILM_VERSION': JSON.stringify(film.digest('hex').slice(0, 10)),
+    },
+  },
   site: home.url,
   output: 'static',
   compressHTML: true,

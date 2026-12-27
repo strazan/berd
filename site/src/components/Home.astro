@@ -13,6 +13,7 @@ interface Props {
 const { preview = false } = Astro.props;
 const twin = `${import.meta.env.BASE_URL}${site.twin}`;
 const film = `${import.meta.env.BASE_URL}new/berdcloud`;
+const version = String(import.meta.env.FILM_VERSION);
 const terminal = `${import.meta.env.BASE_URL}${preview ? 'new/' : ''}terminal`;
 ---
 
@@ -52,7 +53,7 @@ const terminal = `${import.meta.env.BASE_URL}${preview ? 'new/' : ''}terminal`;
     <div class="story">
       <div class="picture">
         <noscript>
-          <img src={`${film}.webp`} alt="" />
+          <img src={`${film}.webp?v=${version}`} alt="" />
         </noscript>
         <video
           aria-hidden="true"
@@ -60,14 +61,14 @@ const terminal = `${import.meta.env.BASE_URL}${preview ? 'new/' : ''}terminal`;
           playsinline
           loop
           preload="none"
-          poster={`${film}.webp`}
           data-film={film}
+          data-version={version}
         ></video>
         <button type="button" aria-label="Play falling berdCloud letters" hidden></button>
       </div>
       <p class="lead">
         your computer is for making things, not frying itself on renders. berdCloud sends them to
-        GPUs in the cloud. Run it from your terminal, or hand your AI agent the brief.
+        GPUs in the cloud. run it from your terminal, or hand your AI agent the brief.
       </p>
     </div>
     <div class="handover">
@@ -76,16 +77,16 @@ const terminal = `${import.meta.env.BASE_URL}${preview ? 'new/' : ''}terminal`;
         type="button"
         data-copy
         data-prompt={prompt}
-        data-done="Copied. Paste into your agent."
-        data-failed={`Not copied. See /${site.twin}`}
+        data-done="copied. paste into your agent."
+        data-failed={`not copied. see /${site.twin}`}
       >
-        <span data-copy-label>Copy Agent Brief</span>
+        <span data-copy-label>copy agent brief</span>
       </button>
       <a class="pill without-js" href={twin}>
-        Agent Brief
+        agent brief
       </a>
       <a class="pill pill--muted" href={terminal}>
-        Terminal
+        terminal
       </a>
       <span class="visually-hidden" role="status" data-copy-status></span>
     </div>

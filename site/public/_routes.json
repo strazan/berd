@@ -1,5 +1,11 @@
 {
   "version": 1,
-  "include": ["/berdcloud-og.mp4", "/new/berdcloud.mp4", "/new/berdcloud.webm"],
+  "include": [
+    "/berdcloud-og.mp4",
+    "/new/berdcloud.mp4",
+    "/new/berdcloud.webm",
+    "/new/berdcloud-1080.mp4",
+    "/new/berdcloud-1080.webm"
+  ],
   "exclude": []
 }
