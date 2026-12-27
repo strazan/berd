@@ -321,6 +321,32 @@ html.js .handover--failed .without-js {
   }
 }
 
+/* Flies across the page when berd gets a star (scripts/stars.ts). */
+.new-star {
+  position: fixed;
+  z-index: 9;
+  top: 34vh;
+  left: 50%;
+  display: flex;
+  gap: 0.5em;
+  align-items: center;
+  width: max-content;
+  margin: 0;
+  padding: 0.8em 1.25em 0.8em 1.05em;
+  border-radius: 99em;
+  background: #000;
+  color: #fff;
+  box-shadow: 0 0.6em 1.8em rgb(36 37 37 / 22%);
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+
+.new-star svg {
+  width: 1.15em;
+  height: 1.15em;
+  fill: #f5c731;
+}
+
 /* berd.cloud/new/terminal: the same column, with the commands on light grey. */
 .name--home {
   color: inherit;
