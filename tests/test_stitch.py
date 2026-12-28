@@ -47,6 +47,17 @@ RED = (200, 30, 30)
 COLOR_TOLERANCE = 6
 NO_FFMPEG = "ffmpeg-must-not-start"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+BLENDER_THAT_CANNOT_ENCODE = """#!/bin/sh
+echo "Blender 5.2.5"
+echo "Error: no encoder for H.264"
+exit 1
+"""
+BLENDER_THAT_ENCODES_FOUR_FRAMES = """#!/bin/sh
+for video; do :; done
+: > "$video"
+echo '{"frames": 4, "size": [64, 48]}' > "$(dirname "$video")/encoded"
+echo "Blender quit"
+"""
 FAILS_AFTER_ENCODING_SIX_FRAMES = """#!/bin/sh
 for video; do :; done
 : > "$video"
@@ -122,10 +133,17 @@ def storage(tmp_path: Path) -> Storage:
     return LocalFolderStorage(tmp_path / "storage")
 
 
-@pytest.fixture
-def stitched(storage: Storage, ffmpeg: Path, tmp_path: Path) -> Callable[[], Path]:
+@pytest.fixture(params=["ffmpeg", "blender"])
+def stitched(
+    request: pytest.FixtureRequest, storage: Storage, tmp_path: Path
+) -> Callable[[], Path]:
+    encoder = {
+        "ffmpeg": NO_FFMPEG,
+        request.param: request.getfixturevalue(request.param),
+    }
+
     def stitch_job() -> Path:
-        key = stitch(storage, JOB_ID, ffmpeg=ffmpeg)
+        key = stitch(storage, JOB_ID, **encoder)
         assert key == video_key(JOB_ID)
         video = tmp_path / "stitched.mp4"
         storage.get_file(key, video)
@@ -217,18 +235,26 @@ def test_colors_survive_the_encoding(
         assert set(pixels[channel::3]) <= near(expected)
 
 
-def test_frames_with_odd_dimensions_are_padded_to_even_ones(
+def test_frames_with_odd_dimensions_are_padded_to_even_ones_at_the_right_and_the_bottom(
     storage: Storage,
     stitched: Callable[[], Path],
     probe_video: Callable[[Path], dict[str, Any]],
+    read_pixels: Callable[[Path], bytes],
 ) -> None:
     add_job(storage)
     for frame in SPEC.frames:
         storage.put(frame_key(JOB_ID, frame), png(RED, (63, 47)))
 
-    video = probe_video(stitched())
+    stitched_video = stitched()
 
+    video = probe_video(stitched_video)
     assert (video["width"], video["height"], video["nb_read_frames"]) == (64, 48, "6")
+    first_frame = read_pixels(stitched_video)[: 64 * 48 * 3]
+    rows = [first_frame[row * 64 * 3 : (row + 1) * 64 * 3] for row in range(48)]
+    reds = [row[0::3] for row in rows]
+    assert min(min(row[:61]) for row in reds[:45]) > RED[0] * 3 // 4
+    assert max(reds[47]) < RED[0] // 2
+    assert max(row[63] for row in reds) < RED[0] // 2
 
 
 @pytest.mark.parametrize("frames", [SPEC.frames, (1, 2, 4, 6)])
@@ -385,6 +411,58 @@ def frames_read(storage: CountsReads) -> list[int]:
         for key in storage.read
         if key.startswith(prefix)
     )
+
+
+@pytest.fixture
+def stand_in(tmp_path: Path) -> Callable[[str], Path]:
+    def write(script: str) -> Path:
+        path = tmp_path / "stand-in-blender"
+        path.write_text(script)
+        path.chmod(0o755)
+        return path
+
+    return write
+
+
+@pytest.mark.parametrize(
+    ("blender", "message"),
+    [
+        (
+            BLENDER_THAT_CANNOT_ENCODE,
+            "Blender exited with status 1 after encoding 0 of 6 frames:\n"
+            "Blender 5.2.5\nError: no encoder for H.264",
+        ),
+        (
+            BLENDER_THAT_ENCODES_FOUR_FRAMES,
+            "Blender exited with status 0 after encoding 4 of 6 frames:\nBlender quit",
+        ),
+    ],
+    ids=["exits with an error", "leaves frames out"],
+)
+def test_video_that_blender_does_not_encode_whole_fails_the_stitch_and_stores_no_video(
+    storage: Storage, stand_in: Callable[[str], Path], blender: str, message: str
+) -> None:
+    add_job(storage)
+
+    with pytest.raises(StitchError) as failure:
+        stitch(storage, JOB_ID, ffmpeg=NO_FFMPEG, blender=stand_in(blender))
+
+    assert str(failure.value) == message
+    failed = status(storage)
+    assert (failed.state, failed.last_error) == (JobState.FAILED, message)
+    assert video_key(JOB_ID) not in [stored.key for stored in storage.list()]
+
+
+def test_blender_that_is_not_there_to_encode_the_video_fails_the_stitch(
+    storage: Storage, tmp_path: Path
+) -> None:
+    add_job(storage)
+
+    with pytest.raises(StitchError) as failure:
+        stitch(storage, JOB_ID, ffmpeg=NO_FFMPEG, blender=tmp_path / "no-blender")
+
+    assert str(failure.value).startswith("Blender did not start to encode the video: ")
+    assert status(storage).state is JobState.FAILED
 
 
 def test_stitch_tells_when_it_starts_has_the_frames_the_video_and_stored_it(
