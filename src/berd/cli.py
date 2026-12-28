@@ -259,7 +259,7 @@ def render(options: argparse.Namespace) -> str:
 
 
 def video_of_the_sample(options: argparse.Namespace) -> str:
-    return demo.on_this_machine(say)
+    return demo.video_asked_for(options, say)
 
 
 def status(options: argparse.Namespace) -> dict[str, Any]:

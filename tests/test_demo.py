@@ -5,8 +5,18 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from tests.test_blender_fetch import (
+    DOWNLOADING,
+    FETCH,
+    IN_PLACE,
+    MEGABYTES,
+    UNPACKING,
+    VERSION,
+    Machine,
+)
+from tests.test_setup import program
 
-from berd import blender_executable, demo, sample
+from berd import blender_executable, blender_fetch, demo, sample
 from berd.backends.base import job_status
 from berd.backends.local import BLENDER_VARIABLE
 from berd.cli import main
@@ -17,6 +27,10 @@ from berd.core.snapshot import read_manifest
 from berd.core.storage_setting import STORAGE_VARIABLE
 
 SAMPLE = sample.manifest()
+FETCHING_FOR_THE_SAMPLE = (
+    f"This machine has no Blender {VERSION}, which renders the sample. Fetching "
+    f"it in the background: a download of {MEGABYTES} MB."
+)
 THE_SAMPLE = (
     f"Snapshot {SAMPLE.snapshot_id} is the sample scene of berd, Fold: frames 1 to "
     "48 at 640 by 800, rendered with Cycles."
@@ -184,68 +198,89 @@ def test_demo_with_a_named_blender_of_another_version_is_refused_and_starts_no_j
     assert LocalFolderStorage(folder).list("jobs/") == []
 
 
-def test_blender_that_is_named_or_installed_renders_the_sample_and_nothing_is_fetched(
-    installed_stand_in: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    data_home, installed = installed_stand_in
-    monkeypatch.setattr(demo, "install", pytest.fail)
+@pytest.fixture
+def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machine:
+    folder, data_home, tools = (
+        tmp_path / name for name in ("fetch", "data-home", "tools")
+    )
+    for made in (folder, data_home, tools):
+        made.mkdir()
+    stand_in = program(folder / "fetch-blender", FETCH)
+    monkeypatch.setattr(blender_fetch, "FETCH", [stand_in, folder])
+    monkeypatch.setattr(blender_fetch, "LISTEN_SECONDS", 0.01)
     monkeypatch.setenv(blender_executable.DATA_HOME_VARIABLE, str(data_home))
-    told: list[str] = []
-
+    monkeypatch.setenv("PATH", str(tools))
     monkeypatch.delenv(BLENDER_VARIABLE, raising=False)
-    assert demo.blender_for_the_sample(told.append) == installed
-    monkeypatch.setenv(BLENDER_VARIABLE, "/opt/blender/blender")
-    assert demo.blender_for_the_sample(told.append) == "/opt/blender/blender"
-
-    assert told == []
+    return Machine(folder, data_home, tools)
 
 
-def test_machine_without_the_pinned_blender_fetches_it_first_and_says_so(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_machine_without_the_pinned_blender_fetches_it_and_then_renders_the_sample(
+    folder: Path,
+    machine: Machine,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
 ) -> None:
-    build = blender_executable.pinned_build()
-    fetched = tmp_path / "fetched" / "blender"
-    done: list[tuple[object, ...]] = []
+    rendered: list[bool] = []
 
-    def install(build: object, root: Path) -> blender_executable.Installed:
-        done.append(("install", build, root))
-        return blender_executable.Installed(fetched, source="https://a.mirror/")
+    def once_blender_is_in_place(*arguments: object) -> str:
+        rendered.append(machine.has("installed"))
+        return "the link to the video"
 
-    def check_it_starts(blender: Path, version: str) -> None:
-        done.append(("check", blender, version))
+    monkeypatch.setattr(demo, "video_of_the_sample", once_blender_is_in_place)
+    machine.deliver()
 
-    monkeypatch.delenv(BLENDER_VARIABLE, raising=False)
-    monkeypatch.setenv(blender_executable.DATA_HOME_VARIABLE, str(tmp_path / "data"))
-    monkeypatch.setattr(demo, "install", install)
-    monkeypatch.setattr(demo, "check_it_starts", check_it_starts)
-    told: list[str] = []
+    assert main(["demo"]) == 0
 
-    assert demo.blender_for_the_sample(told.append) == fetched
-
-    megabytes = build.size // blender_executable.MEGABYTE
-    assert told == [
-        f"This machine has no Blender {build.version} yet. It is fetched once, "
-        f"{megabytes} MB."
-    ]
-    assert done == [
-        ("install", build, tmp_path / "data" / "berd" / "blender"),
-        ("check", fetched, build.version),
-    ]
+    assert capfd.readouterr() == (
+        "the link to the video\n",
+        f"{FETCHING_FOR_THE_SAMPLE}\n{DOWNLOADING}\n{UNPACKING}\n{IN_PLACE}\n",
+    )
+    assert rendered == [True]
 
 
-def test_blender_that_cannot_be_fetched_ends_the_demo_with_the_reason(
-    folder: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_blender_that_cannot_be_fetched_ends_the_demo_before_anything_is_stored(
+    folder: Path,
+    machine: Machine,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
 ) -> None:
-    def install(build: object, root: Path) -> None:
-        raise blender_executable.InstallError("No source delivered the archive.")
-
-    monkeypatch.delenv(BLENDER_VARIABLE, raising=False)
-    monkeypatch.setenv(blender_executable.DATA_HOME_VARIABLE, str(folder / "data"))
-    monkeypatch.setattr(demo, "install", install)
+    monkeypatch.setattr(demo, "video_of_the_sample", pytest.fail)
+    machine.fails()
+    machine.deliver()
 
     assert main(["demo"]) == 1
 
-    printed = capsys.readouterr()
-    assert printed.out == ""
-    assert printed.err.splitlines()[-1] == "berd demo: No source delivered the archive."
-    assert not (folder / "jobs").exists()
+    assert capfd.readouterr() == (
+        "",
+        f"{FETCHING_FOR_THE_SAMPLE}\n{DOWNLOADING}\n{UNPACKING}\n"
+        "berd blender install: The disk is full.\n"
+        f"berd demo: Blender {VERSION} did not get in place, so nothing renders "
+        "the sample. The lines above say why. The same command tries again, and "
+        f"BERD_BLENDER names a Blender {VERSION} that is on this machine already.\n",
+    )
+    assert not folder.exists()
+
+
+@pytest.mark.parametrize("there", ["installed by berd", "on the path"])
+def test_machine_with_the_pinned_blender_renders_the_sample_with_it_and_fetches_nothing(
+    folder: Path,
+    machine: Machine,
+    capfd: pytest.CaptureFixture[str],
+    there: str,
+) -> None:
+    blender = (
+        machine.installed_by_berd()
+        if there == "installed by berd"
+        else machine.blender_on_path(VERSION)
+    )
+    program(blender, BLENDER_THAT_RENDERS_AND_ENCODES_AT_ONCE)
+
+    assert main(["demo"]) == 0
+
+    out, error = capfd.readouterr()
+    [job_id] = {
+        kept.key.split("/")[1] for kept in LocalFolderStorage(folder).list("jobs/")
+    }
+    assert out == f"{(folder / video_key(job_id)).as_uri()}\n"
+    assert error.splitlines()[0] == THE_SAMPLE
+    assert not machine.has("started")
