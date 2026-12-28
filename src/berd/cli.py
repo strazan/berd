@@ -21,6 +21,7 @@ from berd import (
     job_fetch,
     mcp_server,
     operations,
+    render_sign_in,
     scene_render,
     setup,
     skills,
@@ -124,7 +125,10 @@ WHAT_RENDER_DOES = (
     "and of the job, and then how far the job is, go to stderr; the last line, "
     "which is the link, goes to stdout. A job that fails or is cancelled has no "
     "video: the command then says why and exits 1. Ctrl-C while the job renders "
-    "stops the job."
+    "stops the job. On a machine with no Modal token, a render with --gpu or "
+    "with a Modal Volume as its storage signs in to Modal with the browser "
+    "first, when the command runs at a terminal; where there is none, it says "
+    "which two variables take a token."
 )
 WHAT_FETCH_DOES = (
     f" The frames go to FOLDER/{job_fetch.FRAMES_FOLDER} as the PNG files the job "
@@ -232,6 +236,7 @@ def submit(options: argparse.Namespace) -> dict[str, Any]:
 
 
 def render(options: argparse.Namespace) -> str:
+    render_sign_in.sign_in_for_a_render(options.storage, options.gpu, say)
     storage = chosen_storage(options.storage)
     return scene_render.video_of_a_scene_file(
         storage,

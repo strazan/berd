@@ -103,13 +103,14 @@ def on_modal() -> Iterator[ModalThatRenders]:
     on_modal.answers_after_all.set()
 
 
+def saved_without_blender(storage: Storage, **settings: object) -> dict[str, Any]:
+    store_snapshot(storage, PINNED_BLENDER_VERSION)
+    return operations.summary(read_manifest(storage, SNAPSHOT_ID))
+
+
 @pytest.fixture
 def snapshot_without_blender(monkeypatch: pytest.MonkeyPatch) -> None:
-    def save(storage: Storage, **settings: object) -> dict[str, Any]:
-        store_snapshot(storage, PINNED_BLENDER_VERSION)
-        return operations.summary(read_manifest(storage, SNAPSHOT_ID))
-
-    monkeypatch.setattr(operations, "snapshot", save)
+    monkeypatch.setattr(operations, "snapshot", saved_without_blender)
 
 
 def test_render_takes_a_scene_file_to_a_playable_video_in_one_command(

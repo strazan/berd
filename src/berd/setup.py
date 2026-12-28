@@ -10,7 +10,7 @@ import tarfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from mcp.client.stdio import get_default_environment
 
@@ -237,9 +237,9 @@ def store_token() -> Stored:
         return Stored(problem="berd could not store the Modal token.")
 
 
-def sign_in() -> bool:
+def sign_in(shown_on: TextIO | None = None) -> bool:
     try:
-        return subprocess.run(SIGN_IN).returncode == 0
+        return subprocess.run(SIGN_IN, stdout=shown_on).returncode == 0
     except (OSError, KeyboardInterrupt):
         return False
 
