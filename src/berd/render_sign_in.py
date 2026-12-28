@@ -48,10 +48,10 @@ def why_it_renders_on_modal(storage: str | None, gpu: str | None) -> str | None:
     return A_GPU_IS_ON_MODAL if gpu else None
 
 
-def sign_in_for_a_render(storage: str | None, gpu: str | None, say: Say) -> None:
+def why_to_sign_in(storage: str | None, gpu: str | None) -> str | None:
     why = why_it_renders_on_modal(storage, gpu)
     if why is None or token_found():
-        return
+        return None
     in_the_way = variables_in_the_way()
     if in_the_way:
         raise OperationError(
@@ -60,6 +60,10 @@ def sign_in_for_a_render(storage: str | None, gpu: str | None, say: Say) -> None
     if not at_a_terminal():
         without_a_gpu = RENDERS_HERE_WITHOUT_A_GPU if why == A_GPU_IS_ON_MODAL else ""
         raise OperationError(NO_TERMINAL.format(why=why) + without_a_gpu)
+    return why
+
+
+def sign_in(why: str, say: Say) -> None:
     say(SIGNING_IN.format(why=why))
     if not setup.sign_in(sys.stderr) or not token_found_after_a_sign_in():
         raise OperationError(NOT_SIGNED_IN)

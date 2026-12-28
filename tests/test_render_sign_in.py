@@ -10,7 +10,7 @@ from tests.test_modal_backend import DEPLOYING
 from tests.test_scene_render import ModalThatRenders, saved_without_blender
 from tests.test_setup import program
 
-from berd import cli, operations, render_sign_in, setup
+from berd import blender_fetch, cli, operations, render_sign_in, setup
 from berd.backends.modal_app import APP_NAME
 from berd.cli import main
 from berd.core import storage_setting
@@ -24,10 +24,13 @@ from berd.operations import OperationError
 
 MODAL_SIGN_IN = f"""#!{sys.executable}
 import sys
+import time
 from pathlib import Path
 
-config, exit_status, token = sys.argv[1:]
-print("The web browser should have opened for you to authenticate.")
+config, exit_status, token, *waits_for = sys.argv[1:]
+print("The web browser should have opened for you to authenticate.", flush=True)
+while not all(Path(file).exists() for file in waits_for):
+    time.sleep(0.01)
 with Path(config).with_name("sign-ins").open("a") as sign_ins:
     print("signed in", file=sign_ins)
 if token:
@@ -71,9 +74,15 @@ class SignIn:
     config: Path
     monkeypatch: pytest.MonkeyPatch
 
-    def ends(self, exit_status: int = 0, token: str = TOKEN_OF_A_NEW_WORKSPACE) -> None:
+    def ends(
+        self,
+        exit_status: int = 0,
+        token: str = TOKEN_OF_A_NEW_WORKSPACE,
+        once_there_is: Path | None = None,
+    ) -> None:
         stand_in = program(self.config.with_name("modal"), MODAL_SIGN_IN)
-        command = [stand_in, self.config, str(exit_status), token]
+        waits_for = [once_there_is] if once_there_is else []
+        command = [stand_in, self.config, str(exit_status), token, *waits_for]
         self.monkeypatch.setattr(setup, "SIGN_IN", command)
 
     def at_a_terminal(self, there: bool) -> None:
@@ -85,8 +94,9 @@ class SignIn:
         return len(record.read_text().splitlines()) if record.exists() else 0
 
 
-@pytest.fixture
-def sign_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SignIn:
+def stand_in_for_modals_sign_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> SignIn:
     config = tmp_path / "modals-config" / "modal.toml"
     config.parent.mkdir()
     monkeypatch.setattr(modal.config, "user_config_path", str(config))
@@ -95,6 +105,11 @@ def sign_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SignIn:
     signs_in.ends()
     signs_in.at_a_terminal(True)
     return signs_in
+
+
+@pytest.fixture
+def sign_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SignIn:
+    return stand_in_for_modals_sign_in(tmp_path, monkeypatch)
 
 
 @pytest.fixture
@@ -120,6 +135,7 @@ def storages_chosen(
     monkeypatch.setattr(cli, "chosen_storage", a_folder_in_its_place)
     monkeypatch.setattr(cli, "backend_for", backend_on_the_stand_in)
     monkeypatch.setattr(operations, "snapshot", saved_without_blender)
+    monkeypatch.setattr(blender_fetch, "blender_to_fetch", lambda: None)
     return chosen
 
 
@@ -214,27 +230,24 @@ def test_render_that_stays_on_this_machine_starts_no_sign_in(
     variable: str | None,
     gpu: str | None,
 ) -> None:
-    said: list[str] = []
     if variable:
         monkeypatch.setenv(STORAGE_VARIABLE, variable)
 
-    render_sign_in.sign_in_for_a_render(storage, gpu, said.append)
+    why = render_sign_in.why_to_sign_in(storage, gpu)
 
-    assert (sign_in.started, said) == (0, [])
+    assert (why, sign_in.started) == (None, 0)
     assert not token_found()
 
 
 def test_machine_with_a_token_starts_no_sign_in(
     sign_in: SignIn, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    said: list[str] = []
     monkeypatch.setenv("MODAL_TOKEN_ID", "ak-of-this-machine")
     monkeypatch.setenv("MODAL_TOKEN_SECRET", "as-of-this-machine")
 
-    render_sign_in.sign_in_for_a_render(None, "RTX-PRO-6000", said.append)
-    render_sign_in.sign_in_for_a_render("modal://films", None, said.append)
-
-    assert (sign_in.started, said) == (0, [])
+    assert render_sign_in.why_to_sign_in(None, "RTX-PRO-6000") is None
+    assert render_sign_in.why_to_sign_in("modal://films", None) is None
+    assert sign_in.started == 0
 
 
 @pytest.mark.parametrize(
@@ -322,7 +335,7 @@ def test_half_a_token_in_the_environment_starts_no_sign_in_and_is_named(
     monkeypatch.setenv(variable, value)
 
     with pytest.raises(OperationError) as refused:
-        render_sign_in.sign_in_for_a_render(None, "RTX-PRO-6000", print)
+        render_sign_in.why_to_sign_in(None, "RTX-PRO-6000")
 
     assert sign_in.started == 0
     assert str(refused.value).startswith(f"No Modal token was found: {named}")
