@@ -96,7 +96,7 @@ def storages_chosen(
 
     monkeypatch.setattr(demo, "chosen_storage", a_folder_in_its_place)
     monkeypatch.setattr(demo, "backend_for", backend_on_the_stand_in)
-    monkeypatch.setattr(demo, "blender_for_the_sample", pytest.fail)
+    monkeypatch.setattr(demo, "blender_coming", pytest.fail)
     monkeypatch.delenv(STORAGE_VARIABLE, raising=False)
     return chosen
 
