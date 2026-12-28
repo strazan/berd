@@ -4,6 +4,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
@@ -32,6 +33,7 @@ from berd.core.time_limit import TookTooLongError, within
 from berd.operations import OperationError
 
 PATIENCE = 0.3
+LONG_PATIENCE = 10
 SECOND_TRY = 0.1
 NEW_CONNECTION = "a new connection"
 HANG_SECONDS = 20
@@ -188,9 +190,16 @@ def on_modal(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModalStandIn]:
     monkeypatch.setattr(modal_storage, "created_in", lambda name, create: on_modal)
     monkeypatch.setattr(modal_storage, "upload", on_modal.upload)
     monkeypatch.setattr(modal_storage, "links_address", on_modal.links_address)
-    monkeypatch.setattr(modal_storage, "ANSWER_SECONDS", PATIENCE)
+    monkeypatch.setattr(modal_storage, "ANSWER_SECONDS", LONG_PATIENCE)
     yield on_modal
     on_modal.answers_after_all.set()
+
+
+@contextmanager
+def short_patience() -> Iterator[None]:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(modal_storage, "ANSWER_SECONDS", PATIENCE)
+        yield
 
 
 @pytest.fixture
@@ -280,7 +289,7 @@ def test_operation_whose_request_modal_never_answers_fails_in_time_with_one_line
     on_modal.never_answers = {request_to_modal}
     began = time.monotonic()
 
-    with pytest.raises(NoAnswerError) as failed:
+    with short_patience(), pytest.raises(NoAnswerError) as failed:
         OPERATIONS[operation](storage, tmp_path)
 
     assert time.monotonic() - began < HANG_SECONDS / 2
@@ -299,7 +308,7 @@ def test_write_that_modal_never_answers_stores_nothing(
 ) -> None:
     on_modal.never_answers = {UPLOAD}
 
-    with pytest.raises(NoAnswerError):
+    with short_patience(), pytest.raises(NoAnswerError):
         storage.put("jobs/b/job.json", b"{}")
 
     assert storage.list("jobs/b/") == []
@@ -310,7 +319,7 @@ def test_create_whose_upload_modal_never_answers_has_still_created_the_object(
 ) -> None:
     on_modal.never_answers = {UPLOAD}
 
-    with pytest.raises(NoAnswerError):
+    with short_patience(), pytest.raises(NoAnswerError):
         storage.create("jobs/b/claim", b"cancel")
 
     assert storage.get("jobs/b/claim") == b"cancel"
@@ -325,7 +334,7 @@ def test_get_file_that_modal_never_answers_keeps_the_file_that_was_there_and_add
     destination.write_bytes(b"what was there")
     on_modal.never_answers = {READ}
 
-    with pytest.raises(NoAnswerError):
+    with short_patience(), pytest.raises(NoAnswerError):
         storage.get_file(KEY, destination)
 
     assert destination.read_bytes() == b"what was there"
@@ -377,7 +386,8 @@ def test_bytes_that_are_counted_keep_a_read_going_as_long_as_they_move(
     counts: list[int] = []
     began = time.monotonic()
 
-    storage.get_file(KEY, tmp_path / "destination", counts.append)
+    with short_patience():
+        storage.get_file(KEY, tmp_path / "destination", counts.append)
 
     assert time.monotonic() - began > 2 * PATIENCE
     assert sum(counts) == len(CONTENT)
@@ -387,7 +397,7 @@ def test_rename_whose_removal_modal_never_answers_is_completed_by_the_same_renam
     storage: ModalVolumeStorage, on_modal: ModalStandIn
 ) -> None:
     on_modal.never_answers = {REMOVE}
-    with pytest.raises(NoAnswerError):
+    with short_patience(), pytest.raises(NoAnswerError):
         storage.rename(KEY, OTHER_KEY)
     on_modal.never_answers = set()
 
@@ -404,7 +414,8 @@ def test_bytes_that_keep_moving_may_take_longer_than_modal_has_for_an_answer(
     on_modal.seconds_between_pieces = PATIENCE / 2
     began = time.monotonic()
 
-    OPERATIONS[operation](storage, tmp_path)
+    with short_patience():
+        OPERATIONS[operation](storage, tmp_path)
 
     assert time.monotonic() - began > 2 * PATIENCE
 
@@ -428,7 +439,7 @@ def test_bytes_that_stop_moving_fail_the_operation_in_time(
     on_modal.stops_after_pieces = 1
     began = time.monotonic()
 
-    with pytest.raises(NoAnswerError) as failed:
+    with short_patience(), pytest.raises(NoAnswerError) as failed:
         OPERATIONS[operation](storage, tmp_path)
 
     assert time.monotonic() - began < HANG_SECONDS / 2
@@ -445,10 +456,11 @@ def test_upload_may_stand_still_a_second_longer_for_each_whole_mebibyte_it_sends
     monkeypatch.setattr(modal_storage, "BYTES_FOR_A_SECOND_MORE", 10)
     on_modal.seconds_before_a_byte = 2 * PATIENCE
 
-    storage.put(KEY, bytes(10))
+    with short_patience():
+        storage.put(KEY, bytes(10))
 
-    with pytest.raises(NoAnswerError, match=r"within 0\.3 seconds when"):
-        storage.put(KEY, bytes(1))
+        with pytest.raises(NoAnswerError, match=r"within 0\.3 seconds when"):
+            storage.put(KEY, bytes(1))
 
 
 def test_operation_under_a_limit_of_its_caller_is_left_to_that_limit(
@@ -512,7 +524,7 @@ def test_upload_whose_second_try_gets_no_answer_either_fails_as_one_upload_did(
     on_modal.uploads_without_an_answer = 2
     began = time.monotonic()
 
-    with pytest.raises(NoAnswerError) as failed:
+    with short_patience(), pytest.raises(NoAnswerError) as failed:
         storage.put(KEY, OTHER_CONTENT)
 
     assert PATIENCE <= time.monotonic() - began < 2 * PATIENCE
@@ -721,7 +733,8 @@ def test_command_whose_storage_modal_never_answers_fails_with_one_line(
     on_modal.never_answers = {request_to_modal}
     began = time.monotonic()
 
-    status = main([*command, JOB_ID, "--storage", STORAGE])
+    with short_patience():
+        status = main([*command, JOB_ID, "--storage", STORAGE])
 
     assert time.monotonic() - began < HANG_SECONDS / 2
     assert status == 1
@@ -756,7 +769,7 @@ def test_tool_whose_storage_modal_never_answers_fails_with_one_line(
     on_modal.never_answers = {request_to_modal}
     began = time.monotonic()
 
-    with pytest.raises(ToolError) as failed:
+    with short_patience(), pytest.raises(ToolError) as failed:
         asyncio.run(mcp_server.server.call_tool(tool, {"job_id": JOB_ID}))
 
     assert time.monotonic() - began < HANG_SECONDS / 2
@@ -812,7 +825,8 @@ def test_fetch_that_modal_never_tells_what_a_job_has_fails_with_one_line_and_no_
     folder = tmp_path / "fetched"
     began = time.monotonic()
 
-    status = main(["fetch", JOB_ID, str(folder), "--storage", STORAGE])
+    with short_patience():
+        status = main(["fetch", JOB_ID, str(folder), "--storage", STORAGE])
 
     assert time.monotonic() - began < HANG_SECONDS / 2
     assert status == 1
@@ -842,7 +856,10 @@ def test_fetch_of_frames_whose_bytes_keep_moving_may_take_longer_than_modal_has(
     a_job_that_is_done(storage)
     began = time.monotonic()
 
-    status = main(["fetch", JOB_ID, str(tmp_path / "fetched"), "--storage", STORAGE])
+    with short_patience():
+        status = main(
+            ["fetch", JOB_ID, str(tmp_path / "fetched"), "--storage", STORAGE]
+        )
 
     assert status == 0
     assert time.monotonic() - began > 1.5 * PATIENCE
@@ -922,7 +939,8 @@ def test_snapshot_whose_storage_modal_never_answers_stores_nothing_and_can_be_sa
     monkeypatch.setenv(PORT_VARIABLE, str(live_blender.port))
     on_modal.never_answers = {request_to_modal}
 
-    status = main(["snapshot", "--storage", STORAGE])
+    with short_patience():
+        status = main(["snapshot", "--storage", STORAGE])
 
     assert status == 1
     printed = capsys.readouterr()
@@ -949,7 +967,8 @@ def test_snapshot_whose_manifest_modal_never_takes_removes_the_scene_it_had_stor
     monkeypatch.setenv(PORT_VARIABLE, str(live_blender.port))
     on_modal.never_takes = "manifest.json"
 
-    status = main(["snapshot", "--storage", STORAGE])
+    with short_patience():
+        status = main(["snapshot", "--storage", STORAGE])
 
     assert status == 1
     assert re.fullmatch(
@@ -972,7 +991,8 @@ def test_snapshot_gives_up_removing_what_it_stored_from_a_modal_that_answers_not
     on_modal.never_answers = {LIST}
     began = time.monotonic()
 
-    status = main(["snapshot", "--storage", STORAGE])
+    with short_patience():
+        status = main(["snapshot", "--storage", STORAGE])
 
     assert status == 1
     assert time.monotonic() - began < HANG_SECONDS / 2
@@ -1016,7 +1036,7 @@ def test_submit_whose_job_cannot_be_read_back_says_that_the_job_renders(
     storage.put(manifest_key(SPEC.snapshot_id), manifest.to_json().encode())
     backend = SubmitsBeforeModalFallsSilent(storage, on_modal)
 
-    with pytest.raises(OperationError) as failed:
+    with short_patience(), pytest.raises(OperationError) as failed:
         operations.submit(storage, backend, SPEC.snapshot_id)
 
     assert str(failed.value) == (
