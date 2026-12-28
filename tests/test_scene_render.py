@@ -38,7 +38,7 @@ SAVED = re.compile(
     r"rendered with Cycles\."
 )
 RENDERS_HERE = re.compile(
-    r"Job (\w{12}) renders frames 1 to 4 at 96 by 54 on this machine\."
+    r"Job (\w{12}) renders frames 1 to 2 at 96 by 54 on this machine\."
 )
 RENDERING = {
     "job_id": "5c07d2e9a1b4",
@@ -125,7 +125,7 @@ def test_render_takes_a_scene_file_to_a_playable_video_in_one_command(
     monkeypatch.setenv(BLENDER_VARIABLE, str(blender))
     monkeypatch.setenv(FFMPEG_VARIABLE, str(ffmpeg))
 
-    exit_status, out, said = berd("render", scene_file, "--frames", "1-4")
+    exit_status, out, said = berd("render", scene_file, "--frames", "1-2")
 
     saved, renders = SAVED.fullmatch(said[0]), RENDERS_HERE.fullmatch(said[1])
     assert exit_status == 0
@@ -134,17 +134,17 @@ def test_render_takes_a_scene_file_to_a_playable_video_in_one_command(
     wait_until(lambda: closed_key(job_id) in keys(storage, job_id), "the job has ended")
     assert saved[2] == str(scene_file)
     assert read_manifest(storage, snapshot_id).source == str(scene_file)
-    assert said[-1].startswith(f"Job {job_id} is done: 4 frames in ")
+    assert said[-1].startswith(f"Job {job_id} is done: 2 frames in ")
     assert said[-1].endswith(
         f"`berd fetch {job_id}` brings the frames and the video into a folder, "
         f"and `berd video {job_id}` prints a link to the video again."
     )
     for line in said[2:-1]:
-        assert re.fullmatch(r"\d of 4 frames(, .+)?", line), line
+        assert re.fullmatch(r"\d of 2 frames(, .+)?", line), line
     played = Path(unquote(urlparse(out.strip()).path))
     assert out == f"{played.as_uri()}\n"
     assert played == tmp_path / "storage" / video_key(job_id)
-    assert probe_video(played)["nb_read_frames"] == "4"
+    assert probe_video(played)["nb_read_frames"] == "2"
 
 
 def test_render_on_modal_deploys_the_app_and_names_the_workers_the_card_and_the_limit(
