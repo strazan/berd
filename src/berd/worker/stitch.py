@@ -1,3 +1,4 @@
+import json
 import subprocess
 import tempfile
 from collections.abc import Callable, Iterable, Sequence
@@ -5,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
 
+from berd import blender_scripts
 from berd.core.job import (
     JobError,
     JobSpec,
@@ -52,6 +54,9 @@ VIDEO_STARTS = "the video starts"
 FRAMES_FETCHED = "the frames are fetched"
 VIDEO_ENCODED = "the video is encoded"
 VIDEO_STORED = "the video is stored"
+ENCODE_VIDEO = Path(blender_scripts.__file__).with_name("encode_video.py")
+ENCODED_NAME = "encoded"
+MOST_FRAMES_A_SECOND_OF_BLENDER = 32767
 
 
 class StitchError(Exception):
@@ -102,8 +107,12 @@ def stitch(
     tell: Callable[[str], object] = tell_nobody,
     fetched: FetchedFrames | None = None,
     before_the_video: Callable[[], object] = nothing,
+    blender: Path | str | None = None,
 ) -> str:
     """Checks the frames of a job and encodes them into its video.
+
+    ffmpeg encodes the video, unless a `blender` is given: then that Blender
+    does, and no ffmpeg is started.
 
     `before_the_video` is called when the video is encoded and not yet
     stored: whoever finishes a job claims it there, before its video is.
@@ -118,7 +127,10 @@ def stitch(
             fetch_frames(storage, job_id, spec, fetched)
             tell(FRAMES_FETCHED)
             video = Path(directory) / VIDEO_NAME
-            encode(ffmpeg, spec, fetched.directory, video)
+            if blender is None:
+                encode(ffmpeg, spec, fetched.directory, video)
+            else:
+                encode_with_blender(blender, spec, fetched.directory, video)
             tell(VIDEO_ENCODED)
             before_the_video()
             storage.put_file(video_key(job_id), video)
@@ -207,6 +219,59 @@ def encode(ffmpeg: Path | str, spec: JobSpec, directory: Path, video: Path) -> N
         raise StitchError(
             f"ffmpeg exited with status {completed.returncode} after encoding "
             f"{encoded} of {len(spec.frames)} frames:\n" + "\n".join(log)
+        )
+
+
+def rate_of_blender(rate: Fraction) -> tuple[int, float]:
+    """The frame rate as the two numbers Blender takes: frames, and the seconds they fill."""
+    if rate.numerator <= MOST_FRAMES_A_SECOND_OF_BLENDER:
+        return rate.numerator, float(rate.denominator)
+    frames = min(max(round(rate), 1), MOST_FRAMES_A_SECOND_OF_BLENDER)
+    return frames, float(frames / rate)
+
+
+def encode_with_blender(
+    blender: Path | str, spec: JobSpec, directory: Path, video: Path
+) -> None:
+    """Has a Blender encode the frames in a folder into the video, with the encoder it brings."""
+    rate = Fraction(spec.frame_rate).limit_denominator(MAX_FRAME_RATE_DENOMINATOR)
+    frames, seconds = rate_of_blender(rate)
+    encoded = video.with_name(ENCODED_NAME)
+    try:
+        completed = subprocess.run(
+            [
+                str(blender),
+                "--background",
+                "--factory-startup",
+                "--python-exit-code",
+                "1",
+                "--python",
+                str(ENCODE_VIDEO),
+                "--",
+                str(directory),
+                FRAME_PATTERN,
+                str(spec.frame_start),
+                str(spec.frame_end),
+                str(frames),
+                str(seconds),
+                str(video),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except OSError as error:
+        raise StitchError(
+            f"Blender did not start to encode the video: {error}"
+        ) from error
+    told = json.loads(encoded.read_text()) if encoded.is_file() else {"frames": 0}
+    if completed.returncode != 0 or told["frames"] != len(spec.frames):
+        log = completed.stdout.strip().splitlines()[-LOG_TAIL_LINES:]
+        raise StitchError(
+            f"Blender exited with status {completed.returncode} after encoding "
+            f"{told['frames']} of {len(spec.frames)} frames:\n" + "\n".join(log)
         )
 
 

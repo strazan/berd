@@ -142,6 +142,7 @@ class LocalBackend:
     frame_timeout: timedelta = timedelta(hours=1)
     stitch_timeout: timedelta = timedelta(hours=1)
     gpu_asked_for: bool = False
+    video_by_blender: bool = False
 
     def __post_init__(self) -> None:
         if type(self.attempts) is not int or self.attempts < 1:
@@ -188,6 +189,8 @@ class LocalBackend:
                 "Or set the render engine of the scene to Cycles, "
                 "which needs none of them, and save a new snapshot."
             )
+        if self.video_by_blender:
+            return
         if shutil.which(ffmpeg) is None:
             raise CannotRunJobError(
                 f"ffmpeg was not found as {ffmpeg!r}. "
@@ -246,7 +249,14 @@ class LocalBackend:
             job_id,
             stitch_failed,
             self.stitch_timeout,
-            partial(stitch_staged, self.storage, job_id, self.ffmpeg, staged_video_key),
+            partial(
+                stitch_staged,
+                self.storage,
+                job_id,
+                self.ffmpeg,
+                staged_video_key,
+                blender=self.blender if self.video_by_blender else None,
+            ),
         )
         return staged_video_key
 

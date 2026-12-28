@@ -66,6 +66,7 @@ STAND_IN_PATIENCE_SECONDS = 60
 SUBMITTER_TIMEOUT_SECONDS = 30
 BLENDER_TIMEOUT_SECONDS = 120
 MAX_MEAN_CHANNEL_ERROR = 6
+NO_FFMPEG = "ffmpeg-must-not-start"
 RECORD_VARIABLE = "STAND_IN_RECORD"
 NEXT_VARIABLE = "STAND_IN_NEXT"
 STORAGE_VARIABLE = "STAND_IN_STORAGE"
@@ -436,6 +437,55 @@ def test_job_of_one_frame_ends_with_its_frame_and_a_video_of_one_frame(
     assert len(shown) == len(still) == width * height * 3
     error = sum(abs(a - b) for a, b in zip(shown, still, strict=True))
     assert error / len(still) < MAX_MEAN_CHANNEL_ERROR
+
+
+def test_job_whose_video_blender_makes_ends_with_its_video_where_there_is_no_ffmpeg(
+    storage: Storage,
+    run_to_the_end: Callable[..., str],
+    scene_file: Path,
+    scene_size: tuple[int, int],
+    blender: Path,
+    blender_version: str,
+    probe_video: Callable[[Path], dict[str, Any]],
+    read_pixels: Callable[[Path], bytes],
+    tmp_path: Path,
+) -> None:
+    storage.put_file(scene_key(SNAPSHOT_ID), scene_file)
+    backend = LocalBackend(
+        storage, blender=blender, ffmpeg=NO_FFMPEG, video_by_blender=True
+    )
+    two_frames = JobSpec(
+        snapshot_id=SNAPSHOT_ID,
+        blender_version=blender_version,
+        frame_start=1,
+        frame_end=2,
+        frame_rate=24,
+    )
+
+    backend.check(two_frames)
+    job_id = run_to_the_end(backend, two_frames)
+
+    assert backend.status(job_id) == JobStatus(JobState.DONE, 2, 2)
+    video = tmp_path / "render.mp4"
+    storage.get_file(video_key(job_id), video)
+    width, height = scene_size
+    assert probe_video(video) == {
+        "codec_name": "h264",
+        "pix_fmt": "yuv420p",
+        "width": width,
+        "height": height,
+        "r_frame_rate": "24/1",
+        "nb_read_frames": "2",
+        "color_space": "bt709",
+    }
+    played = read_pixels(video)
+    frame_bytes = width * height * 3
+    for index, frame in enumerate(two_frames.frames):
+        image = tmp_path / f"{frame}.png"
+        storage.get_file(frame_key(job_id, frame), image)
+        shown = played[index * frame_bytes : (index + 1) * frame_bytes]
+        error = sum(abs(a - b) for a, b in zip(shown, read_pixels(image), strict=True))
+        assert error / frame_bytes < MAX_MEAN_CHANNEL_ERROR
 
 
 @pytest.mark.parametrize(
@@ -1064,6 +1114,20 @@ def test_check_tells_whether_the_tools_can_run_the_job_and_starts_nothing(
         match=r"is Blender 5\.2\.5, and the snapshot was saved with Blender 5\.3\.0",
     ):
         backend.check(replace(SPEC, blender_version="5.3.0"))
+
+    assert storage.list("jobs/") == []
+
+
+def test_check_asks_for_no_ffmpeg_of_a_backend_whose_video_blender_makes(
+    storage: Storage, stand_in: Callable[[str], Path]
+) -> None:
+    blender = stand_in(BLENDER_OF_THE_JOB)
+
+    LocalBackend(storage, blender, NO_FFMPEG, video_by_blender=True).check(SPEC)
+    with pytest.raises(
+        CannotRunJobError, match=f"ffmpeg was not found as '{NO_FFMPEG}'"
+    ):
+        LocalBackend(storage, blender, NO_FFMPEG).check(SPEC)
 
     assert storage.list("jobs/") == []
 
