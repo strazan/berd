@@ -84,7 +84,16 @@ SPEC = JobSpec(
     frame_rate=24,
 )
 JPEG_MAGIC = b"\xff\xd8\xff"
-RENDER_VERBS = ["snapshot", "submit", "status", "preview", "video", "fetch", "cancel"]
+RENDER_VERBS = [
+    "render",
+    "snapshot",
+    "submit",
+    "status",
+    "preview",
+    "video",
+    "fetch",
+    "cancel",
+]
 DISPLAYS = ("DISPLAY", "WAYLAND_DISPLAY")
 OPEN = """
 import bpy
