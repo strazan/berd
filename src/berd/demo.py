@@ -1,8 +1,5 @@
 import argparse
-import os
-import tarfile
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 from berd import operations, sample, scene_render
@@ -15,16 +12,7 @@ from berd.backends.job_gpus import (
     offered,
     with_spaces,
 )
-from berd.blender_executable import (
-    BLENDER_VARIABLE,
-    MEGABYTE,
-    InstallError,
-    check_it_starts,
-    install,
-    install_root,
-    installed_blender,
-    pinned_build,
-)
+from berd.blender_fetch import Work, blender_coming
 from berd.core.job import JobError
 from berd.core.snapshot import Manifest
 from berd.core.storage import Storage
@@ -33,7 +21,6 @@ from berd.core.storage_setting import (
     folder_of_this_machine,
     volume_on_modal,
 )
-from berd.operations import OperationError
 from berd.render_sign_in import A_GPU_IS_ON_MODAL, is_to_sign_in, sign_in
 
 COMMAND = "berd demo"
@@ -51,6 +38,7 @@ WHAT_DEMO_DOES = (
     "its cost limit, and on a machine with no Modal token the command signs in "
     "to Modal with the browser first, when it runs at a terminal."
 )
+RENDERS_THE_SAMPLE = Work("renders the sample", "renders the sample")
 CLOUD_IS_ON_MODAL = "--cloud renders the sample on Modal"
 RENDERS_HERE_WITHOUT_A_TOKEN = (
     " Without --cloud and without --gpu, the sample renders on this machine, "
@@ -58,27 +46,6 @@ RENDERS_HERE_WITHOUT_A_TOKEN = (
 )
 
 Say = Callable[[str], object]
-
-
-def blender_for_the_sample(say: Say) -> Path | str:
-    """The Blender that renders the sample on this machine: the pinned one, fetched when it is not there."""
-    named = os.environ.get(BLENDER_VARIABLE)
-    if named:
-        return named
-    found = installed_blender()
-    if found is not None:
-        return found
-    try:
-        build = pinned_build()
-        say(
-            f"This machine has no Blender {build.version} yet. It is fetched once, "
-            f"{build.size // MEGABYTE} MB."
-        )
-        fetched = install(build, install_root()).blender
-        check_it_starts(fetched, build.version)
-    except (InstallError, tarfile.TarError) as error:
-        raise OperationError(str(error)) from error
-    return fetched
 
 
 def said_of_the_sample(scene: Manifest) -> str:
@@ -102,8 +69,9 @@ def video_of_the_sample(storage: Storage, backend: RenderBackend, say: Say) -> s
 
 def on_this_machine(say: Say) -> str:
     storage = folder_of_this_machine()
-    blender = blender_for_the_sample(say)
-    backend = backend_for(storage, blender, video_by_blender=True)
+    with blender_coming(say, RENDERS_THE_SAMPLE) as wait_until_blender_is_in_place:
+        wait_until_blender_is_in_place()
+    backend = backend_for(storage, video_by_blender=True)
     return video_of_the_sample(storage, backend, say)
 
 
