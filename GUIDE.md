@@ -4,6 +4,7 @@ Render Blender scenes into videos on [Modal](https://modal.com), driven from an 
 
 | Who | Reads |
 | --- | --- |
+| Someone who wants to see `berd` render, with no account and no scene | [Installing](#installing), then [A first render, with the sample](#a-first-render-with-the-sample) |
 | An agent on a cloud machine, with a Modal token and no Blender window | [Installing](#installing), then [An agent with only a Modal token](#an-agent-with-only-a-modal-token) |
 | A user at a local machine with Blender | [Installing](#installing), then [Setting up a machine](#setting-up-a-machine) |
 | Someone who works on `berd` | [DEVELOPMENT.md](DEVELOPMENT.md) |
@@ -43,6 +44,34 @@ berd setup
   - It is an option of `berd` itself, so it comes before a command, or without one.
 - **`berd setup` after an update** brings what it installed up to date. It says `Updated` for a skill that changed and `Unchanged` for what did not.
 - **An install from the repository** is updated by its install line run again: uv fetches the newest commit, builds it and puts it in the place of the installed `berd`. Tried with uv 0.13.10: the install moved to the newer commit, and with nothing new in the repository it changed nothing. In a checkout that was brought to a newer commit, `uv tool install .` did the same.
+
+## A first render, with the sample
+
+`berd demo` renders the sample scene that `berd` brings into a video, on this machine. It needs no account and no scene file, and it asks nothing.
+
+```bash
+berd demo
+```
+
+```text
+The sample scene of berd, Fold, renders on this machine: 48 frames of 640 by 800.
+Job 858c4ac2201e renders. Ctrl-C stops it.
+4 of 48 frames
+8 of 48 frames
+…
+48 of 48 frames
+/home/bert/berd/jobs/858c4ac2201e/video/render.mp4 is the video of the sample: 48 frames, 2 seconds long, rendered on this machine in 57 seconds.
+```
+
+- **Without an install,** with [uv](https://docs.astral.sh/uv/) on the machine: `uvx --python 3.13 berd demo`.
+- **The sample** is Fold: a sheet of pleated paper that turns once, 48 frames of 640 by 800 at 24 frames a second, rendered with Cycles on the processor. It is in the package as a snapshot of 233 kB, and was made for `berd`.
+- **It renders with the Blender `berd` is pinned to,** 5.2.5, and downloads it first when the machine does not have it, as [`berd blender install`](#installing-blender) does: 366 MB for Linux on x86-64, 330 MB for a Mac with Apple silicon. It says so before the download and asks nothing. A Blender 5.2.5 that `BERD_BLENDER` names is taken in its place, and one of another version is refused.
+- **It needs no ffmpeg.** The same Blender makes the video. A job that [`berd submit`](#rendering-a-scene) starts on this machine still encodes with ffmpeg.
+- **It renders on this machine, also on one with a Modal token.** Its files go to the folder `BERD_STORAGE` names, and to `~/berd` when that names none or a Modal Volume. Nothing goes to Modal, and nothing costs.
+- **What it prints.** Sentences, not JSON. What renders, the id of the job and how far it is go to stderr: a line with the frames that are done, every 5 seconds at the most, while new frames come. The last line goes to stdout: the path of the video, how many frames and seconds it has, and how long the job took. It exits 0. When the sample cannot render, it prints `berd demo: <reason>` on stderr and exits 1.
+- **Ctrl-C stops the job,** and then the command: `Job 858c4ac2201e is stopped.`
+- **The job is a job like every other.** `berd status`, `berd preview` and `berd fetch` take its id. On a machine with a Modal token they look in the Modal Volume unless they are told the folder: `berd status <job id> --storage ~/berd`.
+- **How long it takes.** 57 seconds on a cloud machine with 8 cores, on 28 December 2026, with Blender in place; the first frame was stored after 2 seconds. On a local machine it is not measured.
 
 ## An agent with only a Modal token
 

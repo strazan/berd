@@ -16,9 +16,19 @@ def backend_for(
     keep_days: float | None = None,
     start_minutes: float | None = None,
     gpu: bool | str | None = None,
+    *,
+    video_by_blender: bool = False,
 ) -> RenderBackend:
+    """The backend that renders the jobs of a storage.
+
+    `video_by_blender` is for a job on this machine: the Blender that renders
+    it makes its video too, and no ffmpeg is asked for. A job on Modal has the
+    ffmpeg of its image.
+    """
     if isinstance(storage, ModalVolumeStorage):
         return modal_backend(
             storage, max_workers, max_cost, keep_days, start_minutes, gpu=gpu
         )
-    return local_backend(storage, blender, ffmpeg, gpu=gpu)
+    return local_backend(
+        storage, blender, ffmpeg, gpu=gpu, video_by_blender=video_by_blender
+    )

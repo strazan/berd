@@ -18,6 +18,7 @@ from berd import (
     blender_addon,
     blender_executable,
     connect,
+    demo,
     job_fetch,
     mcp_server,
     operations,
@@ -686,6 +687,7 @@ def command_line() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action=Version)
     commands = parser.add_subparsers(metavar="command", required=True)
+    demo.add_command(commands)
     setup.add_command(commands)
     served = commands.add_parser(
         "mcp", help="serve the tools to an AI client as an MCP server on stdio"

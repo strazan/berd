@@ -1,0 +1,26 @@
+{
+  "snapshot_id": "55a123f39733",
+  "created_at": "2026-12-28T11:21:07+00:00",
+  "blender_version": "5.2.5",
+  "source": null,
+  "scene": "Fold",
+  "engine": "CYCLES",
+  "frame_start": 1,
+  "frame_end": 48,
+  "frame_step": 1,
+  "frame_rate": 24,
+  "resolution": [
+    640,
+    800
+  ],
+  "size": 232902,
+  "sha256": "55a123f397333267e1fd5acbc56751fd3782cfc22d299b506d441e9efb4aa992",
+  "files": [
+    {
+      "path": "scene.blend",
+      "size": 232902,
+      "sha256": "85ca47deade73020f2da5e2e87143a17c71b142d7e184b69a74a476465c020d4"
+    }
+  ],
+  "findings": []
+}
