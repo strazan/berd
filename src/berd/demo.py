@@ -34,7 +34,7 @@ from berd.core.storage_setting import (
     volume_on_modal,
 )
 from berd.operations import OperationError
-from berd.render_sign_in import A_GPU_IS_ON_MODAL, sign_in_to_render_on_modal
+from berd.render_sign_in import A_GPU_IS_ON_MODAL, is_to_sign_in, sign_in
 
 COMMAND = "berd demo"
 HELP = "render the sample scene of berd into a video, to try berd"
@@ -114,7 +114,8 @@ def on_modal(cloud: bool, gpu: str | None, say: Say) -> str:
     machine is asked for.
     """
     why = CLOUD_IS_ON_MODAL if cloud else A_GPU_IS_ON_MODAL
-    sign_in_to_render_on_modal(why, say, COMMAND, RENDERS_HERE_WITHOUT_A_TOKEN)
+    if is_to_sign_in(why, COMMAND, RENDERS_HERE_WITHOUT_A_TOKEN):
+        sign_in(why, say)
     storage = chosen_storage(volume_on_modal())
     return video_of_the_sample(storage, backend_for(storage, gpu=gpu), say)
 

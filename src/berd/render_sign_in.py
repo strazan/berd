@@ -49,25 +49,23 @@ def why_it_renders_on_modal(storage: str | None, gpu: str | None) -> str | None:
     return A_GPU_IS_ON_MODAL if gpu else None
 
 
-def sign_in_for_a_render(storage: str | None, gpu: str | None, say: Say) -> None:
+def why_to_sign_in(storage: str | None, gpu: str | None) -> str | None:
     why = why_it_renders_on_modal(storage, gpu)
     if why is None:
-        return
+        return None
     without_a_gpu = RENDERS_HERE_WITHOUT_A_GPU if why == A_GPU_IS_ON_MODAL else ""
-    sign_in_to_render_on_modal(why, say, RENDER, without_a_gpu)
+    return why if is_to_sign_in(why, RENDER, without_a_gpu) else None
 
 
-def sign_in_to_render_on_modal(
-    why: str, say: Say, command: str, renders_here: str = ""
-) -> None:
-    """Signs a machine without a Modal token in to Modal, for a command that renders there.
+def is_to_sign_in(why: str, command: str, renders_here: str = "") -> bool:
+    """Whether a command that renders on Modal signs in first: no token, and a terminal.
 
-    `why` says in the lines why the command renders on Modal, `command` is
-    the command they name, and `renders_here` is added where there is no
-    terminal: how the command renders without a token.
+    Without a terminal it is an error. `why` says in its line why the command
+    renders on Modal, `command` is the command the line names, and
+    `renders_here` is added to it: how the command renders without a token.
     """
     if token_found():
-        return
+        return False
     in_the_way = variables_in_the_way()
     by_itself = SIGNS_IN_BY_ITSELF.format(command=command)
     if in_the_way:
@@ -78,6 +76,10 @@ def sign_in_to_render_on_modal(
         raise OperationError(
             NO_TERMINAL.format(why=why, command=command) + renders_here
         )
+    return True
+
+
+def sign_in(why: str, say: Say) -> None:
     say(SIGNING_IN.format(why=why))
     if not setup.sign_in(sys.stderr) or not token_found_after_a_sign_in():
         raise OperationError(NOT_SIGNED_IN)

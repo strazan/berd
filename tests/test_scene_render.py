@@ -14,7 +14,7 @@ from tests.test_modal_backend import (
     ModalStandIn,
 )
 
-from berd import operations, scene_render
+from berd import blender_fetch, operations, scene_render
 from berd.backends.job_process import closed_key
 from berd.backends.local import BLENDER_VARIABLE, FFMPEG_VARIABLE
 from berd.backends.modal_app import APP_NAME
@@ -111,6 +111,7 @@ def saved_without_blender(storage: Storage, **settings: object) -> dict[str, Any
 @pytest.fixture
 def snapshot_without_blender(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(operations, "snapshot", saved_without_blender)
+    monkeypatch.setattr(blender_fetch, "blender_to_fetch", lambda: None)
 
 
 def test_render_takes_a_scene_file_to_a_playable_video_in_one_command(

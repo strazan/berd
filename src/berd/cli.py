@@ -17,6 +17,7 @@ from modal.exception import AuthError
 from berd import (
     blender_addon,
     blender_executable,
+    blender_fetch,
     connect,
     demo,
     job_fetch,
@@ -129,7 +130,9 @@ WHAT_RENDER_DOES = (
     "stops the job. On a machine with no Modal token, a render with --gpu or "
     "with a Modal Volume as its storage signs in to Modal with the browser "
     "first, when the command runs at a terminal; where there is none, it says "
-    "which two variables take a token."
+    "which two variables take a token. A machine without the Blender berd "
+    "renders with gets it first, as `berd blender install` brings it, and "
+    "while the sign-in waits for the browser where there is one."
 )
 WHAT_FETCH_DOES = (
     f" The frames go to FOLDER/{job_fetch.FRAMES_FOLDER} as the PNG files the job "
@@ -237,7 +240,11 @@ def submit(options: argparse.Namespace) -> dict[str, Any]:
 
 
 def render(options: argparse.Namespace) -> str:
-    render_sign_in.sign_in_for_a_render(options.storage, options.gpu, say)
+    why_to_sign_in = render_sign_in.why_to_sign_in(options.storage, options.gpu)
+    with blender_fetch.blender_coming(say) as wait_until_blender_is_in_place:
+        if why_to_sign_in:
+            render_sign_in.sign_in(why_to_sign_in, say)
+        wait_until_blender_is_in_place()
     storage = chosen_storage(options.storage)
     return scene_render.video_of_a_scene_file(
         storage,
