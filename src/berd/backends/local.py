@@ -281,10 +281,12 @@ def local_backend(
     blender: Path | str | None = None,
     ffmpeg: Path | str | None = None,
     gpu: bool | str | None = None,
+    video_by_blender: bool = False,
 ) -> LocalBackend:
     return LocalBackend(
         storage,
         blender=chosen_blender(blender),
         ffmpeg=ffmpeg or os.environ.get(FFMPEG_VARIABLE) or "ffmpeg",
         gpu_asked_for=bool(gpu),
+        video_by_blender=video_by_blender,
     )
