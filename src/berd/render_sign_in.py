@@ -23,8 +23,9 @@ NOT_SIGNED_IN = (
     "The sign-in to Modal did not end with a token, so nothing was saved and "
     "nothing renders. The same command signs in again."
 )
+RENDER = "berd render"
 SIGNS_IN_BY_ITSELF = (
-    "At a terminal, `berd render` signs in to Modal with the browser by itself"
+    "At a terminal, `{command}` signs in to Modal with the browser by itself"
 )
 NO_TERMINAL = (
     f"{NONE_FOUND} This command needs one, because {{why}}. {SIGNS_IN_BY_ITSELF}. "
@@ -50,17 +51,32 @@ def why_it_renders_on_modal(storage: str | None, gpu: str | None) -> str | None:
 
 def why_to_sign_in(storage: str | None, gpu: str | None) -> str | None:
     why = why_it_renders_on_modal(storage, gpu)
-    if why is None or token_found():
+    if why is None:
         return None
+    without_a_gpu = RENDERS_HERE_WITHOUT_A_GPU if why == A_GPU_IS_ON_MODAL else ""
+    return why if is_to_sign_in(why, RENDER, without_a_gpu) else None
+
+
+def is_to_sign_in(why: str, command: str, renders_here: str = "") -> bool:
+    """Whether a command that renders on Modal signs in first: no token, and a terminal.
+
+    Without a terminal it is an error. `why` says in its line why the command
+    renders on Modal, `command` is the command the line names, and
+    `renders_here` is added to it: how the command renders without a token.
+    """
+    if token_found():
+        return False
     in_the_way = variables_in_the_way()
+    by_itself = SIGNS_IN_BY_ITSELF.format(command=command)
     if in_the_way:
         raise OperationError(
-            f"{in_the_way} {SIGNS_IN_BY_ITSELF}, once no such variable is in the way."
+            f"{in_the_way} {by_itself}, once no such variable is in the way."
         )
     if not at_a_terminal():
-        without_a_gpu = RENDERS_HERE_WITHOUT_A_GPU if why == A_GPU_IS_ON_MODAL else ""
-        raise OperationError(NO_TERMINAL.format(why=why) + without_a_gpu)
-    return why
+        raise OperationError(
+            NO_TERMINAL.format(why=why, command=command) + renders_here
+        )
+    return True
 
 
 def sign_in(why: str, say: Say) -> None:

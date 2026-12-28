@@ -88,6 +88,18 @@ def folder_of_this_machine() -> Storage:
     return LocalFolderStorage(Path.home() / DEFAULT_STORAGE_FOLDER)
 
 
+def volume_on_modal() -> str:
+    """The setting of the Modal Volume a job that renders on Modal whatever the setting keeps its files in.
+
+    It is the Modal Volume the storage setting names, and the default one when
+    the setting names none or a folder.
+    """
+    setting = os.environ.get(STORAGE_VARIABLE)
+    if setting and setting.startswith(MODAL_VOLUME):
+        return setting
+    return MODAL_VOLUME + DEFAULT_MODAL_VOLUME
+
+
 def modal_token_found() -> bool:
     return bool(config.get("token_id") and config.get("token_secret"))
 
