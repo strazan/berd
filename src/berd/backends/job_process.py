@@ -154,6 +154,7 @@ def stitch_staged(
     tell: Callable[[str], object] = tell_nobody,
     frames_from: Storage | None = None,
     fetched: FetchedFrames | None = None,
+    blender: Path | str | None = None,
 ) -> None:
     stitch(
         StagingStorage(storage, job_id, staged_video_key, frames_from),
@@ -161,6 +162,7 @@ def stitch_staged(
         ffmpeg=ffmpeg,
         tell=tell,
         fetched=fetched,
+        blender=blender,
     )
 
 
