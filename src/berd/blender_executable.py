@@ -340,3 +340,7 @@ def add_command(commands: Any) -> Any:
         ),
     ).set_defaults(run=run_install)
     return blender_commands
+
+
+if __name__ == "__main__":
+    raise SystemExit(run_install(argparse.Namespace()))
