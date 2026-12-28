@@ -142,6 +142,7 @@ COMMANDS_THAT_ARE_NO_STEP = {
     "deploy",
 }
 COMMANDS_WITHOUT_A_TOOL = {"fetch"}
+COMMANDS_THAT_DO_SEVERAL_STEPS = {"render"}
 WORK_OF_THE_WORKSTATION = ["started", "down"]
 WORK_ON_THE_SCENE = ["look", "run_python"]
 RESERVED_BY_CLAUDE = ("anthropic", "claude")
@@ -367,9 +368,10 @@ def test_skill_has_a_step_for_every_tool_of_the_server_with_its_arguments() -> N
 
 def test_skill_has_a_step_for_every_command_of_berd_that_is_not_about_setup() -> None:
     commands = set(commands_of(cli.command_line())) - COMMANDS_THAT_ARE_NO_STEP
+    of_one_step = commands - COMMANDS_THAT_DO_SEVERAL_STEPS
 
     named = [arguments_of(step.command)[0] for step in steps() if step.command]
-    assert sorted(named) == sorted(commands - COMMANDS_WITHOUT_A_TOOL)
+    assert sorted(named) == sorted(of_one_step - COMMANDS_WITHOUT_A_TOOL)
 
 
 def test_skill_gives_the_command_line_of_every_command_that_has_no_tool() -> None:

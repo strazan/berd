@@ -319,8 +319,9 @@ berd fetch <job id> <folder>
 | `berd video <job id>` | Gives a link to the video of a job that is `done` | `link`, `size` in bytes, `duration` in seconds, `expires_at` |
 | `berd fetch <job id> <folder>` | Brings the frames and the video of a job into a folder on this machine. See [the frames and the video in a folder](#the-frames-and-the-video-in-a-folder) | Sentences, not JSON: what it fetches and how far it is on stderr, and one last line on stdout that names the folder |
 | `berd cancel <job id>` | Stops a job. A job that has ended stays as it is | The same as `status` |
+| `berd render <scene file>` | Takes a `.blend` file to its video in one command: the snapshot, the job, the wait and the link. See [a scene file to a video in one command](#a-scene-file-to-a-video-in-one-command) | Sentences, not JSON: the ids of the snapshot and the job and how far the job is on stderr, and one last line on stdout that is the link to the video |
 
-Every command but `fetch` prints one JSON object and exits 0. When a command cannot do its work it prints `berd <command>: <reason>` on stderr and exits 1. A command line it does not understand exits 2.
+Every command but `fetch` and `render` prints one JSON object and exits 0. When a command cannot do its work it prints `berd <command>: <reason>` on stderr and exits 1. A command line it does not understand exits 2.
 
 A command that is stopped with Ctrl-C prints no traceback of Python. It ends by that signal, which a shell shows as the exit status 130, and a loop or a script the command ran in ends with it. `berd up` has [a line of its own](#workstation-on-modal) for it and exits 1.
 
@@ -540,6 +541,36 @@ Fetching 124 frames and the video, 7.08 GB, into /Users/me/box.
   - **Not seen on Modal:** a file that stands still, and a job that still renders. Both were tried against a storage folder.
   - **For comparison:** from a storage folder on the same disk, files of those sizes took 2.5 seconds that day, and Modal's own command, `modal volume get`, took 24 seconds for the same 124 frames on another cloud machine.
 - **There is no tool for it.** See [As MCP tools](#as-mcp-tools).
+
+### A scene file to a video in one command
+
+```bash
+berd render launch.blend
+berd render launch.blend --gpu
+```
+
+`berd render FILE` does for a `.blend` file of this machine what `berd snapshot --scene FILE`, `berd submit`, `berd status` and `berd video` do one after another, and no id is copied from one command to the next. It is for a person at a terminal who has a scene file and wants its video. It takes every option of `berd submit`, with the same defaults, and `--force` as `berd snapshot` does.
+
+```console
+$ berd render scene.blend --frames 1-8 --resolution 1920x1080 --samples 256
+Saved snapshot 453f6b2635cd of /home/ada/film/scene.blend: frames 1 to 12 at 192 by 108, rendered with Cycles.
+Job d3d2e07d9896 renders frames 1 to 8 at 1920 by 1080 on this machine.
+0 of 8 frames
+1 of 8 frames
+2 of 8 frames, about 49 s left
+…
+7 of 8 frames, about 5 s left
+8 of 8 frames, making the video
+Job d3d2e07d9896 is done: 8 frames in 1 min 6 s. `berd fetch d3d2e07d9896` brings the frames and the video into a folder, and `berd video d3d2e07d9896` prints a link to the video again.
+file:///home/ada/berd/jobs/d3d2e07d9896/video/render.mp4
+```
+
+- **The last line is the link, and it is all that goes to stdout.** Every line before it goes to stderr, so `link=$(berd render scene.blend)` holds the link and nothing else. The link is the one `berd video` gives: to a file for a storage folder, and for a Modal Volume an address that lasts an hour.
+- **How far the job is comes at most every 5 seconds,** and only when it differs from the line before: the frames that are done, how long a chunk has waited for a worker while none renders, about how long is left, and on Modal about what the whole job costs, from the moment the job has worked that out. The line of a job on Modal names its workers, its card and its cost limit: `Job 81576b65a29b renders frames 1 to 48 at 1920 by 1080 on Modal, on up to 4 workers with a GPU, RTX-PRO-6000. It is stopped before it costs more than $1.00.`
+- **A job that fails or is cancelled has no video.** The command then ends with `berd render: Job d3d2e07d9896 has no video: it failed after 3 of 8 frames.` and what the job said, and exits 1. The snapshot stays in storage, and its id is in the first line: `berd submit` starts another job of it.
+- **Ctrl-C stops the job.** The command says `Stopping job d3d2e07d9896, because Ctrl-C ended the command.`, cancels the job as `berd cancel` does, says `Job d3d2e07d9896 is cancelled.` and then ends as [every command does at Ctrl-C](#rendering-a-scene). So nothing renders on, and nothing is billed on, after the command has ended. A job that is to go on while nobody waits is started with `berd submit`, which returns at once. Tried on a cloud machine on 28 December 2026, with a job of 250 frames that rendered on that machine: within 4 seconds of the key the job was cancelled and the command had ended with the exit status 130, and no frame came after that.
+- **A scene that is not ready is not rendered,** as for a snapshot: the command names what it found and ends with `Fix the scene, or render it as it is with --force.` Nothing is stored then.
+- **There is no tool for it.** An AI client waits in steps, with `save_snapshot`, `submit_render` and `job_status`: see [As MCP tools](#as-mcp-tools).
 
 ### A snapshot of a scene file
 
