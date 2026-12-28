@@ -513,6 +513,7 @@ def modal_token_only_for_marked_tests(
         for name in MODAL_TOKEN_VARIABLES:
             monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv(MODAL_CONFIG_VARIABLE, NO_MODAL_CONFIG)
+        monkeypatch.setattr(modal.config, "user_config_path", NO_MODAL_CONFIG)
         monkeypatch.setattr(modal.config, "_user_config", {})
 
 

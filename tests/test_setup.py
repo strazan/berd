@@ -2754,7 +2754,7 @@ def test_token_of_modals_config_is_named_with_the_file(
     token_in_the_config(monkeypatch)
 
     assert modal_token.state() == {
-        "where": f"Modal's config {modal.config.user_config_path}",
+        "where": f"Modal's config {modal_token.user_config_path}",
         "from_environment": False,
         "accepted": True,
         "problem": None,
@@ -2772,7 +2772,7 @@ def test_token_that_is_half_in_the_environment_is_named_with_both_places(
     assert found["from_environment"] is True
     assert found["where"] == (
         "MODAL_TOKEN_SECRET of the environment and Modal's config "
-        f"{modal.config.user_config_path}"
+        f"{modal_token.user_config_path}"
     )
 
 
