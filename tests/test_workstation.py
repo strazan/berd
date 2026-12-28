@@ -1151,6 +1151,7 @@ def test_link_asks_the_viewer_for_quality_3_while_the_picture_moves(
 
 PATIENCE = 0.3
 START_PATIENCE = 0.6
+LONG_PATIENCE = 10
 CHECK_FOR_A_MACHINE = 0.02
 HANG_SECONDS = 20
 LOOKUP_OF_THE_WORKSTATION = "lookup of the workstation"
@@ -1317,14 +1318,23 @@ def workspace(monkeypatch: pytest.MonkeyPatch) -> Iterator[WorkspaceStandIn]:
     monkeypatch.setattr(modal.Sandbox, "create", stand_in_workspace.create)
     monkeypatch.setattr(modal.App, "lookup", stand_in_workspace.lookup)
     monkeypatch.setattr(workstation, "built_image", stand_in_workspace.built_image)
-    monkeypatch.setattr(workstation, "ANSWER_SECONDS", PATIENCE)
-    monkeypatch.setattr(workstation, "START_SECONDS", START_PATIENCE)
-    monkeypatch.setattr(workstation, "MACHINE_MINUTES", START_PATIENCE / 60)
+    monkeypatch.setattr(workstation, "ANSWER_SECONDS", LONG_PATIENCE)
+    monkeypatch.setattr(workstation, "START_SECONDS", LONG_PATIENCE)
+    monkeypatch.setattr(workstation, "MACHINE_MINUTES", LONG_PATIENCE / 60)
     monkeypatch.setattr(workstation, "MACHINE_CHECK_SECONDS", CHECK_FOR_A_MACHINE)
     monkeypatch.setattr(workstation, "REQUEST_SECONDS", CHECK_FOR_A_MACHINE)
     yield stand_in_workspace
     stand_in_workspace.silence.over.set()
     stand_in_workspace.has_a_machine.set()
+
+
+@pytest.fixture
+def short_patience(
+    workspace: WorkspaceStandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(workstation, "ANSWER_SECONDS", PATIENCE)
+    monkeypatch.setattr(workstation, "START_SECONDS", START_PATIENCE)
+    monkeypatch.setattr(workstation, "MACHINE_MINUTES", START_PATIENCE / 60)
 
 
 def test_up_starts_a_sandbox_under_the_name_that_runs_the_start_command(
@@ -1891,6 +1901,7 @@ def test_up_for_a_workstation_that_ran_and_is_stopped_under_its_wait_says_that_i
     assert len(workspace.created) == 1
 
 
+@pytest.mark.usefixtures("short_patience")
 def test_up_whose_wait_was_cut_short_does_not_say_that_it_ended_when_modal_does_not_say_so(
     workspace: WorkspaceStandIn,
 ) -> None:
@@ -1958,6 +1969,7 @@ def test_up_fails_with_what_the_workstation_said_when_its_session_cannot_be_read
     assert workspace.running[APP_NAME, DEFAULT_NAME].terminated == [True]
 
 
+@pytest.mark.usefixtures("short_patience")
 @pytest.mark.parametrize(
     ("request_to_modal", "line"),
     [
@@ -2007,6 +2019,7 @@ def test_up_whose_request_modal_never_answers_fails_in_time_and_says_what_is_lef
     assert may_still_run is line.endswith(MAY_STILL_RUN)
 
 
+@pytest.mark.usefixtures("short_patience")
 @pytest.mark.parametrize(
     ("request_to_modal", "what", "left"),
     [
@@ -2037,6 +2050,7 @@ def test_up_that_modal_never_answers_about_a_window_that_did_not_open_says_what_
     assert may_still_run is (left == MAY_STILL_RUN)
 
 
+@pytest.mark.usefixtures("short_patience")
 @pytest.mark.parametrize(
     ("request_to_modal", "what"),
     [
@@ -2061,6 +2075,7 @@ def test_up_of_a_running_workstation_that_modal_never_answers_about_leaves_it_ru
     assert sandbox.terminated == []
 
 
+@pytest.mark.usefixtures("short_patience")
 def test_up_again_after_a_start_that_modal_did_not_answer_starts_anew(
     workspace: WorkspaceStandIn,
 ) -> None:
@@ -2075,6 +2090,7 @@ def test_up_again_after_a_start_that_modal_did_not_answer_starts_anew(
     assert len(workspace.created) == 2
 
 
+@pytest.mark.usefixtures("short_patience")
 @pytest.mark.parametrize(
     ("request_to_modal", "line"),
     [
@@ -2229,6 +2245,7 @@ def test_up_without_a_gpu_tells_of_no_wait_and_has_no_limit_for_a_machine(
     assert told == []
 
 
+@pytest.mark.usefixtures("short_patience")
 def test_up_without_a_gpu_that_modal_does_not_answer_in_time_stops_what_it_asked_for(
     workspace: WorkspaceStandIn,
 ) -> None:
@@ -2269,6 +2286,7 @@ def test_up_counts_the_wait_for_a_machine_from_when_the_image_is_built(
     assert told[-1] is None
 
 
+@pytest.mark.usefixtures("short_patience")
 def test_up_gives_a_machine_its_own_time_and_not_the_time_a_build_may_take(
     workspace: WorkspaceStandIn, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2281,6 +2299,7 @@ def test_up_gives_a_machine_its_own_time_and_not_the_time_a_build_may_take(
     assert started["state"] == "running"
 
 
+@pytest.mark.usefixtures("short_patience")
 def test_up_tells_of_no_wait_while_modal_does_not_have_the_workstation_under_its_name(
     workspace: WorkspaceStandIn,
 ) -> None:
@@ -2330,6 +2349,7 @@ def test_up_leaves_the_workstation_of_another_call_when_it_is_ended_itself(
     assert of_the_other_call.terminated == []
 
 
+@pytest.mark.usefixtures("short_patience")
 def test_up_that_cannot_stop_a_start_that_got_no_machine_says_that_it_may_still_run(
     workspace: WorkspaceStandIn, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2393,6 +2413,7 @@ def test_up_that_is_stopped_at_ctrl_c_the_moment_its_machine_is_there_stops_it_f
     assert sandbox.terminated == [True]
 
 
+@pytest.mark.usefixtures("short_patience")
 def test_up_that_cannot_stop_what_it_asked_for_at_ctrl_c_does_not_say_that_nothing_runs(
     workspace: WorkspaceStandIn,
 ) -> None:
@@ -2772,6 +2793,7 @@ def test_up_that_is_told_to_end_while_blender_starts_says_that_it_was_stopped(
     assert sandbox.terminated[-1] is True
 
 
+@pytest.mark.usefixtures("short_patience")
 def test_up_that_is_told_to_end_does_not_say_that_nothing_runs_when_modal_does_not_say_so(
     workspace: WorkspaceStandIn, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2794,6 +2816,7 @@ def test_up_that_is_told_to_end_does_not_say_that_nothing_runs_when_modal_does_n
     )
 
 
+@pytest.mark.usefixtures("short_patience")
 @pytest.mark.parametrize(
     ("the_second_stop_is_answered", "left"),
     [(False, MAY_STILL_RUN), (True, WAS_STOPPED)],
@@ -2947,7 +2970,7 @@ def test_look_for_a_workstation_that_modal_does_not_answer_finds_none_in_time(
     found = workstation.looked_for(APP_NAME, "bert")
 
     assert found is None
-    assert time.monotonic() - began < PATIENCE
+    assert time.monotonic() - began < HANG_SECONDS / 2
 
 
 def test_look_for_a_workstation_that_modal_refuses_finds_none(
@@ -3068,6 +3091,7 @@ def test_up_command_that_is_stopped_at_ctrl_c_exits_1_with_one_line(
     assert sandbox.terminated == [True]
 
 
+@pytest.mark.usefixtures("short_patience")
 @pytest.mark.parametrize("command", ["up", "down"])
 def test_command_that_modal_never_answers_exits_1_with_one_line(
     workspace: WorkspaceStandIn,

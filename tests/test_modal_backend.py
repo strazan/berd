@@ -107,6 +107,8 @@ LAST_FRAME_SECONDS = 10
 LEFT_ASIDE_SECONDS = 30
 POLL_SECONDS = 1
 PATIENCE = 0.3
+LONG_PATIENCE = 10
+GIVES_UP_SOON = {"answer_seconds": PATIENCE, "deploy_seconds": PATIENCE}
 HANG_SECONDS = 20
 LATE_SECONDS = 5
 LOOKUP_OF_THE_APP = "lookup of the app"
@@ -252,7 +254,11 @@ class ModalStandIn:
             deploy=self.deploy,
             open_register=self.open_register,
             open_storages=lambda: self.storages,
-            **{"answer_seconds": PATIENCE, "deploy_seconds": PATIENCE, **settings},
+            **{
+                "answer_seconds": LONG_PATIENCE,
+                "deploy_seconds": LONG_PATIENCE,
+                **settings,
+            },
         )
 
     def open_register(self) -> dict[str, Storage]:
@@ -1394,8 +1400,9 @@ def eventually(happened: Callable[[], bool]) -> bool:
 
 
 def test_submit_whose_start_modal_never_answers_fails_in_time_and_cancels_the_job(
-    storage: LocalFolderStorage, on_modal: ModalStandIn, backend: ModalBackend
+    storage: LocalFolderStorage, on_modal: ModalStandIn
 ) -> None:
+    backend = on_modal.backend(storage, **GIVES_UP_SOON)
     on_modal.never_answers = {SPAWN}
     began = time.monotonic()
 
@@ -1421,7 +1428,7 @@ def test_submit_whose_call_id_is_never_stored_stops_the_call_and_cancels_the_job
     never_stores: Callable[..., NeverStores], on_modal: ModalStandIn
 ) -> None:
     storage = never_stores("/modal-call")
-    backend = on_modal.backend(storage)
+    backend = on_modal.backend(storage, **GIVES_UP_SOON)
 
     with pytest.raises(ModalBackendError) as failed:
         backend.submit(job())
@@ -1440,7 +1447,7 @@ def test_submit_whose_job_is_never_stored_starts_nothing_and_cancels_a_job_that_
     never_stores: Callable[..., NeverStores], on_modal: ModalStandIn
 ) -> None:
     storage = never_stores("/job.json")
-    backend = on_modal.backend(storage)
+    backend = on_modal.backend(storage, **GIVES_UP_SOON)
 
     with pytest.raises(ModalBackendError) as failed:
         backend.submit(job())
@@ -1466,7 +1473,7 @@ def test_job_that_can_be_neither_started_nor_cancelled_is_named_with_the_way_to_
     on_modal.never_answers = {SPAWN}
 
     with pytest.raises(ModalBackendError) as failed:
-        on_modal.backend(storage).submit(job())
+        on_modal.backend(storage, **GIVES_UP_SOON).submit(job())
 
     job_id = the_one_job(storage)
     assert str(failed.value) == (
@@ -1478,15 +1485,12 @@ def test_job_that_can_be_neither_started_nor_cancelled_is_named_with_the_way_to_
 
 @pytest.mark.parametrize("request_to_modal", [LOOKUP_OF_THE_APP, LOOKUP_OF_A_FUNCTION])
 def test_check_that_modal_never_answers_refuses_the_job_in_time(
-    storage: LocalFolderStorage,
-    on_modal: ModalStandIn,
-    backend: ModalBackend,
-    request_to_modal: str,
+    storage: LocalFolderStorage, on_modal: ModalStandIn, request_to_modal: str
 ) -> None:
     on_modal.never_answers = {request_to_modal}
 
     with pytest.raises(CannotRunJobError) as refused:
-        backend.check(job())
+        on_modal.backend(storage, **GIVES_UP_SOON).check(job())
 
     assert str(refused.value) == (
         f"{NO_ANSWER} when it was asked whether it can render the job. "
@@ -1510,7 +1514,7 @@ def test_submit_that_modal_never_answers_about_the_app_writes_no_job(
 
     try:
         with pytest.raises(ModalBackendError) as failed:
-            on_modal.backend(storage).submit(job())
+            on_modal.backend(storage, **GIVES_UP_SOON).submit(job())
     finally:
         on_modal.answers_after_all.set()
 
@@ -1617,7 +1621,7 @@ def test_cancel_whose_stop_modal_never_answers_says_so_in_time_and_stops_the_cal
     began = time.monotonic()
 
     with pytest.raises(ModalBackendError) as failed:
-        backend.cancel(job_id)
+        on_modal.backend(storage, **GIVES_UP_SOON).cancel(job_id)
 
     assert time.monotonic() - began < HANG_SECONDS / 2
     assert str(failed.value) == (
