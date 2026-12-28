@@ -4,6 +4,7 @@ Render Blender scenes into videos on [Modal](https://modal.com), driven from an 
 
 | Who | Reads |
 | --- | --- |
+| Someone who wants to see `berd` render, with no account and no scene | [Installing](#installing), then [A first render, with the sample](#a-first-render-with-the-sample) |
 | An agent on a cloud machine, with a Modal token and no Blender window | [Installing](#installing), then [An agent with only a Modal token](#an-agent-with-only-a-modal-token) |
 | A user at a local machine with Blender | [Installing](#installing), then [Setting up a machine](#setting-up-a-machine) |
 | Someone who works on `berd` | [DEVELOPMENT.md](DEVELOPMENT.md) |
@@ -43,6 +44,33 @@ berd setup
   - It is an option of `berd` itself, so it comes before a command, or without one.
 - **`berd setup` after an update** brings what it installed up to date. It says `Updated` for a skill that changed and `Unchanged` for what did not.
 - **An install from the repository** is updated by its install line run again: uv fetches the newest commit, builds it and puts it in the place of the installed `berd`. Tried with uv 0.13.10: the install moved to the newer commit, and with nothing new in the repository it changed nothing. In a checkout that was brought to a newer commit, `uv tool install .` did the same.
+
+## A first render, with the sample
+
+`berd demo` renders the sample scene that `berd` brings into a video, on this machine. It needs no account and no scene file, and it asks nothing.
+
+```console
+$ berd demo
+Snapshot 55a123f39733 is the sample scene of berd, Fold: frames 1 to 48 at 640 by 800, rendered with Cycles.
+Job 458ef0a5939d renders frames 1 to 48 at 640 by 800 on this machine.
+4 of 48 frames, about 51 s left
+8 of 48 frames, about 47 s left
+…
+43 of 48 frames, about 11 s left
+48 of 48 frames, making the video
+Job 458ef0a5939d is done: 48 frames in 57 s. `berd fetch 458ef0a5939d` brings the frames and the video into a folder, and `berd video 458ef0a5939d` prints a link to the video again.
+file:///home/ada/berd/jobs/458ef0a5939d/video/render.mp4
+```
+
+- **Without an install,** with [uv](https://docs.astral.sh/uv/) on the machine: `uvx --python 3.13 berd demo`.
+- **The sample** is Fold: a sheet of pleated paper that turns once, 48 frames of 640 by 800 at 24 frames a second, rendered with Cycles on the processor. It is in the package as a snapshot of 233 kB, and was made for `berd`.
+- **It renders with the Blender `berd` is pinned to,** 5.2.5, and downloads it first when the machine does not have it, as [`berd blender install`](#installing-blender) does: 366 MB for Linux on x86-64, 330 MB for a Mac with Apple silicon. It says so before the download and asks nothing. A Blender 5.2.5 that `BERD_BLENDER` names is taken in its place, and one of another version is refused.
+- **It needs no ffmpeg.** The same Blender makes the video. A job that `berd submit` or `berd render` starts on this machine still encodes with ffmpeg.
+- **It renders on this machine, also on one with a Modal token.** Its files go to the folder `BERD_STORAGE` names, and to `~/berd` when that names none or a Modal Volume. Nothing goes to Modal, and nothing costs.
+- **What it prints is what [`berd render`](#a-scene-file-to-a-video-in-one-command) prints for a scene file,** and it waits and ends as that command does. The snapshot, the job and how far the job is go to stderr. The last line is the link to the video, and it is all that goes to stdout. Ctrl-C stops the job. A job that fails has no video: the command then ends with `berd demo: Job 458ef0a5939d has no video:` and what the job said, and exits 1.
+- **The job is a job like every other.** `berd status`, `berd preview`, `berd video` and `berd fetch` take its id. On a machine with a Modal token they look in the Modal Volume unless they are told the folder: `berd fetch <job id> --storage ~/berd`.
+- **How long it takes.** 57 seconds on a cloud machine with 8 cores, on 28 December 2026, with Blender in place; the first frame was stored after 2 seconds. On a local machine it is not measured.
+- **For a scene of your own,** `berd render FILE` is the same in one command.
 
 ## An agent with only a Modal token
 
@@ -540,6 +568,15 @@ file:///home/ada/berd/jobs/d3d2e07d9896/video/render.mp4
 - **How far the job is comes at most every 5 seconds,** and only when it differs from the line before: the frames that are done, how long a chunk has waited for a worker while none renders, about how long is left, and on Modal about what the whole job costs, from the moment the job has worked that out. The line of a job on Modal names its workers, its card and its cost limit: `Job 81576b65a29b renders frames 1 to 48 at 1920 by 1080 on Modal, on up to 4 workers with a GPU, RTX-PRO-6000. It is stopped before it costs more than $1.00.`
 - **A job that fails or is cancelled has no video.** The command then ends with `berd render: Job d3d2e07d9896 has no video: it failed after 3 of 8 frames.` and what the job said, and exits 1. The snapshot stays in storage, and its id is in the first line: `berd submit` starts another job of it.
 - **Ctrl-C stops the job.** The command says `Stopping job d3d2e07d9896, because Ctrl-C ended the command.`, cancels the job as `berd cancel` does, says `Job d3d2e07d9896 is cancelled.` and then ends as [every command does at Ctrl-C](#rendering-a-scene). So nothing renders on, and nothing is billed on, after the command has ended. A job that is to go on while nobody waits is started with `berd submit`, which returns at once. Tried on a cloud machine on 28 December 2026, with a job of 250 frames that rendered on that machine: within 4 seconds of the key the job was cancelled and the command had ended with the exit status 130, and no frame came after that.
+- **On a machine with no Modal token, `berd render --gpu` signs in to Modal by itself.** A job gets a GPU only on Modal, so the command first says `This machine has no Modal token, and a job with a GPU renders on Modal. Signing in to Modal in the browser: the render goes on once that is done.` and starts Modal's own sign-in, the one `berd setup` starts. It opens a page in the browser, or prints its address where it can open none. Once the page is done, Modal writes the token to its config, `~/.modal.toml`, the command says `Signed in to Modal.` and goes on: the snapshot goes to the Modal Volume `berd`, and the first job of a workspace [deploys the app that renders](DEVELOPMENT.md#the-modal-backend), which takes about a minute. No `berd setup`, no token command and no second run is needed, and the next render finds the token and asks nothing.
+  - **The same holds for a render whose storage is a Modal Volume,** with `--storage modal://<name>` or `BERD_STORAGE`, with or without `--gpu`.
+  - **Without `--gpu` and without a storage setting, nothing signs in:** the scene renders on this machine, as [the table](#where-a-job-renders) has it. With a folder as storage, `--gpu` is refused as for `berd submit`.
+  - **What the sign-in shows goes to stderr,** so stdout still holds only the link.
+  - **It signs in only at a terminal:** the keyboard and stderr must be one, whatever stdout is. Where there is none, as for an agent or a script, the command starts no sign-in, saves nothing and exits 1 with one line: ``No Modal token was found: MODAL_TOKEN_ID and MODAL_TOKEN_SECRET are not both set in the environment berd was started with, and Modal's config holds none. This command needs one, because a job with a GPU renders on Modal. At a terminal, `berd render` signs in to Modal with the browser by itself. Where there is no terminal, set MODAL_TOKEN_ID and MODAL_TOKEN_SECRET. Without --gpu and without a token, the scene renders on this machine.``
+  - **A sign-in that does not end with a token** ends the command with `The sign-in to Modal did not end with a token, so nothing was saved and nothing renders. The same command signs in again.` That is a page that was closed, Ctrl-C while it waited, or no connection to Modal.
+  - **With one of the two variables set, or one set and empty,** it starts no sign-in and names the variable, as [every command does](#where-a-job-renders): Modal's client would read the variable before the token of the sign-in.
+  - **A token that Modal refuses is not replaced.** The command then ends with the line every command has for it, which names `berd setup`.
+  - **Not tried on Modal.** The sign-in was run on 28 December 2026 with a stand-in for Modal's program, and once for real on a cloud machine without a network, where Modal's program said `Error: Could not connect to the Modal server.` and the command ended with the line above. What a new account sees in the browser, and what a job with a GPU says in a workspace that has no payment method, are not known.
 - **A scene that is not ready is not rendered,** as for a snapshot: the command names what it found and ends with `Fix the scene, or render it as it is with --force.` Nothing is stored then.
 - **There is no tool for it.** An AI client waits in steps, with `save_snapshot`, `submit_render` and `job_status`: see [As MCP tools](#as-mcp-tools).
 
@@ -698,8 +735,9 @@ The storage decides it, and nothing else does.
 | `modal://<name>` | Needed | The Modal Volume `<name>` | On Modal |
 | A folder | Either | That folder | On this machine |
 
-- **A Modal token is the two variables `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, or the token in Modal's config**, `~/.modal.toml`, where the sign-in of `berd setup` and [`berd setup --store-token`](#an-agent-with-a-modal-token) put it. Both variables must be set and not empty. A variable that is set and empty is not the same as one that is not set: Modal's client reads a variable before its config, also an empty one, and then finds no token although the config holds one. `berd` reads the two variables the same way. It is the token the Modal client itself would use.
+- **A Modal token is the two variables `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, or the token in Modal's config**, `~/.modal.toml`, where the sign-in of `berd setup` or of `berd render` and [`berd setup --store-token`](#an-agent-with-a-modal-token) put it. Both variables must be set and not empty. A variable that is set and empty is not the same as one that is not set: Modal's client reads a variable before its config, also an empty one, and then finds no token although the config holds one. `berd` reads the two variables the same way. It is the token the Modal client itself would use.
 - **Without a token, every command and tool that needs Modal says the same line**, and asks Modal nothing: ``No Modal token was found: MODAL_TOKEN_ID and MODAL_TOKEN_SECRET are not both set in the environment berd was started with, and Modal's config holds none. `berd setup` in a terminal signs in to Modal with the browser. An agent sets MODAL_TOKEN_ID and MODAL_TOKEN_SECRET and runs `berd setup --store-token`, which stores the token in Modal's config; an AI client that is running then has to start its server again.`` That is `berd up`, `berd down`, `berd deploy`, every command and tool whose storage is a Modal Volume, `start_workstation` and `stop_workstation`, and `look`, `run_python` and `save_snapshot`, as tools and as the commands `berd look`, `berd python` and `berd snapshot`, when a workstation is named. With one of the two variables set, the line names the one that is missing, and the line of `berd setup` for Modal is the same: ``No Modal token was found: MODAL_TOKEN_ID is set in the environment berd was started with and MODAL_TOKEN_SECRET is not, and Modal's config holds none. Set MODAL_TOKEN_SECRET as well and run `berd setup --store-token`, or unset MODAL_TOKEN_ID and run `berd setup` in a terminal to sign in to Modal with the browser.`` With a variable that is set and empty, the line names that one: ``No Modal token was found: MODAL_TOKEN_ID is set in the environment berd was started with and is empty, which hides the token in Modal's config. Give MODAL_TOKEN_ID a value, or unset it; `berd setup` then says whether Modal is set up.`` The words about the config are there when the config holds a token, and with both variables empty the line names both. A token that Modal refuses reads `Modal refuses the Modal token berd found.`, then the same two ways to give one, then what Modal said.
+- **One command signs in by itself:** [`berd render`](#a-scene-file-to-a-video-in-one-command) at a terminal, with `--gpu` or with a Modal Volume as its storage. Modal's sign-in then writes the token to Modal's config, and the row of a machine with a token holds from there on.
 - **A machine with a Modal token and a Blender of its own renders on Modal.** `BERD_BLENDER`, `BERD_FFMPEG`, `--blender`, `--ffmpeg` and the Blender of `berd blender install` are for a job on this machine, and a job on Modal does not use them. The Blender that is open is still the one `berd snapshot` and `look` talk to.
 - **To render on this machine although it has a token, name a folder:** `BERD_STORAGE=~/berd`, or `--storage ~/berd` on every command of the job.
 - **A job stays where it was submitted.** `status`, `preview`, `video`, `fetch` and `cancel` find it only with the storage it was submitted with. A machine that gets a token later no longer sees the jobs in `~/berd` unless the folder is named.

@@ -14,6 +14,7 @@ from berd.core.storage_setting import (
     DEFAULT_MODAL_VOLUME,
     STORAGE_VARIABLE,
     chosen_storage,
+    folder_of_this_machine,
     storage_named,
 )
 
@@ -103,6 +104,22 @@ def test_modal_token_and_no_setting_gives_the_modal_volume_named_berd(
     monkeypatch.setenv(STORAGE_VARIABLE, str(tmp_path / "from-variable"))
     assert is_folder(chosen_storage(), tmp_path / "from-variable")
     assert chosen_storage("modal://renders") == ModalVolumeStorage("renders")
+
+
+def test_folder_of_this_machine_is_the_one_the_setting_names_also_with_a_modal_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    for name, value in TOKEN_VARIABLES.items():
+        monkeypatch.setenv(name, value)
+    at_home = tmp_path / "home" / "berd"
+
+    monkeypatch.delenv(STORAGE_VARIABLE, raising=False)
+    assert is_folder(folder_of_this_machine(), at_home)
+    monkeypatch.setenv(STORAGE_VARIABLE, "modal://renders")
+    assert is_folder(folder_of_this_machine(), at_home)
+    monkeypatch.setenv(STORAGE_VARIABLE, str(tmp_path / "named"))
+    assert is_folder(folder_of_this_machine(), tmp_path / "named")
 
 
 @pytest.mark.parametrize(

@@ -4,6 +4,7 @@ import modal
 from modal.config import config
 
 VARIABLES = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
+PROFILE_VARIABLE = "MODAL_PROFILE"
 SETTINGS = ("token_id", "token_secret")
 HOW_TO_GIVE_ONE = (
     "`berd setup` in a terminal signs in to Modal with the browser. An agent sets "
@@ -34,6 +35,14 @@ REFUSED_IN_A_CONTAINER = "Modal did not accept the request."
 
 def token_found() -> bool:
     return bool(config.get("token_id") and config.get("token_secret"))
+
+
+def token_found_after_a_sign_in() -> bool:
+    modal.config._user_config = modal.config._read_user_config()
+    modal.config._profile = (
+        os.environ.get(PROFILE_VARIABLE) or modal.config._config_active_profile()
+    )
+    return token_found()
 
 
 def in_the_config() -> bool:

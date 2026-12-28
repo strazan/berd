@@ -360,6 +360,7 @@ def test_help_names_the_render_verbs(capsys: pytest.CaptureFixture[str]) -> None
         if line.startswith("    ") and line[4] != " "
     ]
     assert commands == [
+        "demo",
         "setup",
         "mcp",
         "connect",

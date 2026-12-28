@@ -133,6 +133,7 @@ STEP_THAT_SUBMITS = re.compile(
 PLACEHOLDER = re.compile(r"<([^>]+)>")
 OPERATIONS = ["snapshot", "submit", "status", "fetch_preview", "fetch_video", "cancel"]
 COMMANDS_THAT_ARE_NO_STEP = {
+    "demo",
     "setup",
     "mcp",
     "connect",

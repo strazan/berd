@@ -76,6 +76,18 @@ def on_its_mount_alone(
     )
 
 
+def folder_of_this_machine() -> Storage:
+    """The folder a job that renders on this machine whatever the token keeps its files in.
+
+    It is the folder the storage setting names, and the default folder when
+    the setting names none or a Modal Volume.
+    """
+    setting = os.environ.get(STORAGE_VARIABLE)
+    if setting and not setting.startswith(MODAL_VOLUME):
+        return storage_named(setting)
+    return LocalFolderStorage(Path.home() / DEFAULT_STORAGE_FOLDER)
+
+
 def modal_token_found() -> bool:
     return bool(config.get("token_id") and config.get("token_secret"))
 

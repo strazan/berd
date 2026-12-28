@@ -40,6 +40,23 @@ def test_storage_folder_gets_the_local_backend_with_the_tools_of_this_machine(
     )
 
 
+def test_video_is_made_by_blender_on_this_machine_when_that_is_asked_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage = LocalFolderStorage(tmp_path / "storage")
+    monkeypatch.delenv(FFMPEG_VARIABLE, raising=False)
+
+    assert backend_for(storage, "/named/blender").video_by_blender is False
+    assert backend_for(
+        storage, "/named/blender", video_by_blender=True
+    ) == LocalBackend(
+        storage, blender="/named/blender", ffmpeg="ffmpeg", video_by_blender=True
+    )
+    assert backend_for(
+        ModalVolumeStorage("renders"), video_by_blender=True
+    ) == backend_for(ModalVolumeStorage("renders"))
+
+
 def test_gpu_is_given_to_a_job_on_modal_only_when_it_is_asked_for() -> None:
     renders = ModalVolumeStorage("renders")
 
