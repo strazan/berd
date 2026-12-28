@@ -856,7 +856,10 @@ def test_fetch_of_frames_whose_bytes_keep_moving_may_take_longer_than_modal_has(
     a_job_that_is_done(storage)
     began = time.monotonic()
 
-    status = main(["fetch", JOB_ID, str(tmp_path / "fetched"), "--storage", STORAGE])
+    with short_patience():
+        status = main(
+            ["fetch", JOB_ID, str(tmp_path / "fetched"), "--storage", STORAGE]
+        )
 
     assert status == 0
     assert time.monotonic() - began > 1.5 * PATIENCE
