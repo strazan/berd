@@ -4772,8 +4772,8 @@ def test_worker_whose_blender_stores_no_frame_stops_when_its_job_has_ended(
     hangs.chmod(0o755)
     monkeypatch.setattr(modal_app, "BLENDER", str(hangs))
     ends_the_job = threading.Timer(0.3, claim, [storage, job_id, ending])
-    ends_the_job.start()
     began = time.monotonic()
+    ends_the_job.start()
 
     stored = rendered_chunk(storage, job_id, Chunk(1, 4), every=A_MOMENT)
 
