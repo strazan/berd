@@ -21,12 +21,14 @@ from berd import (
     job_fetch,
     mcp_server,
     operations,
+    scene_render,
     setup,
     skills,
     workstation,
 )
 from berd.backends import modal_deploy
 from berd.backends.backend_choice import backend_for
+from berd.backends.base import RenderBackend
 from berd.backends.chunk_start import DEFAULT_START_MINUTES
 from berd.backends.job_gpus import (
     DEFAULT_GPU,
@@ -57,7 +59,7 @@ from berd.core.live_blender import BlenderError
 from berd.core.look import Mode
 from berd.core.modal_sign_in import not_signed_in
 from berd.core.snapshot import PreflightError, SnapshotError
-from berd.core.storage import InvalidKeyError, ObjectNotFoundError
+from berd.core.storage import InvalidKeyError, ObjectNotFoundError, Storage
 from berd.core.storage_setting import (
     DEFAULT_MODAL_VOLUME,
     DEFAULT_STORAGE_FOLDER,
@@ -115,6 +117,15 @@ WHERE_A_JOB_RENDERS = (
     "not used."
 )
 
+WHAT_RENDER_DOES = (
+    " It saves a snapshot of the .blend file as `berd snapshot --scene` does, "
+    "starts its job as `berd submit` does, waits until the job has ended and "
+    "prints the link to the video as `berd video` does. The ids of the snapshot "
+    "and of the job, and then how far the job is, go to stderr; the last line, "
+    "which is the link, goes to stdout. A job that fails or is cancelled has no "
+    "video: the command then says why and exits 1. Ctrl-C while the job renders "
+    "stops the job."
+)
 WHAT_FETCH_DOES = (
     f" The frames go to FOLDER/{job_fetch.FRAMES_FOLDER} as the PNG files the job "
     f"stored, and the video to FOLDER/{job_fetch.VIDEO_NAME}. A file that is in the "
@@ -195,9 +206,8 @@ def snapshot(options: argparse.Namespace) -> dict[str, Any]:
         ) from error
 
 
-def submit(options: argparse.Namespace) -> dict[str, Any]:
-    storage = chosen_storage(options.storage)
-    backend = backend_for(
+def backend_of_the_job(storage: Storage, options: argparse.Namespace) -> RenderBackend:
+    return backend_for(
         storage,
         options.blender,
         options.ffmpeg,
@@ -207,13 +217,31 @@ def submit(options: argparse.Namespace) -> dict[str, Any]:
         options.start_minutes,
         options.gpu,
     )
+
+
+def submit(options: argparse.Namespace) -> dict[str, Any]:
+    storage = chosen_storage(options.storage)
     return operations.submit(
         storage,
-        backend,
+        backend_of_the_job(storage, options),
         options.snapshot,
         options.frames,
         options.resolution,
         options.samples,
+    )
+
+
+def render(options: argparse.Namespace) -> str:
+    storage = chosen_storage(options.storage)
+    return scene_render.video_of_a_scene_file(
+        storage,
+        backend_of_the_job(storage, options),
+        options.scene,
+        say,
+        frames=options.frames,
+        resolution=options.resolution,
+        samples=options.samples,
+        force=options.force,
     )
 
 
@@ -347,13 +375,13 @@ def minutes_to_wait(value: str) -> float:
     return amount
 
 
-def cards_of_a_job(value: str) -> str:
+def cards_of_a_job(named_first: str, value: str) -> str:
     try:
         return job_gpu(value) or DEFAULT_GPU
     except JobError as error:
         raise argparse.ArgumentTypeError(
             f"{error} A name with spaces goes in quotes on the command line, as "
-            f'--gpu "{with_spaces(DEFAULT_GPU)}". The snapshot id goes before --gpu.'
+            f'--gpu "{with_spaces(DEFAULT_GPU)}". The {named_first} goes before --gpu.'
         ) from error
 
 
@@ -450,6 +478,20 @@ def add_render_commands(commands: Any) -> None:
         return command
 
     command = add(
+        "render",
+        render,
+        "render a scene file into a video, from the file to the link in one command",
+        WHAT_RENDER_DOES + WHERE_A_JOB_RENDERS,
+        shown=str,
+    )
+    command.add_argument("scene", type=Path, metavar="FILE", help="the .blend file")
+    command.add_argument(
+        "--force",
+        action="store_true",
+        help="render the scene although it is not ready to render",
+    )
+    add_job_options(command, "scene file")
+    command = add(
         "snapshot",
         snapshot,
         "save a packed copy of the scene that is open in Blender to storage",
@@ -479,6 +521,78 @@ def add_render_commands(commands: Any) -> None:
         "submit", submit, "start rendering a snapshot into a video", WHERE_A_JOB_RENDERS
     )
     command.add_argument("snapshot", help="snapshot id")
+    add_job_options(command, "snapshot id")
+    command = add("status", status, "show how far a job is")
+    command.add_argument("job", help="job id")
+    command.add_argument(
+        "--wait",
+        type=wait,
+        default=0,
+        metavar="SECONDS",
+        help=(
+            "answer when the state or the estimate changes, or after this many "
+            f"seconds with the progress as it is then, {WAITS[0]} to "
+            f"{MAX_WAIT_SECONDS} (default: 0)"
+        ),
+    )
+    command = add(
+        "preview", preview, "write one rendered frame of a job as a small JPEG"
+    )
+    command.add_argument("job", help="job id")
+    command.add_argument(
+        "--frame", type=int, help="frame to show (default: the last one rendered)"
+    )
+    command.add_argument(
+        "--size",
+        type=preview_size,
+        default=DEFAULT_PREVIEW_SIZE,
+        metavar="PIXELS",
+        help=(
+            f"longer side of the image at most, {PREVIEW_SIZES[0]} to "
+            f"{PREVIEW_SIZES[-1]} (default: {DEFAULT_PREVIEW_SIZE})"
+        ),
+    )
+    command.add_argument(
+        "--output",
+        type=Path,
+        metavar="FILE",
+        help=f"where to write the image (default: {PREVIEW_FOLDER}/ in the temporary directory)",
+    )
+    command = add("video", video, "print a link to the finished video of a job")
+    command.add_argument("job", help="job id")
+    command.add_argument(
+        "--expires-in",
+        type=minutes,
+        default=DEFAULT_LINK_LIFETIME,
+        metavar="MINUTES",
+        help=(
+            "minutes the link stays valid "
+            f"(default: {DEFAULT_LINK_LIFETIME // timedelta(minutes=1)})"
+        ),
+    )
+    command = add(
+        "fetch",
+        fetch,
+        "fetch the frames and the video of a job to a folder on this machine",
+        WHAT_FETCH_DOES,
+        shown=str,
+    )
+    command.add_argument("job", help="job id")
+    command.add_argument(
+        "folder",
+        nargs="?",
+        type=Path,
+        metavar="FOLDER",
+        help=(
+            "folder the files go to, made when it is not there (default: "
+            f"{job_fetch.FOLDER_OF_A_JOB.format(job_id='<job id>')} in the folder "
+            "the command runs in)"
+        ),
+    )
+    add("cancel", cancel, "stop a job").add_argument("job", help="job id")
+
+
+def add_job_options(command: argparse.ArgumentParser, named_first: str) -> None:
     command.add_argument(
         "--frames",
         type=frames_of_a_job,
@@ -566,7 +680,7 @@ def add_render_commands(commands: Any) -> None:
         "--gpu",
         nargs="?",
         const=DEFAULT_GPU,
-        type=cards_of_a_job,
+        type=partial(cards_of_a_job, named_first),
         metavar="CARDS",
         help=(
             "render a job on Modal on workers with a GPU: for a scene that "
@@ -579,74 +693,6 @@ def add_render_commands(commands: Any) -> None:
             "none is named (default: workers without a GPU)"
         ),
     )
-    command = add("status", status, "show how far a job is")
-    command.add_argument("job", help="job id")
-    command.add_argument(
-        "--wait",
-        type=wait,
-        default=0,
-        metavar="SECONDS",
-        help=(
-            "answer when the state or the estimate changes, or after this many "
-            f"seconds with the progress as it is then, {WAITS[0]} to "
-            f"{MAX_WAIT_SECONDS} (default: 0)"
-        ),
-    )
-    command = add(
-        "preview", preview, "write one rendered frame of a job as a small JPEG"
-    )
-    command.add_argument("job", help="job id")
-    command.add_argument(
-        "--frame", type=int, help="frame to show (default: the last one rendered)"
-    )
-    command.add_argument(
-        "--size",
-        type=preview_size,
-        default=DEFAULT_PREVIEW_SIZE,
-        metavar="PIXELS",
-        help=(
-            f"longer side of the image at most, {PREVIEW_SIZES[0]} to "
-            f"{PREVIEW_SIZES[-1]} (default: {DEFAULT_PREVIEW_SIZE})"
-        ),
-    )
-    command.add_argument(
-        "--output",
-        type=Path,
-        metavar="FILE",
-        help=f"where to write the image (default: {PREVIEW_FOLDER}/ in the temporary directory)",
-    )
-    command = add("video", video, "print a link to the finished video of a job")
-    command.add_argument("job", help="job id")
-    command.add_argument(
-        "--expires-in",
-        type=minutes,
-        default=DEFAULT_LINK_LIFETIME,
-        metavar="MINUTES",
-        help=(
-            "minutes the link stays valid "
-            f"(default: {DEFAULT_LINK_LIFETIME // timedelta(minutes=1)})"
-        ),
-    )
-    command = add(
-        "fetch",
-        fetch,
-        "fetch the frames and the video of a job to a folder on this machine",
-        WHAT_FETCH_DOES,
-        shown=str,
-    )
-    command.add_argument("job", help="job id")
-    command.add_argument(
-        "folder",
-        nargs="?",
-        type=Path,
-        metavar="FOLDER",
-        help=(
-            "folder the files go to, made when it is not there (default: "
-            f"{job_fetch.FOLDER_OF_A_JOB.format(job_id='<job id>')} in the folder "
-            "the command runs in)"
-        ),
-    )
-    add("cancel", cancel, "stop a job").add_argument("job", help="job id")
 
 
 class Version(argparse.Action):
