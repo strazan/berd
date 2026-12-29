@@ -140,6 +140,7 @@ COMMANDS_THAT_ARE_NO_STEP = {
     "skills",
     "blender",
     "deploy",
+    "menubar",
 }
 COMMANDS_WITHOUT_A_TOOL = {"cost", "fetch", "jobs", "running", "stop"}
 COMMANDS_THAT_DO_SEVERAL_STEPS = {"render"}

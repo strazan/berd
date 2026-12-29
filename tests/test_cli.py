@@ -380,6 +380,7 @@ def test_help_names_the_render_verbs(capsys: pytest.CaptureFixture[str]) -> None
         "down",
         "running",
         "stop",
+        "menubar",
     ]
 
 

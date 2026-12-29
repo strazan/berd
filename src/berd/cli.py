@@ -23,6 +23,7 @@ from berd import (
     job_fetch,
     job_list,
     mcp_server,
+    menubar,
     operations,
     render_sign_in,
     scene_render,
@@ -941,6 +942,7 @@ def command_line() -> argparse.ArgumentParser:
         help="stop them all. The command does nothing without it",
     )
     command.set_defaults(run=stop)
+    menubar.add_command(commands)
     return parser
 
 
