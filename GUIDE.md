@@ -347,6 +347,7 @@ berd fetch <job id> <folder>
 | `berd fetch <job id> <folder>` | Brings the frames and the video of a job into a folder on this machine. See [the frames and the video in a folder](#the-frames-and-the-video-in-a-folder) | Sentences, not JSON: what it fetches and how far it is on stderr, and one last line on stdout that names the folder |
 | `berd cancel <job id>` | Stops a job. A job that has ended stays as it is | The same as `status` |
 | `berd jobs` | Lists the jobs the storage holds, the one submitted last first. See [the jobs of a storage](#the-jobs-of-a-storage) | `storage`, `jobs`, `more`, `unreadable` |
+| `berd cost` | Shows what was spent on Modal in a day, a week or a month: Modal's bill, and what the jobs counted. See [what was spent on Modal](#what-was-spent-on-modal) | `from`, `to`, `billed_by_modal`, `not_billed_why`, `counted_by_berd` |
 | `berd running` | Shows what runs on Modal now, jobs and workstations, and what it costs a minute at the most. See [what runs on Modal now](#what-runs-on-modal-now) | `jobs`, `jobs_not_read`, `workstations`, `dollars_per_minute_at_most`, `nothing_runs` |
 | `berd stop --all` | Cancels every job on Modal that has not ended and stops every workstation. See [stopping everything on Modal](#stopping-everything-on-modal) | `jobs_stopped`, `workstations_stopped`, `not_stopped` |
 | `berd render <scene file>` | Takes a `.blend` file to its video in one command: the snapshot, the job, the wait and the link. See [a scene file to a video in one command](#a-scene-file-to-a-video-in-one-command) | Sentences, not JSON: the ids of the snapshot and the job and how far the job is on stderr, and one last line on stdout that is the link to the video |
@@ -373,6 +374,7 @@ A command that is stopped with Ctrl-C prints no traceback of Python. It ends by 
 | `--resolution RESOLUTION` | `submit` | The resolution of the scene | [The resolution the job renders at](#the-resolution-of-a-job): a share of the scene's, as `50%`, or a width and a height in pixels, as `1280x720` |
 | `--samples N` | `submit` | The samples of the scene | [The samples the job renders each frame with](#the-samples-of-a-job), for a scene that renders with Cycles or EEVEE |
 | `--limit N` | `jobs` | 20 | Most jobs to list |
+| `--for PERIOD` | `cost` | `this-month` | The period: `today`, `yesterday`, `this-week`, `last-week`, `this-month`, `last-month`, or a month as `2026-12` |
 | `--running` | `jobs` | off | Leaves out the jobs that have ended: `done`, `failed` or `cancelled` |
 | `--frame N` | `preview` | The last frame rendered so far | Frame to show |
 | `--size PIXELS` | `preview` | 1024 | Longer side of the image at most, 512 to 1024. A smaller frame is not enlarged |
@@ -738,6 +740,78 @@ $ berd stop --all
 - **There is no tool for it.** See [As MCP tools](#as-mcp-tools).
 - **In code.** `stop_all` in `berd.stop_all`.
 
+### What was spent on Modal
+
+`berd cost` shows what was spent on Modal in a period, as two figures: what Modal billed the workspace of the token, and what the jobs of the storage cost by their own count. It takes the `--storage` and the `BERD_STORAGE` of the other commands, for the jobs it counts.
+
+```console
+$ berd cost --for this-month
+{
+  "from": "2026-12-01T00:00:00+00:00",
+  "to": "2027-01-01T00:00:00+00:00",
+  "billed_by_modal": {
+    "read_at": "2026-12-29T15:06:40+00:00",
+    "jobs": 11.82,
+    "workstations": 2.4,
+    "rest_of_the_workspace": 0.39,
+    "by_app": {
+      "berd": 11.82,
+      "berd-workstations": 2.4,
+      "another-app": 0.39
+    },
+    "by_resource": {
+      "A10": 8.7,
+      "CPU": 3.51,
+      "RTX-PRO-6000": 1.1,
+      "Memory": 0.91
+    },
+    "by_day": [
+      {
+        "day": "2026-12-28",
+        "jobs": 1.23,
+        "workstations": 0.0,
+        "rest_of_the_workspace": 0.0
+      }
+    ],
+    "month": {
+      "metered": 14.61,
+      "adjustments": {
+        "Plan credits": -14.61
+      },
+      "billed": 0.0
+    }
+  },
+  "not_billed_why": null,
+  "counted_by_berd": {
+    "storage": "modal://berd",
+    "jobs": 37,
+    "cost": 13.05,
+    "not_final": 1
+  }
+}
+```
+
+The amounts and the names under `adjustments` are an example, and `by_day` is cut to one day.
+
+- **`--for` names the period:** `today`, `yesterday`, `this-week`, `last-week`, `this-month`, `last-month`, or a month as `2026-12`. Without it, the month that runs. Days and months begin at midnight UTC, as the days of Modal's billing do, and a week on Monday. `from` and `to` are the period; for one that still runs, `to` lies ahead. A month that has not begun is refused.
+- **`billed_by_modal` is Modal's billing report for the period,** in US dollars, read with the token.
+  - **`jobs`** is the app that renders, `berd`. **`workstations`** is the app `berd-workstations`. **`rest_of_the_workspace`** is everything else that ran in the workspace, which `berd` did not start.
+  - **`by_app`** has every app of the workspace with what it was billed, the dearest first. **`by_resource`** is what the two apps of `berd` were billed for: each kind of GPU, `CPU` and `Memory`, as Modal names them. **`by_day`** has the three sums for each day Modal has a row for.
+  - **`month`** is there for a whole month, which `this-month`, `last-month` and a named month are: what Modal metered, its adjustments, as the credits of the plan, and what it billed. For another period it is `null`: Modal sums whole months only.
+  - **The figures are behind.** Modal's rows were some minutes behind when they were read on 27 November 2026, and stood still once they had settled. `read_at` says when this reading was made. A figure of the day that runs rises while things run.
+- **When Modal does not give the billing,** `billed_by_modal` is `null` and `not_billed_why` says why, and the command still tells `counted_by_berd` and exits 0. By Modal's pages on the roles of a workspace, a token reads the billing when its user is an Owner or a Manager of the workspace, or has the role Billing viewer. A token Modal does not accept at all ends the command with the line about the sign-in.
+- **`counted_by_berd`** is the jobs of the storage that ended in the period, by [what each kept as its cost](#rendering-a-scene) in `costs/<job id>.json`: how many, what they cost together, and how many of them are `not_final`, ended by Modal and not by their own process.
+  - **It is a ceiling.** The count of a job is at or above its bill, and far above it for a job without a GPU, so `cost` here is not expected to equal `jobs` above.
+  - **It leaves out** a job that still runs, which [`berd running`](#what-runs-on-modal-now) shows; a job that ended before `berd` kept what a job cost; the workstations; and the jobs of another storage, which `--storage` names. A job on the local machine costs nothing on Modal.
+- **Why two figures.** Modal bills by app and by hour, and never by job. `berd` counts by job, and at the most. The bill says what was paid, and the count says which jobs it went to.
+- **Not run on Modal.** On 29 December 2026 it ran against stand-ins that answer with the types of Modal's client. Not seen on Modal:
+  - **What a row names its app with.** `jobs` and `workstations` are the rows whose description is the name of the app, and for the app that renders also the rows that carry its tag. `by_app` shows every row under that description, so a split that misses shows there.
+  - **Whether the day that runs is in the report.** The period is asked for as Modal's own `modal billing report --for today` asks for it.
+  - **Whether the storage of a Volume and the network come as rows.**
+  - **Which tokens Modal refuses, and with which words.**
+- **There is no tool for it.** See [As MCP tools](#as-mcp-tools).
+- **In code.** `spend` in `berd.spend`.
+
 ### A scene file to a video in one command
 
 ```bash
@@ -975,7 +1049,7 @@ The storage decides it, and nothing else does.
   - **A tool would put the files where the command puts them:** on the machine `berd mcp` runs on. An agent with a shell there runs the command, and sees its progress. An agent without one gives the user the command line.
   - **What an agent mostly needs it has:** the link of `fetch_video`.
   - **Every tool costs every client context.** The definitions are close to the number of characters they may take, as Size says below, and a draft of this tool's took 440.
-- **No tool lists the jobs of a storage, or what runs on Modal.** [`berd jobs`](#the-jobs-of-a-storage) and [`berd running`](#what-runs-on-modal-now) are commands only: an agent with a shell runs them, and `job_status` answers for a job whose id the agent has. A tool for either would cost every client context, as the one for a fetch would.
+- **No tool lists the jobs of a storage, what runs on Modal, or what was spent there.** [`berd jobs`](#the-jobs-of-a-storage), [`berd running`](#what-runs-on-modal-now) and [`berd cost`](#what-was-spent-on-modal) are commands only: an agent with a shell runs them, and `job_status` answers for a job whose id the agent has. A tool for any of them would cost every client context, as the one for a fetch would.
 - **No tool stops everything.** [`berd stop --all`](#stopping-everything-on-modal) is a command only. It ends the work of everyone in the workspace, so it is for a person, or for an agent the user told to run it, and not one call away from a model. `cancel_job` and `stop_workstation` stop what the agent itself started.
 - **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job`, `run_python`, `start_workstation` and `stop_workstation` as destructive: a start with a `scene` replaces what is open in the workstation, and a stop loses it.
 - **Size.** The definitions of all ten tools together stay under 5,800 characters, so they cost a client little context. A test fails when they grow past that. They are at 5,769. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800, 4,800 before `gpu` of `submit_render`, which takes 100, 4,900 before `gpu` of `start_workstation`, which takes 100, 5,000 before `waiting_for_a_worker` of `job_status`, which takes 73, 5,100 before `scene` of `save_snapshot`, which takes 162, 5,300 before `workers` of `job_status`, which takes 28, 5,400 with `frames` of `submit_render`, which takes 71, 20 of which came off the words of that tool, and it is 5,700 since `resolution` of `submit_render`, which takes 119. `samples` of `submit_render` takes 112 of that, and `max_cost` of `job_status` 7. It is 5,800 since `counted_cost` of `job_status`, which takes 72 with `counted_at` and `counted_final`. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.

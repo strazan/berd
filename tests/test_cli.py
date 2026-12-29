@@ -94,6 +94,7 @@ RENDER_VERBS = [
     "fetch",
     "cancel",
     "jobs",
+    "cost",
 ]
 DISPLAYS = ("DISPLAY", "WAYLAND_DISPLAY")
 OPEN = """

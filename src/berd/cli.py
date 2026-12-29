@@ -28,6 +28,7 @@ from berd import (
     scene_render,
     setup,
     skills,
+    spend,
     stop_all,
     what_runs,
     workstation,
@@ -197,6 +198,22 @@ WHAT_STOP_STOPS = (
     "machine is not stopped: berd cancel stops one job, and berd down one "
     "workstation."
 )
+WHAT_COST_SHOWS = (
+    " billed_by_modal is what Modal's billing report says for the period, in US "
+    "dollars: jobs, which is the app that renders, workstations, and "
+    "rest_of_the_workspace, which is everything else the workspace of the "
+    "token ran; by_app, by_resource and by_day; read_at; and for a whole "
+    "month, month, with what Modal metered, its adjustments, as credits, and "
+    "what it billed. Modal's figures are some minutes behind. When Modal does "
+    "not give the billing, billed_by_modal is null and not_billed_why says "
+    "why: the token reads it when its user is an Owner or a Manager of the "
+    "workspace or has the role Billing viewer. counted_by_berd is what the "
+    "jobs of the storage that ended in the period cost by their own count, "
+    "the figure their cost limits are held against, which is at or above the "
+    "bill: jobs, cost, and not_final, the jobs among them whose process was "
+    "gone before it closed them. A job that still runs is not in it. Days and "
+    "months begin at midnight UTC, as Modal's do, and a week on Monday."
+)
 
 Verb = Callable[[argparse.Namespace], Any]
 
@@ -343,6 +360,14 @@ def stop(options: argparse.Namespace) -> int:
     return exit_status
 
 
+def cost(options: argparse.Namespace) -> dict[str, Any]:
+    storage = chosen_storage(options.storage)
+    try:
+        return spend.spend(storage, options.period)
+    except spend.PeriodError as error:
+        raise OperationError(f"{error}.") from error
+
+
 def cancel(options: argparse.Namespace) -> dict[str, Any]:
     storage = chosen_storage(options.storage)
     return operations.cancel(backend_for(storage), options.job)
@@ -446,6 +471,15 @@ def jobs_at_most(value: str) -> int:
     if not value.isdecimal() or int(value) < 1:
         raise argparse.ArgumentTypeError(f"{value!r} is not a number of jobs")
     return int(value)
+
+
+def period(value: str) -> str:
+    if value not in spend.PERIODS and not spend.A_MONTH.fullmatch(value):
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is not a period: {', '.join(spend.PERIODS)}, or a month "
+            "as 2026-12"
+        )
+    return value
 
 
 def dollars(value: str) -> float:
@@ -706,6 +740,23 @@ def add_render_commands(commands: Any) -> None:
         "--running",
         action="store_true",
         help="leave out the jobs that have ended: done, failed or cancelled",
+    )
+    command = add(
+        "cost",
+        cost,
+        "show what was spent on Modal in a day, a week or a month",
+        WHAT_COST_SHOWS,
+    )
+    command.add_argument(
+        "--for",
+        dest="period",
+        type=period,
+        default=spend.DEFAULT_PERIOD,
+        metavar="PERIOD",
+        help=(
+            f"the period: {', '.join(spend.PERIODS)}, or a month as 2026-12 "
+            f"(default: {spend.DEFAULT_PERIOD})"
+        ),
     )
 
 
