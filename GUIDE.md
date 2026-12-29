@@ -341,7 +341,7 @@ berd fetch <job id> <folder>
 | --- | --- | --- |
 | `berd snapshot` | Saves a packed copy of the open scene to storage, unsaved changes included. See [Snapshot](DEVELOPMENT.md#snapshot) | The manifest without its list of files: `snapshot_id`, `size`, `sha256`, frame range, `frame_rate`, `engine`, `resolution`, `findings` |
 | `berd submit <snapshot id>` | Starts a job that renders the frames of the snapshot and encodes the video: every frame of the scene, or [the ones `--frames` names](#the-frames-of-a-job), at the resolution of the scene, or at [the one `--resolution` names](#the-resolution-of-a-job), with the samples of the scene, or with [the number `--samples` names](#the-samples-of-a-job). Returns at once; the job keeps running in the background | `job_id`, `snapshot_id`, `frame_start`, `frame_end`, `frame_rate`, `resolution`, `samples`, the [limits of the job](DEVELOPMENT.md#limits-of-a-job), `max_workers` and `max_cost`, and `gpu`: the GPU of [a job on a GPU](#a-job-on-a-gpu), else `null` |
-| `berd status <job id>` | Shows how far the job is | `state` (`rendering`, `stitching`, `done`, `failed` or `cancelled`), `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left`, `rendered_on`, `estimated_seconds`, `estimated_cost`, `estimated_from`, `gpu`, `max_cost`, `waiting_for_a_worker`, `workers` |
+| `berd status <job id>` | Shows how far the job is | `state` (`rendering`, `stitching`, `done`, `failed` or `cancelled`), `frames_done`, `frames_total`, `last_error`, `seconds_running`, `seconds_left`, `rendered_on`, `estimated_seconds`, `estimated_cost`, `estimated_from`, `gpu`, `max_cost`, `counted_cost`, `counted_at`, `counted_final`, `waiting_for_a_worker`, `workers` |
 | `berd preview <job id>` | Writes one rendered frame as a JPEG, scaled down to at most 1024 pixels on its longer side | `frame`, `image` (the path of the JPEG), `width`, `height` |
 | `berd video <job id>` | Gives a link to the video of a job that is `done` | `link`, `size` in bytes, `duration` in seconds, `expires_at` |
 | `berd fetch <job id> <folder>` | Brings the frames and the video of a job into a folder on this machine. See [the frames and the video in a folder](#the-frames-and-the-video-in-a-folder) | Sentences, not JSON: what it fetches and how far it is on stderr, and one last line on stdout that names the folder |
@@ -440,6 +440,14 @@ Both are worked out from the times storage keeps for the objects of the job, so 
 `estimated_seconds` and `estimated_cost` are what a job on Modal works out for the whole job from the first three frames of one of its chunks: see [test render and estimate](DEVELOPMENT.md#test-render-and-estimate). They are `null` until then, and for a job on this machine. A job whose chunks have fewer than three frames works them out from the one or two frames of a chunk, when that chunk has ended: a job with one chunk of 2 or 3 frames for each worker has them when most of it is rendered. Such a job shows a first figure sooner: when a worker has written its first frame, both are worked out from that one frame, and `estimated_from` in the status is `first_frame`. That figure takes the start of a worker for part of every frame, so it is too high, by one start for each further frame of a chunk, and no job is stopped at it. When a chunk has told, the estimate from its frames takes its place and `estimated_from` is `chunk`: that is the estimate a job above its cost limit is stopped at. `estimated_from` is `null` while there is no estimate. A job that reaches its cost limit says in `last_error` what the whole job costs at the rate of the frames that had told by then, and which frames those are: `The first 3 frames took 12.4 seconds each. At that rate the whole job costs about $0.04.` Its `estimated_cost` is then that figure, which is above the limit. It is a figure at that rate and not a price: where later frames take longer than the first ones, the whole job costs more. Where no frame had told, `last_error` names no figure. In a job with more chunks than workers they can change once, a chunk later, when the job has measured how a later chunk starts: they rise, or fall where a chunk has one frame. `estimated_seconds` is when the last chunk ends on the workers the job has when it is worked out: workers that were asked for and have no container yet are not counted, and `workers` in the status tells how many render. It is worked out again each time more workers render than at any time before, so it falls as workers come. In a job that names several cards it is also worked out again when the first chunk on another card has its frames, with each worker at the time a frame takes on its own card. Before that chunk has its frames, a worker's first frame already says what its card takes: the seconds are worked out again when the first worker with another card has written its first frame. Until then a worker with a card that has told nothing is taken to render as fast as the first chunk did. `estimated_cost` does not change when more workers render. It is worked out again when the first chunk on another card has its frames, with each worker at the time and the price of its own card, and a job whose cost is then above its limit is stopped, with what a frame took on each card in `last_error`.
 
 `max_cost` is the cost limit of the job in US dollars, as `berd submit` printed it. It is `null` for a job on the local machine, which has none.
+
+`counted_cost` is what a job on Modal has cost so far by its own count, in US dollars: the figure [its cost limit](DEVELOPMENT.md#limits-of-a-job) is held against. `counted_at` is when the job process last kept that count, in UTC, which it does every 5 seconds. `counted_final` is `false`: the job still runs, and the count goes on.
+
+- **It is a ceiling, and not Modal's bill.** The count is there to stop a job in time, so it takes what it cannot see at the most. A worker without a GPU counts at the 20 cores it may use until Modal has measured what it used, so for such a job the count is far above the bill. With a GPU it is close above it. Modal bills no job apart from the others, so the count is the one figure there is for a job.
+- **All three are `null`** for a job on the local machine, in the first seconds of a job, and for a job that has ended: the app on Modal forgets the count of a job when the job is closed.
+- **Where it is read.** The job process keeps its count in a Modal Dict of the app, `berd-counts`, so that [a job process Modal starts again](DEVELOPMENT.md#limits-of-a-job) goes on from it. `berd status` reads the entry of the job there, only for a job in a Modal Volume that has not ended: one more question to Modal, which gets 10 seconds. When Modal does not answer in that time, refuses, or the entry is no count, the status is told without it.
+- **[`berd jobs`](#the-jobs-of-a-storage) and [`berd running`](#what-runs-on-modal-now) show it too,** for each job that runs on Modal.
+- **Not run on Modal.** On 29 December 2026 the read ran against a stand-in for the Dict, with counts as the job process writes them.
 
 `berd status` also tells which devices rendered the frames, in `rendered_on`. It has one entry for each range of frames that rendered on the same devices, so a job that rendered on one machine has one entry:
 
@@ -594,7 +602,9 @@ $ berd jobs --limit 2
       "frames_total": 48,
       "gpu": "RTX-PRO-6000",
       "max_cost": 1.0,
-      "estimated_cost": 0.2113
+      "estimated_cost": 0.2113,
+      "counted_cost": 0.0831,
+      "counted_final": false
     },
     {
       "job_id": "0a1b2c3d4e5f",
@@ -605,7 +615,9 @@ $ berd jobs --limit 2
       "frames_total": 48,
       "gpu": "RTX-PRO-6000",
       "max_cost": 1.0,
-      "estimated_cost": 0.2113
+      "estimated_cost": 0.2113,
+      "counted_cost": null,
+      "counted_final": null
     }
   ],
   "more": true,
@@ -614,13 +626,14 @@ $ berd jobs --limit 2
 ```
 
 - **Each job** has its `job_id`, its `state` as [`berd status`](#rendering-a-scene) gives it, `submitted_at`, which is when its `job.json` was written, in UTC, and `seconds_running`, `frames_done` and `frames_total` as the status has them. `gpu` is the card the job was given, or `null`. `max_cost` is its cost limit and `estimated_cost` [what the job worked out for the whole job](DEVELOPMENT.md#test-render-and-estimate), both in US dollars. A job on the local machine has no limit and no estimate, so both are `null` for it.
+- **`counted_cost`** is what a job that runs on Modal has cost so far [by its own count](#rendering-a-scene), and `counted_final` is `false` for it. Both are `null` for a job that has ended and for a job on the local machine. It is one more question to Modal for each listed job that runs there.
 - **20 jobs at the most,** or as many as `--limit` says. `more` is `true` when the storage holds more than were listed.
 - **`--running` leaves out the jobs that have ended:** those that are `done`, `failed` or `cancelled`. The limit then counts among the jobs that are left.
 - **The jobs of one storage.** Those of another Modal Volume or folder are listed with `--storage`.
 - **A job that was removed is not listed.** Modal [removes a job with its files](DEVELOPMENT.md#expiry-of-old-jobs) after the days its storage keeps jobs, 30 unless `--keep-days` set another number.
 - **A job whose `job.json` cannot be read** is under `unreadable`, with its `job_id` and the reason in `why`, and the other jobs are listed as they are.
 - **A job whose process is gone** reads as `rendering` until [the sweep](DEVELOPMENT.md#the-sweep) has ended it, as in `berd status`.
-- **How it reads the storage.** One listing of `jobs/` tells which jobs there are, when each was submitted and which have ended. Then the `job.json` of each job that is listed is read, and its `estimate.json` where it has one, eight jobs at a time. A job that is not listed is not read.
+- **How it reads the storage.** One listing of `jobs/` tells which jobs there are, when each was submitted and which have ended. Then the `job.json` of each job that is listed is read, its `estimate.json` where it has one, and its count where it runs on Modal, eight jobs at a time. A job that is not listed is not read.
 - **Not run on Modal.** On 29 December 2026 it ran against storage folders and against the stand-ins of the tests for the other storages. The listing of a Modal Volume names every frame of every job in it, and how long that takes on a Volume with many jobs is not measured.
 - **There is no tool for it.** See [As MCP tools](#as-mcp-tools).
 
@@ -646,6 +659,7 @@ $ berd running
       "gpu": null,
       "max_cost": 1.0,
       "estimated_cost": 0.0421,
+      "counted_cost": 0.0162,
       "dollars_per_minute_at_most": 0.0634
     }
   ],
@@ -667,7 +681,7 @@ $ berd running
 }
 ```
 
-- **The jobs are those Modal still has,** read from [the register of the app](DEVELOPMENT.md#the-sweep): the jobs of every storage, whichever one `BERD_STORAGE` names on the machine. Each has `job_id`, `storage`, and `state`, `frames_done`, `frames_total`, `seconds_left`, `workers`, `gpu`, `max_cost` and `estimated_cost` as [`berd status`](#rendering-a-scene) gives them.
+- **The jobs are those Modal still has,** read from [the register of the app](DEVELOPMENT.md#the-sweep): the jobs of every storage, whichever one `BERD_STORAGE` names on the machine. Each has `job_id`, `storage`, and `state`, `frames_done`, `frames_total`, `seconds_left`, `workers`, `gpu`, `max_cost`, `estimated_cost` and `counted_cost` as [`berd status`](#rendering-a-scene) gives them.
   - **A job that has just ended can still be there,** as `done`, `failed` or `cancelled`: a job leaves the register once it is closed on Modal. A job that was cancelled and whose process Modal did not stop stays there too, and may still render.
 - **`dollars_per_minute_at_most` of a job** is its job process and each worker that renders now, at the price [its cost limit counts them at](DEVELOPMENT.md#limits-of-a-job).
   - **A worker without a GPU costs far less than that.** The limit counts it at the 20 cores it may use, and Modal bills the cores it does use. A worker with a GPU counts at what Modal bills for it.
@@ -962,7 +976,7 @@ The storage decides it, and nothing else does.
 - **No tool lists the jobs of a storage, or what runs on Modal.** [`berd jobs`](#the-jobs-of-a-storage) and [`berd running`](#what-runs-on-modal-now) are commands only: an agent with a shell runs them, and `job_status` answers for a job whose id the agent has. A tool for either would cost every client context, as the one for a fetch would.
 - **No tool stops everything.** [`berd stop --all`](#stopping-everything-on-modal) is a command only. It ends the work of everyone in the workspace, so it is for a person, or for an agent the user told to run it, and not one call away from a model. `cancel_job` and `stop_workstation` stop what the agent itself started.
 - **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job`, `run_python`, `start_workstation` and `stop_workstation` as destructive: a start with a `scene` replaces what is open in the workstation, and a stop loses it.
-- **Size.** The definitions of all ten tools together stay under 5,700 characters, so they cost a client little context. A test fails when they grow past that. They are at 5,697, 7 of which are `max_cost` of `job_status`. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800, 4,800 before `gpu` of `submit_render`, which takes 100, 4,900 before `gpu` of `start_workstation`, which takes 100, 5,000 before `waiting_for_a_worker` of `job_status`, which takes 73, 5,100 before `scene` of `save_snapshot`, which takes 162, 5,300 before `workers` of `job_status`, which takes 28, 5,400 with `frames` of `submit_render`, which takes 71, 20 of which came off the words of that tool, and it is 5,700 since `resolution` of `submit_render`, which takes 119. `samples` of `submit_render` takes 112 of that. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
+- **Size.** The definitions of all ten tools together stay under 5,800 characters, so they cost a client little context. A test fails when they grow past that. They are at 5,769. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800, 4,800 before `gpu` of `submit_render`, which takes 100, 4,900 before `gpu` of `start_workstation`, which takes 100, 5,000 before `waiting_for_a_worker` of `job_status`, which takes 73, 5,100 before `scene` of `save_snapshot`, which takes 162, 5,300 before `workers` of `job_status`, which takes 28, 5,400 with `frames` of `submit_render`, which takes 71, 20 of which came off the words of that tool, and it is 5,700 since `resolution` of `submit_render`, which takes 119. `samples` of `submit_render` takes 112 of that, and `max_cost` of `job_status` 7. It is 5,800 since `counted_cost` of `job_status`, which takes 72 with `counted_at` and `counted_final`. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
 - **Order.** [The render-flow skill](agent/README.md#render-flow) teaches an agent which tool to call when, from the open scene to the video. [`berd skills`](agent/README.md#installing-the-rule-and-the-skills) installs it for Cursor, Claude Code and Claude Desktop.
 
 ### `run_python`

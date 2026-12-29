@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
 
+from berd import job_cost
 from berd.backends.expiry import JOB_FILE, JOBS
 from berd.backends.modal_jobs import named
 from berd.core.job import (
@@ -90,6 +91,7 @@ def described(
         status_from_keys(job_id, spec, keys), job_id, spec, written, now
     )
     submitted = submitted_at(job_id, objects)
+    counted = job_cost.counted(storage, job_id, status.state)
     return {
         "job_id": job_id,
         "state": status.state.value,
@@ -100,6 +102,8 @@ def described(
         "gpu": spec.gpu,
         "max_cost": spec.max_cost,
         "estimated_cost": estimated_cost(storage, job_id, keys),
+        "counted_cost": counted and counted.cost,
+        "counted_final": counted and counted.final,
     }
 
 

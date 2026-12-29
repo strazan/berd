@@ -12,6 +12,7 @@ from typing import Any
 from modal.exception import AuthError
 from PIL import Image
 
+from berd import job_cost
 from berd.backends.base import CannotRunJobError, RenderBackend, job_status
 from berd.blender_executable import BLENDER_VARIABLE, ENGINES_THAT_DRAW
 from berd.blender_executable import chosen_blender as chosen_executable
@@ -326,7 +327,7 @@ def status(storage: Storage, job_id: str, wait_seconds: int = 0) -> dict[str, An
         while not ends_wait(first, found) and (left := deadline - time.monotonic()) > 0:
             time.sleep(min(WAIT_POLL_SECONDS, left))
             found = job_status(storage, job_id)
-    return described(job_id, found)
+    return described(job_id, job_cost.with_its_count(storage, job_id, found))
 
 
 def ends_wait(first: JobStatus, found: JobStatus) -> bool:

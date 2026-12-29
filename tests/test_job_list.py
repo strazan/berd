@@ -130,6 +130,8 @@ def test_jobs_of_a_storage_are_listed_with_the_one_submitted_last_first(
         "gpu": "L40S",
         "max_cost": 2.5,
         "estimated_cost": None,
+        "counted_cost": None,
+        "counted_final": None,
     }
     assert older | {"submitted_at": None, "seconds_running": None} == {
         "job_id": SECOND,
@@ -141,6 +143,8 @@ def test_jobs_of_a_storage_are_listed_with_the_one_submitted_last_first(
         "gpu": None,
         "max_cost": None,
         "estimated_cost": None,
+        "counted_cost": None,
+        "counted_final": None,
     }
     at = [datetime.fromisoformat(job["submitted_at"]) for job in (older, newer)]
     assert before - timedelta(seconds=2) <= at[0] < at[1]
