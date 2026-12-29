@@ -10,12 +10,10 @@ from berd.core.job import (
     Estimate,
     JobError,
     JobSpec,
-    cancel_key,
-    error_key,
+    ended_by_its_keys,
     estimate_key,
     spec_key,
     status_from_keys,
-    video_key,
     with_times,
 )
 from berd.core.storage import ObjectNotFoundError, Storage, StoredObject
@@ -37,7 +35,7 @@ def jobs(
         listed = {
             job_id: objects
             for job_id, objects in listed.items()
-            if not has_ended(job_id, objects)
+            if not ended_by_its_keys(job_id, (stored.key for stored in objects))
         }
     newest_first = sorted(
         listed,
@@ -75,11 +73,6 @@ def objects_by_job(objects: Sequence[StoredObject]) -> dict[str, list[StoredObje
 def submitted_at(job_id: str, objects: Sequence[StoredObject]) -> datetime | None:
     key = spec_key(job_id)
     return next((stored.modified for stored in objects if stored.key == key), None)
-
-
-def has_ended(job_id: str, objects: Sequence[StoredObject]) -> bool:
-    ends = {video_key(job_id), error_key(job_id), cancel_key(job_id)}
-    return any(stored.key in ends for stored in objects)
 
 
 def described(
