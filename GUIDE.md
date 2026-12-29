@@ -346,6 +346,7 @@ berd fetch <job id> <folder>
 | `berd video <job id>` | Gives a link to the video of a job that is `done` | `link`, `size` in bytes, `duration` in seconds, `expires_at` |
 | `berd fetch <job id> <folder>` | Brings the frames and the video of a job into a folder on this machine. See [the frames and the video in a folder](#the-frames-and-the-video-in-a-folder) | Sentences, not JSON: what it fetches and how far it is on stderr, and one last line on stdout that names the folder |
 | `berd cancel <job id>` | Stops a job. A job that has ended stays as it is | The same as `status` |
+| `berd jobs` | Lists the jobs the storage holds, the one submitted last first. See [the jobs of a storage](#the-jobs-of-a-storage) | `storage`, `jobs`, `more`, `unreadable` |
 | `berd render <scene file>` | Takes a `.blend` file to its video in one command: the snapshot, the job, the wait and the link. See [a scene file to a video in one command](#a-scene-file-to-a-video-in-one-command) | Sentences, not JSON: the ids of the snapshot and the job and how far the job is on stderr, and one last line on stdout that is the link to the video |
 
 Every command but `fetch` and `render` prints one JSON object and exits 0. When a command cannot do its work it prints `berd <command>: <reason>` on stderr and exits 1. A command line it does not understand exits 2.
@@ -369,6 +370,8 @@ A command that is stopped with Ctrl-C prints no traceback of Python. It ends by 
 | `--frames FRAMES` | `submit` | Every frame of the scene | [The frames the job renders](#the-frames-of-a-job): one frame, as `37`, or a range, as `1-24` |
 | `--resolution RESOLUTION` | `submit` | The resolution of the scene | [The resolution the job renders at](#the-resolution-of-a-job): a share of the scene's, as `50%`, or a width and a height in pixels, as `1280x720` |
 | `--samples N` | `submit` | The samples of the scene | [The samples the job renders each frame with](#the-samples-of-a-job), for a scene that renders with Cycles or EEVEE |
+| `--limit N` | `jobs` | 20 | Most jobs to list |
+| `--running` | `jobs` | off | Leaves out the jobs that have ended: `done`, `failed` or `cancelled` |
 | `--frame N` | `preview` | The last frame rendered so far | Frame to show |
 | `--size PIXELS` | `preview` | 1024 | Longer side of the image at most, 512 to 1024. A smaller frame is not enlarged |
 | `--output FILE` | `preview` | `berd-previews/<job id>_frame_0001.jpg` in the temporary directory | Where the JPEG is written |
@@ -468,7 +471,7 @@ Both are worked out from the times storage keeps for the objects of the job, so 
 - `note` is a sentence when the frames rendered on another kind of device than the scene is set to. Otherwise it is `null`. There are two: the one above, when the scene is set to GPU compute and only the CPU rendered, and "The scene is set to the CPU, and the job was given a GPU, so it rendered on the GPU." Both are about Cycles.
 - A range appears once the first frame of its chunk is rendered. Frames that Cycles did not render and Blender did not draw, as with the engine of an add-on, have no entry.
 
-The same operations are plain functions in `berd.operations`: `snapshot`, `submit`, `status`, `cancel`, `fetch_preview` and `fetch_video`. `berd` only parses the command line, calls them and prints what they return. `berd fetch` calls `fetch` in `berd.job_fetch`.
+The same operations are plain functions in `berd.operations`: `snapshot`, `submit`, `status`, `cancel`, `fetch_preview` and `fetch_video`. `berd` only parses the command line, calls them and prints what they return. `berd fetch` calls `fetch` in `berd.job_fetch`, and `berd jobs` calls `jobs` in `berd.job_list`.
 
 ### The frames of a job
 
@@ -567,6 +570,54 @@ Fetching 124 frames and the video, 7.08 GB, into /Users/me/box.
   - **What Modal charges for a fetch** was not told apart from other reads. Modal's report for that day has $0.024 of network egress for the environment of the job, from every read of the day there, and the runs of this check read about 21 GB.
   - **Not seen on Modal:** a file that stands still, and a job that still renders. Both were tried against a storage folder.
   - **For comparison:** from a storage folder on the same disk, files of those sizes took 2.5 seconds that day, and Modal's own command, `modal volume get`, took 24 seconds for the same 124 frames on another cloud machine.
+- **There is no tool for it.** See [As MCP tools](#as-mcp-tools).
+
+### The jobs of a storage
+
+`berd jobs` lists the jobs a storage holds, the one submitted last first: for a job id that is lost, and for what rendered lately. It reads the storage and nothing else, so it takes the `--storage` and the `BERD_STORAGE` of the other commands, and for a Modal Volume it needs the Modal token and nothing else of Modal: no app has to be deployed.
+
+```console
+$ berd jobs --limit 2
+{
+  "storage": "modal://berd",
+  "jobs": [
+    {
+      "job_id": "bf19bae50247",
+      "state": "rendering",
+      "submitted_at": "2026-12-29T15:02:10+00:00",
+      "seconds_running": 131,
+      "frames_done": 10,
+      "frames_total": 48,
+      "gpu": "RTX-PRO-6000",
+      "max_cost": 1.0,
+      "estimated_cost": 0.2113
+    },
+    {
+      "job_id": "0a1b2c3d4e5f",
+      "state": "done",
+      "submitted_at": "2026-12-28T09:41:55+00:00",
+      "seconds_running": 100,
+      "frames_done": 48,
+      "frames_total": 48,
+      "gpu": "RTX-PRO-6000",
+      "max_cost": 1.0,
+      "estimated_cost": 0.2113
+    }
+  ],
+  "more": true,
+  "unreadable": []
+}
+```
+
+- **Each job** has its `job_id`, its `state` as [`berd status`](#rendering-a-scene) gives it, `submitted_at`, which is when its `job.json` was written, in UTC, and `seconds_running`, `frames_done` and `frames_total` as the status has them. `gpu` is the card the job was given, or `null`. `max_cost` is its cost limit and `estimated_cost` [what the job worked out for the whole job](DEVELOPMENT.md#test-render-and-estimate), both in US dollars. A job on the local machine has no limit and no estimate, so both are `null` for it.
+- **20 jobs at the most,** or as many as `--limit` says. `more` is `true` when the storage holds more than were listed.
+- **`--running` leaves out the jobs that have ended:** those that are `done`, `failed` or `cancelled`. The limit then counts among the jobs that are left.
+- **The jobs of one storage.** Those of another Modal Volume or folder are listed with `--storage`.
+- **A job that was removed is not listed.** Modal [removes a job with its files](DEVELOPMENT.md#expiry-of-old-jobs) after the days its storage keeps jobs, 30 unless `--keep-days` set another number.
+- **A job whose `job.json` cannot be read** is under `unreadable`, with its `job_id` and the reason in `why`, and the other jobs are listed as they are.
+- **A job whose process is gone** reads as `rendering` until [the sweep](DEVELOPMENT.md#the-sweep) has ended it, as in `berd status`.
+- **How it reads the storage.** One listing of `jobs/` tells which jobs there are, when each was submitted and which have ended. Then the `job.json` of each job that is listed is read, and its `estimate.json` where it has one, eight jobs at a time. A job that is not listed is not read.
+- **Not run on Modal.** On 29 December 2026 it ran against storage folders and against the stand-ins of the tests for the other storages. The listing of a Modal Volume names every frame of every job in it, and how long that takes on a Volume with many jobs is not measured.
 - **There is no tool for it.** See [As MCP tools](#as-mcp-tools).
 
 ### A scene file to a video in one command
@@ -806,6 +857,7 @@ The storage decides it, and nothing else does.
   - **A tool would put the files where the command puts them:** on the machine `berd mcp` runs on. An agent with a shell there runs the command, and sees its progress. An agent without one gives the user the command line.
   - **What an agent mostly needs it has:** the link of `fetch_video`.
   - **Every tool costs every client context.** The definitions are close to the number of characters they may take, as Size says below, and a draft of this tool's took 440.
+- **No tool lists the jobs of a storage.** [`berd jobs`](#the-jobs-of-a-storage) is a command only: an agent with a shell runs it, and `job_status` answers for a job whose id the agent has. A tool for it would cost every client context, as the one for a fetch would.
 - **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job`, `run_python`, `start_workstation` and `stop_workstation` as destructive: a start with a `scene` replaces what is open in the workstation, and a stop loses it.
 - **Size.** The definitions of all ten tools together stay under 5,700 characters, so they cost a client little context. A test fails when they grow past that. They are at 5,627. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800, 4,800 before `gpu` of `submit_render`, which takes 100, 4,900 before `gpu` of `start_workstation`, which takes 100, 5,000 before `waiting_for_a_worker` of `job_status`, which takes 73, 5,100 before `scene` of `save_snapshot`, which takes 162, 5,300 before `workers` of `job_status`, which takes 28, 5,400 with `frames` of `submit_render`, which takes 71, 20 of which came off the words of that tool, and it is 5,700 since `resolution` of `submit_render`, which takes 119. `samples` of `submit_render` takes 112 of that. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
 - **Order.** [The render-flow skill](agent/README.md#render-flow) teaches an agent which tool to call when, from the open scene to the video. [`berd skills`](agent/README.md#installing-the-rule-and-the-skills) installs it for Cursor, Claude Code and Claude Desktop.

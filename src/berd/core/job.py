@@ -587,6 +587,11 @@ def status_from_keys(
     return JobStatus(JobState.RENDERING, frames_done, frames_total)
 
 
+def ended_by_its_keys(job_id: str, keys: Iterable[str]) -> bool:
+    ends = {video_key(job_id), error_key(job_id), cancel_key(job_id)}
+    return not ends.isdisjoint(keys)
+
+
 def waiting_for_a_worker(
     job_id: str, written: Mapping[str, datetime], now: datetime
 ) -> WaitingForAWorker | None:
