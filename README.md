@@ -82,6 +82,7 @@ A job stops when it reaches its cost limit: 1 US dollar, or what `--max-cost` se
 | `berd cost` | Shows what was spent on Modal in a day, a week or a month |
 | `berd running` | Shows what runs on Modal now, and what it costs a minute |
 | `berd stop --all` | Cancels every job and stops every workstation on Modal |
+| `berd menubar install` | Shows what runs and what was spent in the menu bar, through SwiftBar on macOS |
 | `berd mcp` | Serves the same as tools to an AI client, as an MCP server |
 
 `berd --help` lists every command, and `berd <command> --help` has its options.

@@ -1517,6 +1517,64 @@ The tests of `berd` run `WorkstationBlender` against the pinned Blender with a w
 
 The start command of the sandbox is tested on the machine of the tests: a test runs it with a real Xvnc and the pinned Blender, with a stand-in for `websockify`, so it needs [the screen of a workstation](DEVELOPMENT.md#the-screen-of-a-workstation) on the machine and runs on Linux only. `berd up` and `berd down` are tested with stand-ins for Modal. Two tests carry the marker `modal`: each starts a sandbox of half a core in an app named `berd-test-` and 12 hex digits, for under half a minute, and stops the app afterwards.
 
+## The menu bar
+
+`berd menubar install` puts what runs on Modal, and what was spent there, into the menu bar. It does so through [SwiftBar](https://github.com/swiftbar/SwiftBar), a menu bar program for macOS that shows what a script prints. It is optional, and shows nothing the commands do not print: it reads [`berd running`](#what-runs-on-modal-now), [`berd cost`](#what-was-spent-on-modal) and [`berd jobs`](#the-jobs-of-a-storage).
+
+```bash
+brew install swiftbar
+berd menubar install
+```
+
+Between the two lines, start SwiftBar once: at its first start it asks for the folder of its plugins, and `berd menubar install` writes into that folder.
+
+```
+berd 2 · $0.11/min
+---
+Running on Modal, at most $0.11 a minute
+Job bf19bae50247: 10 of 48 frames, about 1 min 1 s left, $0.08 of $1.00 at most
+    Cancel job bf19bae50247
+Workstation ws-3f9a1c0b: $0.38 to $2.65 an hour, ends at 22:40 UTC
+    Stop workstation ws-3f9a1c0b
+Stop everything on Modal
+    Cancel 1 job and stop 1 workstation
+---
+Today: $1.63 billed by Modal
+This month: $14.22 billed by Modal
+37 jobs ended this month, counted at $13.05 at most
+Open Modal's usage page
+---
+Last jobs
+bf19bae50247: rendering, 10 of 48 frames, $0.08 at most
+0a1b2c3d4e5f: done, $0.22 at most
+    Open the video
+---
+Refresh
+```
+
+The first line is what stands in the bar, the rest is the menu, and an indented line is in the submenu of the line above it. The amounts are an example.
+
+- **In the bar** stands `berd` while nothing runs. While something runs, it has how many jobs and workstations run and what they cost a minute at the most. It is `berd ?` when what runs could not be read.
+- **What the menu does.** It cancels a job, stops a workstation, [stops everything](#stopping-everything-on-modal), opens the video of a job that is done, opens Modal's usage page, and reads everything again. Each thing that stops something is in a submenu, so it takes two moves. The menu starts nothing and raises no limit.
+- **The two sums of the bill** are the two apps of `berd`, the one that renders and the one of the workstations, for the day and the month that run, in UTC. What else the workspace ran is not in them. The third line is the jobs of the storage that ended this month, by their own count.
+- **What could not be read is a line that says so,** with the reason in its submenu, and the rest of the menu stays. Without a token Modal accepts, that is the first two parts.
+- **The plugin is a file of two lines,** `berd.1m.sh` in the folder of the plugins:
+
+  ```sh
+  #!/bin/sh
+  BERD_STORAGE=modal://renders exec /Users/me/.local/bin/berd menubar lines
+  ```
+
+  - **It calls `berd` by its full path, and carries `BERD_STORAGE`** when the shell that installed it has one. A program that starts at login has neither the `PATH` nor the variables of a shell. A folder is written as its full path. After `berd` moved to another place, or for another storage, run `berd menubar install` again: it replaces the file.
+  - **It holds no token.** The menu bar finds the Modal token in Modal's config, where [`berd setup`](#setting-up-a-machine) puts it. When the token of the shell is in its variables only, `note` in what the command prints says so, and `berd setup --store-token` stores it.
+  - **`1m` in its name is how often SwiftBar runs it.** `--every 30s` and `--every 5m` write another name. Each run starts `berd` and asks Modal what runs, the bill of the month and the last jobs, which takes some seconds.
+- **What `berd menubar install` prints:** `plugin`, the file it wrote; `calls`, the `berd` it calls; `every`; `storage`; `note`; and `remove`, the command that takes the file out again.
+- **Where SwiftBar's folder is read from:** `defaults read com.ameba.SwiftBar PluginDirectory`. When SwiftBar has none yet, the command says how to get one and writes nothing. `--folder` names the folder instead.
+- **On another system** the command asks for `--folder`. The file is a plugin as BitBar defined them, and other programs run such plugins: Argos on GNOME reads them from `~/.config/argos`, and its page lists every parameter the menu uses.
+- **`berd menubar lines`** prints the menu, as the plugin does. **`berd menubar open <job id>`** opens the video of a job that is done with the program the local machine opens its link with; the menu calls it.
+- **Not run in a menu bar.** On 29 December 2026 the commands ran on Linux. The plugin file was run by a shell, with a stand-in for `berd`, and the lines were held against what SwiftBar's and Argos's pages say a plugin prints. SwiftBar itself has not run it, and neither has Argos: how the menu looks, whether a click runs its command, and the read of SwiftBar's folder on a Mac are not seen.
+- **In code.** `berd.menubar`: `install`, `menu`, which reads the three commands at the same time, and `lines`, which makes the menu from what they tell.
+
 ## How it works inside
 
 [DEVELOPMENT.md](DEVELOPMENT.md), a file of [the repository of `berd`](https://github.com/strazan/berd), has what someone who works on `berd` needs: the tooling and the tests, and how snapshots, workers, the backends, the Modal app and storage work.
