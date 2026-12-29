@@ -7,7 +7,7 @@ from typing import Any
 import modal
 from modal.exception import NotFoundError
 
-from berd import workstation
+from berd import job_cost, workstation
 from berd.backends.base import job_status
 from berd.backends.job_gpus import cards_of
 from berd.backends.modal_app import job_second, worker_second
@@ -95,7 +95,7 @@ def jobs_that_have_not_ended(
 
 
 def job_that_has_not_ended(storage: Storage, job_id: str) -> dict[str, Any]:
-    status = job_status(storage, job_id)
+    status = job_cost.with_its_count(storage, job_id, job_status(storage, job_id))
     spec = JobSpec.from_json(storage.get(spec_key(job_id)))
     return {
         "job_id": job_id,
@@ -108,6 +108,7 @@ def job_that_has_not_ended(storage: Storage, job_id: str) -> dict[str, Any]:
         "gpu": status.gpu,
         "max_cost": status.max_cost,
         "estimated_cost": status.estimated_cost,
+        "counted_cost": status.counted_cost,
         "dollars_per_minute_at_most": a_minute_at_most(
             spec, status, frame_size(storage, spec)
         ),

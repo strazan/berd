@@ -195,6 +195,7 @@ def test_job_that_renders_is_shown_with_what_it_costs_a_minute_at_the_most(
         "gpu": "L40S",
         "max_cost": 2.5,
         "estimated_cost": 0.2113,
+        "counted_cost": None,
         "dollars_per_minute_at_most": a_minute_of_it,
     }
     assert found["dollars_per_minute_at_most"] == a_minute_of_it

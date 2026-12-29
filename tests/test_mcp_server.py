@@ -26,7 +26,7 @@ from berd.operations import OperationError
 
 BERD = Path(sys.executable).with_name("berd")
 MAX_DEFINITION_CHARACTERS = 800
-MAX_CHARACTERS_OF_ALL_DEFINITIONS = 5700
+MAX_CHARACTERS_OF_ALL_DEFINITIONS = 5800
 PING_SECONDS = 5
 REQUIRED_ARGUMENTS = {
     "look": ["mode"],

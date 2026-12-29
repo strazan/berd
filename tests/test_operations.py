@@ -210,6 +210,9 @@ def progress(status: dict[str, Any]) -> dict[str, Any]:
         "estimated_from",
         "gpu",
         "max_cost",
+        "counted_cost",
+        "counted_at",
+        "counted_final",
         "waiting_for_a_worker",
         "workers",
     )
@@ -916,6 +919,9 @@ def test_cancel_asks_the_backend_and_returns_the_status_it_gives() -> None:
         "estimated_from": None,
         "gpu": None,
         "max_cost": None,
+        "counted_cost": None,
+        "counted_at": None,
+        "counted_final": None,
         "waiting_for_a_worker": None,
         "workers": None,
     }

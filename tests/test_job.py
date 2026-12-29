@@ -911,6 +911,9 @@ def test_status_serializes_to_plain_json() -> None:
         "estimated_from": None,
         "gpu": None,
         "max_cost": None,
+        "counted_cost": None,
+        "counted_at": None,
+        "counted_final": None,
         "waiting_for_a_worker": None,
         "workers": None,
     }
