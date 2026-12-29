@@ -375,6 +375,7 @@ def test_help_names_the_render_verbs(capsys: pytest.CaptureFixture[str]) -> None
         "up",
         "down",
         "running",
+        "stop",
     ]
 
 

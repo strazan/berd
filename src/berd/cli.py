@@ -28,6 +28,7 @@ from berd import (
     scene_render,
     setup,
     skills,
+    stop_all,
     what_runs,
     workstation,
 )
@@ -176,6 +177,21 @@ WHAT_RUNNING_SHOWS = (
     "nothing_runs is true when Modal has neither. A job on the local machine "
     "costs nothing on Modal and is not here: berd jobs --running lists it."
 )
+WHAT_STOP_STOPS = (
+    "Stop everything that runs on Modal, in the workspace of the token: cancel "
+    "every job that has not ended, of every storage, as berd cancel does, and "
+    "stop every workstation, of every machine, as berd down does. In a "
+    "workspace that several people use, that is their jobs and workstations "
+    "too. A cancelled job stays cancelled and keeps the frames it has. What "
+    "is open in a workstation and is in no snapshot is lost. jobs_stopped has "
+    "each job with job_id, storage and state, which is cancelled, or done for "
+    "a job that had its video by then. workstations_stopped has each "
+    "workstation with its name and its sandbox_id. not_stopped has what could "
+    "not be stopped, with the reason in why: the command then says so on "
+    "stderr and exits 1, and the same command tries again. A job on the local "
+    "machine is not stopped: berd cancel stops one job, and berd down one "
+    "workstation."
+)
 
 Verb = Callable[[argparse.Namespace], Any]
 
@@ -305,6 +321,21 @@ def jobs(options: argparse.Namespace) -> dict[str, Any]:
 
 def running(options: argparse.Namespace) -> dict[str, Any]:
     return what_runs.what_runs()
+
+
+def stop(options: argparse.Namespace) -> int:
+    left: list[dict[str, Any]] = []
+
+    def stopped(_: argparse.Namespace) -> dict[str, Any]:
+        result = stop_all.stop_all()
+        left.extend(result["not_stopped"])
+        return result
+
+    exit_status = report("stop", stopped, options)
+    if left:
+        print(f"berd stop: {stop_all.said_of_what_is_left(left)}", file=sys.stderr)
+        return 1
+    return exit_status
 
 
 def cancel(options: argparse.Namespace) -> dict[str, Any]:
@@ -842,6 +873,18 @@ def command_line() -> argparse.ArgumentParser:
         help="show what runs on Modal now and what it costs a minute",
         description=WHAT_RUNNING_SHOWS,
     ).set_defaults(run=partial(report, "running", running))
+    command = commands.add_parser(
+        "stop",
+        help="stop every job and every workstation on Modal, with --all",
+        description=WHAT_STOP_STOPS,
+    )
+    command.add_argument(
+        "--all",
+        action="store_true",
+        required=True,
+        help="stop them all. The command does nothing without it",
+    )
+    command.set_defaults(run=stop)
     return parser
 
 
