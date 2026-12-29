@@ -300,7 +300,7 @@ def test_heavy_job_at_the_defaults_goes_on_with_one_worker_and_is_stopped_at_its
 
     assert re.match(
         r"The first 3 frames took 200 seconds each on workers with the GPU "
-        r"RTX-PRO-6000\. At that rate the whole job costs about \$23\.\d\d, which "
+        r"RTX-PRO-6000\. At that rate the whole job costs about \$26\.\d\d, which "
         r"is above its cost limit of \$1\.00, so the job was stopped\.",
         str(failed.value),
     )
@@ -361,7 +361,7 @@ def test_estimate_of_a_job_that_went_on_with_one_worker_counts_what_the_others_s
     assert estimate.cost > with_all_four_at_three_frames + 9 * 200.0 * price
 
 
-@pytest.mark.parametrize("seconds_a_frame", [0.6, 2.7, 29.0])
+@pytest.mark.parametrize("seconds_a_frame", [0.6, 2.7, 26.0])
 def test_job_that_has_a_frame_by_a_quarter_of_its_limit_renders_as_if_nobody_looked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seconds_a_frame: float
 ) -> None:
@@ -383,7 +383,7 @@ def test_job_that_has_a_frame_by_a_quarter_of_its_limit_renders_as_if_nobody_loo
 def test_job_process_looks_for_a_frame_once(
     storage: LocalFolderStorage, clock: Clock
 ) -> None:
-    workers = PacedWorkers(storage, clock, seconds_a_frame=29.0)
+    workers = PacedWorkers(storage, clock, seconds_a_frame=26.0)
     looks: list[tuple[float, list[Chunk]]] = []
 
     def with_a_frame(chunks: Collection[Chunk]) -> bool:
@@ -530,7 +530,7 @@ def test_no_container_is_stopped_as_free_while_a_chunk_waits_to_be_handed_out(
     storage: LocalFolderStorage, clock: Clock
 ) -> None:
     workers = PacedWorkers(
-        storage, clock, seconds_a_frame=2.0, before_the_first_frame=100.0
+        storage, clock, seconds_a_frame=2.0, before_the_first_frame=90.0
     )
     calls_made_at_a_stop: list[tuple[str, int]] = []
     six_chunks = replace(AT_THE_DEFAULTS, frame_end=48)
@@ -722,7 +722,7 @@ def test_job_that_got_two_of_ten_containers_reaches_its_estimate_on_one(
     workers = PacedWorkers(
         storage, clock, seconds_a_frame=200.0, container_starts=two_have_a_container
     )
-    ten_asked = replace(AT_THE_DEFAULTS, max_workers=10, max_cost=0.75)
+    ten_asked = replace(AT_THE_DEFAULTS, max_workers=10, max_cost=0.83)
     eight_containers_that_never_were = (
         8 * (LEFT_ALONE_SECONDS - STOPPED_SECONDS) * worker_second(GPU)
     )
@@ -1006,7 +1006,7 @@ def test_job_of_31_workers_with_a_limit_a_fifth_above_what_it_costs_keeps_them_a
     workers, _ = rendered(1.2 * costs, "a fifth above")
 
     assert len(in_whole_rounds.chunks()) == 31
-    assert costs == pytest.approx(6.23, abs=0.05)
+    assert costs == pytest.approx(5.75, abs=0.05)
     assert workers.stopped == []
     assert len(workers.calls) == 31
     assert sorted(workers.stored) == list(range(1, 125))

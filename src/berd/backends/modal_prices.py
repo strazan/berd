@@ -2,20 +2,21 @@ from collections.abc import Sequence
 from datetime import date
 
 READ_FROM = "https://modal.com/pricing"
-READ_ON = date(2026, 11, 27)
+READ_ON = date(2026, 12, 29)
 CPU_CORE_SECOND = 0.0000131
 MEMORY_GIB_SECOND = 0.00000222
 GPU_SECOND = {
-    "T4": 0.000164,
-    "L4": 0.000222,
-    "A10": 0.000306,
-    "L40S": 0.000542,
-    "A100-40GB": 0.000583,
-    "A100-80GB": 0.000694,
-    "RTX-PRO-6000": 0.000842,
-    "H100": 0.001097,
-    "H200": 0.001261,
-    "B200": 0.001736,
+    "T4": 0.000150,
+    "L4": 0.000206,
+    "A10": 0.000275,
+    "L40S": 0.000553,
+    "A100-40GB": 0.000608,
+    "A100-80GB": 0.000747,
+    "RTX-PRO-6000": 0.000942,
+    "H100": 0.001192,
+    "H200": 0.001386,
+    "B200": 0.002081,
+    "B300": 0.002497,
 }
 REGION_PRICES_READ_FROM = "https://modal.com/docs/guide/region-selection"
 BROAD_REGIONS = ("us", "eu", "ap")
