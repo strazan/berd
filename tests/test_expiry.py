@@ -91,10 +91,13 @@ def test_job_that_nothing_was_written_for_in_the_days_it_is_kept_is_removed_whol
     write_job(storage, "recent", days_ago=29)
     storage.put("snapshots/launch/manifest.json", b"{}")
     os.utime(storage.root / "snapshots/launch/manifest.json", (0, 0))
+    storage.put("costs/old.json", b"{}")
+    os.utime(storage.root / "costs/old.json", (0, 0))
 
     assert expire(storage, KEEP) == ["old"]
 
     assert keys(storage) == [
+        "costs/old.json",
         *sorted(f"jobs/recent/{name}" for name in JOB),
         "snapshots/launch/manifest.json",
     ]

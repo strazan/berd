@@ -68,7 +68,7 @@ from berd.backends.cost_limit import (
     of_its_own_container,
     outside_chunks,
 )
-from berd.backends.job_count import CountOfAJob, Kept, made_at
+from berd.backends.job_count import CountOfAJob, Kept, KeptCost, cost_key, made_at
 from berd.backends.job_estimate import (
     estimate_from,
     first_frame_times,
@@ -2292,6 +2292,7 @@ def test_job_process_that_is_ended_from_outside_leaves_its_count_with_the_calls_
     assert (left.calls, left.calls_a_second) == (("fc-1", "fc-2"), 0.0)
     assert len(worker.stopped) == 2
     assert closed_key(job_id) not in [stored.key for stored in storage.list()]
+    assert [stored.key for stored in storage.list("costs/")] == []
 
 
 class EndsWhenAsked:
@@ -2332,6 +2333,133 @@ def test_job_process_forgets_the_count_of_its_job_once_the_job_is_closed(
     assert len(counts.written) >= 2
     assert list(counts) == ["another-job"]
     assert closed_key(job_id) in [stored.key for stored in storage.list()]
+
+
+def test_job_process_keeps_what_its_job_cost_in_the_storage_once_the_job_is_closed(
+    storage: CountsListings, spec: JobSpec, no_pause: None
+) -> None:
+    counts = KeepsEveryWrite()
+    job_id = open_job(storage, spec)
+
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={spec.blender_version: WorkerStandIn([[], []])},
+        counts=counts,
+    )
+
+    last = counts.written[-1]
+    kept = KeptCost.from_json(storage.get(cost_key(job_id)))
+    assert kept == KeptCost.of(job_id, last, final=True)
+    assert (kept.job_id, kept.final) == (job_id, True)
+    assert kept.counted_cost == round(last.meter["spent"], 6) > 0
+    assert cost_key(job_id) == f"costs/{job_id}.json"
+    assert not cost_key(job_id).startswith(job_prefix(job_id))
+    assert list(counts) == []
+
+
+def test_job_that_fails_keeps_what_it_cost_too(
+    storage: CountsListings, spec: JobSpec, no_pause: None
+) -> None:
+    counts = KeepsEveryWrite()
+    job_id = open_job(storage, spec)
+    failure = JobFailedError("Rendering frames 1 to 2 failed")
+
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={spec.blender_version: WorkerStandIn([failure, []])},
+        counts=counts,
+    )
+
+    assert job_status(storage, job_id).state is JobState.FAILED
+    kept = KeptCost.from_json(storage.get(cost_key(job_id)))
+    assert kept == KeptCost.of(job_id, counts.written[-1], final=True)
+
+
+class TakesNoCost(CountsListings):
+    def put(self, key: str, data: bytes, *arguments: Any, **settings: Any) -> None:
+        if key.startswith("costs/"):
+            raise OSError("The volume is full.")
+        super().put(key, data, *arguments, **settings)
+
+
+def closed_job(
+    storage: CountsListings, spec: JobSpec, counts: KeepsEveryWrite
+) -> tuple[str, JobStatus, set[str]]:
+    job_id = open_job(storage, spec)
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={spec.blender_version: WorkerStandIn([[], []])},
+        counts=counts,
+    )
+    keys = {stored.key.replace(job_id, "JOB") for stored in storage.list()}
+    return job_id, job_status(storage, job_id), keys
+
+
+def test_job_whose_cost_cannot_be_kept_ends_as_it_would_and_says_so(
+    tmp_path: Path,
+    spec: JobSpec,
+    no_pause: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    counts = KeepsEveryWrite()
+
+    kept_id, kept, kept_keys = closed_job(
+        CountsListings(tmp_path / "keeps"), spec, counts
+    )
+    refused_id, refused, refused_keys = closed_job(
+        TakesNoCost(tmp_path / "refuses"), spec, counts
+    )
+
+    assert (refused.state, refused.last_error) == (kept.state, kept.last_error)
+    assert kept_keys - refused_keys == {"costs/JOB.json"}
+    assert refused_keys - kept_keys == set()
+    assert "jobs/JOB/closed" in refused_keys
+    assert list(counts) == []
+    said = capsys.readouterr().out
+    not_kept = "what the job cost in the end was not kept in the storage:"
+    assert lines_of(said, refused_id)[-1] == (
+        f"{not_kept} OSError('The volume is full.')"
+    )
+    assert not [line for line in lines_of(said, kept_id) if not_kept in line]
+
+
+def test_job_process_that_counted_nothing_in_this_start_keeps_the_count_of_the_one_before(
+    storage: CountsListings, spec: JobSpec, no_pause: None
+) -> None:
+    job_id = open_job(storage, spec)
+    assert cancel_job(storage, job_id) is Cancel.CANCELLED
+    counts = KeepsEveryWrite({job_id: COUNT_BEFORE.to_json()})
+
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={spec.blender_version: WorkerStandIn([[], []])},
+        counts=counts,
+    )
+
+    assert counts.written == []
+    kept = KeptCost.from_json(storage.get(cost_key(job_id)))
+    assert kept == KeptCost.of(job_id, COUNT_BEFORE, final=True)
+    assert list(counts) == []
+
+
+def test_job_that_never_counted_keeps_no_cost(
+    storage: CountsListings, spec: JobSpec, no_pause: None
+) -> None:
+    job_id = open_job(storage, spec)
+    assert cancel_job(storage, job_id) is Cancel.CANCELLED
+
+    run_job_on_workers(
+        storage,
+        job_id,
+        tasks={spec.blender_version: WorkerStandIn([[], []])},
+        counts=KeepsEveryWrite(),
+    )
+
+    assert [stored.key for stored in storage.list("costs/")] == []
 
 
 def test_job_process_takes_up_the_count_of_its_job_with_its_own_call_and_its_cancel(

@@ -12,7 +12,7 @@ from modal.exception import InternalError, NotFoundError
 
 from berd import job_cost, job_list, operations, what_runs
 from berd.backends.cost_limit import CostMeter
-from berd.backends.job_count import Kept
+from berd.backends.job_count import Kept, KeptCost, cost_key
 from berd.backends.modal_jobs import NotEnded
 from berd.backends.modal_registers import counts_of
 from berd.core.job import (
@@ -28,7 +28,7 @@ from berd.core.job import (
 )
 from berd.core.local_storage import LocalFolderStorage
 from berd.core.modal_storage import LINKS_APP, ModalVolumeStorage
-from berd.core.storage import StoredObject
+from berd.core.storage import ObjectExistsError, Storage, StoredObject
 
 JOB_ID = "5c07d2e9a1b4"
 SPEC = JobSpec(
@@ -143,16 +143,119 @@ def test_job_on_the_local_machine_has_no_count_and_modal_is_not_asked(
     assert counts.asked == []
 
 
+ENDED_AT = "2026-12-29T15:06:40+00:00"
+
+
+def keep_the_cost(
+    storage: VolumeOnThisMachine, cost: float = 0.215432, final: bool = True
+) -> None:
+    kept = KeptCost(JOB_ID, cost, ENDED_AT, final)
+    storage.put(cost_key(JOB_ID), kept.to_json().encode())
+
+
 @pytest.mark.parametrize("ends_with", [video_key, error_key, cancel_key])
-def test_job_that_has_ended_has_no_count_and_modal_is_not_asked(
+def test_status_of_a_job_that_has_ended_tells_what_it_cost_in_the_end(
     on_modal: VolumeOnThisMachine, counts: SimpleNamespace, ends_with: object
 ) -> None:
     on_modal.put(ends_with(JOB_ID), b"")
+    keep_the_cost(on_modal)
     counts.of[JOB_ID] = a_count(0.5)
 
     found = operations.status(on_modal, JOB_ID)
 
     assert found["state"] in ("done", "failed", "cancelled")
+    assert (found["counted_cost"], found["counted_at"], found["counted_final"]) == (
+        0.2154,
+        ENDED_AT,
+        True,
+    )
+    assert counts.asked == []
+
+
+def test_job_that_ended_without_keeping_its_cost_tells_the_last_count_that_is_left(
+    on_modal: VolumeOnThisMachine, counts: SimpleNamespace
+) -> None:
+    on_modal.put(error_key(JOB_ID), b"Modal stopped the process of the job")
+    counts.of[JOB_ID] = a_count(0.5)
+
+    found = operations.status(on_modal, JOB_ID)
+
+    assert (found["state"], found["counted_cost"]) == ("failed", 0.5)
+    assert (found["counted_at"], found["counted_final"]) == (
+        "2026-12-29T15:04:11+00:00",
+        False,
+    )
+
+
+def test_cost_the_sweep_kept_for_a_job_whose_process_was_gone_is_not_final(
+    on_modal: VolumeOnThisMachine, counts: SimpleNamespace
+) -> None:
+    on_modal.put(error_key(JOB_ID), b"Modal stopped the process of the job")
+    keep_the_cost(on_modal, final=False)
+
+    found = operations.status(on_modal, JOB_ID)
+
+    assert (found["counted_cost"], found["counted_final"]) == (0.2154, False)
+
+
+def test_job_that_has_ended_and_kept_nothing_has_no_count(
+    on_modal: VolumeOnThisMachine, counts: SimpleNamespace
+) -> None:
+    on_modal.put(video_key(JOB_ID), b"")
+
+    found = operations.status(on_modal, JOB_ID)
+
+    assert (found["counted_cost"], found["counted_at"], found["counted_final"]) == (
+        None,
+        None,
+        None,
+    )
+    assert counts.asked == [JOB_ID]
+
+
+@pytest.mark.parametrize(
+    "kept",
+    [
+        b"no cost",
+        b"{}",
+        KeptCost("another-job", 9.0, ENDED_AT, True).to_json().encode(),
+    ],
+    ids=["no JSON", "another shape", "of another job"],
+)
+def test_kept_cost_that_is_no_cost_of_this_job_is_not_told(
+    on_modal: VolumeOnThisMachine, counts: SimpleNamespace, kept: bytes
+) -> None:
+    on_modal.put(video_key(JOB_ID), b"")
+    on_modal.put(cost_key(JOB_ID), kept)
+
+    found = operations.status(on_modal, JOB_ID)
+
+    assert (found["state"], found["counted_cost"]) == ("done", None)
+
+
+def test_job_that_runs_tells_its_count_and_not_a_cost_that_lies_in_the_storage(
+    on_modal: VolumeOnThisMachine, counts: SimpleNamespace
+) -> None:
+    keep_the_cost(on_modal, cost=9.0)
+    counts.of[JOB_ID] = a_count(0.5)
+
+    found = operations.status(on_modal, JOB_ID)
+
+    assert (found["counted_cost"], found["counted_final"]) == (0.5, False)
+
+
+def test_job_on_the_local_machine_that_has_ended_reads_no_cost(
+    tmp_path: Path, counts: SimpleNamespace
+) -> None:
+    storage = LocalFolderStorage(tmp_path / "storage")
+    store_job(storage)
+    storage.put(video_key(JOB_ID), b"")
+    storage.put(
+        cost_key(JOB_ID), KeptCost(JOB_ID, 9.0, ENDED_AT, True).to_json().encode()
+    )
+
+    found = operations.status(storage, JOB_ID)
+
     assert (found["counted_cost"], found["counted_final"]) == (None, None)
     assert counts.asked == []
 
@@ -240,24 +343,25 @@ def test_counted_is_what_the_meter_of_the_job_process_has_spent(
     assert found == job_cost.Counted(1.2346, "2026-12-29T15:04:11+00:00", False)
 
 
-def test_berd_jobs_tells_the_count_of_a_job_that_renders_on_modal(
+def test_berd_jobs_tells_the_count_of_a_job_that_renders_and_the_cost_an_ended_job_kept(
     on_modal: VolumeOnThisMachine, counts: SimpleNamespace
 ) -> None:
     counts.of[JOB_ID] = a_count(0.5)
-    on_modal.put(spec_key("0a1b2c3d4e5f"), SPEC.to_json().encode())
-    on_modal.put(video_key("0a1b2c3d4e5f"), b"the video")
+    done, before = "0a1b2c3d4e5f", "77e2ab015c07"
+    for ended in (done, before):
+        on_modal.put(spec_key(ended), SPEC.to_json().encode())
+        on_modal.put(video_key(ended), b"the video")
+        counts.of[ended] = a_count(9.0)
+    kept = KeptCost(done, 0.215432, ENDED_AT, True)
+    on_modal.put(cost_key(done), kept.to_json().encode())
 
     listed = job_list.jobs(on_modal)
 
-    by_id = {job["job_id"]: job for job in listed["jobs"]}
-    assert (by_id[JOB_ID]["counted_cost"], by_id[JOB_ID]["counted_final"]) == (
-        0.5,
-        False,
-    )
-    assert (
-        by_id["0a1b2c3d4e5f"]["counted_cost"],
-        by_id["0a1b2c3d4e5f"]["counted_final"],
-    ) == (None, None)
+    told = {
+        job["job_id"]: (job["counted_cost"], job["counted_final"])
+        for job in listed["jobs"]
+    }
+    assert told == {JOB_ID: (0.5, False), done: (0.2154, True), before: (None, None)}
     assert counts.asked == [JOB_ID]
 
 
@@ -275,3 +379,22 @@ def test_berd_running_tells_the_count_of_each_job(
     [job] = what_runs.what_runs()["jobs"]
 
     assert (job["counted_cost"], job["max_cost"]) == (0.5, 2.5)
+
+
+def test_every_storage_keeps_the_cost_of_a_job_beside_its_jobs(
+    each_storage: Storage,
+) -> None:
+    final = KeptCost(JOB_ID, 0.215432, ENDED_AT, True)
+    left = KeptCost(JOB_ID, 0.2, "2026-12-29T15:06:35+00:00", False)
+
+    each_storage.create(cost_key(JOB_ID), left.to_json().encode())
+    each_storage.put(cost_key(JOB_ID), final.to_json().encode())
+
+    assert KeptCost.from_json(each_storage.get(cost_key(JOB_ID))) == final
+    assert [stored.key for stored in each_storage.list("costs/")] == [
+        f"costs/{JOB_ID}.json"
+    ]
+    assert [stored.key for stored in each_storage.list("jobs/")] == []
+    with pytest.raises(ObjectExistsError):
+        each_storage.create(cost_key(JOB_ID), left.to_json().encode())
+    assert KeptCost.from_json(each_storage.get(cost_key(JOB_ID))) == final

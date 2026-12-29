@@ -61,7 +61,14 @@ from berd.backends.cost_limit import (
     of_its_own_container,
 )
 from berd.backends.frame_prefetch import frames_fetched_as_they_come
-from berd.backends.job_count import KEEP_SECONDS, CountOfAJob, Kept, made_at
+from berd.backends.job_count import (
+    KEEP_SECONDS,
+    CountOfAJob,
+    Kept,
+    KeptCost,
+    cost_key,
+    made_at,
+)
 from berd.backends.job_estimate import (
     SECONDS_WITH_ALL_WORKERS,
     SHARE_WITH_ALL_WORKERS,
@@ -413,6 +420,7 @@ COUNT_LOST_WITHOUT_A_LIMIT = (
 )
 COUNT_NOT_KEPT = "what the job has cost so far was not kept for a later start:"
 CALL_BEFORE_NOT_CANCELLED = "a call of the start before was not cancelled,"
+COST_NOT_KEPT = "what the job cost in the end was not kept in the storage:"
 COUNT_NOT_FORGOTTEN = (
     "what the job had cost was not removed from the counts of the app:"
 )
@@ -2965,11 +2973,22 @@ def run_job_on_workers(
             side_by_side.close()
         stops.wait()
     if count:
+        keep_what_the_job_cost(here, count, job_id)
         forget_the_count(count, job_id)
     if kernels_for_later:
         kernels_for_later.at_the_end(here)
     remove_what_workers_left_aside(storage, job_id)
     remove_the_kernels_of_the_job(here, job_id, GPU_BACKEND, cards_of_its_workers)
+
+
+def keep_what_the_job_cost(storage: Storage, count: CountOfAJob, job_id: str) -> None:
+    try:
+        kept = count.last_or_read()
+        if kept is not None:
+            cost = KeptCost.of(job_id, kept, final=True)
+            storage.put(cost_key(job_id), cost.to_json().encode())
+    except Exception as error:
+        say(job_id, f"{COST_NOT_KEPT} {error!r}")
 
 
 def forget_the_count(count: CountOfAJob, job_id: str) -> None:
@@ -2987,6 +3006,10 @@ def counts_of_this_app(job_id: str) -> MutableMapping[str, str] | None:
     except Exception as error:
         say(job_id, f"{COUNTS_NOT_OPENED} {error!r}")
         return None
+
+
+def counts_for_the_sweep() -> Mapping[str, str]:
+    return modal.Dict.from_name(counts_of(named_by(app.get_tags())))
 
 
 def cancel_the_call(call_id: str) -> None:
@@ -3060,7 +3083,7 @@ def sweep(
 ) -> dict[str, list[str]]:
     register, storages = registers_for(register, storages, registers_of_this_app)
     return sweep_then_expiry(
-        lambda: sweep_jobs(register_named(register)),
+        lambda: sweep_jobs(register_named(register), counts=counts_for_the_sweep),
         lambda: start_expiry_if_due(
             storages_named(storages), partial(expire.spawn, storages)
         ),

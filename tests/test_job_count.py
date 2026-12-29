@@ -6,11 +6,15 @@ import pytest
 from berd.backends.job_count import (
     KEEP_SECONDS,
     READ_AGAIN_SECONDS,
+    CostNotReadError,
     CountNotReadError,
     CountOfAJob,
     Kept,
+    KeptCost,
+    cost_key,
     made_at,
 )
+from berd.core.job import JobError
 
 JOB_ID = "5c07d2e9a1b4"
 NOW = datetime(2026, 11, 30, 18, 0, tzinfo=UTC).timestamp()
@@ -198,3 +202,104 @@ def test_count_that_is_there_and_is_no_count_is_not_asked_for_again() -> None:
 
 def test_count_is_kept_every_five_seconds() -> None:
     assert KEEP_SECONDS == 5
+
+
+def test_cost_of_a_job_is_what_its_count_had_spent_and_when() -> None:
+    cost = KeptCost.of(JOB_ID, KEPT, final=True)
+
+    assert cost == KeptCost(JOB_ID, 0.0412, "2026-11-30T17:59:56+00:00", True)
+    assert KeptCost.from_json(cost.to_json()) == cost
+    assert json.loads(cost.to_json()) == {
+        "job_id": JOB_ID,
+        "counted_cost": 0.0412,
+        "counted_at": "2026-11-30T17:59:56+00:00",
+        "final": True,
+    }
+    assert KeptCost.of(JOB_ID, KEPT, final=False).final is False
+
+
+def test_cost_of_a_job_is_kept_beside_the_jobs_and_not_in_the_folder_of_one() -> None:
+    assert cost_key(JOB_ID) == f"costs/{JOB_ID}.json"
+    with pytest.raises(JobError):
+        cost_key("../jobs/other")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "not JSON",
+        "[]",
+        "{}",
+        json.dumps({"job_id": JOB_ID, "counted_cost": 0.04, "final": True}),
+        json.dumps(
+            {
+                "job_id": JOB_ID,
+                "counted_cost": 0.04,
+                "counted_at": "then",
+                "final": True,
+            }
+        ),
+        json.dumps(
+            {
+                "job_id": JOB_ID,
+                "counted_cost": "0.04",
+                "counted_at": "2026-11-30T17:59:56+00:00",
+                "final": True,
+            }
+        ),
+        json.dumps(
+            {
+                "job_id": JOB_ID,
+                "counted_cost": -1.0,
+                "counted_at": "2026-11-30T17:59:56+00:00",
+                "final": True,
+            }
+        ),
+        json.dumps(
+            {
+                "job_id": JOB_ID,
+                "counted_cost": 0.04,
+                "counted_at": "2026-11-30T17:59:56+00:00",
+                "final": "yes",
+            }
+        ),
+        json.dumps(
+            {
+                "job_id": JOB_ID,
+                "counted_cost": 0.04,
+                "counted_at": "2026-11-30T17:59:56+00:00",
+                "final": True,
+                "more": 1,
+            }
+        ),
+        None,
+    ],
+)
+def test_what_is_no_cost_of_a_job_is_not_read_as_one(text: object) -> None:
+    with pytest.raises(CostNotReadError):
+        KeptCost.from_json(text)
+
+
+def test_count_of_a_job_remembers_the_last_it_kept_also_when_the_dict_takes_none() -> (
+    None
+):
+    class TakesNothing(dict):
+        def __setitem__(self, key: str, value: str) -> None:
+            raise ConnectionError("Could not connect to the Modal server.")
+
+    count = CountOfAJob(TakesNothing(), JOB_ID)
+
+    assert count.last_or_read() is None
+    with pytest.raises(ConnectionError):
+        count.keep(KEPT)
+
+    assert count.last_or_read() == KEPT
+
+
+def test_count_that_kept_nothing_in_this_process_reads_what_an_earlier_one_kept() -> (
+    None
+):
+    count = CountOfAJob({JOB_ID: KEPT.to_json()}, JOB_ID)
+
+    assert count.last_or_read() == KEPT
