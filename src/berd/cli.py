@@ -28,6 +28,7 @@ from berd import (
     scene_render,
     setup,
     skills,
+    what_runs,
     workstation,
 )
 from berd.backends import modal_deploy
@@ -157,6 +158,24 @@ WHAT_JOBS_LISTS = (
     "storage: --storage names another. Modal removes a job with its files "
     "after the days its storage keeps jobs, and the list has it no more."
 )
+WHAT_RUNNING_SHOWS = (
+    "Show what runs on Modal now, in the workspace of the token, and what it "
+    "costs a minute at the most: the jobs that have not ended, of every storage, "
+    "and the workstations. Under jobs, each has job_id, storage, state, "
+    "frames_done, frames_total, seconds_left, workers, gpu, max_cost, "
+    "estimated_cost and dollars_per_minute_at_most: its job process and each "
+    "worker that renders, at the price its cost limit counts them at, which for "
+    "a worker without a GPU is far more than Modal bills. A job Modal still "
+    "has and whose files could not be read is under jobs_not_read, with the "
+    "reason in why. Under workstations, each has workstation, which is its "
+    "name, sandbox_id, state, gpu, ends_at, dollars_per_hour, "
+    "dollars_per_hour_every_core_busy and stop, the command that stops it. A "
+    "workstation whose state is starting has not said yet what it is, and its "
+    "other fields are null. dollars_per_minute_at_most of the answer is the "
+    "jobs and the workstations together, a workstation with every core busy. "
+    "nothing_runs is true when Modal has neither. A job on the local machine "
+    "costs nothing on Modal and is not here: berd jobs --running lists it."
+)
 
 Verb = Callable[[argparse.Namespace], Any]
 
@@ -282,6 +301,10 @@ def status(options: argparse.Namespace) -> dict[str, Any]:
 def jobs(options: argparse.Namespace) -> dict[str, Any]:
     storage = chosen_storage(options.storage)
     return job_list.jobs(storage, options.limit, options.running)
+
+
+def running(options: argparse.Namespace) -> dict[str, Any]:
+    return what_runs.what_runs()
 
 
 def cancel(options: argparse.Namespace) -> dict[str, Any]:
@@ -814,6 +837,11 @@ def command_line() -> argparse.ArgumentParser:
     add_render_commands(commands)
     modal_deploy.add_command(commands)
     workstation.add_commands(commands, open_scene)
+    commands.add_parser(
+        "running",
+        help="show what runs on Modal now and what it costs a minute",
+        description=WHAT_RUNNING_SHOWS,
+    ).set_defaults(run=partial(report, "running", running))
     return parser
 
 

@@ -177,6 +177,7 @@ def progress(status: dict[str, Any]) -> dict[str, Any]:
         "estimated_cost",
         "estimated_from",
         "gpu",
+        "max_cost",
         "waiting_for_a_worker",
         "workers",
     )
@@ -373,6 +374,7 @@ def test_help_names_the_render_verbs(capsys: pytest.CaptureFixture[str]) -> None
         "deploy",
         "up",
         "down",
+        "running",
     ]
 
 

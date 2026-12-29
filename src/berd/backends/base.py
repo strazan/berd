@@ -48,7 +48,10 @@ def job_status(storage: Storage, job_id: str, now: datetime | None = None) -> Jo
     written = {stored.key: stored.modified for stored in objects if stored.modified}
     status = status_from_keys(job_id, spec, keys, error)
     status = replace(
-        status, rendered_on=rendered_on(job_id, keys, storage.get), gpu=spec.gpu
+        status,
+        rendered_on=rendered_on(job_id, keys, storage.get),
+        gpu=spec.gpu,
+        max_cost=spec.max_cost,
     )
     status = with_times(status, job_id, spec, written, now)
     if status.state is JobState.RENDERING:

@@ -360,6 +360,7 @@ class JobStatus:
     estimated_cost: float | None = field(default=None, compare=False)
     estimated_from: str | None = field(default=None, compare=False)
     gpu: str | None = field(default=None, compare=False)
+    max_cost: float | None = field(default=None, compare=False)
     waiting_for_a_worker: WaitingForAWorker | None = field(default=None, compare=False)
     workers: Workers | None = field(default=None, compare=False)
 
