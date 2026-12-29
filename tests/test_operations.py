@@ -209,6 +209,7 @@ def progress(status: dict[str, Any]) -> dict[str, Any]:
         "estimated_cost",
         "estimated_from",
         "gpu",
+        "max_cost",
         "waiting_for_a_worker",
         "workers",
     )
@@ -914,6 +915,7 @@ def test_cancel_asks_the_backend_and_returns_the_status_it_gives() -> None:
         "estimated_cost": None,
         "estimated_from": None,
         "gpu": None,
+        "max_cost": None,
         "waiting_for_a_worker": None,
         "workers": None,
     }
@@ -1060,6 +1062,18 @@ def test_status_tells_the_gpu_of_a_job_from_its_job_json(storage: Storage) -> No
     with_a_gpu = operations.status(storage, JOB_ID)
 
     assert (without["gpu"], with_a_gpu["gpu"]) == (None, "RTX-PRO-6000")
+
+
+def test_status_tells_the_cost_limit_of_a_job_from_its_job_json(
+    storage: Storage,
+) -> None:
+    store_job(storage)
+    without = operations.status(storage, JOB_ID)
+    storage.put(spec_key(JOB_ID), replace(SPEC, max_cost=2.5).to_json().encode())
+
+    with_a_limit = operations.status(storage, JOB_ID)
+
+    assert (without["max_cost"], with_a_limit["max_cost"]) == (None, 2.5)
 
 
 def test_status_tells_how_long_a_job_has_run_and_about_how_long_the_rest_takes(

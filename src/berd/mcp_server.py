@@ -58,8 +58,8 @@ SUBMIT_RENDER_DESCRIPTION = (
 JOB_STATUS_DESCRIPTION = (
     "How far a job is: state (rendering, stitching, done, failed or cancelled), "
     "frames_done, frames_total, last_error, seconds_running, seconds_left, "
-    "rendered_on (devices per frame range), gpu, estimated_seconds and "
-    "estimated_cost (whole job, dollars). Estimates: null if unknown. "
+    "rendered_on (devices per frame range), gpu, max_cost, estimated_cost "
+    "(dollars), estimated_seconds. Estimates: whole job, null if unknown. "
     "estimated_from: first_frame (too high, stops no job) or chunk. "
     "waiting_for_a_worker (chunks, seconds): chunks no worker has started on. "
     "workers (rendering, asked).\n"
