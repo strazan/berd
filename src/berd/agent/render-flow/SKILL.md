@@ -30,7 +30,7 @@ The last column names the fields the steps below use. A result holds more.
 
 - **Use the tools when the server is connected.** They run on the machine Blender runs on, also when that is another machine than yours.
 - **Use the commands only in a shell on the machine Blender runs on.** An optional argument is an option there: `berd snapshot --scene <file> --project <folder> --force`, `berd submit <snapshot id> --resolution <resolution> --samples <samples> --gpu`, `berd status <job id> --wait <seconds>`, `berd preview <job id> --frame <frame> --size <pixels>`, `berd video <job id> --expires-in <minutes>`, `berd up --scene <file> --project <folder> --gpu`. Each command explains its options with --help.
-- **One command has no tool:** `berd fetch <job id> <folder>` brings the frames and the video of a job into a folder as files. It prints sentences, not JSON. Step 6 says when to use it.
+- **Two commands have no tool.** `berd fetch <job id> <folder>` brings the frames and the video of a job into a folder as files. It prints sentences, not JSON. Step 6 says when to use it. `berd jobs` lists the jobs of the storage, the one submitted last first, with the `job_id` and the `state` of each: for a job whose id you no longer have.
 - **Tools and commands share one storage** when they run on one machine and `BERD_STORAGE` is the same for both. A job that was submitted one way can then be followed the other way.
 - **Where the job renders is a setting of that machine.** With a Modal token and no storage setting it renders on Modal, also when the machine has a Blender. Otherwise it renders on the machine itself. The steps are the same.
 - **With neither, stop.** Tell the user that the `berd` MCP server is not connected.

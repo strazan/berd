@@ -74,6 +74,7 @@ A job stops when it reaches its cost limit: 1 US dollar, or what `--max-cost` se
 | `berd video` | Prints a link to the finished video of a job |
 | `berd fetch` | Fetches the frames and the video of a job into a folder |
 | `berd cancel` | Stops a job |
+| `berd jobs` | Lists the jobs of a storage, the one submitted last first |
 | `berd look` | Writes a picture of the scene that is open in Blender |
 | `berd python` | Runs Python in the Blender that is open, to change the scene |
 | `berd up` | Starts a workstation on Modal: Blender with a window, seen in a browser |
