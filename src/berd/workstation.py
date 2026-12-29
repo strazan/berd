@@ -202,12 +202,14 @@ def session_lines(
     cpu: float,
     memory: int,
     gpu: str | None,
+    name: str | None = None,
 ) -> list[str]:
     ends_at = f"$(( $(date +%s) + {int(lifetime.total_seconds())} ))"
     session = (
         '{"control": "%s", "watch": "%s", "ends_at": %d, "idle_seconds": %d, '
         f'"volume": {json.dumps(volume)}, "cpu": {json.dumps(float(cpu))}, '
-        f'"memory_mib": {int(memory)}, "gpu": {json.dumps(gpu)}}}\\n'
+        f'"memory_mib": {int(memory)}, "gpu": {json.dumps(gpu)}, '
+        f'"name": {json.dumps(name)}}}\\n'
     )
     return [
         "set -eu",
@@ -308,10 +310,11 @@ def start_command(
     cpu: float = CPU_CORES,
     memory: int = MEMORY_MIB,
     gpu: str | None = None,
+    name: str | None = None,
 ) -> str:
     return "\n".join(
         [
-            *session_lines(lifetime, idle, machine, volume, cpu, memory, gpu),
+            *session_lines(lifetime, idle, machine, volume, cpu, memory, gpu, name),
             *screen_lines(machine),
             *blender_lines(machine, idle, gpu),
         ]
@@ -367,7 +370,7 @@ def start(
         partial(modal.App.lookup, app_name, create_if_missing=True)
     )
     command = start_command(
-        lifetime, idle, volume=volume, cpu=cpu, memory=memory, gpu=gpu
+        lifetime, idle, volume=volume, cpu=cpu, memory=memory, gpu=gpu, name=name
     )
     image = built_image(blender, gpu, app)
     if image_is_built is not None:

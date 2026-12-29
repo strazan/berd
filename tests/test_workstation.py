@@ -601,6 +601,7 @@ def test_start_command_writes_the_volume_the_workstation_saves_snapshots_in(
         "cpu",
         "memory_mib",
         "gpu",
+        "name",
     ]
 
 
@@ -824,6 +825,16 @@ def test_start_command_writes_the_gpu_of_the_workstation_into_its_session(
     assert started.process.wait(timeout=PROGRAM_SECONDS) == 0
     assert started.session["gpu"] == gpu
     assert GPU == "RTX-PRO-6000"
+
+
+@pytest.mark.parametrize("name", ["ws-3f9a1c0b.B_2", None])
+def test_start_command_writes_the_name_of_the_workstation_into_its_session(
+    start: Start, tmp_path: Path, name: str | None
+) -> None:
+    started = start(stand_in(tmp_path, "blender", RECORDS_ITS_DISPLAY), name=name)
+
+    assert started.process.wait(timeout=PROGRAM_SECONDS) == 0
+    assert started.session["name"] == name
 
 
 def test_start_command_with_a_gpu_ends_when_blender_quits_with_the_status_of_blender(
@@ -1343,7 +1354,7 @@ def test_up_starts_a_sandbox_under_the_name_that_runs_the_start_command(
     up("bert", "studio")
 
     ((command, options),) = workspace.created
-    assert command == ("bash", "-c", start_command(LIFETIME, IDLE))
+    assert command == ("bash", "-c", start_command(LIFETIME, IDLE, name="bert"))
     assert workspace.apps == [("studio", True)]
     assert options["app"] == "app of studio"
     assert options["name"] == "bert"
@@ -1395,7 +1406,11 @@ def test_up_with_a_volume_mounts_the_folder_of_the_workstation_in_it_and_nothing
     assert options["volumes"] == {
         "/mnt/berd": VolumeStandIn("scenes", True, "/workstations/bert")
     }
-    assert command == ("bash", "-c", start_command(LIFETIME, IDLE, volume="scenes"))
+    assert command == (
+        "bash",
+        "-c",
+        start_command(LIFETIME, IDLE, volume="scenes", name="bert"),
+    )
     assert started["storage"] is None
 
 
@@ -1409,9 +1424,9 @@ def test_up_writes_the_size_it_asks_modal_for_into_the_workstation(
     assert command == (
         "bash",
         "-c",
-        start_command(LIFETIME, IDLE, cpu=0.5, memory=1024),
+        start_command(LIFETIME, IDLE, cpu=0.5, memory=1024, name="bert"),
     )
-    assert command != ("bash", "-c", start_command(LIFETIME, IDLE))
+    assert command != ("bash", "-c", start_command(LIFETIME, IDLE, name="bert"))
 
 
 @pytest.mark.parametrize(
@@ -1467,7 +1482,11 @@ def test_up_with_a_gpu_asks_modal_for_the_card_and_the_image_that_draws_through_
     ((command, options),) = workspace.created
     assert options["gpu"] == GPU == "RTX-PRO-6000"
     assert options["image"] == (pinned_blenders(WORKER_PLATFORM)[0], GPU)
-    assert command == ("bash", "-c", start_command(LIFETIME, IDLE, gpu=GPU))
+    assert command == (
+        "bash",
+        "-c",
+        start_command(LIFETIME, IDLE, gpu=GPU, name="bert"),
+    )
     assert (options["cpu"], options["memory"]) == (CPU_CORES, MEMORY_MIB)
     assert options["idle_timeout"] == IDLE.total_seconds()
     assert started["gpu"] == GPU
