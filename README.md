@@ -80,6 +80,7 @@ A job stops when it reaches its cost limit: 1 US dollar, or what `--max-cost` se
 | `berd up` | Starts a workstation on Modal: Blender with a window, seen in a browser |
 | `berd down` | Stops the workstation |
 | `berd running` | Shows what runs on Modal now, and what it costs a minute |
+| `berd stop --all` | Cancels every job and stops every workstation on Modal |
 | `berd mcp` | Serves the same as tools to an AI client, as an MCP server |
 
 `berd --help` lists every command, and `berd <command> --help` has its options.

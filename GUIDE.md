@@ -348,6 +348,7 @@ berd fetch <job id> <folder>
 | `berd cancel <job id>` | Stops a job. A job that has ended stays as it is | The same as `status` |
 | `berd jobs` | Lists the jobs the storage holds, the one submitted last first. See [the jobs of a storage](#the-jobs-of-a-storage) | `storage`, `jobs`, `more`, `unreadable` |
 | `berd running` | Shows what runs on Modal now, jobs and workstations, and what it costs a minute at the most. See [what runs on Modal now](#what-runs-on-modal-now) | `jobs`, `jobs_not_read`, `workstations`, `dollars_per_minute_at_most`, `nothing_runs` |
+| `berd stop --all` | Cancels every job on Modal that has not ended and stops every workstation. See [stopping everything on Modal](#stopping-everything-on-modal) | `jobs_stopped`, `workstations_stopped`, `not_stopped` |
 | `berd render <scene file>` | Takes a `.blend` file to its video in one command: the snapshot, the job, the wait and the link. See [a scene file to a video in one command](#a-scene-file-to-a-video-in-one-command) | Sentences, not JSON: the ids of the snapshot and the job and how far the job is on stderr, and one last line on stdout that is the link to the video |
 
 Every command but `fetch` and `render` prints one JSON object and exits 0. When a command cannot do its work it prints `berd <command>: <reason>` on stderr and exits 1. A command line it does not understand exits 2.
@@ -684,6 +685,43 @@ $ berd running
 - **There is no tool for it.** See [As MCP tools](#as-mcp-tools).
 - **In code.** `what_runs` in `berd.what_runs`. The start command of a workstation writes the name into its session file, beside its size and its card.
 
+### Stopping everything on Modal
+
+`berd stop --all` stops what [`berd running`](#what-runs-on-modal-now) shows: it cancels every job on Modal that has not ended, as `berd cancel` does, and stops every workstation, as `berd down` does. It is for the moment when something costs money and it is not clear what. It needs the Modal token, and takes no `--storage`.
+
+```console
+$ berd stop --all
+{
+  "jobs_stopped": [
+    {
+      "job_id": "bf19bae50247",
+      "storage": "modal://berd",
+      "state": "cancelled"
+    }
+  ],
+  "workstations_stopped": [
+    {
+      "workstation": "ws-3f9a1c0b",
+      "sandbox_id": "sb-Wq1fR7nD3kYt"
+    }
+  ],
+  "not_stopped": []
+}
+```
+
+- **Everything in the workspace of the token.** The jobs of every storage and the workstations of every machine. In a workspace that several people use, that is their jobs and their workstations too.
+- **`--all` has to be said.** `berd stop` alone stops nothing, says `the following arguments are required: --all` and exits 2. One job is stopped with `berd cancel <job id>`, and one workstation with `berd down`.
+- **A cancelled job stays cancelled.** It keeps the frames it has, and nothing renders the rest: a new job of the snapshot renders every frame again. `state` is `cancelled`, or `done` for a job that had its video by then, which stays as it is.
+- **What is open in a workstation is lost,** unless a snapshot of it was saved.
+- **What could not be stopped is in `not_stopped`,** with the reason in `why`: a job with its `job_id` and `storage`, a workstation with its name and its `sandbox_id`. The command then also says on stderr how many were left, as `berd stop: 1 job was not stopped and may still run and cost: not_stopped says why. Run `berd stop --all` again.`, and exits 1. The same command tries them again, and what is stopped already stays stopped.
+  - **A job whose storage cannot be read** is left so. Where its files cannot be read for good, [`berd deploy --stop-jobs`](DEVELOPMENT.md#the-modal-backend) ends it by stopping the app.
+- **It first asks Modal what runs, and stops nothing until it knows.** When Modal does not answer within 60 seconds, it says `Nothing was stopped. Try again.` and exits 1. After that each stop gets 60 seconds of its own.
+- **A job on the local machine is not stopped.** It is not on Modal and costs nothing there: `berd cancel <job id>` stops it.
+- **The app that renders stays deployed,** so the next submit starts at once. It costs about a cent a day when nothing renders.
+- **Not run on Modal.** On 29 December 2026 it ran against stand-ins for Modal, and cancelled jobs in storage folders for real.
+- **There is no tool for it.** See [As MCP tools](#as-mcp-tools).
+- **In code.** `stop_all` in `berd.stop_all`.
+
 ### A scene file to a video in one command
 
 ```bash
@@ -922,6 +960,7 @@ The storage decides it, and nothing else does.
   - **What an agent mostly needs it has:** the link of `fetch_video`.
   - **Every tool costs every client context.** The definitions are close to the number of characters they may take, as Size says below, and a draft of this tool's took 440.
 - **No tool lists the jobs of a storage, or what runs on Modal.** [`berd jobs`](#the-jobs-of-a-storage) and [`berd running`](#what-runs-on-modal-now) are commands only: an agent with a shell runs them, and `job_status` answers for a job whose id the agent has. A tool for either would cost every client context, as the one for a fetch would.
+- **No tool stops everything.** [`berd stop --all`](#stopping-everything-on-modal) is a command only. It ends the work of everyone in the workspace, so it is for a person, or for an agent the user told to run it, and not one call away from a model. `cancel_job` and `stop_workstation` stop what the agent itself started.
 - **Approval.** `job_status`, `fetch_preview_frame` and `fetch_video` are marked as read-only, like `look`. `save_snapshot` and `submit_render` are marked as changing nothing that exists, and `cancel_job`, `run_python`, `start_workstation` and `stop_workstation` as destructive: a start with a `scene` replaces what is open in the workstation, and a stop loses it.
 - **Size.** The definitions of all ten tools together stay under 5,700 characters, so they cost a client little context. A test fails when they grow past that. They are at 5,697, 7 of which are `max_cost` of `job_status`. The limit was 4,000 for the eight tools before the two of the workstation, which take about 800, 4,800 before `gpu` of `submit_render`, which takes 100, 4,900 before `gpu` of `start_workstation`, which takes 100, 5,000 before `waiting_for_a_worker` of `job_status`, which takes 73, 5,100 before `scene` of `save_snapshot`, which takes 162, 5,300 before `workers` of `job_status`, which takes 28, 5,400 with `frames` of `submit_render`, which takes 71, 20 of which came off the words of that tool, and it is 5,700 since `resolution` of `submit_render`, which takes 119. `samples` of `submit_render` takes 112 of that. The schema of a tool's arguments is sent without the titles that the MCP SDK makes up from the names of the function and its arguments (`save_snapshotArguments`, `Project`): they say nothing the names do not say.
 - **Order.** [The render-flow skill](agent/README.md#render-flow) teaches an agent which tool to call when, from the open scene to the video. [`berd skills`](agent/README.md#installing-the-rule-and-the-skills) installs it for Cursor, Claude Code and Claude Desktop.
