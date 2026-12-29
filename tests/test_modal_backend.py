@@ -797,9 +797,9 @@ def test_fifty_workers_at_the_default_limit_are_refused_with_the_limit_they_need
 
     assert str(refused.value) == (
         "The cost limit of $1.00 does not pay for the first minute of the job's 50 "
-        "workers. They hold $0.68 of it for their start and stay, and a minute of "
-        "them costs $2.74, so the job would reach its limit before it has a frame. "
-        "Give it a limit of $3.43 or more, or 10 workers or fewer: `berd submit "
+        "workers. They hold $0.76 of it for their start and stay, and a minute of "
+        "them costs $3.04, so the job would reach its limit before it has a frame. "
+        "Give it a limit of $3.80 or more, or 10 workers or fewer: `berd submit "
         "--max-cost` and `--max-workers`, or BERD_MAX_COST and BERD_MAX_WORKERS. "
         "That limit is the least for so many workers, not what the job costs: its "
         "estimate says that once it has three frames."
@@ -811,10 +811,10 @@ def test_fifty_workers_at_the_default_limit_are_refused_with_the_limit_they_need
 @pytest.mark.parametrize(
     ("gpu", "resolution", "least"),
     [
-        ("RTX-PRO-6000", (1920, 1080), 3.43),
-        ("RTX-PRO-6000", HEAVY, 3.46),
-        ("L40S", (1920, 1080), 2.30),
-        ("A10", (1920, 1080), 1.42),
+        ("RTX-PRO-6000", (1920, 1080), 3.80),
+        ("RTX-PRO-6000", HEAVY, 3.83),
+        ("L40S", (1920, 1080), 2.34),
+        ("A10", (1920, 1080), 1.30),
         (None, (1920, 1080), 1.21),
     ],
     ids=["RTX PRO 6000", "RTX PRO 6000, large frames", "L40S", "A10", "no GPU"],
@@ -855,12 +855,12 @@ def test_eleven_workers_are_the_first_that_must_bring_a_limit_for_their_first_mi
 ) -> None:
     snapshot_that_renders_with(storage, "CYCLES")
     eleven_cards = on_modal.backend(
-        storage, max_workers=11, gpu="RTX-PRO-6000", max_cost=0.75
+        storage, max_workers=11, gpu="RTX-PRO-6000", max_cost=0.83
     )
 
     with pytest.raises(CannotRunJobError, match="first minute of the job's 11 workers"):
         eleven_cards.check(many_frames())
-    replace(eleven_cards, max_cost=0.76).check(many_frames())
+    replace(eleven_cards, max_cost=0.84).check(many_frames())
     replace(eleven_cards, max_workers=10).check(many_frames())
 
 
@@ -898,12 +898,12 @@ def test_many_workers_of_a_job_that_names_several_cards_must_pay_at_the_dearest(
         return on_modal.backend(storage, max_workers=50, gpu=gpu, max_cost=dollars)
 
     for in_order in ("A10,RTX-PRO-6000", "RTX-PRO-6000,L40S,A10"):
-        fifty(in_order, 3.43).check(many_frames())
-        with pytest.raises(CannotRunJobError, match=r"limit of \$3\.43 or more"):
-            fifty(in_order, 3.42).check(many_frames())
-    fifty("A10,L40S", 2.30).check(many_frames())
-    with pytest.raises(CannotRunJobError, match=r"limit of \$2\.30 or more"):
-        fifty("A10,L40S", 2.29).check(many_frames())
+        fifty(in_order, 3.80).check(many_frames())
+        with pytest.raises(CannotRunJobError, match=r"limit of \$3\.80 or more"):
+            fifty(in_order, 3.79).check(many_frames())
+    fifty("A10,L40S", 2.34).check(many_frames())
+    with pytest.raises(CannotRunJobError, match=r"limit of \$2\.34 or more"):
+        fifty("A10,L40S", 2.33).check(many_frames())
 
 
 def test_job_as_a_submit_makes_it_is_asked_to_pay_for_the_workers_its_frames_are_split_for(
@@ -916,10 +916,10 @@ def test_job_as_a_submit_makes_it_is_asked_to_pay_for_the_workers_its_frames_are
 
     with pytest.raises(CannotRunJobError, match="first minute of the job's 31 workers"):
         fifty_cards.check(split_to_its_workers)
-    replace(fifty_cards, max_cost=2.13).check(split_to_its_workers)
-    assert 2.12 < 31 * 75 * worker_second("RTX-PRO-6000") <= 2.13
+    replace(fifty_cards, max_cost=2.36).check(split_to_its_workers)
+    assert 2.35 < 31 * 75 * worker_second("RTX-PRO-6000") <= 2.36
     with pytest.raises(CannotRunJobError, match="first minute of the job's 50 workers"):
-        replace(fifty_cards, max_cost=2.13).check(with_a_chunk_for_each)
+        replace(fifty_cards, max_cost=2.36).check(with_a_chunk_for_each)
 
 
 def test_gpu_whose_price_is_not_known_is_refused_because_its_cost_has_no_limit(
@@ -1286,10 +1286,10 @@ def test_limit_fifty_workers_need_follows_the_resolution_a_job_names(
             storage, max_workers=50, gpu="RTX-PRO-6000", max_cost=dollars
         )
 
-    with_a_limit_of(3.43).check(many_frames())
-    with_a_limit_of(3.46).check(large)
-    with pytest.raises(CannotRunJobError, match=r"limit of \$3\.46 or more"):
-        with_a_limit_of(3.45).check(large)
+    with_a_limit_of(3.80).check(many_frames())
+    with_a_limit_of(3.83).check(large)
+    with pytest.raises(CannotRunJobError, match=r"limit of \$3\.83 or more"):
+        with_a_limit_of(3.82).check(large)
 
 
 def test_job_that_modal_does_not_start_says_what_memory_its_job_process_was_asked_for_with(

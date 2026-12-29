@@ -2923,7 +2923,7 @@ def test_worker_with_a_gpu_is_asked_for_in_no_region_and_counted_at_modals_price
     None
 ):
     assert regions_of_workers(GPU) == ()
-    assert worker_second(GPU) == pytest.approx(0.00091216)
+    assert worker_second(GPU) == pytest.approx(0.00101216)
 
 
 def test_job_process_is_counted_at_what_a_container_in_one_region_that_is_not_preempted_costs() -> (
@@ -2954,7 +2954,7 @@ def test_job_process_alone_is_declared_as_one_modal_does_not_preempt(
 def test_worker_is_counted_at_the_memory_it_asks_for() -> None:
     gib = WORKER_MIB_OF_A_LARGE_FRAME / 1024
     twenty_cores = 20 * 0.0000131
-    four_cores_and_the_card = 4 * 0.0000131 + 0.000842
+    four_cores_and_the_card = 4 * 0.0000131 + 0.000942
 
     assert worker_second(None, WORKER_MIB_OF_A_LARGE_FRAME) == pytest.approx(
         1.15 * (twenty_cores + gib * 0.00000222)
@@ -3041,8 +3041,8 @@ def test_function_is_asked_for_in_a_region_also_when_it_mounts_no_volume(
 def test_worker_with_a_gpu_is_counted_at_its_gpu_and_the_cores_it_asks_for() -> None:
     four_cores_and_eight_gib = 4 * 0.0000131 + 8 * 0.00000222
     assert modal_app.CHUNK_CPU_CORES == 4
-    assert worker_second(GPU) == pytest.approx(0.000842 + four_cores_and_eight_gib)
-    assert worker_second(GPU) == pytest.approx(0.00091216)
+    assert worker_second(GPU) == pytest.approx(0.000942 + four_cores_and_eight_gib)
+    assert worker_second(GPU) == pytest.approx(0.00101216)
 
 
 class WritesFrameTimes(SlowWorker):
@@ -3490,7 +3490,7 @@ def test_job_with_a_gpu_is_estimated_at_the_price_of_its_gpu_and_its_stop_names_
         "The first 3 frames took 0.5 seconds each. At that rate"
     )
     dearer = estimated[GPU].estimated_cost / estimated[None].estimated_cost
-    assert 2.5 < dearer < worker_second(GPU) / worker_second(None) < 2.9
+    assert 2.8 < dearer < worker_second(GPU) / worker_second(None) < 3.2
     assert (estimated[GPU].gpu, estimated[None].gpu) == (GPU, None)
 
 

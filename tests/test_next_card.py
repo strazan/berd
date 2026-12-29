@@ -338,8 +338,8 @@ def test_job_that_names_two_cards_asks_for_each_worker_with_the_first() -> None:
     assert (slow.gpu, slow.words) == (SLOW, "with the GPU L40S")
     assert (fast.regions, slow.regions) == ((), ())
     assert (fast.second, slow.second) == (worker_second(FAST), worker_second(SLOW))
-    assert fast.second == pytest.approx(0.00091216)
-    assert slow.second == pytest.approx(0.00061216)
+    assert fast.second == pytest.approx(0.00101216)
+    assert slow.second == pytest.approx(0.00062316)
 
 
 def test_job_that_names_one_card_has_one_way_to_ask_for_a_worker() -> None:
@@ -356,7 +356,7 @@ def test_job_that_names_three_cards_asks_with_each_at_its_own_price() -> None:
         worker_second(card, 12396) for card in (FAST, SLOW, TO_BE_HAD)
     ]
     assert asks[2].words == "with the GPU A10"
-    assert worker_second(TO_BE_HAD) == pytest.approx(0.00037616)
+    assert worker_second(TO_BE_HAD) == pytest.approx(0.00034516)
 
 
 def test_chunk_whose_first_card_comes_is_not_called_with_the_second(

@@ -86,8 +86,8 @@ class Modal:
             "viewer": "https://viewer",
             "watch": "https://watch",
             "gpu": self.given[name],
-            "dollars_per_hour": 3.16 if self.given[name] else 0.38,
-            "dollars_per_hour_every_core_busy": 3.91 if self.given[name] else 2.65,
+            "dollars_per_hour": 3.52 if self.given[name] else 0.38,
+            "dollars_per_hour_every_core_busy": 4.27 if self.given[name] else 2.65,
             "stop": f"berd down --name {name}",
         }
         return before_the_answer(answer) if before_the_answer else answer
@@ -175,8 +175,8 @@ def test_start_with_a_gpu_starts_the_workstation_with_the_gpu_and_tells_its_pric
 
     assert modal_here.gpus == ["RTX-PRO-6000", None]
     for answer in (started, found):
-        assert (answer["gpu"], answer["dollars_per_hour"]) == ("RTX-PRO-6000", 3.16)
-        assert answer["dollars_per_hour_every_core_busy"] == 3.91
+        assert (answer["gpu"], answer["dollars_per_hour"]) == ("RTX-PRO-6000", 3.52)
+        assert answer["dollars_per_hour_every_core_busy"] == 4.27
     assert workstation_tools.UNDER_WAY.with_a_gpu == set()
 
 
@@ -217,8 +217,8 @@ def test_start_with_a_gpu_that_takes_long_says_the_gpu_and_what_it_costs(
 
     for answer in (starting, stopping):
         assert answer["state"] == "starting"
-        assert (answer["gpu"], answer["dollars_per_hour"]) == ("RTX-PRO-6000", 3.16)
-        assert answer["dollars_per_hour_every_core_busy"] == 3.91
+        assert (answer["gpu"], answer["dollars_per_hour"]) == ("RTX-PRO-6000", 3.52)
+        assert answer["dollars_per_hour_every_core_busy"] == 4.27
 
 
 def test_tool_of_the_server_starts_a_workstation_with_a_gpu_only_when_asked(
@@ -667,8 +667,8 @@ def test_stop_of_a_start_that_ends_with_a_workstation_that_may_still_run_says_so
         "workstation": name,
         "state": "starting",
         "gpu": "RTX-PRO-6000" if gpu else None,
-        "dollars_per_hour": 3.16 if gpu else 0.38,
-        "dollars_per_hour_every_core_busy": 3.91 if gpu else 2.65,
+        "dollars_per_hour": 3.52 if gpu else 0.38,
+        "dollars_per_hour_every_core_busy": 4.27 if gpu else 2.65,
         "waiting_for_a_machine": None,
         "stop": f"the tool stop_workstation, or `berd down --name {name}` in a shell",
         "next": (
@@ -884,11 +884,11 @@ def test_tool_whose_workstation_has_ended_says_that_its_scene_is_gone(
 def test_what_the_tools_say_an_hour_costs_is_the_price_of_the_size_they_start() -> None:
     assert workstation_tools.dollars_an_hour() == 0.38
     assert workstation_tools.dollars_an_hour_every_core_busy() == 2.65
-    assert workstation_tools.dollars_an_hour(gpu=True) == 3.16
-    assert workstation_tools.dollars_an_hour_every_core_busy(gpu=True) == 3.91
+    assert workstation_tools.dollars_an_hour(gpu=True) == 3.52
+    assert workstation_tools.dollars_an_hour_every_core_busy(gpu=True) == 4.27
     assert (workstation.CPU_CORES, workstation.MEMORY_MIB) == (2, 4096)
     assert (
-        "$0.38 to $2.65 an hour, $3.16 to $3.91 with gpu, until stop_workstation"
+        "$0.38 to $2.65 an hour, $3.52 to $4.27 with gpu, until stop_workstation"
         in mcp_server.START_WORKSTATION_DESCRIPTION
     )
     assert "ends after 10 idle minutes" in mcp_server.START_WORKSTATION_DESCRIPTION

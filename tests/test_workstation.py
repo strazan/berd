@@ -1504,17 +1504,17 @@ def test_up_tells_what_an_hour_of_a_workstation_with_a_gpu_costs_at_a_third_for_
     card = 3600 * GPU_SECOND[GPU]
     memory = 4 * GPU_SANDBOX_MEMORY_GIB_HOUR
     assert started["gpu"] == GPU
-    assert started["dollars_per_hour"] == 3.16
+    assert started["dollars_per_hour"] == 3.52
     assert started["dollars_per_hour"] == round(
         2 * GPU_SANDBOX_CPU_CORE_HOUR + memory + card, 2
     )
-    assert started["dollars_per_hour_every_core_busy"] == 3.91
+    assert started["dollars_per_hour_every_core_busy"] == 4.27
     assert started["dollars_per_hour_every_core_busy"] == round(
         18 * GPU_SANDBOX_CPU_CORE_HOUR + memory + card, 2
     )
     assert GPU_SANDBOX_CPU_CORE_HOUR == round(SANDBOX_CPU_CORE_HOUR / 3, 4) == 0.0473
     assert GPU_SANDBOX_MEMORY_GIB_HOUR == round(SANDBOX_MEMORY_GIB_HOUR / 3, 4) == 0.008
-    assert GPU_SECOND[GPU] == 0.000842
+    assert GPU_SECOND[GPU] == 0.000942
     assert workspace.created == []
 
 
@@ -3313,7 +3313,7 @@ def test_help_of_up_says_what_a_gpu_costs_and_what_ends_a_workstation_that_has_o
         "core busy." in help_of_up
     )
     assert (
-        "It costs about $3.16 an hour at rest and $3.91 with every core busy, and "
+        "It costs about $3.52 an hour at rest and $4.27 with every core busy, and "
         "it also ends" in help_of_up
     )
     assert "nobody has used it for 10 minutes although a viewer is open" in help_of_up
