@@ -441,13 +441,15 @@ Both are worked out from the times storage keeps for the objects of the job, so 
 
 `max_cost` is the cost limit of the job in US dollars, as `berd submit` printed it. It is `null` for a job on the local machine, which has none.
 
-`counted_cost` is what a job on Modal has cost so far by its own count, in US dollars: the figure [its cost limit](DEVELOPMENT.md#limits-of-a-job) is held against. `counted_at` is when the job process last kept that count, in UTC, which it does every 5 seconds. `counted_final` is `false`: the job still runs, and the count goes on.
+`counted_cost` is what a job on Modal has cost by its own count, in US dollars: the figure [its cost limit](DEVELOPMENT.md#limits-of-a-job) is held against. While the job runs it is what the job has cost so far, and once the job has ended, what it cost in the end. `counted_at` is when the job process last kept that count, in UTC, which it does every 5 seconds and once more when it ends. `counted_final` is `false` while the job runs and `true` once its job process has closed it.
 
 - **It is a ceiling, and not Modal's bill.** The count is there to stop a job in time, so it takes what it cannot see at the most. A worker without a GPU counts at the 20 cores it may use until Modal has measured what it used, so for such a job the count is far above the bill. With a GPU it is close above it. Modal bills no job apart from the others, so the count is the one figure there is for a job.
-- **All three are `null`** for a job on the local machine, in the first seconds of a job, and for a job that has ended: the app on Modal forgets the count of a job when the job is closed.
-- **Where it is read.** The job process keeps its count in a Modal Dict of the app, `berd-counts`, so that [a job process Modal starts again](DEVELOPMENT.md#limits-of-a-job) goes on from it. `berd status` reads the entry of the job there, only for a job in a Modal Volume that has not ended: one more question to Modal, which gets 10 seconds. When Modal does not answer in that time, refuses, or the entry is no count, the status is told without it.
-- **[`berd jobs`](#the-jobs-of-a-storage) and [`berd running`](#what-runs-on-modal-now) show it too,** for each job that runs on Modal.
-- **Not run on Modal.** On 29 December 2026 the read ran against a stand-in for the Dict, with counts as the job process writes them.
+- **What a job cost in the end stays in the storage,** as `costs/<job id>.json`, also after the job and its files [were removed](DEVELOPMENT.md#expiry-of-old-jobs). The job process writes it when it closes the job, whichever way the job ended.
+- **`counted_final` is `false` for a job that has ended** when its job process did not close it: Modal ended the process, or the app was stopped. The figure is then the last count the process kept, up to 5 seconds before its end, and the job may have cost a little more.
+- **All three are `null`** for a job on the local machine, in the first seconds of a job, for a job that ended before a worker was asked for, and for a job that ended before `berd` kept what a job cost.
+- **Where it is read.** For a job that runs, from a Modal Dict of the app, `berd-counts`, where the job process keeps its count so that [a job process Modal starts again](DEVELOPMENT.md#limits-of-a-job) goes on from it. For a job that has ended, from `costs/<job id>.json`, and from that Dict when the file is not there. It is asked only of a job in a Modal Volume. The read of the Dict gets 10 seconds; when Modal does not answer in that time, refuses, or what is there is no count, the status is told without it.
+- **[`berd jobs`](#the-jobs-of-a-storage) and [`berd running`](#what-runs-on-modal-now) show it too.**
+- **Not run on Modal.** On 29 December 2026 the job process ran with stand-ins for its workers and wrote the file into storage folders, and the reads ran against stand-ins for the Dict and the Volume.
 
 `berd status` also tells which devices rendered the frames, in `rendered_on`. It has one entry for each range of frames that rendered on the same devices, so a job that rendered on one machine has one entry:
 
@@ -616,8 +618,8 @@ $ berd jobs --limit 2
       "gpu": "RTX-PRO-6000",
       "max_cost": 1.0,
       "estimated_cost": 0.2113,
-      "counted_cost": null,
-      "counted_final": null
+      "counted_cost": 0.2154,
+      "counted_final": true
     }
   ],
   "more": true,
@@ -626,14 +628,14 @@ $ berd jobs --limit 2
 ```
 
 - **Each job** has its `job_id`, its `state` as [`berd status`](#rendering-a-scene) gives it, `submitted_at`, which is when its `job.json` was written, in UTC, and `seconds_running`, `frames_done` and `frames_total` as the status has them. `gpu` is the card the job was given, or `null`. `max_cost` is its cost limit and `estimated_cost` [what the job worked out for the whole job](DEVELOPMENT.md#test-render-and-estimate), both in US dollars. A job on the local machine has no limit and no estimate, so both are `null` for it.
-- **`counted_cost`** is what a job that runs on Modal has cost so far [by its own count](#rendering-a-scene), and `counted_final` is `false` for it. Both are `null` for a job that has ended and for a job on the local machine. It is one more question to Modal for each listed job that runs there.
+- **`counted_cost`** is what a job on Modal has cost [by its own count](#rendering-a-scene): so far, with `counted_final` `false`, for a job that runs, and in the end, with `counted_final` `true`, for a job that has ended and kept it. Both are `null` for a job on the local machine, and for a job that ended and kept none. It is one more question to Modal for each listed job that runs there, one listing of `costs/`, and one read for each listed job that has a cost there.
 - **20 jobs at the most,** or as many as `--limit` says. `more` is `true` when the storage holds more than were listed.
 - **`--running` leaves out the jobs that have ended:** those that are `done`, `failed` or `cancelled`. The limit then counts among the jobs that are left.
 - **The jobs of one storage.** Those of another Modal Volume or folder are listed with `--storage`.
 - **A job that was removed is not listed.** Modal [removes a job with its files](DEVELOPMENT.md#expiry-of-old-jobs) after the days its storage keeps jobs, 30 unless `--keep-days` set another number.
 - **A job whose `job.json` cannot be read** is under `unreadable`, with its `job_id` and the reason in `why`, and the other jobs are listed as they are.
 - **A job whose process is gone** reads as `rendering` until [the sweep](DEVELOPMENT.md#the-sweep) has ended it, as in `berd status`.
-- **How it reads the storage.** One listing of `jobs/` tells which jobs there are, when each was submitted and which have ended. Then the `job.json` of each job that is listed is read, its `estimate.json` where it has one, and its count where it runs on Modal, eight jobs at a time. A job that is not listed is not read.
+- **How it reads the storage.** One listing of `jobs/` tells which jobs there are, when each was submitted and which have ended. Then the `job.json` of each job that is listed is read, its `estimate.json` where it has one, and its count or its kept cost, eight jobs at a time. A job that is not listed is not read.
 - **Not run on Modal.** On 29 December 2026 it ran against storage folders and against the stand-ins of the tests for the other storages. The listing of a Modal Volume names every frame of every job in it, and how long that takes on a Volume with many jobs is not measured.
 - **There is no tool for it.** See [As MCP tools](#as-mcp-tools).
 

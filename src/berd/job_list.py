@@ -44,10 +44,14 @@ def jobs(
         reverse=True,
     )
     shown = newest_first[:limit]
+    with_a_kept_cost = job_cost.jobs_with_a_kept_cost(storage)
     with ThreadPoolExecutor(READ_AT_ONCE) as readers:
         read = list(
             readers.map(
-                lambda job_id: described(storage, job_id, listed[job_id], now), shown
+                lambda job_id: described(
+                    storage, job_id, listed[job_id], now, with_a_kept_cost
+                ),
+                shown,
             )
         )
     still_there = [job for job in read if job is not None]
@@ -77,7 +81,11 @@ def submitted_at(job_id: str, objects: Sequence[StoredObject]) -> datetime | Non
 
 
 def described(
-    storage: Storage, job_id: str, objects: Sequence[StoredObject], now: datetime
+    storage: Storage,
+    job_id: str,
+    objects: Sequence[StoredObject],
+    now: datetime,
+    with_a_kept_cost: Collection[str],
 ) -> dict[str, Any] | None:
     try:
         spec = JobSpec.from_json(storage.get(spec_key(job_id)))
@@ -91,7 +99,9 @@ def described(
         status_from_keys(job_id, spec, keys), job_id, spec, written, now
     )
     submitted = submitted_at(job_id, objects)
-    counted = job_cost.counted(storage, job_id, status.state)
+    counted = job_cost.counted_of_a_listed_job(
+        storage, job_id, status.state, with_a_kept_cost
+    )
     return {
         "job_id": job_id,
         "state": status.state.value,

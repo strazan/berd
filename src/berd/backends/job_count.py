@@ -13,11 +13,15 @@ import json
 import time
 from collections.abc import Callable, MutableMapping
 from contextlib import suppress
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 
 from berd.backends.cost_limit import KEPT
+from berd.core.job import job_prefix
 
 KEEP_SECONDS = 5.0
+COSTS = "costs/"
+SPENT = "spent"
 READS = 3
 READ_AGAIN_SECONDS = 1.0
 ID_OF_A_CALL = "fc-"
@@ -102,6 +106,7 @@ class CountOfAJob:
     job_id: str
     now: Callable[[], float] = time.time
     pause: Callable[[float], object] = time.sleep
+    last: Kept | None = field(default=None, init=False)
 
     def read(self) -> Kept | None:
         """The count that was kept, or None when none was: then no job process ran before.
@@ -120,8 +125,53 @@ class CountOfAJob:
         return None if text is None else Kept.from_json(text)
 
     def keep(self, kept: Kept) -> None:
+        self.last = kept
         self.counts[self.job_id] = kept.to_json()
+
+    def last_or_read(self) -> Kept | None:
+        return self.last or self.read()
 
     def forget(self) -> None:
         with suppress(KeyError):
             self.counts.pop(self.job_id)
+
+
+class CostNotReadError(Exception):
+    pass
+
+
+def cost_key(job_id: str) -> str:
+    job_prefix(job_id)
+    return f"{COSTS}{job_id}.json"
+
+
+@dataclass(frozen=True)
+class KeptCost:
+    job_id: str
+    counted_cost: float
+    counted_at: str
+    final: bool
+
+    @classmethod
+    def of(cls, job_id: str, kept: Kept, final: bool) -> "KeptCost":
+        at = datetime.fromtimestamp(kept.at, UTC).isoformat(timespec="seconds")
+        return cls(job_id, round(kept.meter[SPENT], 6), at, final)
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), indent=2) + "\n"
+
+    @classmethod
+    def from_json(cls, text: object) -> "KeptCost":
+        try:
+            kept = cls(**json.loads(text))
+            datetime.fromisoformat(kept.counted_at)
+        except (TypeError, ValueError) as error:
+            raise CostNotReadError(f"what is kept is no cost: {error!r}") from error
+        if (
+            not isinstance(kept.job_id, str)
+            or type(kept.counted_cost) not in (int, float)
+            or kept.counted_cost < 0
+            or type(kept.final) is not bool
+        ):
+            raise CostNotReadError("what is kept is no cost of a job")
+        return kept

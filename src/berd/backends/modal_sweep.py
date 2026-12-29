@@ -1,4 +1,4 @@
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any, Protocol
@@ -13,6 +13,7 @@ from modal.exception import (
 )
 
 from berd.backends.base import job_status
+from berd.backends.job_count import Kept, KeptCost, cost_key
 from berd.backends.job_process import (
     RESULT,
     claim,
@@ -148,11 +149,28 @@ def sweep_job(
     return end(storage, job_id, STOPPED_ON_MODAL)
 
 
+def no_counts() -> None:
+    return None
+
+
+def keep_the_count_that_was_left(
+    storage: Storage, job_id: str, counts: Callable[[], Mapping[str, str] | None]
+) -> None:
+    try:
+        kept = (counts() or {}).get(job_id)
+        if kept is not None:
+            cost = KeptCost.of(job_id, Kept.from_json(kept), final=False)
+            storage.create(cost_key(job_id), cost.to_json().encode())
+    except Exception:
+        return
+
+
 def sweep(
     register: Register,
     find_call: Callable[[str], Any] = modal.FunctionCall.from_id,
     now: datetime | None = None,
     gone: Callable[[object], bool] = volume_is_gone,
+    counts: Callable[[], Mapping[str, str] | None] = no_counts,
 ) -> dict[str, list[str]]:
     swept: dict[str, list[str]] = {outcome.value: [] for outcome in Swept}
     for job_id in list(register.keys()):
@@ -161,6 +179,8 @@ def sweep(
             outcome = sweep_job(storage, job_id, find_call, now)
         except Exception:
             outcome = Swept.FORGOTTEN if gone(storage) else Swept.LEFT
+        if outcome in (Swept.ENDED, Swept.STOPPED):
+            keep_the_count_that_was_left(storage, job_id, counts)
         if outcome is not Swept.LEFT:
             register.pop(job_id, None)
         swept[outcome.value].append(job_id)

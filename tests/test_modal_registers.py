@@ -1,3 +1,4 @@
+import modal
 import pytest
 
 from berd.backends import modal_app
@@ -152,3 +153,26 @@ def test_app_that_cannot_tell_its_name_opens_no_register_on_schedule(
 
     assert on_modal.opened == []
     assert on_modal.expiries == []
+
+
+def test_sweep_that_modal_runs_on_schedule_is_given_the_counts_of_its_own_app(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    on_modal = OnModal(monkeypatch, {APP_TAG: "berd-test-0a1b"})
+    given: list[dict] = []
+    opened: list[str] = []
+    monkeypatch.setattr(
+        modal_app,
+        "sweep_jobs",
+        lambda register, **settings: given.append(settings) or {"ended": []},
+    )
+    monkeypatch.setattr(
+        modal.Dict, "from_name", lambda name: opened.append(name) or {"a": "count"}
+    )
+
+    on_modal.sweep()
+
+    [settings] = given
+    assert opened == []
+    assert settings["counts"]() == {"a": "count"}
+    assert opened == ["berd-test-0a1b-counts"]

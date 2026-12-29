@@ -17,6 +17,7 @@ from modal.exception import (
 
 from berd.backends import modal_sweep
 from berd.backends.base import job_status
+from berd.backends.job_count import Kept, KeptCost, cost_key
 from berd.backends.job_process import (
     CANCEL,
     RESULT,
@@ -470,3 +471,134 @@ def test_sweep_on_modal_ends_a_job_whose_call_was_cancelled_there_and_forgets_th
     assert job_status(storage, cancelled) == JobStatus(JobState.CANCELLED, 0, frames)
     for job_id in (process_is_gone, cancelled):
         assert closed_key(job_id) in keys_of(storage, job_id)
+
+
+COUNT_LEFT = Kept(
+    at=datetime(2026, 12, 29, 15, 4, 11, tzinfo=UTC).timestamp(),
+    seconds=93.5,
+    meter={
+        "spent": 0.0412,
+        "seconds_outside": 15.0,
+        "containers": 3.0,
+        "containers_a_second": 0.001,
+        "worker_seconds": 120.0,
+    },
+    calls=("fc-1",),
+    calls_a_second=0.001,
+)
+
+
+def test_sweep_that_ends_a_job_whose_process_is_gone_keeps_the_count_it_left(
+    storage: LocalFolderStorage, calls: Calls
+) -> None:
+    job_id = submitted(storage)
+    calls.answers[CALL_ID] = RemoteError("")
+    counts = {job_id: COUNT_LEFT.to_json(), "another-job": COUNT_LEFT.to_json()}
+
+    found = swept(storage, calls, job_id, counts=lambda: counts)
+
+    assert found == {"ended": [job_id]}
+    kept = KeptCost.from_json(storage.get(cost_key(job_id)))
+    assert kept == KeptCost(job_id, 0.0412, "2026-12-29T15:04:11+00:00", False)
+    assert [stored.key for stored in storage.list("costs/")] == [cost_key(job_id)]
+    assert sorted(counts) == sorted([job_id, "another-job"])
+
+
+def test_sweep_that_stops_a_cancelled_job_keeps_the_count_it_left(
+    storage: LocalFolderStorage, calls: Calls
+) -> None:
+    job_id = submitted(storage)
+    cancel_job(storage, job_id)
+    counts = {job_id: COUNT_LEFT.to_json()}
+
+    found = swept(storage, calls, job_id, counts=lambda: counts)
+
+    assert found == {"stopped": [job_id]}
+    assert KeptCost.from_json(storage.get(cost_key(job_id))).final is False
+
+
+def test_sweep_leaves_the_cost_a_job_process_kept_itself(
+    storage: LocalFolderStorage, calls: Calls
+) -> None:
+    job_id = submitted(storage)
+    calls.answers[CALL_ID] = RemoteError("")
+    final = KeptCost(job_id, 0.05, "2026-12-29T15:05:00+00:00", True)
+    storage.put(cost_key(job_id), final.to_json().encode())
+
+    swept(storage, calls, job_id, counts=lambda: {job_id: COUNT_LEFT.to_json()})
+
+    assert KeptCost.from_json(storage.get(cost_key(job_id))) == final
+
+
+def test_job_that_is_left_or_forgotten_has_no_cost_kept_by_the_sweep(
+    storage: LocalFolderStorage, calls: Calls
+) -> None:
+    runs, closed = submitted(storage), submitted(storage)
+    storage.put(closed_key(closed), b"")
+    counts = {runs: COUNT_LEFT.to_json(), closed: COUNT_LEFT.to_json()}
+
+    found = swept(storage, calls, runs, closed, counts=lambda: counts)
+
+    assert found == {"left": [runs], "forgotten": [closed]}
+    assert [stored.key for stored in storage.list("costs/")] == []
+
+
+def no_counts_at_all() -> None:
+    return None
+
+
+def counts_that_cannot_be_opened() -> None:
+    raise ConnectionError("Could not connect to the Modal server.")
+
+
+class CannotBeRead(dict):
+    def get(self, key: str, default: object = None) -> str:
+        raise ConnectionError("Could not connect to the Modal server.")
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [
+        no_counts_at_all,
+        counts_that_cannot_be_opened,
+        lambda: {},
+        lambda: CannotBeRead(),
+        lambda: dict.fromkeys(["0a1b2c3d4e5f", "5c07d2e9a1b4"], "no count"),
+    ],
+    ids=["none", "cannot be opened", "no entry", "cannot be read", "no count"],
+)
+def test_sweep_ends_a_job_the_same_whatever_the_counts_say(
+    storage: LocalFolderStorage, calls: Calls, counts: Callable[[], Any]
+) -> None:
+    job_id = submitted(storage)
+    calls.answers[CALL_ID] = RemoteError("")
+
+    found = swept(storage, calls, job_id, counts=counts)
+
+    assert found == {"ended": [job_id]}
+    assert job_status(storage, job_id) == JobStatus(
+        JobState.FAILED, 0, 4, STOPPED_ON_MODAL
+    )
+    assert closed_key(job_id) in keys_of(storage, job_id)
+    assert [stored.key for stored in storage.list("costs/")] == []
+
+
+class TakesNoCost(LocalFolderStorage):
+    def create(self, key: str, data: bytes) -> None:
+        if key.startswith("costs/"):
+            raise OSError("The volume is full.")
+        super().create(key, data)
+
+
+def test_sweep_ends_a_job_the_same_when_the_storage_takes_no_cost(
+    tmp_path: Path, calls: Calls
+) -> None:
+    storage = TakesNoCost(tmp_path / "storage")
+    job_id = submitted(storage)
+    calls.answers[CALL_ID] = RemoteError("")
+
+    found = swept(storage, calls, job_id, counts=lambda: {job_id: COUNT_LEFT.to_json()})
+
+    assert found == {"ended": [job_id]}
+    assert closed_key(job_id) in keys_of(storage, job_id)
+    assert [stored.key for stored in storage.list("costs/")] == []
