@@ -141,7 +141,7 @@ COMMANDS_THAT_ARE_NO_STEP = {
     "blender",
     "deploy",
 }
-COMMANDS_WITHOUT_A_TOOL = {"fetch", "jobs", "running", "stop"}
+COMMANDS_WITHOUT_A_TOOL = {"cost", "fetch", "jobs", "running", "stop"}
 COMMANDS_THAT_DO_SEVERAL_STEPS = {"render"}
 WORK_OF_THE_WORKSTATION = ["started", "down"]
 WORK_ON_THE_SCENE = ["look", "run_python"]
