@@ -141,7 +141,7 @@ COMMANDS_THAT_ARE_NO_STEP = {
     "blender",
     "deploy",
 }
-COMMANDS_WITHOUT_A_TOOL = {"fetch"}
+COMMANDS_WITHOUT_A_TOOL = {"fetch", "jobs"}
 COMMANDS_THAT_DO_SEVERAL_STEPS = {"render"}
 WORK_OF_THE_WORKSTATION = ["started", "down"]
 WORK_ON_THE_SCENE = ["look", "run_python"]
@@ -379,7 +379,7 @@ def test_skill_gives_the_command_line_of_every_command_that_has_no_tool() -> Non
 
     named = {arguments_of(command)[0] for command in commands_in(body)}
     assert named >= COMMANDS_WITHOUT_A_TOOL
-    assert "**One command has no tool:** `berd fetch <job id> <folder>`" in body
+    assert "**Two commands have no tool.** `berd fetch <job id> <folder>`" in body
 
 
 def test_every_command_line_in_the_skill_is_one_berd_understands() -> None:

@@ -21,6 +21,7 @@ from berd import (
     connect,
     demo,
     job_fetch,
+    job_list,
     mcp_server,
     operations,
     render_sign_in,
@@ -146,6 +147,17 @@ WHAT_FETCH_DOES = (
     f"{job_fetch.SILENT_SECONDS:g} seconds ends the command."
 )
 
+WHAT_JOBS_LISTS = (
+    " For each job it prints job_id, state, submitted_at, seconds_running, "
+    "frames_done, frames_total, gpu, max_cost and estimated_cost: the two "
+    "amounts in US dollars, and null where the job has none, as a job on the "
+    "local machine has no limit and no estimate. more says whether the storage "
+    "holds more jobs than were listed. A job whose job.json cannot be read is "
+    "under unreadable, with the reason in why. The jobs are those of one "
+    "storage: --storage names another. Modal removes a job with its files "
+    "after the days its storage keeps jobs, and the list has it no more."
+)
+
 Verb = Callable[[argparse.Namespace], Any]
 
 
@@ -267,6 +279,11 @@ def status(options: argparse.Namespace) -> dict[str, Any]:
     return operations.status(storage, options.job, options.wait)
 
 
+def jobs(options: argparse.Namespace) -> dict[str, Any]:
+    storage = chosen_storage(options.storage)
+    return job_list.jobs(storage, options.limit, options.running)
+
+
 def cancel(options: argparse.Namespace) -> dict[str, Any]:
     storage = chosen_storage(options.storage)
     return operations.cancel(backend_for(storage), options.job)
@@ -363,6 +380,12 @@ def minutes(value: str) -> timedelta:
 def workers(value: str) -> int:
     if not value.isdecimal() or int(value) < 1:
         raise argparse.ArgumentTypeError(f"{value!r} is not a number of workers")
+    return int(value)
+
+
+def jobs_at_most(value: str) -> int:
+    if not value.isdecimal() or int(value) < 1:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a number of jobs")
     return int(value)
 
 
@@ -607,6 +630,24 @@ def add_render_commands(commands: Any) -> None:
         ),
     )
     add("cancel", cancel, "stop a job").add_argument("job", help="job id")
+    command = add(
+        "jobs",
+        jobs,
+        "list the jobs of a storage, the one submitted last first",
+        WHAT_JOBS_LISTS,
+    )
+    command.add_argument(
+        "--limit",
+        type=jobs_at_most,
+        default=job_list.DEFAULT_LIMIT,
+        metavar="N",
+        help=f"most jobs to list (default: {job_list.DEFAULT_LIMIT})",
+    )
+    command.add_argument(
+        "--running",
+        action="store_true",
+        help="leave out the jobs that have ended: done, failed or cancelled",
+    )
 
 
 def add_job_options(command: argparse.ArgumentParser, named_first: str) -> None:
