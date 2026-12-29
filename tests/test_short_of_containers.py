@@ -903,7 +903,7 @@ def test_job_that_reaches_its_limit_with_a_first_frame_alone_says_at_most_what_t
     storage: LocalFolderStorage,
 ) -> None:
     modal = FewContainers(storage, Clock(), [0] * 10, seconds_a_frame=120.0)
-    before_a_chunk_ends = replace(ONE_ROUND_OF_THREES, max_cost=3.0)
+    before_a_chunk_ends = replace(ONE_ROUND_OF_THREES, max_cost=3.4)
     kept: list[Estimate] = []
 
     with pytest.raises(JobFailedError) as stopped:
@@ -913,9 +913,9 @@ def test_job_that_reaches_its_limit_with_a_first_frame_alone_says_at_most_what_t
     assert first_frame < modal.clock.now < a_chunk
     from_a_first_frame, at_the_limit = kept
     assert from_a_first_frame.first_frame
-    assert at_the_limit.cost > 3.0
+    assert at_the_limit.cost > 3.4
     assert str(stopped.value) == (
-        "The job reached its cost limit of $3.00, and its workers were stopped. "
+        "The job reached its cost limit of $3.40, and its workers were stopped. "
         "The first frame took 130 seconds on workers with the GPU RTX-PRO-6000, "
         "with the start of its worker. At that rate the whole job costs at most "
         f"about ${at_the_limit.cost:.2f}. {RAISE_IT}"
@@ -927,7 +927,7 @@ def test_estimate_kept_at_the_limit_says_in_the_status_whether_it_rests_on_a_fir
 ) -> None:
     on_first_frames = LocalFolderStorage(storage.root / "a first frame alone")
     modal = FewContainers(on_first_frames, Clock(), [0] * 10, seconds_a_frame=120.0)
-    before_a_chunk_ends = replace(ONE_ROUND_OF_THREES, max_cost=3.0)
+    before_a_chunk_ends = replace(ONE_ROUND_OF_THREES, max_cost=3.4)
     with_a_first_frame: list[Estimate] = []
     with pytest.raises(JobFailedError, match="with the start of its worker"):
         render_with_first_frames(
@@ -1168,7 +1168,7 @@ def test_estimate_from_a_chunk_of_one_frame_stops_no_job_before_a_later_chunk_ha
 
     assert str(failed.value).startswith(
         "The first frame took 40 seconds on workers with the GPU RTX-PRO-6000. At "
-        "that rate the whole job costs about $1."
+        "that rate the whole job costs about $2."
     )
     the_first_frames = BLENDER_STARTS + 30.0
     the_frames_of_the_chunks_after_them = 2 * the_first_frames
@@ -1276,16 +1276,16 @@ def test_container_that_takes_a_cancelled_call_is_stopped_and_counted(
 def test_chunk_that_waits_for_a_container_costs_nothing(
     storage: LocalFolderStorage,
 ) -> None:
-    modal = FewContainers(storage, Clock(), [0], seconds_a_frame=10.0)
+    modal = FewContainers(storage, Clock(), [0], seconds_a_frame=9.0)
     one_dollar = replace(TEN_WORKERS, frame_end=80, max_cost=1.0, max_workers=10)
 
     estimates = render(modal, one_dollar, start_minutes=1)
 
-    ten_chunks_one_after_the_other = 10 * (BLENDER_STARTS + 8 * 10.0)
+    ten_chunks_one_after_the_other = 10 * (BLENDER_STARTS + 8 * 9.0)
     assert modal.calls[-1].ended == pytest.approx(
         ten_chunks_one_after_the_other, abs=30
     )
-    ten_workers_all_that_time = 10 * 900 * modal_app.worker_second(GPU)
+    ten_workers_all_that_time = 10 * 820 * modal_app.worker_second(GPU)
     assert ten_workers_all_that_time > 1.0 > estimates[-1].cost
     assert sorted(modal.stored) == list(range(1, 81))
 
@@ -1360,7 +1360,7 @@ def test_job_on_fifty_workers_with_no_frame_after_a_minute_goes_on_with_one(
 
     after_a_minute_of_fifty = 50 * (STOPPED_SECONDS + 60) * price
     one_worker_on = (4.0 - after_a_minute_of_fifty) / (price + modal_app.JOB_SECOND)
-    assert after_a_minute_of_fifty == pytest.approx(3.42, abs=0.01)
+    assert after_a_minute_of_fifty == pytest.approx(3.80, abs=0.01)
     assert after_a_minute_of_fifty > share_with_all_workers(50) * 4.0
     assert modal.clock.now == pytest.approx(60 + one_worker_on, rel=0.05)
     assert (workers_counted[59], workers_counted[-1]) == (50, 1)
