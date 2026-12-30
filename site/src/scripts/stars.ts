@@ -1,11 +1,12 @@
 // How many stars berd has on GitHub, asked for while the page is in sight, so
 // the number is right without a new build. When it grows, a notice flies across
-// the page. Without an answer the line reads "stars on GitHub".
+// the page. The site asks GitHub for all its readers (public/_worker.js): GitHub
+// answers one address only 60 times an hour, and an office shares one address.
+// Without an answer the line keeps the number of the build.
 const stars = document.querySelector<HTMLAnchorElement>('[data-stars]');
 
 if (stars) {
   const key = 'berd-stars';
-  // GitHub answers a reader 60 times an hour. This asks 40 times.
   const pause = 90_000;
   const still = window.matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -66,11 +67,11 @@ if (stars) {
 
   const ask = async (): Promise<void> => {
     asked = Date.now();
-    const answer = await fetch(`https://api.github.com/repos/${stars.dataset.stars}`);
+    const answer = await fetch(`${import.meta.env.BASE_URL}stars.json`);
     if (!answer.ok) {
       return;
     }
-    const { stargazers_count: now } = (await answer.json()) as { stargazers_count?: unknown };
+    const { stars: now } = (await answer.json()) as { stars?: unknown };
     if (typeof now !== 'number') {
       return;
     }

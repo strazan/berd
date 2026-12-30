@@ -1,7 +1,9 @@
 ---
 // The line at the foot of the pages of berd.cloud/new, from Frame 2, and the
 // stars of the repository under it.
-const repository = 'strazan/berd';
+import { countStars, repository } from '../lib/stars';
+
+const count = await countStars();
 ---
 
 <footer class="credit">
@@ -11,8 +13,8 @@ const repository = 'strazan/berd';
     <a href="https://x.com/BertBeauprez">Bert</a>.
   </p>
   <p>
-    <a href={`https://github.com/${repository}`} data-stars={repository}>
-      stars on GitHub
+    <a href={`https://github.com/${repository}`} data-stars>
+      {count === null ? 'stars' : `${count} ${count === 1 ? 'star' : 'stars'}`} on GitHub
     </a>
   </p>
 </footer>

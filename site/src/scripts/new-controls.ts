@@ -5,7 +5,7 @@ for (const type of ['pointerdown', 'pointerup', 'touchend', 'keydown']) {
   window.addEventListener(type, sound.wake, { passive: true });
 }
 
-for (const control of document.querySelectorAll<HTMLElement>('button, a[href]')) {
+for (const control of document.querySelectorAll<HTMLElement>('button, a[href], summary')) {
   control.addEventListener('pointerenter', (event) => {
     if (event.pointerType !== 'touch' && !event.buttons) {
       sound.play('hover');

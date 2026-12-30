@@ -5,7 +5,8 @@
     "/new/berdcloud.mp4",
     "/new/berdcloud.webm",
     "/new/berdcloud-1080.mp4",
-    "/new/berdcloud-1080.webm"
+    "/new/berdcloud-1080.webm",
+    "/stars.json"
   ],
   "exclude": []
 }

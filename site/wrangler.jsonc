@@ -10,6 +10,7 @@
       "/new/berdcloud.webm",
       "/new/berdcloud-1080.mp4",
       "/new/berdcloud-1080.webm",
+      "/stars.json",
     ],
     "not_found_handling": "404-page",
   },

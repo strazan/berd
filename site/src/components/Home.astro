@@ -2,6 +2,7 @@
 import { prompt } from '../brief';
 import Brief from './Brief.astro';
 import Credit from './Credit.astro';
+import Faq from './Faq.astro';
 import { site } from '../config';
 import Page from '../layouts/NewPage.astro';
 import '../styles/new.css';
@@ -66,30 +67,31 @@ const terminal = `${import.meta.env.BASE_URL}${preview ? 'new/' : ''}terminal`;
         ></video>
         <button type="button" aria-label="Play falling berdCloud letters" hidden></button>
       </div>
+      <div class="handover">
+        <button
+          class="pill copy"
+          type="button"
+          data-copy
+          data-prompt={prompt}
+          data-done="copied. now paste it."
+          data-failed={`not copied. see /${site.twin}`}
+        >
+          <span data-copy-label>copy agent brief</span>
+        </button>
+        <a class="pill without-js" href={twin}>
+          agent brief
+        </a>
+        <a class="pill pill--muted" href={terminal}>
+          terminal
+        </a>
+        <span class="visually-hidden" role="status" data-copy-status></span>
+      </div>
       <p class="lead">
         your computer is for making things, not frying itself on renders. berdCloud sends them to
         GPUs in the cloud. run it from your terminal, or hand your AI agent the brief.
       </p>
     </div>
-    <div class="handover">
-      <button
-        class="pill copy"
-        type="button"
-        data-copy
-        data-prompt={prompt}
-        data-done="copied. paste into your agent."
-        data-failed={`not copied. see /${site.twin}`}
-      >
-        <span data-copy-label>copy agent brief</span>
-      </button>
-      <a class="pill without-js" href={twin}>
-        agent brief
-      </a>
-      <a class="pill pill--muted" href={terminal}>
-        terminal
-      </a>
-      <span class="visually-hidden" role="status" data-copy-status></span>
-    </div>
+    <Faq terminal={terminal} />
   </main>
   <Credit />
   <Brief />

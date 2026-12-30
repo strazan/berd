@@ -1,6 +1,6 @@
 /* On /new the square sits 48px below the name at the base size.
-   The paragraph follows 32px below the square. The buttons and footer
-   keep their 64px spacing.
+   The buttons follow 32px below the square, and the paragraph 32px below
+   them. The questions follow 96px below, and the footer 64px below them.
 
    The column and spacing scale with the type. With the browser's default
    text size, the type stays at 17px through 908px, then grows with the
@@ -13,6 +13,16 @@
   src: url('../assets/fonts/allo/allo-latin.woff2') format('woff2');
   font-style: normal;
   font-weight: 400 500;
+  font-display: swap;
+}
+
+/* Its display cut in bold, plain Latin only, for the title of the
+   questions. In a file of its own, so that the first does not grow. */
+@font-face {
+  font-family: 'Allo Variable';
+  src: url('../assets/fonts/allo/allo-latin-bold.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 700;
   font-display: swap;
 }
 
@@ -93,11 +103,12 @@ html.js .without-js {
   gap: 0;
 }
 
-/* The square and the paragraph under it. */
+/* The square, and the buttons and the paragraph under it. */
 .story {
   display: flex;
   width: 100%;
   flex-direction: column;
+  align-items: center;
   margin-block: 2.824em var(--gap-wide);
   gap: var(--gap-near);
 }
@@ -292,7 +303,132 @@ html.js .handover--failed .without-js {
   }
 }
 
-/* The centred credit sits 64px below the buttons at the base size. */
+/* The questions are wider than the column of the square: light grey, close
+   together, with the outer corners of the group rounder than the inner ones.
+   They move as the buttons do. */
+.wide {
+  --tile: rgb(138 138 138 / 16%);
+  --tile-over: rgb(138 138 138 / 24%);
+  --corner: 0.53em;
+  --corner-outer: 1.65em;
+  --between: 0.412em;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+
+  width: min(36em, 100vw - 2.824em);
+}
+
+.question svg {
+  width: 1.15em;
+  height: 1.15em;
+  flex: none;
+  fill: none;
+  stroke: currentcolor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2.4;
+}
+
+.faq {
+  margin-top: var(--gap-near);
+}
+
+.faq h2 {
+  margin: 0 0 0.9em;
+  font-size: 2.1em;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.05;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.questions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--between);
+}
+
+.question {
+  border-radius: var(--corner);
+  background: var(--tile);
+  transition:
+    transform 160ms var(--ease),
+    background-color 160ms var(--ease);
+  will-change: transform;
+}
+
+.question:first-child {
+  border-start-end-radius: var(--corner-outer);
+  border-start-start-radius: var(--corner-outer);
+}
+
+.question:last-child {
+  border-end-end-radius: var(--corner-outer);
+  border-end-start-radius: var(--corner-outer);
+}
+
+.question summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1.1em 1.3em;
+  border-radius: inherit;
+  cursor: pointer;
+  font-weight: 500;
+  gap: 1em;
+  list-style: none;
+}
+
+.question summary::-webkit-details-marker {
+  display: none;
+}
+
+.question svg {
+  transition: rotate 320ms var(--ease);
+}
+
+.question[open]:not(.question--closing) svg {
+  rotate: 180deg;
+}
+
+.answer {
+  overflow: hidden;
+}
+
+.answer p {
+  max-width: 31em;
+  padding: 0 1.3em 1.3em;
+  margin: 0;
+  color: rgb(36 37 37 / 78%);
+  line-height: 1.35;
+  text-wrap: pretty;
+}
+
+.answer a {
+  color: inherit;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.15em;
+}
+
+@media (hover: hover) {
+  .question:hover {
+    background: var(--tile-over);
+    transform: scale(1.01);
+  }
+}
+
+.question:has(summary:active) {
+  transform: scale(0.99);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .question,
+  .question svg {
+    transition: none;
+  }
+}
+
+/* The centred credit sits 64px below the questions at the base size. */
 .credit {
   padding: var(--gap-wide) 0 4.118em;
   text-align: center;
@@ -701,12 +837,12 @@ html.has-intro .name {
   opacity: 0;
 }
 
-html.has-intro:not(.intro-reveal) :is(.picture, .lead, .handover, .credit) {
+html.has-intro:not(.intro-reveal) :is(.picture, .lead, .handover, .faq, .credit) {
   opacity: 0;
   transform: translateY(0.8em);
 }
 
-html.intro-reveal :is(.picture, .lead, .handover, .credit) {
+html.intro-reveal :is(.picture, .lead, .handover, .faq, .credit) {
   transition:
     opacity 400ms cubic-bezier(0.2, 0, 0, 1),
     transform 750ms cubic-bezier(0.2, 0, 0, 1);
@@ -745,15 +881,15 @@ html.intro-reveal .picture {
   transition-delay: 80ms;
 }
 
-html.intro-reveal .lead {
+html.intro-reveal .handover {
   transition-delay: 150ms;
 }
 
-html.intro-reveal .handover {
+html.intro-reveal .lead {
   transition-delay: 220ms;
 }
 
-html.intro-reveal .credit {
+html.intro-reveal :is(.faq, .credit) {
   transition-delay: 290ms;
 }
 

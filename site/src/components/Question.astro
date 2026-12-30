@@ -1,0 +1,23 @@
+---
+// One question of the front page: it opens and closes without scripts, and
+// src/scripts/faq.ts adds the motion.
+interface Props {
+  question: string;
+}
+
+const { question } = Astro.props;
+---
+
+<details class="question">
+  <summary>
+    <span>{question}</span>
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="m5 9 7 7 7-7"></path>
+    </svg>
+  </summary>
+  <div class="answer">
+    <p>
+      <slot />
+    </p>
+  </div>
+</details>

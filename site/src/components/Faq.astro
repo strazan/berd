@@ -1,0 +1,51 @@
+---
+// The questions of the front page. The figures are the measured ones of the
+// brief (src/brief.ts): change them there too.
+import Question from './Question.astro';
+
+interface Props {
+  terminal: string;
+}
+
+const { terminal } = Astro.props;
+---
+
+<section class="faq wide">
+  <h2>frequently asked questions</h2>
+  <div class="questions">
+    <Question question="what is berdCloud?">
+      a command line tool, <code>berd</code>, that turns your Blender scenes into videos on cloud
+      GPUs. it packs the scene, renders every frame and gives you a link to the video.
+    </Question>
+    <Question question="what does a render cost?">
+      berd is free. you pay <a href="https://modal.com">Modal</a> for the seconds your render uses.
+      in our tests, 48 frames in full HD came to $0.07 with EEVEE, in a very simple scene, and $0.21
+      with Cycles. heavier scenes cost more. a job stops at $1, unless you set another limit.
+    </Question>
+    <Question question="how fast is it?">
+      in our tests, 48 frames in full HD took 48 seconds with EEVEE, in a very simple scene, from
+      sending the scene to the link of the video. with Cycles they took 100 seconds on four GPUs.
+      there one frame took 2.7 seconds, and 124 seconds on 8 CPU cores.
+    </Question>
+    <Question question="do I need a Modal account?">
+      yes. your scenes render in your own Modal account, and Modal bills you directly.
+      <code>berd setup</code> signs you in through your browser.
+    </Question>
+    <Question question="can my AI agent run it?">
+      yes. press “copy agent brief” at the top and paste it into your agent. the setup connects berd
+      to Claude Code, Claude Desktop and Cursor. any other agent can use the commands in a shell.
+    </Question>
+    <Question question="can I close my laptop while it renders?">
+      yes. once you have sent a job, it runs in the cloud. come back later and ask
+      <code>berd status</code> how far it is.
+    </Question>
+    <Question question="what do I need on my computer?">
+      macOS or Linux. if you don’t have the right Blender yet, <code>berd blender install</code>
+      downloads it. <a href={terminal}>all the commands</a> are on one page.
+    </Question>
+  </div>
+</section>
+
+<script>
+  import '../scripts/faq';
+</script>
