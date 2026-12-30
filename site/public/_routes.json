@@ -2,10 +2,12 @@
   "version": 1,
   "include": [
     "/berdcloud-og.mp4",
-    "/new/berdcloud.mp4",
-    "/new/berdcloud.webm",
-    "/new/berdcloud-1080.mp4",
-    "/new/berdcloud-1080.webm",
+    "/new/berdcloud-wide.mp4",
+    "/new/berdcloud-wide.webm",
+    "/new/berdcloud-wide-1600.mp4",
+    "/new/berdcloud-wide-1600.webm",
+    "/new/berdcloud-tall.mp4",
+    "/new/berdcloud-tall.webm",
     "/stars.json"
   ],
   "exclude": []

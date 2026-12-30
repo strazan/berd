@@ -1,10 +1,11 @@
-/* On /new the square sits 48px below the name at the base size.
-   The buttons follow 32px below the square, and the paragraph 32px below
-   them. The questions follow 96px below, and the footer 64px below them.
+/* The front page opens on a film that fills the window, with the name and the
+   line behind it and the buttons in front. The paragraph follows 64px below,
+   the questions 64px below that, and the footer 64px below them.
 
-   The column and spacing scale with the type. With the browser's default
-   text size, the type stays at 17px through 908px, then grows with the
-   window up to 36px. Both limits respect the reader's font preferences. */
+   With the browser's default text size, the type stays at 17px through a
+   window of 908px and grows to 20px at 1440px, and the spacing with it. The
+   column grows further, from 342px to 724px at 1922px. All limits respect the
+   reader's font preferences. */
 
 /* Allo cut down to what these pages use: Latin, weights 400 to 500 and optical
    sizes 14 to 32. The whole font is beside it, to cut it again from. */
@@ -23,11 +24,10 @@
     'Allo Variable', allo, system-ui, -apple-system, 'Segoe UI', roboto, 'Helvetica Neue', arial,
     sans-serif;
 
-  /* 40px of 17px, between the parts of the page of commands; 64px and 32px
-     on the front page. */
+  /* 40px of 17px, between the parts of the page of commands; 64px on the
+     front page. */
   --gap: 2.353em;
   --gap-wide: 3.765em;
-  --gap-near: 1.882em;
 
   color-scheme: light;
 }
@@ -41,7 +41,7 @@
 html {
   background: var(--paper);
   color: var(--ink);
-  font: 400 clamp(1.0625rem, 100vw * 17 / 908, 2.25rem) / 1.2 var(--face);
+  font: 400 clamp(1.0625rem, 0.742rem + 0.564vw, 1.25rem) / 1.2 var(--face);
   font-kerning: normal;
 
   /* Allo's text cut. */
@@ -81,7 +81,7 @@ html.js .without-js {
    24px on each side on a phone. */
 .column {
   display: flex;
-  width: min(20.12em, 100% - 2.824em);
+  width: min(clamp(20.12rem, 100vw * 342 / 908, 36.2rem), 100% - 2.824em);
   flex-direction: column;
   align-items: center;
   padding: 3.176em 0 0;
@@ -90,17 +90,80 @@ html.js .without-js {
 }
 
 .column--home {
-  gap: 0;
+  padding-top: var(--gap-wide);
+  gap: var(--gap-wide);
 }
 
-/* The square, and the buttons and the paragraph under it. */
-.story {
+/* The window, as one frame. On a phone it is the part that shows while the
+   browser's bars do, so that the buttons are never under them. */
+.hero {
+  position: relative;
   display: flex;
-  width: 100%;
+  overflow: hidden;
+  height: 100vh;
+  height: 100svh;
+  min-height: 20em;
   flex-direction: column;
   align-items: center;
-  margin-block: 2.824em var(--gap-wide);
-  gap: var(--gap-near);
+  padding-top: 3.176em;
+}
+
+/* The line at the centre, in the display cut: 36px on a phone, 68px at 1440px
+   and 80px at the most. Each sentence starts a line of its own. */
+.pitch {
+  position: absolute;
+  display: grid;
+  padding: 0 0.6em;
+  margin: 0;
+  font-size: clamp(2.1rem, 1.35rem + 2.85vw, 4rem);
+  font-variation-settings: 'opsz' 32;
+  font-weight: 500;
+  inset: 0;
+  letter-spacing: -0.04em;
+  line-height: 1;
+  place-content: center;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.pitch span {
+  display: block;
+}
+
+/* On a phone each sentence takes two even lines. */
+@media (width < 40rem) {
+  .pitch span {
+    max-width: 9em;
+    margin-inline: auto;
+  }
+}
+
+/* The film is see-through but for the letters and their shadows, which bury
+   the name and the line and then let go of them. It covers the frame from its
+   floor up, so that the letters always land on the bottom edge. */
+.hero video {
+  position: absolute;
+  display: block;
+  width: 100%;
+  height: 100%;
+  inset: 0;
+  object-fit: cover;
+  object-position: center bottom;
+  pointer-events: none;
+}
+
+/* A click anywhere on the frame stops the film and starts it again. */
+.hero > button {
+  position: absolute;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  inset: 0;
+}
+
+.hero > button:focus-visible {
+  outline-offset: -6px;
 }
 
 .name,
@@ -137,40 +200,10 @@ html.js .without-js {
   line-height: 0.9;
 }
 
-/* The page draws the square so its rim stays fixed between video frames. */
-.picture {
-  position: relative;
-  width: 100%;
-  aspect-ratio: 1;
-  background: linear-gradient(145deg, #f6f5f3, #f1f1f0 54%, #ececeb);
-}
-
-/* Only the letters and shadows move. They pass in front of the name
-   without shifting the layout or intercepting clicks. */
-.picture img,
-.picture video {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  display: block;
-  width: 100%;
-  aspect-ratio: 9 / 14;
-  pointer-events: none;
-}
-
-.picture button {
-  position: absolute;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-  inset: 0;
-}
-
-/* Keep the film out of view until the opening uncovers the square.
+/* Keep the film out of view until the opening uncovers the page.
    The observer in picture.ts then starts it at the very first drop. */
-html:not(.js) .picture video,
-html.js:not(.intro-seen, .intro-reveal) .intro + main .picture video {
+html:not(.js) .hero video,
+html.js:not(.intro-seen, .intro-reveal) .intro + main .hero video {
   display: none;
 }
 
@@ -197,7 +230,7 @@ html.js:not(.intro-seen, .intro-reveal) .intro + main .picture video {
 }
 
 /* The two buttons, 8px apart: the black one copies the brief, the muted one
-   goes to the page of the commands. Where the column is too short for both,
+   goes to the page of the commands. They stay in front of the film. Where the column is too short for both,
    the second goes below the first. If the copy fails, the link to the
    instructions shows between them.
 
@@ -205,6 +238,8 @@ html.js:not(.intro-seen, .intro-reveal) .intro + main .picture video {
    that the longer label the first button says once it has copied does not
    send the second to the next line where there is room beside it. */
 .handover {
+  position: absolute;
+  bottom: 2.353em;
   display: flex;
   width: max-content;
   max-width: calc(100vw - 2.824em);
@@ -258,15 +293,15 @@ html.js .handover--failed .without-js {
   transform: scale(0.98);
 }
 
-/* The second button: ink on light grey. */
+/* The second button: ink on light grey, solid, since the film passes behind it. */
 .pill--muted {
-  background: rgb(138 138 138 / 16%);
+  background: #e9e8e7;
   color: var(--ink);
 }
 
 @media (hover: hover) {
   .pill--muted:hover {
-    background: rgb(138 138 138 / 24%);
+    background: #e0dfde;
   }
 }
 
@@ -293,20 +328,9 @@ html.js .handover--failed .without-js {
   }
 }
 
-/* The questions are wider than the column of the square: light grey, close
-   together, with the outer corners of the group rounder than the inner ones.
-   They move as the buttons do. */
-.wide {
-  --tile: rgb(138 138 138 / 10%);
-  --tile-over: rgb(138 138 138 / 16%);
-  --corner: 0.53em;
-  --corner-outer: 1.65em;
-  --between: 0.2em;
-  --ease: cubic-bezier(0.2, 0, 0, 1);
-
-  width: min(36em, 100vw - 2.824em);
-}
-
+/* The questions are as wide as the paragraph: light grey, close together, with the
+   outer corners of the group rounder than the inner ones. They move as the
+   buttons do. */
 .question svg {
   width: 1.15em;
   height: 1.15em;
@@ -319,7 +343,14 @@ html.js .handover--failed .without-js {
 }
 
 .faq {
-  margin-top: var(--gap-near);
+  --tile: rgb(138 138 138 / 10%);
+  --tile-over: rgb(138 138 138 / 16%);
+  --corner: 0.53em;
+  --corner-outer: 1.65em;
+  --between: 0.2em;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+
+  width: 100%;
 }
 
 .faq h2 {
@@ -824,12 +855,12 @@ html.has-intro .name {
   opacity: 0;
 }
 
-html.has-intro:not(.intro-reveal) :is(.picture, .lead, .handover, .faq, .credit) {
+html.has-intro:not(.intro-reveal) :is(.pitch, .lead, .handover, .faq, .credit) {
   opacity: 0;
   transform: translateY(0.8em);
 }
 
-html.intro-reveal :is(.picture, .lead, .handover, .faq, .credit) {
+html.intro-reveal :is(.pitch, .lead, .handover, .faq, .credit) {
   transition:
     opacity 400ms cubic-bezier(0.2, 0, 0, 1),
     transform 750ms cubic-bezier(0.2, 0, 0, 1);
@@ -864,7 +895,7 @@ html.intro-reveal :is(.picture, .lead, .handover, .faq, .credit) {
     );
 }
 
-html.intro-reveal .picture {
+html.intro-reveal .pitch {
   transition-delay: 80ms;
 }
 

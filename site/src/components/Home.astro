@@ -49,24 +49,23 @@ const terminal = `${import.meta.env.BASE_URL}${preview ? 'new/' : ''}terminal`;
     <div class="intro-paper"></div>
     <div class="intro-word"></div>
   </div>
-  <main class="column column--home">
-    <h1 class="name">berdCloud</h1>
-    <div class="story">
-      <div class="picture">
-        <noscript>
-          <img src={`${film}.webp?v=${version}`} alt="" />
-        </noscript>
-        <video
-          aria-hidden="true"
-          muted
-          playsinline
-          loop
-          preload="none"
-          data-film={film}
-          data-version={version}
-        ></video>
-        <button type="button" aria-label="Play falling berdCloud letters" hidden></button>
-      </div>
+  <main>
+    <div class="hero">
+      <h1 class="name">berdCloud</h1>
+      <p class="pitch">
+        <span>your renders are piling up.</span>
+        <span>send them to the cloud.</span>
+      </p>
+      <video
+        aria-hidden="true"
+        muted
+        playsinline
+        loop
+        preload="none"
+        data-film={film}
+        data-version={version}
+      ></video>
+      <button type="button" aria-label="Play falling berdCloud letters" hidden></button>
       <div class="handover">
         <button
           class="pill copy"
@@ -86,12 +85,14 @@ const terminal = `${import.meta.env.BASE_URL}${preview ? 'new/' : ''}terminal`;
         </a>
         <span class="visually-hidden" role="status" data-copy-status></span>
       </div>
+    </div>
+    <div class="column column--home">
       <p class="lead">
         your computer is for making things, not frying itself on renders. berdCloud sends them to
         GPUs in the cloud. run it from your terminal, or hand your AI agent the brief.
       </p>
+      <Faq terminal={terminal} />
     </div>
-    <Faq terminal={terminal} />
   </main>
   <Credit />
   <Brief />

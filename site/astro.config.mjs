@@ -6,7 +6,16 @@ import { home } from './src/config.ts';
 // A mark of what is in the home page's film goes into its addresses, so that a
 // browser can keep the film for good (public/_worker.js) and still gets a new one.
 const film = createHash('sha256');
-for (const end of ['.webm', '-1080.webm', '.mp4', '-1080.mp4', '.webp']) {
+for (const end of [
+  '-wide.webm',
+  '-wide.mp4',
+  '-wide-1600.webm',
+  '-wide-1600.mp4',
+  '-wide.webp',
+  '-tall.webm',
+  '-tall.mp4',
+  '-tall.webp',
+]) {
   film.update(readFileSync(new URL(`./public/new/berdcloud${end}`, import.meta.url)));
 }
 

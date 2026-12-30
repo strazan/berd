@@ -1,30 +1,44 @@
-// The film starts in an empty square, so the page has no poster: the whole pile
-// would flash up before the first piece falls. The pile is shown only where the
+// The film fills the window: a wide one, and a tall one for a window that is
+// higher than it is wide. It starts and ends in an empty frame, so that the name
+// and the line behind it can be read before the letters bury them, and again
+// once the floor has opened. A still of the first letters is shown only where the
 // film does not start by itself: to a reader who prefers less motion, who can
-// choose to play it, and where the browser refuses to play or load it.
-// Scrolling away and back respects a manual pause.
-const film = document.querySelector<HTMLVideoElement>('.picture video');
-const toggle = document.querySelector<HTMLButtonElement>('.picture button');
+// choose to play it, and where the browser refuses to play or load it. The line
+// stays readable behind it. Scrolling away and back respects a manual pause.
+const film = document.querySelector<HTMLVideoElement>('.hero video');
+const toggle = document.querySelector<HTMLButtonElement>('.hero > button');
 
 if (film && toggle) {
   // WebKit needs HEVC for transparent video. Other browsers can decode
   // HEVC without its alpha channel, so give them the VP9 version.
   const webkit = 'webkitSupportsPresentationMode' in film;
   const hevc = webkit && film.canPlayType('video/mp4; codecs="hvc1"');
-  const address = (end: string): string => `${film.dataset.film}${end}?v=${film.dataset.version}`;
-  // Two sizes: 1080 pixels across is enough for a phone and most laptops.
-  const across = (film.parentElement?.clientWidth ?? 0) * window.devicePixelRatio;
-  film.src = address(`${across > 1200 ? '' : '-1080'}.${hevc ? 'mp4' : 'webm'}`);
-
+  const upright = window.matchMedia('(max-aspect-ratio: 1/1)');
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const address = (end: string): string =>
+    `${film.dataset.film}-${upright.matches ? 'tall' : 'wide'}${end}?v=${film.dataset.version}`;
   let wantsPlay = !motion.matches;
   let visible = false;
+  let still = false;
 
-  const showPile = (): void => {
+  const showStill = (): void => {
+    still = true;
     film.poster = address('.webp');
   };
+  const choose = (): void => {
+    // The wide film has two sizes: 1600 pixels across is enough for a laptop
+    // without a fine screen, and for a phone on its side.
+    const across = film.clientWidth || window.innerWidth;
+    const small = !upright.matches && across * window.devicePixelRatio <= 1760;
+    film.src = address(`${small ? '-1600' : ''}.${hevc ? 'mp4' : 'webm'}`);
+    if (still) {
+      showStill();
+    }
+  };
+  choose();
+
   if (motion.matches) {
-    showPile();
+    showStill();
   } else {
     // The opening gives the film a head start. It waits for the page to load
     // first, because the name waits for that before it lands.
@@ -44,7 +58,7 @@ if (film && toggle) {
         // A browser can refuse autoplay. A tap can still start the film. A
         // pause before the film has loaded also ends up here, but is no refusal.
         if (error instanceof DOMException && error.name === 'NotAllowedError') {
-          showPile();
+          showStill();
         }
       });
     } else {
@@ -64,11 +78,17 @@ if (film && toggle) {
   film.addEventListener('play', label);
   film.addEventListener('pause', label);
   film.addEventListener('error', () => {
-    showPile();
+    showStill();
     toggle.hidden = true;
   });
   motion.addEventListener('change', () => {
     wantsPlay = !motion.matches;
+    update();
+  });
+  // A phone that is turned, or a window pulled past square, gets the other film.
+  upright.addEventListener('change', () => {
+    toggle.hidden = false;
+    choose();
     update();
   });
   document.addEventListener('visibilitychange', update);
