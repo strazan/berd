@@ -16,16 +16,6 @@
   font-display: swap;
 }
 
-/* Its display cut in bold, plain Latin only, for the title of the
-   questions. In a file of its own, so that the first does not grow. */
-@font-face {
-  font-family: 'Allo Variable';
-  src: url('../assets/fonts/allo/allo-latin-bold.woff2') format('woff2');
-  font-style: normal;
-  font-weight: 700;
-  font-display: swap;
-}
-
 :root {
   --paper: #fbfaf9;
   --ink: #242525;
@@ -307,11 +297,11 @@ html.js .handover--failed .without-js {
    together, with the outer corners of the group rounder than the inner ones.
    They move as the buttons do. */
 .wide {
-  --tile: rgb(138 138 138 / 16%);
-  --tile-over: rgb(138 138 138 / 24%);
+  --tile: rgb(138 138 138 / 10%);
+  --tile-over: rgb(138 138 138 / 16%);
   --corner: 0.53em;
   --corner-outer: 1.65em;
-  --between: 0.412em;
+  --between: 0.2em;
   --ease: cubic-bezier(0.2, 0, 0, 1);
 
   width: min(36em, 100vw - 2.824em);
@@ -333,13 +323,10 @@ html.js .handover--failed .without-js {
 }
 
 .faq h2 {
-  margin: 0 0 0.9em;
-  font-size: 2.1em;
-  font-weight: 700;
-  letter-spacing: -0.025em;
-  line-height: 1.05;
+  margin: 0 0 1.176em;
+  font-size: 1em;
+  font-weight: 500;
   text-align: center;
-  text-wrap: balance;
 }
 
 .questions {
@@ -371,7 +358,7 @@ html.js .handover--failed .without-js {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 1.1em 1.3em;
+  padding: 0.95em 1.3em;
   border-radius: inherit;
   cursor: pointer;
   font-weight: 500;
